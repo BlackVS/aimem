@@ -64,42 +64,73 @@ func processDraftCmd(args []string, stdout io.Writer) error {
 func draftText(n *procview.Numbers) string {
 	var b strings.Builder
 	t := func(x time.Time) string { return x.UTC().Format("2006-01-02 15:04Z") }
-	fmt.Fprintf(&b, "**Course check (draft)**: goal %s, window %s to %s (%s), run %s. Only this project's board tasks are counted.\n\n",
-		n.Goal.ID, t(n.Window.Since), t(n.Window.Until), n.Window.SinceSource, t(n.GeneratedAt))
-	fmt.Fprintf(&b, "1. **The goal:** %s; target: %s. [architect: the criterion]\n", n.Goal.Title, n.Goal.Target)
-	d := n.Distance
-	var open []string
-	for _, f := range d.MandatoryOpen {
-		open = append(open, fmt.Sprintf("%s (position %d, %s)", f.ID, f.Position, f.State))
+	goal := "none"
+	if n.Goal != nil {
+		goal = n.Goal.ID
 	}
-	fmt.Fprintf(&b, "2. **The distance:** %d of %d mandatory features open: %s. Optional: %d of %d open.\n",
-		d.MandatoryOpenCount, d.MandatoryTotal, orNone(strings.Join(open, ", ")), d.OptionalOpenCount, d.OptionalTotal)
-	if n.NextTask != nil {
-		fmt.Fprintf(&b, "3. **The wait:** the task the tiers give is %s (%s): %s. [architect: who holds the wait and why]\n", n.NextTask.ID, n.NextTask.Tier, n.NextTask.Ground)
+	fmt.Fprintf(&b, "**Course check (draft)**: goal %s, window %s to %s (%s), run %s. Only this project's board tasks are counted.\n\n",
+		goal, t(n.Window.Since), t(n.Window.Until), n.Window.SinceSource, t(n.GeneratedAt))
+	if n.Goal == nil {
+		fmt.Fprintf(&b, "1. **The goal:** %s.\n", n.NoGoal)
+		b.WriteString("2. **The distance:** not computed without a goal.\n")
 	} else {
+		fmt.Fprintf(&b, "1. **The goal:** %s; target: %s. [architect: the criterion]\n", n.Goal.Title, n.Goal.Target)
+		d := n.Distance
+		var open []string
+		for _, f := range d.MandatoryOpen {
+			open = append(open, fmt.Sprintf("%s (position %d, %s)", f.ID, f.Position, f.State))
+		}
+		fmt.Fprintf(&b, "2. **The distance:** %d of %d mandatory features open: %s. Optional: %d of %d open.\n",
+			d.MandatoryOpenCount, d.MandatoryTotal, orNone(strings.Join(open, ", ")), d.OptionalOpenCount, d.OptionalTotal)
+	}
+	switch {
+	case n.NextTask != nil && n.Goal == nil:
+		fmt.Fprintf(&b, "3. **The wait:** the next task in the plain order is %s. [architect: who holds the wait and why]\n", n.NextTask.ID)
+	case n.NextTask != nil:
+		fmt.Fprintf(&b, "3. **The wait:** the task the tiers give is %s (%s): %s. [architect: who holds the wait and why]\n", n.NextTask.ID, n.NextTask.Tier, n.NextTask.Ground)
+	default:
 		fmt.Fprintf(&b, "3. **The wait:** %s. [architect: who holds the wait and why]\n", n.NextNote)
 	}
-	fmt.Fprintf(&b, "4. **The picks:** taken %s; closed %s.\n", perTier(n.Picks.Taken), perTier(n.Picks.Closed))
+	if n.Goal == nil {
+		fmt.Fprintf(&b, "4. **The picks:** taken %d; closed %d (no tiers without a goal).\n", n.Picks.TakenTotal, n.Picks.ClosedTotal)
+	} else {
+		fmt.Fprintf(&b, "4. **The picks:** taken %s; closed %s.\n", perTier(n.Picks.Taken), perTier(n.Picks.Closed))
+	}
 	for _, p := range n.Picks.Tasks {
-		fmt.Fprintf(&b, "   - %s %s %s (%s): %s\n", t(p.At), p.Event, p.ID, p.Tier, p.Title)
+		tier := ""
+		if p.Tier != "" {
+			tier = " (" + p.Tier + ")"
+		}
+		fmt.Fprintf(&b, "   - %s %s %s%s: %s\n", t(p.At), p.Event, p.ID, tier, p.Title)
 	}
 	for _, p := range n.Picks.Cancelled {
 		fmt.Fprintf(&b, "   - %s cancelled %s (not counted): %s\n", t(p.At), p.ID, p.Title)
 	}
 	b.WriteString("5. **Out of order:** [architect: judge it]\n")
-	w := n.Week
-	ratio := w.RatioNote
-	if w.Ratio != nil {
-		ratio = fmt.Sprintf("%.2f support per path task", *w.Ratio)
+	if w := n.Week; w != nil {
+		ratio := w.RatioNote
+		if w.Ratio != nil {
+			ratio = fmt.Sprintf("%.2f support per path task", *w.Ratio)
+		}
+		fmt.Fprintf(&b, "6. **The change proposed:** [architect] (Support in %s: %d DONE against %d path DONE, %s; the budget of one for three allows %.2f.)\n\n",
+			w.Week, w.SupportDone, w.PathDone, ratio, w.Budget)
+		fmt.Fprintf(&b, "Open tasks in the tiers' order (%d; %d undecided):\n", len(n.OpenTasks), n.UndecidedCount)
+	} else {
+		b.WriteString("6. **The change proposed:** [architect] (No support budget without a goal.)\n\n")
+		fmt.Fprintf(&b, "Open tasks in the plain order (%d):\n", len(n.OpenTasks))
 	}
-	fmt.Fprintf(&b, "6. **The change proposed:** [architect] (Support in %s: %d DONE against %d path DONE, %s; the budget of one for three allows %.2f.)\n\n",
-		w.Week, w.SupportDone, w.PathDone, ratio, w.Budget)
-	fmt.Fprintf(&b, "Open tasks in the tiers' order (%d; %d undecided):\n", len(n.OpenTasks), len(n.Undecided))
 	for _, o := range n.OpenTasks {
+		if o.Tier == "" {
+			fmt.Fprintf(&b, "- %s %s: %s\n", o.State, o.ID, o.Title)
+			continue
+		}
 		fmt.Fprintf(&b, "- %s %s %s: %s (%s)\n", o.Tier, o.State, o.ID, o.Title, o.Ground)
 	}
 	for _, o := range n.Undecided {
 		fmt.Fprintf(&b, "- undecided %s %s: %s (%s)\n", o.State, o.ID, o.Title, o.Ground)
+	}
+	if n.UndecidedCut > 0 {
+		fmt.Fprintf(&b, "- and %d more undecided, not listed (the list holds the %d oldest)\n", n.UndecidedCut, n.UndecidedLimit)
 	}
 	for _, m := range n.Unreadable {
 		fmt.Fprintf(&b, "- not readable: %s, needed by %s (%s)\n", m.ID, m.Needed, m.Response)

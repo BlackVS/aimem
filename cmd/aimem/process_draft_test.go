@@ -144,3 +144,55 @@ func TestProcessDraftFailsWhole(t *testing.T) {
 		t.Fatalf("want a failure naming the read and no output; err %v\nstdout %q\nstderr %q", err, stdout, stderr)
 	}
 }
+
+// Without an open goal the tool and the command still agree, and the draft
+// says that no goal is open and lists the tasks in the plain order.
+func TestProcessNumbersNoGoalAgree(t *testing.T) {
+	h := procviewtest.Example()
+	h.Epics = h.Epics[:1]
+	dir, state := boundCheckout(t, h)
+	args := map[string]any{"until": "2026-12-02T12:00:00Z"}
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": "process_numbers", "arguments": args}})
+	stdout, stderr, err := runAimem(t, dir, state, string(b)+"\n", "mcp")
+	if err != nil {
+		t.Fatalf("aimem mcp: %v\n%s", err, stderr)
+	}
+	var msg struct {
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+			IsError bool `json:"isError"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &msg); err != nil || len(msg.Result.Content) == 0 || msg.Result.IsError {
+		t.Fatalf("process_numbers: %v %s", err, stdout)
+	}
+	draft, stderr, err := runAimem(t, dir, state, "", "process", "draft", "--json", "--until", "2026-12-02T12:00:00Z")
+	if err != nil {
+		t.Fatalf("aimem process draft: %v\n%s", err, stderr)
+	}
+	a, d := numbersOf(t, msg.Result.Content[0].Text), numbersOf(t, draft)
+	if !reflect.DeepEqual(a, d) {
+		t.Fatalf("the tool and the command disagree:\ntool:  %s\ndraft: %s", msg.Result.Content[0].Text, draft)
+	}
+	if a["goal"] != nil || a["no_goal"] == "" {
+		t.Errorf("goal %v no_goal %v", a["goal"], a["no_goal"])
+	}
+	md, stderr, err := runAimem(t, dir, state, "", "process", "draft", "--until", "2026-12-02T12:00:00Z")
+	if err != nil {
+		t.Fatalf("aimem process draft: %v\n%s", err, stderr)
+	}
+	for _, want := range []string{
+		"1. **The goal:** no goal is open in this project",
+		"2. **The distance:** not computed without a goal.",
+		"the next task in the plain order is N1",
+		"4. **The picks:** taken 1; closed 4 (no tiers without a goal).",
+		"Open tasks in the plain order (12):",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("draft text lacks %q:\n%s", want, md)
+		}
+	}
+}

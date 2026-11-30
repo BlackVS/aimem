@@ -480,10 +480,14 @@ until the process text carries the tiers: urgent for a `P0` bracket; path or
 next for a task on a mandatory or an optional feature's way, through
 dependencies at any depth and across projects, even when it is marked
 `support`; for a task marked `release` and on no feature's way, the best tier
-among its own dependencies; support for a `support` mark; and otherwise, or
-on a tie of the earliest positions, undecided. The rule is one function
+among its own dependencies; support for a `support` mark, or for a task on
+no feature's way outside the goal's epic (the line section 5 draws); and
+otherwise (a task in the goal's epic that nobody said what it serves), or on
+a tie of the earliest positions, undecided. The rule lives in one file
 (`internal/procview/rule.go`), so the check against the process text changes
-only that function. Third, the support budget is a number per project and
+only that file. A project without an open goal is an ordinary state, not an
+error: the call computes no tier, distance or budget there, and lists the
+open tasks in the plain pickup order. Third, the support budget is a number per project and
 calendar week (decision 4): support DONE against path DONE, by computed tier,
 with the budget of one for three stated as path / 3. Every number comes from
 the board (decision 5), and a failed read fails the whole call.
