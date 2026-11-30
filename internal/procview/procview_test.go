@@ -609,3 +609,55 @@ func TestNoGoalBacklogOnly(t *testing.T) {
 		t.Errorf("next %+v note %q, want none with the note", n.NextTask, n.NextNote)
 	}
 }
+
+// The distance lists the features the hub marks ready to close, and says
+// the goal is ready for the owner only once no mandatory feature is
+// unfinished (an archived one included), naming the unfinished optional
+// features.
+func TestReadyToCloseAndGoalReady(t *testing.T) {
+	h := procviewtest.Example()
+	read := func() *Distance {
+		t.Helper()
+		n, err := Read(t.Context(), h.Call, Params{Project: "alpha", Now: procviewtest.TS("2026-12-02T12:00:00Z")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n.Distance
+	}
+	ids := func(fs []FeatureRef) string {
+		var out []string
+		for _, f := range fs {
+			out = append(out, f.ID)
+		}
+		return strings.Join(out, " ")
+	}
+	const at = "2026-12-02T11:00:00Z"
+	if d := read(); len(d.ReadyToClose) != 0 || d.GoalReady != "" {
+		t.Fatalf("at the start: ready %q, goal %q", ids(d.ReadyToClose), d.GoalReady)
+	}
+	for _, id := range []string{"P1", "D1", "LATE"} {
+		h.Move(id, "DONE", at)
+	}
+	if d := read(); ids(d.ReadyToClose) != "F2" || d.GoalReady != "" {
+		t.Fatalf("F2's tasks DONE: ready %q, goal %q", ids(d.ReadyToClose), d.GoalReady)
+	}
+	h.Move("F7", "CANCELLED", at)
+	if d := read(); d.GoalReady != "" {
+		t.Fatalf("F2 open and the archived F5 unfinished: goal %q", d.GoalReady)
+	}
+	h.Move("F5", "CANCELLED", at)
+	if d := read(); d.GoalReady != "" || ids(d.ReadyToClose) != "F2" {
+		t.Fatalf("F2 ready but not DONE: ready %q, goal %q", ids(d.ReadyToClose), d.GoalReady)
+	}
+	h.Move("F2", "DONE", at)
+	d := read()
+	if d.GoalReady != GoalReadyLine || ids(d.UnfinishedOptional) != "F3 F4" || len(d.ReadyToClose) != 0 {
+		t.Fatalf("every mandatory feature finished: goal %q, optional %q, ready %q", d.GoalReady, ids(d.UnfinishedOptional), ids(d.ReadyToClose))
+	}
+	// Finished mandatory features that are archived still finish the goal.
+	h.Archive("F1")
+	h.Archive("F2")
+	if d := read(); d.GoalReady != GoalReadyLine {
+		t.Fatalf("the finished mandatory features archived: goal %q", d.GoalReady)
+	}
+}

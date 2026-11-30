@@ -98,7 +98,20 @@ type Distance struct {
 	MandatoryTotal     int          `json:"mandatory_total"`
 	OptionalOpenCount  int          `json:"optional_open_count"`
 	OptionalTotal      int          `json:"optional_total"`
+	// ReadyToClose lists the open features the hub marks ready to close:
+	// every confirmed task DONE or CANCELLED. Closing one is a judgment of
+	// its check, never the hub's.
+	ReadyToClose []FeatureRef `json:"ready_to_close"`
+	// GoalReady is GoalReadyLine once no mandatory feature is unfinished;
+	// UnfinishedOptional then names the optional features to move, finish
+	// or cancel before the goal is REACHED.
+	GoalReady          string       `json:"goal_ready,omitempty"`
+	UnfinishedOptional []FeatureRef `json:"unfinished_optional,omitempty"`
 }
+
+// GoalReadyLine is the distance's line when every mandatory feature is
+// finished.
+const GoalReadyLine = "goal ready for the owner: every mandatory feature is DONE or CANCELLED; marking the goal REACHED is the owner's"
 
 // FeatureRef names a feature.
 type FeatureRef struct {
@@ -207,8 +220,13 @@ type feature struct {
 	FeatureRef
 	Mandatory bool
 	Archived  bool // archived or CANCELLED: not counted, and gives no tier
+	Ready     bool // the hub's ready_to_close mark
 	Confirmed []string
 }
+
+// unfinished is the hub's test for REACHED: neither DONE nor CANCELLED,
+// archived or not.
+func (f *feature) unfinished() bool { return f.State != "DONE" && f.State != "CANCELLED" }
 
 // way is one feature a task is on the way of, and the task that waits for
 // it there (empty when the feature confirms it directly).
@@ -425,6 +443,7 @@ func (r *reader) readFeatures(proj, goal string) error {
 			Title    string `json:"title"`
 			State    string `json:"state"`
 			Archived bool   `json:"archived"`
+			Ready    bool   `json:"ready_to_close"`
 			Feature  struct {
 				Position int    `json:"position"`
 				Mark     string `json:"mark"`
@@ -441,7 +460,7 @@ func (r *reader) readFeatures(proj, goal string) error {
 	}
 	for _, f := range list.Features {
 		ft := &feature{FeatureRef: FeatureRef{ID: f.ID, Title: f.Title, State: f.State, Position: f.Feature.Position},
-			Mandatory: f.Feature.Mark == "mandatory", Archived: f.Archived || f.State == "CANCELLED"}
+			Mandatory: f.Feature.Mark == "mandatory", Archived: f.Archived || f.State == "CANCELLED", Ready: f.Ready}
 		r.features = append(r.features, ft)
 		if f.Archived {
 			continue
@@ -495,10 +514,25 @@ func (r *reader) closure() error {
 }
 
 func (r *reader) distance() Distance {
-	d := Distance{MandatoryOpen: []FeatureRef{}}
+	d := Distance{MandatoryOpen: []FeatureRef{}, ReadyToClose: []FeatureRef{}}
+	mandatory, mandatoryUnfinished := 0, 0
+	var optional []FeatureRef
 	for _, f := range r.features {
+		if f.Mandatory {
+			mandatory++
+		}
+		if f.unfinished() {
+			if f.Mandatory {
+				mandatoryUnfinished++
+			} else {
+				optional = append(optional, f.FeatureRef)
+			}
+		}
 		if f.Archived {
 			continue
+		}
+		if f.Ready && f.State != "DONE" {
+			d.ReadyToClose = append(d.ReadyToClose, f.FeatureRef)
 		}
 		open := f.State != "DONE"
 		if f.Mandatory {
@@ -513,8 +547,15 @@ func (r *reader) distance() Distance {
 			}
 		}
 	}
-	slices.SortStableFunc(d.MandatoryOpen, func(a, b FeatureRef) int { return a.Position - b.Position })
+	byPosition := func(a, b FeatureRef) int { return a.Position - b.Position }
+	slices.SortStableFunc(d.MandatoryOpen, byPosition)
+	slices.SortStableFunc(d.ReadyToClose, byPosition)
 	d.MandatoryOpenCount = len(d.MandatoryOpen)
+	if mandatory > 0 && mandatoryUnfinished == 0 {
+		d.GoalReady = GoalReadyLine
+		slices.SortStableFunc(optional, byPosition)
+		d.UnfinishedOptional = optional
+	}
 	return d
 }
 

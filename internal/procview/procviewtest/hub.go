@@ -22,6 +22,22 @@ type Task = task
 // Ready says whether a record is READY now.
 func (h *Hub) Ready(t *Task) bool { return t.state() == "READY" }
 
+// readyToClose is the hub's mark: an open feature with at least one
+// confirmed task, each one a task (not a feature) that is DONE or
+// CANCELLED.
+func (h *Hub) readyToClose(f *task) bool {
+	if s := f.state(); s == "DONE" || s == "CANCELLED" || len(f.deps) == 0 {
+		return false
+	}
+	for _, id := range f.deps {
+		t := h.task(id)
+		if t == nil || t.feature != nil || t.state() != "DONE" && t.state() != "CANCELLED" {
+			return false
+		}
+	}
+	return true
+}
+
 type task struct {
 	id, project, epic, title string
 	deps                     []string
@@ -130,7 +146,7 @@ func (h *Hub) Call(_ context.Context, method, path string, _ map[string]string, 
 		var out []map[string]any
 		for _, t := range h.Tasks {
 			if t.feature != nil && t.feature.goal == parts[4] {
-				out = append(out, map[string]any{"id": t.id, "title": t.title, "state": t.state(), "archived": t.archived,
+				out = append(out, map[string]any{"id": t.id, "title": t.title, "state": t.state(), "archived": t.archived, "ready_to_close": h.readyToClose(t),
 					"feature": map[string]any{"goal": t.feature.goal, "position": t.feature.position, "mark": t.feature.mark}})
 			}
 		}
@@ -322,6 +338,9 @@ func (h *Hub) Confirm(feature, id string) {
 	f := h.task(feature)
 	f.deps = append(f.deps, id)
 }
+
+// Archive archives a record, as the hub allows for DONE or CANCELLED.
+func (h *Hub) Archive(id string) { h.task(id).archived = true }
 
 // Move gives a task a new revision in state at the time.
 func (h *Hub) Move(id, state, at string) {

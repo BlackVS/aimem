@@ -15,6 +15,16 @@ currently 26); a binary refuses a database newer than it understands.
 
 ### Added
 
+- **A feature ready to close, and a goal ready for the owner.** When
+  `update_task` moves a task to DONE, the answer names each feature of the
+  task's project that confirms it and is now ready to close, with its check
+  and the rule that its evidence goes into the feature's own
+  `evidence_refs`; at the last unfinished mandatory feature of a goal it
+  adds that the goal may be ready for the owner's REACHED. The check reads
+  after the write and never fails it. `process_numbers` and `aimem process
+  draft` list the features ready to close and say "goal ready for the
+  owner" once no mandatory feature is unfinished, naming the unfinished
+  optional features. Nothing is closed by either.
 - **The process numbers for a project without a goal.** `process_numbers`
   and `aimem process draft` answer a project with no open goal as an
   ordinary state: no tiers, distance or support budget, the open tasks in

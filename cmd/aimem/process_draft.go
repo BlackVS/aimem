@@ -80,8 +80,23 @@ func draftText(n *procview.Numbers) string {
 		for _, f := range d.MandatoryOpen {
 			open = append(open, fmt.Sprintf("%s (position %d, %s)", f.ID, f.Position, f.State))
 		}
-		fmt.Fprintf(&b, "2. **The distance:** %d of %d mandatory features open: %s. Optional: %d of %d open.\n",
+		fmt.Fprintf(&b, "2. **The distance:** %d of %d mandatory features open: %s. Optional: %d of %d open.",
 			d.MandatoryOpenCount, d.MandatoryTotal, orNone(strings.Join(open, ", ")), d.OptionalOpenCount, d.OptionalTotal)
+		if len(d.ReadyToClose) > 0 {
+			var ready []string
+			for _, f := range d.ReadyToClose {
+				ready = append(ready, f.ID)
+			}
+			fmt.Fprintf(&b, " Ready to close, once their checks are read: %s.", strings.Join(ready, ", "))
+		}
+		if d.GoalReady != "" {
+			var opt []string
+			for _, f := range d.UnfinishedOptional {
+				opt = append(opt, fmt.Sprintf("%s (%s)", f.ID, f.State))
+			}
+			fmt.Fprintf(&b, " %s; unfinished optional features to move, finish or cancel first: %s.", procview.GoalReadyLine, orNone(strings.Join(opt, ", ")))
+		}
+		b.WriteString("\n")
 	}
 	switch {
 	case n.NextTask != nil && n.Goal == nil:

@@ -13,6 +13,7 @@ import (
 
 	"aimem/internal/adapter"
 	"aimem/internal/hubtest"
+	"aimem/internal/procview"
 	"aimem/internal/procview/procviewtest"
 	"aimem/internal/taskcred"
 )
@@ -194,5 +195,26 @@ func TestProcessNumbersNoGoalAgree(t *testing.T) {
 		if !strings.Contains(md, want) {
 			t.Errorf("draft text lacks %q:\n%s", want, md)
 		}
+	}
+}
+
+// The draft's distance line names the features ready to close and, once
+// no mandatory feature is unfinished, the goal line with the optional
+// features still to move, finish or cancel.
+func TestDraftReadyAndGoalLine(t *testing.T) {
+	n := &procview.Numbers{Goal: &procview.Goal{ID: "G", Title: "the goal"}, Distance: &procview.Distance{
+		MandatoryTotal: 2, OptionalTotal: 1, OptionalOpenCount: 1,
+		ReadyToClose: []procview.FeatureRef{{ID: "F3", State: "BACKLOG"}},
+		GoalReady:    procview.GoalReadyLine, UnfinishedOptional: []procview.FeatureRef{{ID: "F3", State: "BACKLOG"}},
+	}, NextNote: "none"}
+	text := draftText(n)
+	for _, want := range []string{"Ready to close, once their checks are read: F3.", procview.GoalReadyLine + "; unfinished optional features to move, finish or cancel first: F3 (BACKLOG)."} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the draft lacks %q:\n%s", want, text)
+		}
+	}
+	n.Distance.ReadyToClose, n.Distance.GoalReady, n.Distance.UnfinishedOptional = nil, "", nil
+	if text := draftText(n); strings.Contains(text, "Ready to close") || strings.Contains(text, "goal ready") {
+		t.Errorf("neither line without the marks:\n%s", text)
 	}
 }
