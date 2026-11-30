@@ -465,3 +465,25 @@ To be filed by the architect after the review, in this order:
 - The forge's records (merge times, pull requests of repositories without
   board tasks).
 - The board's page, which shows a goal's features in its own view.
+
+## 11. What the review and the goal's check changed
+
+The owner's review of 2026-11-23 and the check of the goal that followed it
+changed this design in three places, and the first implementation follows
+them where they differ from the sections above. First, the goal's check asks
+for the numbers through the MCP tools alone, so the reads are offered as the
+tool `process_numbers` on the checkout-bound server as well as the command
+`aimem process draft` (section 6 held the tool back; it costs 1,203 bytes of
+the standalone set). Second, a task's tier follows what it serves, not its
+label (the review's decision 3), so the reader's rule replaces section 3's
+until the process text carries the tiers: urgent for a `P0` bracket; path or
+next for a task on a mandatory or an optional feature's way, through
+dependencies at any depth and across projects, even when it is marked
+`support`; for a task marked `release` and on no feature's way, the best tier
+among its own dependencies; support for a `support` mark; and otherwise, or
+on a tie of the earliest positions, undecided. The rule is one function
+(`internal/procview/rule.go`), so the check against the process text changes
+only that function. Third, the support budget is a number per project and
+calendar week (decision 4): support DONE against path DONE, by computed tier,
+with the budget of one for three stated as path / 3. Every number comes from
+the board (decision 5), and a failed read fails the whole call.

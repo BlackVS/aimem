@@ -13,6 +13,25 @@ currently 26); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Added
+
+- **A goal's process numbers in one call.** The MCP tool `process_numbers`,
+  on the checkout-bound server, and the command `aimem process draft` return
+  the numbers a course check needs, read from the board with the checkout's
+  own task credential:
+  - the distance: the goal's open mandatory features;
+  - every open task with its tier and the ground of that tier, in the
+    tiers' order, and the task the tiers give;
+  - the picks by tier in the window;
+  - the support count of the calendar week against path work.
+
+  Both run one reader, so they cannot disagree, and a failed read fails the
+  whole call with the read named. The tool and the command are computed in
+  the client from the routes the hub already serves: no route, field or
+  schema step is added, and a hub of any release that serves features
+  answers them. The standalone tool set grows by 1,203 bytes, to 46,409 of
+  its 48,534. See `docs/USER-MANUAL.md`, "A goal's process numbers".
+
 ### Data integrity
 
 - **The ssh sync no longer moves a cursor past events a cut stream never
