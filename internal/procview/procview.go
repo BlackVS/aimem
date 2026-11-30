@@ -264,7 +264,16 @@ func Read(ctx context.Context, call Call, p Params) (*Numbers, error) {
 		}
 	}
 
-	r.logID = p.Log
+	// A log named by the caller, perhaps by the short id people write, is
+	// read once so the reader uses its full id: for its comments and to
+	// keep it out of the open tasks. A log the hub does not find fails.
+	if p.Log != "" {
+		var rec record
+		if err := r.get("/v1/tasks/"+url.PathEscape(p.Log), &rec); err != nil {
+			return nil, err
+		}
+		p.Log, r.logID = rec.ID, rec.ID
+	}
 	win := Window{Until: until}
 	switch {
 	case !p.Since.IsZero():

@@ -62,11 +62,20 @@ type Hub struct {
 	ListFeatures bool
 }
 
+// task finds a record by its id, or, as the hub does for the short form
+// people write, by a prefix only one id starts with.
 func (h *Hub) task(id string) *task {
+	var byPrefix []*task
 	for _, t := range h.Tasks {
 		if t.id == id {
 			return t
 		}
+		if len(id) >= 4 && strings.HasPrefix(t.id, id) {
+			byPrefix = append(byPrefix, t)
+		}
+	}
+	if len(byPrefix) == 1 {
+		return byPrefix[0]
 	}
 	return nil
 }

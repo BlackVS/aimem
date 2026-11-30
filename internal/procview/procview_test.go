@@ -560,21 +560,32 @@ func TestOutsideTheGoal(t *testing.T) {
 	}
 }
 
-// A log named by the caller is never an open task, whatever its title.
+// A log named by the caller is never an open task, whatever its title, by
+// its full id or by the short id people write; one the hub does not find
+// fails the call.
 func TestNamedLogNotOpen(t *testing.T) {
-	h := procviewtest.Example()
-	h.Add("NL", "[P0/S] Course notes", "READY")
-	n, err := Read(t.Context(), h.Call, Params{Project: "alpha", Log: "NL", Now: procviewtest.TS("2026-12-02T12:00:00Z")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, o := range append(slices.Clone(n.OpenTasks), n.Undecided...) {
-		if o.ID == "NL" {
-			t.Errorf("the named log NL is listed as an open task (%s)", o.Tier)
+	const full = "01a17718-4ca9-7000-8000-000000000001"
+	for _, named := range []string{full, "01a17718-4ca9"} {
+		h := procviewtest.Example()
+		h.Add(full, "[P0/S] Course notes", "READY")
+		n, err := Read(t.Context(), h.Call, Params{Project: "alpha", Log: named, Now: procviewtest.TS("2026-12-02T12:00:00Z")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range append(slices.Clone(n.OpenTasks), n.Undecided...) {
+			if o.ID == full {
+				t.Errorf("log named %q is listed as an open task (%s)", named, o.Tier)
+			}
+		}
+		if n.NextTask == nil || n.NextTask.ID == full || n.Goal.Log != full {
+			t.Errorf("log named %q: next %+v, log %q", named, n.NextTask, n.Goal.Log)
 		}
 	}
-	if n.NextTask == nil || n.NextTask.ID == "NL" || n.Goal.Log != "NL" {
-		t.Errorf("next %+v, log %q", n.NextTask, n.Goal.Log)
+	h := procviewtest.Example()
+	n, err := Read(t.Context(), h.Call, Params{Project: "alpha", Log: "01a1ffff-0000", Now: procviewtest.TS("2026-12-02T12:00:00Z")})
+	var re *ReadError
+	if n != nil || !errors.As(err, &re) || re.Status != 404 {
+		t.Errorf("an unknown log: numbers %v, err %v", n != nil, err)
 	}
 }
 
