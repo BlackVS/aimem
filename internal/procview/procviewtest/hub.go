@@ -47,6 +47,10 @@ type Hub struct {
 	Comments map[string][]comment
 	Fail     string // a path prefix answered with HTTP 500
 	Reads    []string
+	// Truncated marks the features answer as cut at the hub's cap.
+	Truncated bool
+	// After runs once after the first answer to a read of exactly this path.
+	After map[string]func(*Hub)
 }
 
 func (h *Hub) task(id string) *task {
@@ -74,6 +78,10 @@ func (t *task) updated() string { return t.hist[len(t.hist)-1].at }
 // Call answers one request as the hub would.
 func (h *Hub) Call(_ context.Context, method, path string, _ map[string]string, _ []byte) (int, []byte, error) {
 	h.Reads = append(h.Reads, path)
+	if f := h.After[path]; f != nil {
+		delete(h.After, path)
+		defer f(h)
+	}
 	if method != http.MethodGet {
 		return 0, nil, fmt.Errorf("unexpected %s", method)
 	}
@@ -108,7 +116,7 @@ func (h *Hub) Call(_ context.Context, method, path string, _ map[string]string, 
 					"feature": map[string]any{"goal": t.feature.goal, "position": t.feature.position, "mark": t.feature.mark}})
 			}
 		}
-		return ok(map[string]any{"features": out})
+		return ok(map[string]any{"features": out, "truncated": h.Truncated})
 	case len(parts) == 4 && parts[3] == "tasks":
 		var rows []map[string]any
 		for _, t := range h.Tasks {
@@ -279,4 +287,22 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // Add files an open task of project alpha in the goal's epic.
 func (h *Hub) Add(id, title, state string, deps ...string) {
 	h.Tasks = append(h.Tasks, &task{id: id, project: "alpha", epic: "goal", title: title, deps: deps, hist: revs(state, "2026-11-20T10:00:00Z")})
+}
+
+// AddHist files a task of project alpha in the goal's epic with its
+// revisions as state, time pairs.
+func (h *Hub) AddHist(id, title string, hist []string, deps ...string) {
+	h.Tasks = append(h.Tasks, &task{id: id, project: "alpha", epic: "goal", title: title, deps: deps, hist: revs(hist...)})
+}
+
+// Confirm adds a task to a feature's confirmed tasks.
+func (h *Hub) Confirm(feature, id string) {
+	f := h.task(feature)
+	f.deps = append(f.deps, id)
+}
+
+// Move gives a task a new revision in state at the time.
+func (h *Hub) Move(id, state, at string) {
+	t := h.task(id)
+	t.hist = append(t.hist, rev_{state, at})
 }

@@ -33,19 +33,44 @@ type verdict struct {
 //  7. Otherwise undecided; so is a task whose earliest feature, by position,
 //     shares that position with another feature it is on the way of.
 func (r *reader) tier(id, title string) (verdict, error) {
-	return r.tierSeen(id, title, map[string]bool{})
+	v, _, err := r.tierOn(id, title, map[string]bool{})
+	return v, err
 }
 
-func (r *reader) tierSeen(id, title string, seen map[string]bool) (verdict, error) {
+// tierOn computes a task's verdict with stack holding the releases being
+// resolved above it. cut reports that a dependency was skipped because it is
+// on that stack (a cycle): such a verdict depends on where the walk started,
+// so it is not kept, and neither is any verdict that was computed from it.
+func (r *reader) tierOn(id, title string, stack map[string]bool) (v verdict, cut bool, err error) {
 	if v, ok := r.tiers[id]; ok {
-		return v, nil
+		return v, false, nil
 	}
-	seen[id] = true
+	if stack[id] {
+		return verdict{}, true, nil
+	}
+	stack[id] = true
+	defer delete(stack, id)
+	v, cut, err = r.rule(id, title, stack)
+	if err == nil && !cut {
+		r.tiers[id] = v
+	}
+	return v, cut, err
+}
+
+// rule is the rule itself, for one task.
+func (r *reader) rule(id, title string, stack map[string]bool) (verdict, bool, error) {
 	b := parseBracket(title)
+	ways := r.ways[id]
 	if b.urgent {
-		return r.keep(id, verdict{tier: Urgent, ground: "P0 in the title's bracket"}), nil
+		v := verdict{tier: Urgent, ground: "P0 in the title's bracket"}
+		for _, w := range ways {
+			if v.feature == "" || w.f.Position < v.position {
+				v.feature, v.position = w.f.ID, w.f.Position
+			}
+		}
+		return v, false, nil
 	}
-	if ways := r.ways[id]; len(ways) > 0 {
+	if len(ways) > 0 {
 		best := wayTier(ways[0])
 		for _, w := range ways[1:] {
 			if t := wayTier(w); tierRank[t] < tierRank[best] {
@@ -60,8 +85,8 @@ func (r *reader) tierSeen(id, title string, seen map[string]bool) (verdict, erro
 		}
 		slices.SortStableFunc(top, func(a, b way) int { return a.f.Position - b.f.Position })
 		if len(top) > 1 && top[0].f.Position == top[1].f.Position {
-			return r.keep(id, verdict{ground: fmt.Sprintf("a tie: it is on the way of features %s and %s, both at position %d",
-				top[0].f.ID, top[1].f.ID, top[0].f.Position)}), nil
+			return verdict{ground: fmt.Sprintf("a tie: it is on the way of features %s and %s, both at position %d",
+				top[0].f.ID, top[1].f.ID, top[0].f.Position)}, false, nil
 		}
 		w := top[0]
 		ground := fmt.Sprintf("confirmed on feature %s (position %d, %s)", w.f.ID, w.f.Position, markOf(w.f))
@@ -71,59 +96,47 @@ func (r *reader) tierSeen(id, title string, seen map[string]bool) (verdict, erro
 		if b.support {
 			ground += "; marked support, but the feature's tier wins"
 		}
-		return r.keep(id, verdict{tier: best, ground: ground, feature: w.f.ID, position: w.f.Position}), nil
+		return verdict{tier: best, ground: ground, feature: w.f.ID, position: w.f.Position}, false, nil
 	}
 	if b.release {
 		rec, err := r.record(id, "a release's tier")
 		if err != nil {
-			return verdict{}, err
+			return verdict{}, false, err
 		}
 		if rec == nil || len(rec.Dependencies) == 0 {
-			return r.keep(id, verdict{ground: "a release with no dependencies: what it carries is not read from its text"}), nil
+			return verdict{ground: "a release with no dependencies: what it carries is not read from its text"}, false, nil
 		}
 		var best verdict
 		var from string
-		cut := false // a dependency skipped as a cycle: the verdict is not kept
+		cut := false
 		for _, d := range rec.Dependencies {
-			if seen[d] {
-				cut = true
-				continue
-			}
 			dep, err := r.record(d, id)
 			if err != nil {
-				return verdict{}, err
+				return verdict{}, false, err
 			}
 			if dep == nil {
 				continue
 			}
-			v, err := r.tierSeen(d, dep.Title, seen)
+			v, c, err := r.tierOn(d, dep.Title, stack)
 			if err != nil {
-				return verdict{}, err
+				return verdict{}, false, err
 			}
+			cut = cut || c
 			if v.tier != "" && (best.tier == "" || tierRank[v.tier] < tierRank[best.tier] ||
 				(v.tier == best.tier && v.position < best.position)) {
 				best, from = v, d
 			}
 		}
-		v := verdict{ground: "a release none of whose dependencies has a tier"}
-		if best.tier != "" {
-			v = verdict{tier: best.tier, ground: fmt.Sprintf("a release: the best tier among its dependencies, %s (%s)", from, best.tier),
-				feature: best.feature, position: best.position}
+		if best.tier == "" {
+			return verdict{ground: "a release none of whose dependencies has a tier"}, cut, nil
 		}
-		if cut {
-			return v, nil
-		}
-		return r.keep(id, v), nil
+		return verdict{tier: best.tier, ground: fmt.Sprintf("a release: the best tier among its dependencies, %s (%s)", from, best.tier),
+			feature: best.feature, position: best.position}, cut, nil
 	}
 	if b.support {
-		return r.keep(id, verdict{tier: Support, ground: "marked support in the title's bracket"}), nil
+		return verdict{tier: Support, ground: "marked support in the title's bracket"}, false, nil
 	}
-	return r.keep(id, verdict{ground: "on no feature's way, and not marked support or release"}), nil
-}
-
-func (r *reader) keep(id string, v verdict) verdict {
-	r.tiers[id] = v
-	return v
+	return verdict{ground: "on no feature's way, and not marked support or release"}, false, nil
 }
 
 func wayTier(w way) string {

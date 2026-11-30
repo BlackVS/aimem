@@ -153,7 +153,7 @@ func TestReadNamedGoalAndWindow(t *testing.T) {
 // TestReadFailsWhole: a read that fails mid-way fails the call, names the
 // read, and returns no numbers.
 func TestReadFailsWhole(t *testing.T) {
-	for _, path := range []string{"/v1/tasks/D3/history", "/v1/projects/alpha/tasks?limit=100&state=BACKLOG", "/v1/tasks/X1", "/v1/tasks/L1/comments"} {
+	for _, path := range []string{"/v1/tasks/D3/history", "/v1/projects/alpha/tasks?after=2&limit=100", "/v1/tasks/X1", "/v1/tasks/L1/comments"} {
 		h := procviewtest.Example()
 		h.Fail = path
 		n, err := Read(t.Context(), h.Call, Params{Project: "alpha", Now: procviewtest.TS("2026-12-02T12:00:00Z")})
@@ -244,5 +244,132 @@ func TestReleaseCycle(t *testing.T) {
 	}
 	if tiers["RA"] != Path || tiers["RB"] != Path {
 		t.Errorf("RA %q RB %q, want both path", tiers["RA"], tiers["RB"])
+	}
+}
+
+// B1: a features answer cut at the hub's cap fails the call, naming it.
+func TestReadTruncatedFeatures(t *testing.T) {
+	h := procviewtest.Example()
+	h.Truncated = true
+	n, err := Read(t.Context(), h.Call, Params{Project: "alpha", Now: procviewtest.TS("2026-12-02T12:00:00Z")})
+	var re *ReadError
+	if n != nil || !errors.As(err, &re) || !strings.Contains(re.Path, "/features") || !strings.Contains(err.Error(), "truncated") {
+		t.Fatalf("numbers %v, err %v; want no numbers and the features read named", n != nil, err)
+	}
+}
+
+// B2: a prerequisite two releases reach is not a cycle. RS1 depends on X1
+// (another project's path task, so not among the open tasks and first met
+// inside RS1's walk) and on RS2; RS2 on RS3; RS3 on X1. RS1 is read first;
+// all three take path. A true cycle of three releases, one of them also on
+// X1, gives all three path too.
+func TestReleaseSharedPrerequisite(t *testing.T) {
+	h := procviewtest.Example()
+	h.Add("RS1", "[P1/S, release] s1", "BACKLOG", "X1", "RS2")
+	h.Add("RS2", "[P1/S, release] s2", "BACKLOG", "RS3")
+	h.Add("RS3", "[P1/S, release] s3", "BACKLOG", "X1")
+	h.Add("RX", "[P1/S, release] x", "BACKLOG", "RY")
+	h.Add("RY", "[P1/S, release] y", "BACKLOG", "RZ")
+	h.Add("RZ", "[P1/S, release] z", "BACKLOG", "RX", "X1")
+	n := readExample(t, h)
+	tiers := map[string]string{}
+	for _, o := range n.OpenTasks {
+		tiers[o.ID] = o.Tier
+	}
+	for _, id := range []string{"RS1", "RS2", "RS3", "RX", "RY", "RZ"} {
+		if tiers[id] != Path {
+			t.Errorf("%s: tier %q, want path", id, tiers[id])
+		}
+	}
+}
+
+// B3: urgent tasks are ordered by their feature's position: UX1 is the
+// older id, on feature 2; UY1 is on feature 1 and comes first, and is the
+// task the tiers give.
+func TestUrgentByPosition(t *testing.T) {
+	h := procviewtest.Example()
+	h.Add("UX1", "[P0/S] urgent on feature 2", "READY")
+	h.Add("UY1", "[P0/S] urgent on feature 1", "READY")
+	h.Confirm("F2", "UX1")
+	h.Confirm("F1", "UY1")
+	n := readExample(t, h)
+	if got := ids(n.OpenTasks[:3], func(o OpenTask) string { return o.ID }); got != "U1 UY1 UX1" {
+		t.Errorf("urgent order %q, want U1 (no feature) UY1 (position 1) UX1 (position 2)", got)
+	}
+	if n.NextTask == nil || n.NextTask.ID != "UY1" {
+		t.Errorf("next task %+v, want UY1", n.NextTask)
+	}
+}
+
+// B4: a task that changes state while the open tasks are read is listed
+// once, in the state its page showed; it is never listed twice, nor lost.
+func TestOpenTasksOnceWhileTheyMove(t *testing.T) {
+	h := procviewtest.Example()
+	move := func(h *procviewtest.Hub) { h.Move("P2", "IN_PROGRESS", "2026-12-02T11:00:00Z") }
+	h.After = map[string]func(*procviewtest.Hub){
+		"/v1/projects/alpha/tasks?limit=100":             move, // the reader's one list
+		"/v1/projects/alpha/tasks?limit=100&state=READY": move, // a list by state
+	}
+	n := readExample(t, h)
+	seen := map[string]int{}
+	for _, o := range append(slices.Clone(n.OpenTasks), n.Undecided...) {
+		seen[o.ID]++
+	}
+	for id, c := range seen {
+		if c != 1 {
+			t.Errorf("%s listed %d times", id, c)
+		}
+	}
+	for _, id := range []string{"P2", "P3", "U1", "N1", "S1", "L1"} {
+		if seen[id] != 1 {
+			t.Errorf("%s listed %d times, want once", id, seen[id])
+		}
+	}
+}
+
+// B5: every entry into IN_PROGRESS in the window is a take; a revision that
+// keeps the state is not.
+func TestTakenTwice(t *testing.T) {
+	h := procviewtest.Example()
+	h.AddHist("TW", "[P1/S, support] taken, blocked, taken", []string{"BACKLOG", "2026-11-20T10:00:00Z",
+		"IN_PROGRESS", "2026-12-01T10:30:00Z", "IN_PROGRESS", "2026-12-01T10:40:00Z",
+		"BLOCKED", "2026-12-01T11:00:00Z", "IN_PROGRESS", "2026-12-01T11:30:00Z"})
+	n := readExample(t, h)
+	if n.Picks.Taken[Support] != 2 {
+		t.Errorf("support taken %d, want 2", n.Picks.Taken[Support])
+	}
+	var at []string
+	for _, p := range n.Picks.Tasks {
+		if p.ID == "TW" {
+			at = append(at, p.Event+"@"+p.At.Format("15:04"))
+		}
+	}
+	if strings.Join(at, " ") != "taken@10:30 taken@11:30" {
+		t.Errorf("TW events %v", at)
+	}
+}
+
+// The window is (since, until]: an event in the second of the last course
+// check belongs to the window before. The week starts at Monday 00:00
+// inclusive.
+func TestWindowEnds(t *testing.T) {
+	h := procviewtest.Example()
+	h.AddHist("EDGE", "[P1/S, support] done in the check's second", []string{"BACKLOG", "2026-11-20T10:00:00Z", "DONE", "2026-12-01T09:00:00Z"})
+	h.AddHist("MON", "[P1/S, support] done at the week's first second", []string{"BACKLOG", "2026-11-20T10:00:00Z", "DONE", "2026-11-30T00:00:00Z"})
+	h.AddHist("END", "[P1/S, support] taken at the window's end", []string{"BACKLOG", "2026-11-20T10:00:00Z", "IN_PROGRESS", "2026-12-02T12:00:00Z"})
+	n := readExample(t, h)
+	got := map[string]bool{}
+	for _, p := range n.Picks.Tasks {
+		got[p.ID+":"+p.Event] = true
+	}
+	if got["EDGE:closed"] || !got["END:taken"] {
+		t.Errorf("window picks %v: want EDGE out (at since), END in (at until)", got)
+	}
+	week := map[string]bool{}
+	for _, p := range n.Week.Tasks {
+		week[p.ID] = true
+	}
+	if !week["EDGE"] || !week["MON"] || n.Week.SupportDone != 4 {
+		t.Errorf("week %v support %d: want EDGE and MON in, support 2 + 2", week, n.Week.SupportDone)
 	}
 }

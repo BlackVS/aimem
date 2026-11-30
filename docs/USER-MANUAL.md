@@ -277,6 +277,10 @@ Both take the same choices, and both default them:
   Without such a comment, the start is 24 hours before the end.
 - **The window's end** (`until`, `--until`): now.
 
+The window holds the events after its start and up to its end: the board
+keeps whole seconds, so an event in the second of the last course check
+belongs to the window that check closed.
+
 What each number means:
 - **`distance`:** the goal's mandatory features that are not DONE, with
   their ids, titles and positions, and how many there are out of all
@@ -290,10 +294,11 @@ What each number means:
   are all DONE: the task the tiers give.
 - **`undecided`:** the open tasks the rule cannot place, each with the
   reason. The call never guesses a tier for them.
-- **`picks`:** the tasks taken (entered IN_PROGRESS) and closed (their
-  first DONE) in the window, counted per tier and listed with their times.
-  A task cancelled in the window is listed apart and not counted. A task
-  edited after it was DONE is not counted again.
+- **`picks`:** the events in the window, counted per tier and listed with
+  their times: each entry into IN_PROGRESS is a take (a task taken, blocked
+  and taken again is two), and a task's first DONE is a close. A task edited
+  after it was DONE is not counted again. A cancellation is listed apart
+  and adds to neither total; a take before it in the window still counts.
 - **`support_week`:** the tasks closed in the ISO week that holds the
   window's end (from Monday 00:00 UTC), counted per tier, by the tier the
   rule gives and not by the label. `support_per_path` is support DONE

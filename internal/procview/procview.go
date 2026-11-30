@@ -384,9 +384,14 @@ func (r *reader) readFeatures(proj, goal string) error {
 				Mark     string `json:"mark"`
 			} `json:"feature"`
 		} `json:"features"`
+		Truncated bool `json:"truncated"`
 	}
-	if err := r.get(proj+"/epics/"+url.PathEscape(goal)+"/features?include_archived=true", &list); err != nil {
+	path := proj + "/epics/" + url.PathEscape(goal) + "/features?include_archived=true"
+	if err := r.get(path, &list); err != nil {
 		return err
+	}
+	if list.Truncated {
+		return &ReadError{Path: path, Msg: fmt.Sprintf("the goal has more features than one read returns (%d returned, truncated)", len(list.Features))}
 	}
 	for _, f := range list.Features {
 		ft := &feature{FeatureRef: FeatureRef{ID: f.ID, Title: f.Title, State: f.State, Position: f.Feature.Position},
@@ -547,13 +552,17 @@ func (r *reader) lastCheck(log string) (time.Time, int64, error) {
 // order the tiers give, and names the first READY one whose dependencies are
 // all DONE.
 func (r *reader) openTasks(proj string, out *Numbers) error {
+	// One list in id order, filtered here: three lists by state would
+	// list a task that moves between two of them twice, or not at all.
+	all, err := r.list(proj, url.Values{})
+	if err != nil {
+		return err
+	}
 	var rows []row
-	for _, st := range []string{"READY", "IN_PROGRESS", "BACKLOG"} {
-		page, err := r.list(proj, url.Values{"state": {st}})
-		if err != nil {
-			return err
+	for _, t := range all {
+		if t.State == "READY" || t.State == "IN_PROGRESS" || t.State == "BACKLOG" {
+			rows = append(rows, t)
 		}
-		rows = append(rows, page...)
 	}
 	type ranked struct {
 		OpenTask
@@ -642,23 +651,28 @@ func (r *reader) changes(proj string, out *Numbers) error {
 	if err != nil {
 		return err
 	}
-	in := func(t, a, b time.Time) bool { return !t.Before(a) && !t.After(b) }
+	// The window is (since, until]: the store keeps whole seconds, so an
+	// event in the second of the last course check belongs to the window
+	// that check closed. The week is [Monday 00:00, until].
+	inWindow := func(t time.Time) bool { return t.After(out.Window.Since) && !t.After(until) }
+	inWeek := func(t time.Time) bool { return !t.Before(weekFrom) && !t.After(until) }
 	for _, t := range rows {
 		hist, err := r.history(t.ID)
 		if err != nil {
 			return err
 		}
-		var taken, cancelled, done time.Time
+		var takes []time.Time
+		var cancelled, done time.Time
 		prev := ""
 		for _, h := range hist {
 			if h.State != prev {
 				switch h.State {
 				case "IN_PROGRESS":
-					if in(h.UpdatedAt, out.Window.Since, until) && taken.IsZero() {
-						taken = h.UpdatedAt
+					if inWindow(h.UpdatedAt) {
+						takes = append(takes, h.UpdatedAt)
 					}
 				case "CANCELLED":
-					if in(h.UpdatedAt, out.Window.Since, until) && cancelled.IsZero() {
+					if inWindow(h.UpdatedAt) && cancelled.IsZero() {
 						cancelled = h.UpdatedAt
 					}
 				case "DONE":
@@ -669,9 +683,9 @@ func (r *reader) changes(proj string, out *Numbers) error {
 			}
 			prev = h.State
 		}
-		closedIn := !done.IsZero() && in(done, out.Window.Since, until)
-		weekIn := !done.IsZero() && in(done, weekFrom, until)
-		if taken.IsZero() && cancelled.IsZero() && !closedIn && !weekIn {
+		closedIn := !done.IsZero() && inWindow(done)
+		weekIn := !done.IsZero() && inWeek(done)
+		if len(takes) == 0 && cancelled.IsZero() && !closedIn && !weekIn {
 			continue
 		}
 		v, err := r.tier(t.ID, t.Title)
@@ -685,9 +699,9 @@ func (r *reader) changes(proj string, out *Numbers) error {
 		pick := func(event string, at time.Time) Pick {
 			return Pick{ID: t.ID, Title: t.Title, Tier: key, Ground: v.ground, Event: event, At: at}
 		}
-		if !taken.IsZero() {
+		for _, at := range takes {
 			out.Picks.Taken[key]++
-			out.Picks.Tasks = append(out.Picks.Tasks, pick("taken", taken))
+			out.Picks.Tasks = append(out.Picks.Tasks, pick("taken", at))
 		}
 		if closedIn {
 			out.Picks.Closed[key]++
