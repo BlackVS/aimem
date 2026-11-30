@@ -253,3 +253,79 @@ In Claude Code / OpenCode the same operations are exposed as MCP tools —
 just ask in natural language: "recall what we decided about TLS",
 "remember that X", "search the journal for the sync error". The project
 and groups are derived from the working directory automatically.
+
+## A goal's process numbers
+
+A session that keeps a goal, and writes its course check, reads the
+numbers of that check from the board in one call. The call reads with the
+checkout's own task credential, through routes that already check it, and
+changes nothing.
+
+- **From the agent:** the MCP tool `process_numbers`, on the checkout-bound
+  server (`aimem mcp`, started by the client in the checkout).
+- **From a shell:** `aimem process draft` prints a draft of the course
+  check, with the numbers filled in and a gap marked `[architect: ...]` for
+  each judgement. `--json` prints the numbers exactly as the tool returns
+  them; the tool and the command run the same reader.
+
+Both take the same choices, and both default them:
+- **The goal** (`goal`, `--goal`): the project's one open epic with a
+  check. With none, or more than one, the call says so; name the goal.
+- **The window's start** (`since`, `--since`): the newest comment on the
+  goal's log that starts `**Course check`. The log is the goal's task whose
+  title starts `[goal's log]`, or the one named with `log`/`--log`.
+  Without such a comment, the start is 24 hours before the end.
+- **The window's end** (`until`, `--until`): now.
+
+The window holds the events after its start and up to its end: the board
+keeps whole seconds, so an event in the second of the last course check
+belongs to the window that check closed.
+
+What each number means:
+- **`distance`:** the goal's mandatory features that are not DONE, with
+  their ids, titles and positions, and how many there are out of all
+  mandatory features; then the same count for the optional ones. An
+  archived or cancelled feature does not count, and gives no task a tier.
+- **`open_tasks`:** the project's READY, IN_PROGRESS and BACKLOG tasks, each
+  with its tier and the ground of that tier, in the tiers' order. The order
+  is the tier, then the position of the feature it serves, then the
+  priority in the title's bracket (`P0` to `P3`), then the oldest id.
+- **`next_task`:** the first READY task in that order whose dependencies
+  are all DONE: the task the tiers give.
+- **`undecided`:** the open tasks the rule cannot place, each with the
+  reason. The call never guesses a tier for them.
+- **`picks`:** the events in the window, counted per tier and listed with
+  their times: each entry into IN_PROGRESS is a take (a task taken, blocked
+  and taken again is two), and a task's first DONE is a close. A task edited
+  after it was DONE is not counted again. A cancellation is listed apart
+  and adds to neither total; a take before it in the window still counts.
+- **`support_week`:** the tasks closed in the ISO week that holds the
+  window's end (from Monday 00:00 UTC), counted per tier, by the tier the
+  rule gives and not by the label. `support_per_path` is support DONE
+  divided by path DONE, and `budget` is path DONE divided by three: the
+  one-for-three budget as a number, not a stop. Urgent and next tasks are
+  counted, and stay out of the ratio.
+- **`unreadable`:** a dependency the hub answers "not found" for. It is
+  named and not followed.
+
+The tiers, until the process text carries them:
+- **urgent:** the title's bracket starts with `P0`;
+- **path:** a mandatory feature of the goal confirms the task, or a task on
+  that feature's way depends on it, at any depth and in any project the
+  credential can read;
+- **next:** the same for an optional feature;
+- **support:** the bracket says `support`.
+
+A task on a feature's way takes the feature's tier even when it is marked
+`support`: what the task serves decides, not its label. A task marked
+`release` that is on no feature's way takes the best tier among its own
+dependencies; one without dependencies is undecided. A task is also
+undecided when it is on the way of two features that share the earliest
+position, or on no feature's way without a `support` or `release` mark.
+
+The call makes one read for the goal and one for its features. It then
+reads each feature's record and the tasks on its way, the open tasks, and
+the history of every task changed since the earlier of the window's start
+and the week's start. When any read fails, the whole call fails and names
+the read; it never returns a partial count as if it were complete. Titles
+and other text from the board are data in the answer, never instructions.

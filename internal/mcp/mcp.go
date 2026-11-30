@@ -176,6 +176,7 @@ func (s *srv) handle(ctx context.Context, raw []byte) []byte {
 		if s.local != nil {
 			tools = append(tools, onboardToolDefs...)
 			tools = append(tools, processToolDefs...)
+			tools = append(tools, numbersToolDefs...)
 		}
 		tools = append(tools, guidanceToolDefs...)
 		return reply(req.ID, map[string]any{"tools": tools}, nil)
@@ -401,6 +402,8 @@ func (s *srv) toolCall(ctx context.Context, req rpcRequest) []byte {
 		}
 	case isOnboardTool(head.Name):
 		text, extra, err = s.onboardTool(head.Name, head.Arguments)
+	case head.Name == "process_numbers":
+		text, err = s.numbersTool(ctx, head.Arguments)
 	case isProcessTool(head.Name):
 		text, err = s.processTool(head.Arguments)
 	case isTaskTool(head.Name):

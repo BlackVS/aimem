@@ -30,7 +30,7 @@ var processToolDefs = []map[string]any{{
 	}),
 }}
 
-func isProcessTool(name string) bool { return name == "process_context" }
+func isProcessTool(name string) bool { return name == "process_context" || name == "process_numbers" }
 
 // processTool answers process_context for the bound checkout.
 func (s *srv) processTool(raw json.RawMessage) (string, error) {

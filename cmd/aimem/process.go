@@ -50,6 +50,7 @@ const processUsage = `usage: aimem process select <repo> <tag> [<manifest>] [--f
        aimem process refresh [-p <project>] [--from-archive <file>] [--sums <file>]
        aimem process show [--full] [--template <kind>] [-p <project>]
        aimem process pin [--json] [-p <project>]
+       aimem process draft [--goal <epic>] [--log <task>] [--since T] [--until T] [--json] [-p <project>]
 
 select, clear, default, list and refresh run on the hub host (admin).
 select takes a tag (or a branch): it is resolved to the commit it holds
@@ -92,7 +93,13 @@ commit, the manifest, the set's digest, and the instruction digest
 reads the hub's stored set, checks it against the selection's digest, and
 needs no Git; --json prints one JSON object. A project with no selection,
 a selection without a stored set, a set that does not match, or a
-credential without the project grant is an error.`
+credential without the project grant is an error.
+draft runs where pin does and prints a goal's course check as a draft: the
+distance, the open tasks in the tiers' order, the picks by tier in the
+window and the support count of the week, read from the board with this
+checkout's credential, and a gap for each judgement. --json prints the
+numbers as the MCP tool process_numbers returns them. It posts nothing; a
+failed read fails it, naming the read (docs/USER-MANUAL.md).`
 
 func processCmd(args []string) error {
 	usage := processUsage
@@ -100,6 +107,8 @@ func processCmd(args []string) error {
 		return fmt.Errorf("%s", usage)
 	}
 	switch args[0] {
+	case "draft":
+		return processDraftCmd(args[1:], os.Stdout)
 	case "list":
 		return processListCmd(args[1:])
 	case "refresh":

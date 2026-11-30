@@ -28,7 +28,7 @@ func toolGroup(name string) string {
 		return "onboarding"
 	case name == "team_context" || name == "writing_rule":
 		return "guidance"
-	case name == "process_context":
+	case name == "process_context" || name == "process_numbers":
 		return "process"
 	case name == "write_report" || name == "session_context":
 		return "team-mode"
@@ -97,7 +97,7 @@ func wantSets() map[string]map[string]bool {
 		return out
 	}
 	entry := []string{"team_setup", "team_continue", "team_context", "team_list"}
-	standalone := set([]string{"knowledge", "tasks"}, append(entry, "writing_rule", "process_context")...)
+	standalone := set([]string{"knowledge", "tasks"}, append(entry, "writing_rule", "process_context", "process_numbers")...)
 	tasksOnly := set([]string{"tasks"}, "recall_memory", "list_docs", "read_doc", "writing_rule", "team_context", "team_list",
 		"task_reservation_status", "task_reservation_release", "task_reservation_finalize")
 	work := teamWorkToolNames()
