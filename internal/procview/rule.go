@@ -170,11 +170,14 @@ func (r *reader) releases(id string, w *scc) error {
 	}
 	// The component's best: the best verdict among the tasks outside it
 	// that its members depend on, all of them decided by now.
+	// The component's best, and the dependency outside it that gives it,
+	// so a ground leads out of the cycle and not round it.
 	var shared verdict
+	var source string
 	for _, m := range members {
 		for _, d := range r.deps(m) {
-			if !in[d] {
-				shared = better(shared, r.tiers[d])
+			if b := better(shared, r.tiers[d]); !in[d] && b != shared {
+				shared, source = b, d
 			}
 		}
 	}
@@ -184,23 +187,33 @@ func (r *reader) releases(id string, w *scc) error {
 			r.tiers[m] = verdict{ground: "a release with no dependencies: what it carries is not read from its text"}
 			continue
 		}
+		// The dependencies outside the component first: on a tie the one
+		// that gives the tier is named, not the cycle's edge.
 		var best verdict
 		var from string
-		for _, d := range deps {
-			v, ok := r.tiers[d]
-			if in[d] {
-				v, ok = shared, true
-			}
-			if ok && better(best, v) != best {
-				best, from = v, d
+		for _, inside := range []bool{false, true} {
+			for _, d := range deps {
+				if in[d] != inside {
+					continue
+				}
+				v, ok := r.tiers[d]
+				if inside {
+					v, ok = shared, true
+				}
+				if ok && better(best, v) != best {
+					best, from = v, d
+				}
 			}
 		}
 		if best.tier == "" {
 			r.tiers[m] = verdict{ground: "a release none of whose dependencies has a tier"}
 			continue
 		}
-		r.tiers[m] = verdict{tier: best.tier, ground: fmt.Sprintf("a release: the best tier among its dependencies, %s (%s)", from, best.tier),
-			feature: best.feature, position: best.position}
+		ground := fmt.Sprintf("a release: the best tier among its dependencies, %s (%s)", from, best.tier)
+		if in[from] {
+			ground = fmt.Sprintf("a release: the best tier among its dependencies, through %s, from %s (%s)", from, source, best.tier)
+		}
+		r.tiers[m] = verdict{tier: best.tier, ground: ground, feature: best.feature, position: best.position}
 	}
 	return nil
 }

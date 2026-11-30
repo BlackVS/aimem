@@ -228,6 +228,7 @@ type reader struct {
 	ways     map[string][]way
 	tiers    map[string]verdict
 	goalEpic string // the goal's epic: a task outside it on no feature's way is support
+	logID    string // the goal's log as used, named or found: never an open task
 	evals    int    // the rule's evaluations, for the test of its cost
 }
 
@@ -263,6 +264,7 @@ func Read(ctx context.Context, call Call, p Params) (*Numbers, error) {
 		}
 	}
 
+	r.logID = p.Log
 	win := Window{Until: until}
 	switch {
 	case !p.Since.IsZero():
@@ -277,7 +279,7 @@ func Read(ctx context.Context, call Call, p Params) (*Numbers, error) {
 				return nil, err
 			}
 		}
-		goal.Log = log
+		goal.Log, r.logID = log, log
 		var at time.Time
 		var seq int64
 		if log != "" {
@@ -602,7 +604,7 @@ func (r *reader) openTasks(proj string, out *Numbers) error {
 	}
 	var rows []row
 	for _, t := range all {
-		if (t.State == "READY" || t.State == "IN_PROGRESS" || t.State == "BACKLOG") && !t.plan() {
+		if (t.State == "READY" || t.State == "IN_PROGRESS" || t.State == "BACKLOG") && !t.plan() && t.ID != r.logID {
 			rows = append(rows, t)
 		}
 	}

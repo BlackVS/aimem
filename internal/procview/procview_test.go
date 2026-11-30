@@ -298,17 +298,26 @@ func TestReleaseTiersPolynomial(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.evals = 0
-	v, err := r.tier(below[0], "[P1/S, release] level", "goal")
-	if err != nil {
-		t.Fatal(err)
+	for _, top := range below {
+		v, err := r.tier(top, "[P1/S, release] level", "goal")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.tier != Path {
+			t.Errorf("top release %s: %+v, want path", top, v)
+		}
 	}
-	if v.tier != Path {
-		t.Errorf("top release: %+v, want path", v)
+	releases := []string{"CA", "CB"}
+	for k := range K {
+		releases = append(releases, fmt.Sprintf("LA%02d", k), fmt.Sprintf("LB%02d", k))
 	}
-	for _, id := range []string{"CA", "CB", "LA00", "LB05"} {
+	for _, id := range releases {
 		if r.tiers[id].tier != Path {
 			t.Errorf("%s: %+v, want path", id, r.tiers[id])
 		}
+	}
+	if len(releases) != 2*K+2 {
+		t.Fatalf("%d releases, want %d", len(releases), 2*K+2)
 	}
 	// 2K+2 releases and X1: one direct evaluation each, plus the edges'
 	// lookups, far below 2^K.
@@ -379,6 +388,16 @@ func TestReleaseCycle(t *testing.T) {
 	}
 	if tiers["RA"] != Path || tiers["RB"] != Path {
 		t.Errorf("RA %q RB %q, want both path", tiers["RA"], tiers["RB"])
+	}
+	// The grounds lead out of the cycle to P2, which gives the tier.
+	for _, o := range n.OpenTasks {
+		want := map[string]string{
+			"RA": "a release: the best tier among its dependencies, P2 (path)",
+			"RB": "a release: the best tier among its dependencies, through RA, from P2 (path)",
+		}[o.ID]
+		if want != "" && o.Ground != want {
+			t.Errorf("%s: ground %q, want %q", o.ID, o.Ground, want)
+		}
 	}
 }
 
@@ -538,5 +557,44 @@ func TestOutsideTheGoal(t *testing.T) {
 	}
 	if got, want := n.Week.Done[Undecided], base.Week.Done[Undecided]+1; got != want {
 		t.Errorf("week undecided %d, want %d", got, want)
+	}
+}
+
+// A log named by the caller is never an open task, whatever its title.
+func TestNamedLogNotOpen(t *testing.T) {
+	h := procviewtest.Example()
+	h.Add("NL", "[P0/S] Course notes", "READY")
+	n, err := Read(t.Context(), h.Call, Params{Project: "alpha", Log: "NL", Now: procviewtest.TS("2026-12-02T12:00:00Z")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range append(slices.Clone(n.OpenTasks), n.Undecided...) {
+		if o.ID == "NL" {
+			t.Errorf("the named log NL is listed as an open task (%s)", o.Tier)
+		}
+	}
+	if n.NextTask == nil || n.NextTask.ID == "NL" || n.Goal.Log != "NL" {
+		t.Errorf("next %+v, log %q", n.NextTask, n.Goal.Log)
+	}
+}
+
+// Without a goal and with no READY task whose dependencies are DONE, there
+// is no next task: a BACKLOG task is listed first, but it is not the next.
+func TestNoGoalBacklogOnly(t *testing.T) {
+	h := procviewtest.Example()
+	h.Epics = h.Epics[:1]
+	var keep []*procviewtest.Task
+	for _, tk := range h.Tasks {
+		if !h.Ready(tk) {
+			keep = append(keep, tk)
+		}
+	}
+	h.Tasks = keep
+	n := readExample(t, h)
+	if len(n.OpenTasks) == 0 || n.OpenTasks[0].State != "BACKLOG" {
+		t.Fatalf("open tasks %v", ids(n.OpenTasks, func(o OpenTask) string { return o.ID + ":" + o.State }))
+	}
+	if n.NextTask != nil || n.NextNote != "no READY task has its dependencies DONE" {
+		t.Errorf("next %+v note %q, want none with the note", n.NextTask, n.NextNote)
 	}
 }

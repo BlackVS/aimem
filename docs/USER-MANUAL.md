@@ -353,7 +353,8 @@ project, and the call answers it without an error:
   `distance` and `support_week` are null;
 - `open_tasks` come in the plain pickup order: READY tasks whose
   dependencies are all DONE first, then the oldest id; `next_task` is the
-  first of them;
+  first READY task whose dependencies are all DONE, as with a goal, and
+  with none it is null and `next_task_note` says so;
 - the window's start is 24 hours before its end, unless `since` is given;
   `picks` gives `taken_total` and `closed_total`, without tiers.
 

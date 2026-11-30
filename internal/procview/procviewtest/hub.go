@@ -16,6 +16,12 @@ import (
 	"time"
 )
 
+// Task is one record of the stand-in hub.
+type Task = task
+
+// Ready says whether a record is READY now.
+func (h *Hub) Ready(t *Task) bool { return t.state() == "READY" }
+
 type task struct {
 	id, project, epic, title string
 	deps                     []string
