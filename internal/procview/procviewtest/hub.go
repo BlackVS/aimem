@@ -16,6 +16,12 @@ import (
 	"time"
 )
 
+// Task is one record of the stand-in hub.
+type Task = task
+
+// Ready says whether a record is READY now.
+func (h *Hub) Ready(t *Task) bool { return t.state() == "READY" }
+
 type task struct {
 	id, project, epic, title string
 	deps                     []string
@@ -51,13 +57,25 @@ type Hub struct {
 	Truncated bool
 	// After runs once after the first answer to a read of exactly this path.
 	After map[string]func(*Hub)
+	// ListFeatures puts the feature records in the task list, as a hub
+	// asked for kind=any would; by default the list holds tasks only.
+	ListFeatures bool
 }
 
+// task finds a record by its id, or, as the hub does for the short form
+// people write, by a prefix only one id starts with.
 func (h *Hub) task(id string) *task {
+	var byPrefix []*task
 	for _, t := range h.Tasks {
 		if t.id == id {
 			return t
 		}
+		if len(id) >= 4 && strings.HasPrefix(t.id, id) {
+			byPrefix = append(byPrefix, t)
+		}
+	}
+	if len(byPrefix) == 1 {
+		return byPrefix[0]
 	}
 	return nil
 }
@@ -120,7 +138,7 @@ func (h *Hub) Call(_ context.Context, method, path string, _ map[string]string, 
 	case len(parts) == 4 && parts[3] == "tasks":
 		var rows []map[string]any
 		for _, t := range h.Tasks {
-			if t.project != parts[2] || t.feature != nil {
+			if t.project != parts[2] || t.feature != nil && !h.ListFeatures {
 				continue
 			}
 			if t.archived && q.Get("include_archived") != "true" {
@@ -141,7 +159,11 @@ func (h *Hub) Call(_ context.Context, method, path string, _ map[string]string, 
 					continue
 				}
 			}
-			rows = append(rows, map[string]any{"id": t.id, "title": t.title, "state": t.state(), "epic": t.epic, "updated_at": t.updated()})
+			kind := "task"
+			if t.feature != nil {
+				kind = "feature"
+			}
+			rows = append(rows, map[string]any{"id": t.id, "title": t.title, "state": t.state(), "kind": kind, "epic": t.epic, "updated_at": t.updated()})
 		}
 		start, _ := strconv.Atoi(q.Get("after"))
 		end := min(start+2, len(rows))
@@ -155,7 +177,7 @@ func (h *Hub) Call(_ context.Context, method, path string, _ map[string]string, 
 		if t == nil {
 			return notFound()
 		}
-		return ok(map[string]any{"id": t.id, "title": t.title, "state": t.state(), "dependencies": t.deps, "project": t.project})
+		return ok(map[string]any{"id": t.id, "title": t.title, "state": t.state(), "dependencies": t.deps, "project": t.project, "epic": t.epic})
 	case len(parts) == 4 && parts[3] == "history":
 		t := h.task(parts[2])
 		if t == nil {
@@ -305,4 +327,9 @@ func (h *Hub) Confirm(feature, id string) {
 func (h *Hub) Move(id, state, at string) {
 	t := h.task(id)
 	t.hist = append(t.hist, rev_{state, at})
+}
+
+// AddIn files a task of project alpha in the given epic ("" for none).
+func (h *Hub) AddIn(epic, id, title string, hist []string) {
+	h.Tasks = append(h.Tasks, &task{id: id, project: "alpha", epic: epic, title: title, hist: revs(hist...)})
 }

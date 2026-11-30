@@ -15,6 +15,19 @@ currently 26); a binary refuses a database newer than it understands.
 
 ### Added
 
+- **The process numbers for a project without a goal.** `process_numbers`
+  and `aimem process draft` answer a project with no open goal as an
+  ordinary state: no tiers, distance or support budget, the open tasks in
+  the plain pickup order with the first as the next task, and the window's
+  picks as totals. Several open goals stay an error that names them. With
+  a goal, a task on no feature's way outside the goal's epic is support
+  without a mark; an unmarked one inside the goal's epic stays undecided.
+  In every answer, feature records and the goal's log are not open tasks, a
+  bracket at the title's end is read when the start has none, the
+  undecided list holds at most 25 tasks with the exact count and the cut
+  stated, and the tiers of releases above a cycle are computed once each.
+  The tool's description grows from 1,203 to 1,298 bytes; the standalone
+  tool set lists 46,504 of its 48,534.
 - **A goal's process numbers in one call.** The MCP tool `process_numbers`,
   on the checkout-bound server, and the command `aimem process draft` return
   the numbers a course check needs, read from the board with the checkout's

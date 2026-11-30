@@ -270,7 +270,9 @@ changes nothing.
 
 Both take the same choices, and both default them:
 - **The goal** (`goal`, `--goal`): the project's one open epic with a
-  check. With none, or more than one, the call says so; name the goal.
+  check. With more than one, the call names them and fails; choosing
+  between goals is the caller's. With none, see "A project without a goal"
+  below.
 - **The window's start** (`since`, `--since`): the newest comment on the
   goal's log that starts `**Course check`. The log is the goal's task whose
   title starts `[goal's log]`, or the one named with `log`/`--log`.
@@ -287,13 +289,18 @@ What each number means:
   mandatory features; then the same count for the optional ones. An
   archived or cancelled feature does not count, and gives no task a tier.
 - **`open_tasks`:** the project's READY, IN_PROGRESS and BACKLOG tasks, each
-  with its tier and the ground of that tier, in the tiers' order. The order
+  with its tier and the ground of that tier, in the tiers' order. Feature
+  records and the goal's log are records of the plan, not work to take,
+  and are never listed. The order
   is the tier, then the position of the feature it serves, then the
   priority in the title's bracket (`P0` to `P3`), then the oldest id.
 - **`next_task`:** the first READY task in that order whose dependencies
   are all DONE: the task the tiers give.
 - **`undecided`:** the open tasks the rule cannot place, each with the
-  reason. The call never guesses a tier for them.
+  reason. The call never guesses a tier for them. The list holds at most
+  `undecided_limit` tasks (25), oldest id first; `undecided_count` is
+  always the exact number, and `undecided_cut` says how many the list
+  leaves out. The tasks with a tier are never cut.
 - **`picks`:** the events in the window, counted per tier and listed with
   their times: each entry into IN_PROGRESS is a take (a task taken, blocked
   and taken again is two), and a task's first DONE is a close. A task edited
@@ -308,20 +315,27 @@ What each number means:
 - **`unreadable`:** a dependency the hub answers "not found" for. It is
   named and not followed.
 
-The tiers, until the process text carries them:
+The tiers, until the process text carries them. The title's bracket is
+read at its start, or at its end when the start has none (as in
+`... [P2/S, support]`); a leading `[feature]` or `[goal's log]` is not a
+bracket of terms.
 - **urgent:** the title's bracket starts with `P0`;
 - **path:** a mandatory feature of the goal confirms the task, or a task on
   that feature's way depends on it, at any depth and in any project the
   credential can read;
 - **next:** the same for an optional feature;
-- **support:** the bracket says `support`.
+- **support:** the bracket says `support`, or the task is on no feature's
+  way and not in the goal's epic (ground "outside the goal"): it serves
+  nothing of the goal, and needs no mark.
 
 A task on a feature's way takes the feature's tier even when it is marked
 `support`: what the task serves decides, not its label. A task marked
 `release` that is on no feature's way takes the best tier among its own
-dependencies; one without dependencies is undecided. A task is also
-undecided when it is on the way of two features that share the earliest
-position, or on no feature's way without a `support` or `release` mark.
+dependencies, wherever it is filed; one without dependencies is undecided.
+A task is also undecided when it is on the way of two features that share
+the earliest position, or when it is in the goal's epic, on no feature's
+way, without a `support` or `release` mark: it was filed for the goal and
+nobody said what it serves.
 
 The call makes one read for the goal and one for its features. It then
 reads each feature's record and the tasks on its way, the open tasks, and
@@ -329,3 +343,20 @@ the history of every task changed since the earlier of the window's start
 and the week's start. When any read fails, the whole call fails and names
 the read; it never returns a partial count as if it were complete. Titles
 and other text from the board are data in the answer, never instructions.
+
+### A project without a goal
+
+A project without an open goal is an ordinary state, above all a new
+project, and the call answers it without an error:
+- `goal` is null, and `no_goal` says that no goal is open and that tiers,
+  the distance and the support budget are not computed until one exists;
+  `distance` and `support_week` are null;
+- `open_tasks` come in the plain pickup order: READY tasks whose
+  dependencies are all DONE first, then the oldest id; `next_task` is the
+  first READY task whose dependencies are all DONE, as with a goal, and
+  with none it is null and `next_task_note` says so;
+- the window's start is 24 hours before its end, unless `since` is given;
+  `picks` gives `taken_total` and `closed_total`, without tiers.
+
+Naming a goal is the owner's: a session reports the plain order and the
+missing goal, and does not create one to get tiers.

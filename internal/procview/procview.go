@@ -41,21 +41,39 @@ const Rule = "the reader's rule until the process text carries the tiers (docs/D
 // Numbers is the answer. Its JSON form is what process_numbers returns and
 // what `aimem process draft --json` prints.
 type Numbers struct {
-	Project     string     `json:"project"`
-	Goal        Goal       `json:"goal"`
+	Project string `json:"project"`
+	// Goal is nil when the project has no open goal, an ordinary state;
+	// NoGoal then says what is not computed, and Distance and Week are nil.
+	Goal        *Goal      `json:"goal"`
+	NoGoal      string     `json:"no_goal,omitempty"`
 	Window      Window     `json:"window"`
 	GeneratedAt time.Time  `json:"generated_at"`
 	Rule        string     `json:"rule"`
-	Distance    Distance   `json:"distance"`
+	Distance    *Distance  `json:"distance"`
 	NextTask    *OpenTask  `json:"next_task"`
 	NextNote    string     `json:"next_task_note,omitempty"`
 	OpenTasks   []OpenTask `json:"open_tasks"`
-	Undecided   []OpenTask `json:"undecided"`
-	Picks       Picks      `json:"picks"`
-	Week        Week       `json:"support_week"`
-	Unreadable  []Missing  `json:"unreadable"`
-	Reads       int        `json:"reads"`
+	// Undecided lists at most UndecidedLimit tasks, oldest id first;
+	// UndecidedCount is always exact, and UndecidedCut says how many the
+	// list leaves out.
+	Undecided      []OpenTask `json:"undecided"`
+	UndecidedCount int        `json:"undecided_count"`
+	UndecidedLimit int        `json:"undecided_limit"`
+	UndecidedCut   int        `json:"undecided_cut"`
+	Picks          Picks      `json:"picks"`
+	Week           *Week      `json:"support_week"`
+	Unreadable     []Missing  `json:"unreadable"`
+	Reads          int        `json:"reads"`
 }
+
+// UndecidedLimit is the most undecided tasks an answer lists.
+const UndecidedLimit = 25
+
+// NoGoal is the answer's line for a project without an open goal.
+const NoGoal = "no goal is open in this project: tiers, the distance and the support budget are not computed until one exists; naming a goal is the owner's"
+
+// PlainOrder is the rule of the open tasks' order without a goal.
+const PlainOrder = "the plain pickup order without a goal: READY with every dependency DONE first, then the oldest id"
 
 // Goal is the goal's epic as read.
 type Goal struct {
@@ -106,19 +124,22 @@ type OpenTask struct {
 type Pick struct {
 	ID     string    `json:"id"`
 	Title  string    `json:"title"`
-	Tier   string    `json:"tier"`
-	Ground string    `json:"ground"`
+	Tier   string    `json:"tier,omitempty"`
+	Ground string    `json:"ground,omitempty"`
 	Event  string    `json:"event"`
 	At     time.Time `json:"at"`
 }
 
 // Picks are the tasks taken and closed in the window, counted per tier.
 // A task cancelled in the window is listed apart and not counted.
+// Without a goal the counts are the totals only.
 type Picks struct {
-	Taken     map[string]int `json:"taken"`
-	Closed    map[string]int `json:"closed"`
-	Tasks     []Pick         `json:"tasks"`
-	Cancelled []Pick         `json:"cancelled"`
+	TakenTotal  int            `json:"taken_total"`
+	ClosedTotal int            `json:"closed_total"`
+	Taken       map[string]int `json:"taken,omitempty"`
+	Closed      map[string]int `json:"closed,omitempty"`
+	Tasks       []Pick         `json:"tasks"`
+	Cancelled   []Pick         `json:"cancelled"`
 }
 
 // Week is the support count of the calendar week that holds the window's
@@ -177,6 +198,7 @@ type record struct {
 	ID           string   `json:"id"`
 	Title        string   `json:"title"`
 	State        string   `json:"state"`
+	Epic         string   `json:"epic"`
 	Dependencies []string `json:"dependencies"`
 }
 
@@ -205,6 +227,9 @@ type reader struct {
 	features []*feature
 	ways     map[string][]way
 	tiers    map[string]verdict
+	goalEpic string // the goal's epic: a task outside it on no feature's way is support
+	logID    string // the goal's log as used, named or found: never an open task
+	evals    int    // the rule's evaluations, for the test of its cost
 }
 
 // Read computes the numbers. It fails as a whole when any read fails.
@@ -229,17 +254,33 @@ func Read(ctx context.Context, call Call, p Params) (*Numbers, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := r.readFeatures(proj, goal.ID); err != nil {
-		return nil, err
-	}
-	if err := r.closure(); err != nil {
-		return nil, err
+	if goal != nil {
+		r.goalEpic = goal.ID
+		if err := r.readFeatures(proj, goal.ID); err != nil {
+			return nil, err
+		}
+		if err := r.closure(); err != nil {
+			return nil, err
+		}
 	}
 
+	// A log named by the caller, perhaps by the short id people write, is
+	// read once so the reader uses its full id: for its comments and to
+	// keep it out of the open tasks. A log the hub does not find fails.
+	if p.Log != "" {
+		var rec record
+		if err := r.get("/v1/tasks/"+url.PathEscape(p.Log), &rec); err != nil {
+			return nil, err
+		}
+		p.Log, r.logID = rec.ID, rec.ID
+	}
 	win := Window{Until: until}
 	switch {
 	case !p.Since.IsZero():
 		win.Since, win.SinceSource = p.Since.UTC(), "given"
+	case goal == nil:
+		win.Since = until.Add(-24 * time.Hour)
+		win.SinceSource = "24 hours before until: no goal, so no goal's log"
 	default:
 		log := p.Log
 		if log == "" {
@@ -247,7 +288,7 @@ func Read(ctx context.Context, call Call, p Params) (*Numbers, error) {
 				return nil, err
 			}
 		}
-		goal.Log = log
+		goal.Log, r.logID = log, log
 		var at time.Time
 		var seq int64
 		if log != "" {
@@ -271,8 +312,13 @@ func Read(ctx context.Context, call Call, p Params) (*Numbers, error) {
 	}
 
 	out := &Numbers{Project: p.Project, Goal: goal, Window: win, GeneratedAt: now, Rule: Rule,
-		OpenTasks: []OpenTask{}, Undecided: []OpenTask{}, Unreadable: []Missing{}}
-	out.Distance = r.distance()
+		OpenTasks: []OpenTask{}, Undecided: []OpenTask{}, UndecidedLimit: UndecidedLimit, Unreadable: []Missing{}}
+	if goal == nil {
+		out.NoGoal, out.Rule = NoGoal, PlainOrder
+	} else {
+		d := r.distance()
+		out.Distance = &d
+	}
 
 	if err := r.openTasks(proj, out); err != nil {
 		return nil, err
@@ -331,7 +377,7 @@ func (r *reader) record(id, neededBy string) (*record, error) {
 	return &rec, nil
 }
 
-func (r *reader) goal(proj, id string) (Goal, error) {
+func (r *reader) goal(proj, id string) (*Goal, error) {
 	type epic struct {
 		ID     string `json:"id"`
 		Title  string `json:"title"`
@@ -342,15 +388,15 @@ func (r *reader) goal(proj, id string) (Goal, error) {
 	if id != "" {
 		var e epic
 		if err := r.get(proj+"/epics/"+url.PathEscape(id), &e); err != nil {
-			return Goal{}, err
+			return nil, err
 		}
-		return Goal{ID: e.ID, Title: e.Title, State: e.State, Target: e.Target}, nil
+		return &Goal{ID: e.ID, Title: e.Title, State: e.State, Target: e.Target}, nil
 	}
 	var list struct {
 		Epics []epic `json:"epics"`
 	}
 	if err := r.get(proj+"/epics", &list); err != nil {
-		return Goal{}, err
+		return nil, err
 	}
 	var open []epic
 	for _, e := range list.Epics {
@@ -361,15 +407,15 @@ func (r *reader) goal(proj, id string) (Goal, error) {
 	switch len(open) {
 	case 1:
 		e := open[0]
-		return Goal{ID: e.ID, Title: e.Title, State: e.State, Target: e.Target}, nil
+		return &Goal{ID: e.ID, Title: e.Title, State: e.State, Target: e.Target}, nil
 	case 0:
-		return Goal{}, fmt.Errorf("project %s has no open goal (an open epic with a check): name the goal", r.project)
+		return nil, nil
 	}
 	ids := make([]string, len(open))
 	for i, e := range open {
 		ids[i] = e.ID
 	}
-	return Goal{}, fmt.Errorf("project %s has %d open goals (%s): name the goal", r.project, len(open), strings.Join(ids, ", "))
+	return nil, fmt.Errorf("project %s has %d open goals (%s): name the goal", r.project, len(open), strings.Join(ids, ", "))
 }
 
 func (r *reader) readFeatures(proj, goal string) error {
@@ -476,8 +522,15 @@ type row struct {
 	ID        string    `json:"id"`
 	Title     string    `json:"title"`
 	State     string    `json:"state"`
+	Kind      string    `json:"kind"`
 	Epic      string    `json:"epic"`
 	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// plan says whether a task is a record of the plan, not work to take: a
+// feature, or a goal's log.
+func (t row) plan() bool {
+	return t.Kind == "feature" || strings.HasPrefix(strings.TrimSpace(t.Title), "[goal's log]")
 }
 
 // list reads every page of a project's task list.
@@ -560,9 +613,12 @@ func (r *reader) openTasks(proj string, out *Numbers) error {
 	}
 	var rows []row
 	for _, t := range all {
-		if t.State == "READY" || t.State == "IN_PROGRESS" || t.State == "BACKLOG" {
+		if (t.State == "READY" || t.State == "IN_PROGRESS" || t.State == "BACKLOG") && !t.plan() && t.ID != r.logID {
 			rows = append(rows, t)
 		}
+	}
+	if out.Goal == nil {
+		return r.plainOrder(rows, out)
 	}
 	type ranked struct {
 		OpenTask
@@ -570,7 +626,7 @@ func (r *reader) openTasks(proj string, out *Numbers) error {
 	}
 	var decided []ranked
 	for _, t := range rows {
-		v, err := r.tier(t.ID, t.Title)
+		v, err := r.tier(t.ID, t.Title, t.Epic)
 		if err != nil {
 			return err
 		}
@@ -604,6 +660,11 @@ func (r *reader) openTasks(proj string, out *Numbers) error {
 		out.OpenTasks = append(out.OpenTasks, d.OpenTask)
 	}
 	slices.SortStableFunc(out.Undecided, func(a, b OpenTask) int { return strings.Compare(a.ID, b.ID) })
+	out.UndecidedCount = len(out.Undecided)
+	if len(out.Undecided) > UndecidedLimit {
+		out.UndecidedCut = len(out.Undecided) - UndecidedLimit
+		out.Undecided = out.Undecided[:UndecidedLimit]
+	}
 	for i := range out.OpenTasks {
 		if t := out.OpenTasks[i]; t.State == "READY" && t.Eligible != nil && *t.Eligible {
 			out.NextTask = &out.OpenTasks[i]
@@ -611,6 +672,47 @@ func (r *reader) openTasks(proj string, out *Numbers) error {
 		}
 	}
 	out.NextNote = "no READY task with its dependencies DONE has a tier"
+	return nil
+}
+
+// plainOrder lists the open tasks of a project without a goal: READY with
+// every dependency DONE first, then the oldest id; the first is the next
+// task. No tier is computed.
+func (r *reader) plainOrder(rows []row, out *Numbers) error {
+	type plain struct {
+		OpenTask
+		first bool
+	}
+	var all []plain
+	for _, t := range rows {
+		ot := OpenTask{ID: t.ID, Title: t.Title, State: t.State, Ground: "no goal: the plain pickup order", Priority: priority(t.Title)}
+		first := false
+		if t.State == "READY" {
+			ok, err := r.eligible(t.ID)
+			if err != nil {
+				return err
+			}
+			ot.Eligible, first = &ok, ok
+		}
+		all = append(all, plain{ot, first})
+	}
+	slices.SortStableFunc(all, func(a, b plain) int {
+		if a.first != b.first {
+			if a.first {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	for _, p := range all {
+		out.OpenTasks = append(out.OpenTasks, p.OpenTask)
+	}
+	if len(all) > 0 && all[0].first {
+		out.NextTask = &out.OpenTasks[0]
+	} else {
+		out.NextNote = "no READY task has its dependencies DONE"
+	}
 	return nil
 }
 
@@ -637,15 +739,18 @@ func (r *reader) eligible(id string) (bool, error) {
 // window's start and the week's start, and counts the picks and the week.
 func (r *reader) changes(proj string, out *Numbers) error {
 	until := out.Window.Until
+	tiered := out.Goal != nil
 	y, w := until.ISOWeek()
 	day := (int(until.Weekday()) + 6) % 7
 	weekFrom := time.Date(until.Year(), until.Month(), until.Day()-day, 0, 0, 0, 0, time.UTC)
-	out.Week = Week{Week: fmt.Sprintf("%d-W%02d", y, w), From: weekFrom, Until: until, Done: tierCounts(), Tasks: []Pick{}}
-	out.Picks = Picks{Taken: tierCounts(), Closed: tierCounts(), Tasks: []Pick{}, Cancelled: []Pick{}}
-
+	out.Picks = Picks{Tasks: []Pick{}, Cancelled: []Pick{}}
 	from := out.Window.Since
-	if weekFrom.Before(from) {
-		from = weekFrom
+	if tiered {
+		out.Week = &Week{Week: fmt.Sprintf("%d-W%02d", y, w), From: weekFrom, Until: until, Done: tierCounts(), Tasks: []Pick{}}
+		out.Picks.Taken, out.Picks.Closed = tierCounts(), tierCounts()
+		if weekFrom.Before(from) {
+			from = weekFrom
+		}
 	}
 	rows, err := r.list(proj, url.Values{"updated_since": {from.Format(time.RFC3339Nano)}, "include_archived": {"true"}})
 	if err != nil {
@@ -684,27 +789,35 @@ func (r *reader) changes(proj string, out *Numbers) error {
 			prev = h.State
 		}
 		closedIn := !done.IsZero() && inWindow(done)
-		weekIn := !done.IsZero() && inWeek(done)
+		weekIn := tiered && !done.IsZero() && inWeek(done)
 		if len(takes) == 0 && cancelled.IsZero() && !closedIn && !weekIn {
 			continue
 		}
-		v, err := r.tier(t.ID, t.Title)
-		if err != nil {
-			return err
-		}
-		key := v.tier
-		if key == "" {
-			key = Undecided
+		var v verdict
+		key := ""
+		if tiered {
+			if v, err = r.tier(t.ID, t.Title, t.Epic); err != nil {
+				return err
+			}
+			if key = v.tier; key == "" {
+				key = Undecided
+			}
 		}
 		pick := func(event string, at time.Time) Pick {
 			return Pick{ID: t.ID, Title: t.Title, Tier: key, Ground: v.ground, Event: event, At: at}
 		}
 		for _, at := range takes {
-			out.Picks.Taken[key]++
+			out.Picks.TakenTotal++
+			if tiered {
+				out.Picks.Taken[key]++
+			}
 			out.Picks.Tasks = append(out.Picks.Tasks, pick("taken", at))
 		}
 		if closedIn {
-			out.Picks.Closed[key]++
+			out.Picks.ClosedTotal++
+			if tiered {
+				out.Picks.Closed[key]++
+			}
 			out.Picks.Tasks = append(out.Picks.Tasks, pick("closed", done))
 		}
 		if !cancelled.IsZero() {
@@ -723,6 +836,9 @@ func (r *reader) changes(proj string, out *Numbers) error {
 	}
 	slices.SortStableFunc(out.Picks.Tasks, byTime)
 	slices.SortStableFunc(out.Picks.Cancelled, byTime)
+	if !tiered {
+		return nil
+	}
 	slices.SortStableFunc(out.Week.Tasks, byTime)
 	out.Week.SupportDone, out.Week.PathDone = out.Week.Done[Support], out.Week.Done[Path]
 	out.Week.Budget = float64(out.Week.PathDone) / 3

@@ -74,8 +74,11 @@ func TestReadExample(t *testing.T) {
 			t.Errorf("%s: ground %q, want it to contain %q", id, ground[id], want)
 		}
 	}
-	if got := ids(n.Undecided, func(o OpenTask) string { return o.ID }); got != "L1 Q1 R2 T1 Z1" {
-		t.Errorf("undecided %q, want L1 Q1 R2 T1 Z1", got)
+	if got := ids(n.Undecided, func(o OpenTask) string { return o.ID }); got != "Q1 R2 T1 Z1" {
+		t.Errorf("undecided %q, want Q1 R2 T1 Z1 (L1, the goal's log, is not an open task)", got)
+	}
+	if n.UndecidedCount != 4 || n.UndecidedCut != 0 || n.UndecidedLimit != UndecidedLimit {
+		t.Errorf("undecided count %d cut %d limit %d", n.UndecidedCount, n.UndecidedCut, n.UndecidedLimit)
 	}
 
 	// The task the tiers give: the first READY entry with its dependencies
@@ -175,16 +178,151 @@ func TestReadFailsWhole(t *testing.T) {
 	}
 }
 
-// TestReadGoalChoice: no open goal or two of them is an error that says so.
+// TestReadGoalChoice: two open goals is an error that names both; choosing
+// between goals is the caller's.
 func TestReadGoalChoice(t *testing.T) {
 	h := procviewtest.Example()
 	h.Epics = append(h.Epics, map[string]any{"id": "goal2", "state": "OPEN", "check": "another"})
 	if _, err := Read(t.Context(), h.Call, Params{Project: "alpha"}); err == nil || !strings.Contains(err.Error(), "2 open goals (goal, goal2)") {
 		t.Errorf("two goals: %v", err)
 	}
-	h.Epics = h.Epics[:1]
-	if _, err := Read(t.Context(), h.Call, Params{Project: "alpha"}); err == nil || !strings.Contains(err.Error(), "no open goal") {
-		t.Errorf("no goal: %v", err)
+}
+
+// TestReadNoGoal: a project without an open goal gets an ordinary answer:
+// the line that no goal is open, no tier, distance or week, the open tasks
+// in the plain pickup order with the first as the next task, and the
+// window's picks as counts without tiers.
+func TestReadNoGoal(t *testing.T) {
+	h := procviewtest.Example()
+	h.Epics = h.Epics[:1] // only the epic without a check
+	n := readExample(t, h)
+	if n.Goal != nil || n.NoGoal != NoGoal || n.Distance != nil || n.Week != nil || n.Rule != PlainOrder {
+		t.Fatalf("goal %v no_goal %q distance %v week %v rule %q", n.Goal, n.NoGoal, n.Distance, n.Week, n.Rule)
+	}
+	// READY with every dependency DONE first (N1, P2, P3, S1; R1 waits for
+	// P2), then the oldest id; L1, the goal's log, is not listed.
+	want := "N1 P2 P3 S1 P1 Q1 R1 R2 S2 T1 U1 Z1"
+	if got := ids(n.OpenTasks, func(o OpenTask) string { return o.ID }); got != want {
+		t.Errorf("plain order %q, want %q", got, want)
+	}
+	for _, o := range n.OpenTasks {
+		if o.Tier != "" {
+			t.Errorf("%s has tier %q without a goal", o.ID, o.Tier)
+		}
+	}
+	if n.NextTask == nil || n.NextTask.ID != "N1" {
+		t.Errorf("next task %+v, want N1", n.NextTask)
+	}
+	if len(n.Undecided) != 0 || n.UndecidedCount != 0 {
+		t.Errorf("undecided %d/%d without a goal", len(n.Undecided), n.UndecidedCount)
+	}
+	// The window is the 24 hours before its end: D3 taken in it (D1 was
+	// taken before; D3 twice in a row is one take), D1, D2, D3 and D4 closed.
+	if n.Picks.TakenTotal != 1 || n.Picks.ClosedTotal != 4 || n.Picks.Taken != nil || n.Picks.Closed != nil {
+		t.Errorf("picks taken %d closed %d, per tier %v %v", n.Picks.TakenTotal, n.Picks.ClosedTotal, n.Picks.Taken, n.Picks.Closed)
+	}
+	for _, p := range n.Picks.Tasks {
+		if p.Tier != "" {
+			t.Errorf("pick %s has tier %q without a goal", p.ID, p.Tier)
+		}
+	}
+	if !strings.Contains(n.Window.SinceSource, "no goal") {
+		t.Errorf("window %+v", n.Window)
+	}
+}
+
+// TestPlanRecordsNotOpen: feature records and the goal's log are records of
+// the plan: never open tasks, even when the hub lists the features.
+func TestPlanRecordsNotOpen(t *testing.T) {
+	base := readExample(t, procviewtest.Example())
+	h := procviewtest.Example()
+	h.ListFeatures = true
+	n := readExample(t, h)
+	for _, o := range append(slices.Clone(n.OpenTasks), n.Undecided...) {
+		if strings.HasPrefix(o.ID, "F") || o.ID == "L1" {
+			t.Errorf("%s (%s) listed as an open task", o.ID, o.Title)
+		}
+	}
+	if len(n.OpenTasks) != len(base.OpenTasks) || n.UndecidedCount != base.UndecidedCount {
+		t.Errorf("open %d undecided %d, want %d and %d", len(n.OpenTasks), n.UndecidedCount, len(base.OpenTasks), base.UndecidedCount)
+	}
+}
+
+// TestUndecidedBound: the undecided list holds at most UndecidedLimit
+// tasks, oldest id first; the count stays exact and the cut is stated; the
+// decided tasks are never cut.
+func TestUndecidedBound(t *testing.T) {
+	h := procviewtest.Example()
+	for i := range UndecidedLimit + 7 {
+		h.Add(fmt.Sprintf("Y%03d", i), "an unmarked task", "BACKLOG")
+	}
+	base := readExample(t, procviewtest.Example())
+	n := readExample(t, h)
+	if n.UndecidedCount != 4+UndecidedLimit+7 || len(n.Undecided) != UndecidedLimit || n.UndecidedCut != n.UndecidedCount-UndecidedLimit {
+		t.Fatalf("count %d listed %d cut %d", n.UndecidedCount, len(n.Undecided), n.UndecidedCut)
+	}
+	if n.Undecided[0].ID != "Q1" || n.Undecided[UndecidedLimit-1].ID != fmt.Sprintf("Y%03d", UndecidedLimit-4) {
+		t.Errorf("first %s last %s: want the oldest ids", n.Undecided[0].ID, n.Undecided[UndecidedLimit-1].ID)
+	}
+	if len(n.OpenTasks) != len(base.OpenTasks) {
+		t.Errorf("decided %d, want %d", len(n.OpenTasks), len(base.OpenTasks))
+	}
+}
+
+// TestReleaseTiersPolynomial: releases that split and rejoin above a cycle
+// take path, and each task is evaluated once. K levels of two releases each
+// over a two-release cycle that reaches X1: the walk of #424 evaluated the
+// cycle once per path through the levels, 2^K times.
+func TestReleaseTiersPolynomial(t *testing.T) {
+	const K = 12
+	h := procviewtest.Example()
+	h.Add("CA", "[P1/S, release] cycle a", "BACKLOG", "CB")
+	h.Add("CB", "[P1/S, release] cycle b", "BACKLOG", "CA", "X1")
+	below := []string{"CA"}
+	for k := range K {
+		a, b := fmt.Sprintf("LA%02d", k), fmt.Sprintf("LB%02d", k)
+		h.Add(a, "[P1/S, release] level", "BACKLOG", below...)
+		h.Add(b, "[P1/S, release] level", "BACKLOG", below...)
+		below = []string{a, b}
+	}
+	r := &reader{ctx: t.Context(), call: h.Call, project: "alpha", records: map[string]*record{},
+		missing: map[string]Missing{}, ways: map[string][]way{}, tiers: map[string]verdict{}}
+	if _, err := r.goal("/v1/projects/alpha", ""); err != nil {
+		t.Fatal(err)
+	}
+	r.goalEpic = "goal"
+	if err := r.readFeatures("/v1/projects/alpha", "goal"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.closure(); err != nil {
+		t.Fatal(err)
+	}
+	r.evals = 0
+	for _, top := range below {
+		v, err := r.tier(top, "[P1/S, release] level", "goal")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.tier != Path {
+			t.Errorf("top release %s: %+v, want path", top, v)
+		}
+	}
+	releases := []string{"CA", "CB"}
+	for k := range K {
+		releases = append(releases, fmt.Sprintf("LA%02d", k), fmt.Sprintf("LB%02d", k))
+	}
+	for _, id := range releases {
+		if r.tiers[id].tier != Path {
+			t.Errorf("%s: %+v, want path", id, r.tiers[id])
+		}
+	}
+	if len(releases) != 2*K+2 {
+		t.Fatalf("%d releases, want %d", len(releases), 2*K+2)
+	}
+	// 2K+2 releases and X1: one direct evaluation each, plus the edges'
+	// lookups, far below 2^K.
+	if limit := 4 * (2*K + 3); r.evals > limit {
+		t.Errorf("%d evaluations for %d releases, want at most %d", r.evals, 2*K+2, limit)
 	}
 }
 
@@ -205,10 +343,16 @@ func TestBracket(t *testing.T) {
 		"[P1/S, support] x":      "support P1",
 		"[P2/XS, Release] x":     "release P2",
 		"[release] x":            "release",
-		"no bracket [support]":   "",
+		"no bracket [support]":   "support",
 		"[P10/S] x":              "",
 		"  [P3/M, process] x":    "P3",
 		"[feature] 2. something": "",
+		"a fix [P2/S, support]":  "support P2",
+		"a fix [P0/XS]  ":        "urgent P0",
+		"[feature] f [P1/M]":     "P1",
+		"[goal's log] g":         "",
+		"[P1/S] start [support]": "P1",
+		"a [b] c":                "",
 	} {
 		b := parseBracket(title)
 		var got []string
@@ -244,6 +388,16 @@ func TestReleaseCycle(t *testing.T) {
 	}
 	if tiers["RA"] != Path || tiers["RB"] != Path {
 		t.Errorf("RA %q RB %q, want both path", tiers["RA"], tiers["RB"])
+	}
+	// The grounds lead out of the cycle to P2, which gives the tier.
+	for _, o := range n.OpenTasks {
+		want := map[string]string{
+			"RA": "a release: the best tier among its dependencies, P2 (path)",
+			"RB": "a release: the best tier among its dependencies, through RA, from P2 (path)",
+		}[o.ID]
+		if want != "" && o.Ground != want {
+			t.Errorf("%s: ground %q, want %q", o.ID, o.Ground, want)
+		}
 	}
 }
 
@@ -320,7 +474,7 @@ func TestOpenTasksOnceWhileTheyMove(t *testing.T) {
 			t.Errorf("%s listed %d times", id, c)
 		}
 	}
-	for _, id := range []string{"P2", "P3", "U1", "N1", "S1", "L1"} {
+	for _, id := range []string{"P2", "P3", "U1", "N1", "S1"} {
 		if seen[id] != 1 {
 			t.Errorf("%s listed %d times, want once", id, seen[id])
 		}
@@ -371,5 +525,87 @@ func TestWindowEnds(t *testing.T) {
 	}
 	if !week["EDGE"] || !week["MON"] || n.Week.SupportDone != 4 {
 		t.Errorf("week %v support %d: want EDGE and MON in, support 2 + 2", week, n.Week.SupportDone)
+	}
+}
+
+// TestOutsideTheGoal: a task on no feature's way outside the goal's epic is
+// support without a mark; an unmarked one inside the goal's epic stays
+// undecided; the week counts one of each DONE by that tier.
+func TestOutsideTheGoal(t *testing.T) {
+	base := readExample(t, procviewtest.Example())
+	h := procviewtest.Example()
+	h.AddIn("other", "OUT1", "older work in another epic", []string{"BACKLOG", "2026-11-20T10:00:00Z"})
+	h.AddIn("", "OUT2", "older work in no epic", []string{"BACKLOG", "2026-11-20T10:00:00Z"})
+	h.AddIn("goal", "IN1", "filed for the goal, unmarked", []string{"BACKLOG", "2026-11-20T10:00:00Z"})
+	h.AddIn("other", "OUTD", "outside the goal, done this week", []string{"BACKLOG", "2026-11-20T10:00:00Z", "DONE", "2026-12-01T11:00:00Z"})
+	h.AddIn("goal", "IND", "inside the goal, done this week", []string{"BACKLOG", "2026-11-20T10:00:00Z", "DONE", "2026-12-01T11:00:00Z"})
+	n := readExample(t, h)
+	byID := map[string]OpenTask{}
+	for _, o := range append(slices.Clone(n.OpenTasks), n.Undecided...) {
+		byID[o.ID] = o
+	}
+	for _, id := range []string{"OUT1", "OUT2"} {
+		if o := byID[id]; o.Tier != Support || o.Ground != "outside the goal: on no feature's way and not in the goal's epic" {
+			t.Errorf("%s: %q %q, want support outside the goal", id, o.Tier, o.Ground)
+		}
+	}
+	if o := byID["IN1"]; o.Tier != "" || !strings.Contains(o.Ground, "in the goal's epic") {
+		t.Errorf("IN1: %q %q, want undecided in the goal's epic", o.Tier, o.Ground)
+	}
+	if got, want := n.Week.Done[Support], base.Week.Done[Support]+1; got != want {
+		t.Errorf("week support %d, want %d", got, want)
+	}
+	if got, want := n.Week.Done[Undecided], base.Week.Done[Undecided]+1; got != want {
+		t.Errorf("week undecided %d, want %d", got, want)
+	}
+}
+
+// A log named by the caller is never an open task, whatever its title, by
+// its full id or by the short id people write; one the hub does not find
+// fails the call.
+func TestNamedLogNotOpen(t *testing.T) {
+	const full = "01a17718-4ca9-7000-8000-000000000001"
+	for _, named := range []string{full, "01a17718-4ca9"} {
+		h := procviewtest.Example()
+		h.Add(full, "[P0/S] Course notes", "READY")
+		n, err := Read(t.Context(), h.Call, Params{Project: "alpha", Log: named, Now: procviewtest.TS("2026-12-02T12:00:00Z")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range append(slices.Clone(n.OpenTasks), n.Undecided...) {
+			if o.ID == full {
+				t.Errorf("log named %q is listed as an open task (%s)", named, o.Tier)
+			}
+		}
+		if n.NextTask == nil || n.NextTask.ID == full || n.Goal.Log != full {
+			t.Errorf("log named %q: next %+v, log %q", named, n.NextTask, n.Goal.Log)
+		}
+	}
+	h := procviewtest.Example()
+	n, err := Read(t.Context(), h.Call, Params{Project: "alpha", Log: "01a1ffff-0000", Now: procviewtest.TS("2026-12-02T12:00:00Z")})
+	var re *ReadError
+	if n != nil || !errors.As(err, &re) || re.Status != 404 {
+		t.Errorf("an unknown log: numbers %v, err %v", n != nil, err)
+	}
+}
+
+// Without a goal and with no READY task whose dependencies are DONE, there
+// is no next task: a BACKLOG task is listed first, but it is not the next.
+func TestNoGoalBacklogOnly(t *testing.T) {
+	h := procviewtest.Example()
+	h.Epics = h.Epics[:1]
+	var keep []*procviewtest.Task
+	for _, tk := range h.Tasks {
+		if !h.Ready(tk) {
+			keep = append(keep, tk)
+		}
+	}
+	h.Tasks = keep
+	n := readExample(t, h)
+	if len(n.OpenTasks) == 0 || n.OpenTasks[0].State != "BACKLOG" {
+		t.Fatalf("open tasks %v", ids(n.OpenTasks, func(o OpenTask) string { return o.ID + ":" + o.State }))
+	}
+	if n.NextTask != nil || n.NextNote != "no READY task has its dependencies DONE" {
+		t.Errorf("next %+v note %q, want none with the note", n.NextTask, n.NextNote)
 	}
 }
