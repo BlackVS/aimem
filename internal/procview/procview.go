@@ -334,7 +334,7 @@ func Read(ctx context.Context, call Call, p Params) (*Numbers, error) {
 	if goal == nil {
 		out.NoGoal, out.Rule = NoGoal, PlainOrder
 	} else {
-		d := r.distance()
+		d := r.distance(goal.State == "OPEN")
 		out.Distance = &d
 	}
 
@@ -513,14 +513,13 @@ func (r *reader) closure() error {
 	return nil
 }
 
-func (r *reader) distance() Distance {
+// distance counts the goal's features; the goal line is given only for an
+// OPEN goal that holds at least one feature.
+func (r *reader) distance(goalOpen bool) Distance {
 	d := Distance{MandatoryOpen: []FeatureRef{}, ReadyToClose: []FeatureRef{}}
-	mandatory, mandatoryUnfinished := 0, 0
+	mandatoryUnfinished := 0
 	var optional []FeatureRef
 	for _, f := range r.features {
-		if f.Mandatory {
-			mandatory++
-		}
 		if f.unfinished() {
 			if f.Mandatory {
 				mandatoryUnfinished++
@@ -551,7 +550,7 @@ func (r *reader) distance() Distance {
 	slices.SortStableFunc(d.MandatoryOpen, byPosition)
 	slices.SortStableFunc(d.ReadyToClose, byPosition)
 	d.MandatoryOpenCount = len(d.MandatoryOpen)
-	if mandatory > 0 && mandatoryUnfinished == 0 {
+	if goalOpen && len(r.features) > 0 && mandatoryUnfinished == 0 {
 		d.GoalReady = GoalReadyLine
 		slices.SortStableFunc(optional, byPosition)
 		d.UnfinishedOptional = optional

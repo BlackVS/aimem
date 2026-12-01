@@ -291,7 +291,8 @@ What each number means:
   `ready_to_close` lists the open features the hub marks ready to close:
   every confirmed task DONE or CANCELLED. Closing one stays a judgment of
   its check, which may ask for more than its tasks, and its evidence goes
-  into the feature's own `evidence_refs`. When no mandatory feature is
+  into the feature's own `evidence_refs`. When the goal is OPEN, holds at
+  least one feature of either mark, and no mandatory feature is
   unfinished (neither DONE nor CANCELLED, an archived one included),
   `goal_ready` says "goal ready for the owner" and `unfinished_optional`
   names the optional features to move, finish or cancel first: the hub

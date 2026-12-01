@@ -141,6 +141,26 @@ func TestFeatureCheckFails(t *testing.T) {
 		t.Fatalf("over the bound: %v", out)
 	}
 
+	// A goal's features listing cut at the hub's limit is a read that
+	// could not be made: the last mandatory feature may be past the cut.
+	truncated := func(method, path string, body any, key string) (string, error) {
+		switch {
+		case strings.Contains(path, "kind=feature"):
+			return `{"tasks": [{"id": "F1", "state": "BACKLOG"}]}`, nil
+		case strings.HasSuffix(path, "/tasks/F1"):
+			return `{"id": "F1", "dependencies": ["T"], "feature": {"goal": "G", "mark": "mandatory"}}`, nil
+		default:
+			return `{"features": [{"id": "F1", "state": "BACKLOG", "ready_to_close": true, "feature": {"mark": "mandatory"}}], "truncated": true}`, nil
+		}
+	}
+	out = nil
+	if err := json.Unmarshal([]byte(withFeatureCheck(truncated, answer)), &out); err != nil {
+		t.Fatal(err)
+	}
+	if line, _ := out["feature_check_note"].(string); !strings.Contains(line, "more features than one read returns") || out["feature_check"] != nil {
+		t.Fatalf("a truncated listing: %v", out)
+	}
+
 	// Not DONE, or a feature: the answer is returned as it came.
 	for _, a := range []string{`{"id": "T", "project": "alpha", "state": "REVIEW"}`, `{"id": "T", "project": "alpha", "state": "DONE", "kind": "feature"}`} {
 		if got := withFeatureCheck(failing, a); got != a {

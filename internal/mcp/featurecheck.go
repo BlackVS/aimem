@@ -159,10 +159,14 @@ func featureCheck(call func(method, path string, body any, key string) (string, 
 				return failed(err)
 			}
 			var list struct {
-				Features []row `json:"features"`
+				Features  []row `json:"features"`
+				Truncated bool  `json:"truncated"`
 			}
 			if err := json.Unmarshal([]byte(text), &list); err != nil {
 				return failed(fmt.Errorf("goal %s's features: %w", rec.Feature.Goal, err))
+			}
+			if list.Truncated {
+				return failed(fmt.Errorf("goal %s has more features than one read returns", rec.Feature.Goal))
 			}
 			rows = list.Features
 			goals[rec.Feature.Goal] = rows

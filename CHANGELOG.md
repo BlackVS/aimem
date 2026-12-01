@@ -23,8 +23,8 @@ currently 26); a binary refuses a database newer than it understands.
   adds that the goal may be ready for the owner's REACHED. The check reads
   after the write and never fails it. `process_numbers` and `aimem process
   draft` list the features ready to close and say "goal ready for the
-  owner" once no mandatory feature is unfinished, naming the unfinished
-  optional features. Nothing is closed by either.
+  owner" once an open goal holds at least one feature and no mandatory
+  feature is unfinished, naming the unfinished optional features. Nothing is closed by either.
 - **The process numbers for a project without a goal.** `process_numbers`
   and `aimem process draft` answer a project with no open goal as an
   ordinary state: no tiers, distance or support budget, the open tasks in

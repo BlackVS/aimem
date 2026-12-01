@@ -22,6 +22,9 @@ type Task = task
 // Ready says whether a record is READY now.
 func (h *Hub) Ready(t *Task) bool { return t.state() == "READY" }
 
+// ID is a task's id.
+func ID(t *Task) string { return t.id }
+
 // readyToClose is the hub's mark: an open feature with at least one
 // confirmed task, each one a task (not a feature) that is DONE or
 // CANCELLED.
