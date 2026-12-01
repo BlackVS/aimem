@@ -2,6 +2,7 @@ package procview
 
 import (
 	"os"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -12,12 +13,12 @@ import (
 // named by terms both texts must hold; a change to one side alone fails.
 var ruleCases = [][]string{
 	{"Urgent", "P0"},
-	{"Path", "mandatory feature"},
+	{"Path", "mandatory feature", "not cancelled or archived"},
 	{"Next", "optional feature"},
 	{"support"},
 	{"release", "best tier among its own dependencies", "undecided"},
 	{"support", "not in the goal's epic"},
-	{"undecided", "goal's epic", "position"},
+	{"undecided", "goal's epic", "best tier", "position"},
 }
 
 var caseLine = regexp.MustCompile(`^\s*(?://\s*)?(\d)\.\s`)
@@ -66,6 +67,46 @@ func TestHandbookStatesTheRule(t *testing.T) {
 					t.Errorf("%s case %d lacks %q: %q", name, i+1, term, items[i])
 				}
 			}
+		}
+	}
+}
+
+// The handbook names signals of the numbers call and the reader; each must
+// be one the product has. The order (priority, then the oldest ID) is held
+// by TestReadExample, an optional-only goal reading ready by
+// TestGoalReadyOptionalOnlyAndEmpty, a cancelled or archived feature giving
+// no way by TestReadExample's S2 and Z1, and a tie across tiers by
+// TestTieOnlyWithinTheBestTier.
+func TestHandbookNamesTheProductsSignals(t *testing.T) {
+	raw, err := os.ReadFile("../../processes/aimem/handbook.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hb := strings.Join(strings.Fields(string(raw)), " ")
+	src, err := os.ReadFile("procview.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tags := map[string]bool{}
+	dt := reflect.TypeOf(Distance{})
+	for i := range dt.NumField() {
+		tags[strings.Split(dt.Field(i).Tag.Get("json"), ",")[0]] = true
+	}
+	for _, c := range []struct {
+		handbook string
+		product  bool
+		what     string
+	}{
+		{"opens with `**Course check`", strings.Contains(string(src), `"**Course check"`), "the prefix lastCheck matches"},
+		{"`goal_ready`", tags["goal_ready"], "a field of the distance"},
+		{"`ready_to_close`", tags["ready_to_close"], "a field of the distance"},
+		{"(priority, then the oldest ID)", true, "the open tasks' order (TestReadExample)"},
+	} {
+		if !strings.Contains(hb, c.handbook) {
+			t.Errorf("the handbook lacks %q", c.handbook)
+		}
+		if !c.product {
+			t.Errorf("the product lacks %s, which the handbook names as %q", c.what, c.handbook)
 		}
 	}
 }

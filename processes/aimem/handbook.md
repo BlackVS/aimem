@@ -39,8 +39,9 @@ A task's tier is what it serves, not its label. `process_numbers` (MCP) and
 
 1. Urgent: the title's bracket starts with `P0`; it passes ahead of every
    tier and outside the budget, with its ground recorded by who set it.
-2. Path: on the way of a mandatory feature of the goal: a task the feature
-   confirms, or one such a task depends on, at any depth, in any project.
+2. Path: on the way of a mandatory feature of the goal that is not
+   cancelled or archived: a task the feature confirms, or one such a task
+   depends on, at any depth, in any project.
 3. Next: the same for an optional feature.
 4. A task on a feature's way takes that tier even when marked `support`.
 5. A release (`release` in the bracket) on no feature's way takes the best
@@ -48,8 +49,9 @@ A task's tier is what it serves, not its label. `process_numbers` (MCP) and
 6. Support: the bracket says `support`, or the task is on no feature's way
    and not in the goal's epic.
 7. Undecided: any other task in the goal's epic, and a task whose earliest
-   feature shares its position with another it serves. It is not taken; it
-   goes to whoever plans, who decides what it serves.
+   feature of its best tier shares its position with another of that
+   tier. It is not taken; it goes to whoever plans, who decides what it
+   serves.
 
 Honor an explicit owner-selected task first, checking readiness and
 dependencies. Otherwise take only a READY task whose dependencies are DONE,
@@ -68,14 +70,14 @@ the budget of the project whose board holds the task; to the other project
 it is a dependency, not its own support. Before support work is assigned,
 the next path or next task that worker could take is made READY, or the
 reason it cannot be is recorded. A worker with nothing of an upper tier
-takes the oldest eligible support task (READY, its dependencies DONE),
-outside the budget, only while the goal is moving; while the goal's next
-step waits on a person, it names that step to the person in one sentence and
-prepares that step, or waits.
+takes the first eligible support task in the numbers call's order (priority,
+then the oldest ID), outside the budget, only while the goal is moving;
+while the goal's next step waits on a person, it names that step to the
+person in one sentence and prepares that step, or waits.
 
-In a project with no architect session, the session itself assigns its
-queue and writes the course check; an undecided task it brings to the
-owner with its proposal, and the owner decides.
+In a project with no architect session, the session itself assigns its queue
+and writes the course check and the retrospective; an undecided task it
+brings to the owner with its proposal, and the owner decides.
 
 A project with no open goal is an ordinary state, a new project above all.
 Take work by the plain order: READY with every dependency DONE, then the
@@ -87,19 +89,24 @@ is. You may propose a goal; file none yourself.
 
 When a task goes DONE, read the feature that confirms it; the DONE answer's
 notice names a feature that is now ready to close, but the judgment is
-yours. If the feature's check is met, put the evidence in the feature's own
-evidence_refs (a comment or the task's evidence is not enough), set it
-DONE and read it back. If its tasks are DONE and its check is not met, say
-on the feature what is missing; it stays open. When the last mandatory
-feature is DONE, bring the goal to the owner, who alone sets REACHED; first
-each unfinished feature in the goal, optional too, is moved to an open
-goal with `set_feature`, finished or cancelled on the owner's word.
+yours. The notice covers the task's own project; a feature of another
+project that confirms it shows in that goal's numbers as `ready_to_close`,
+so read them there. If the feature's check is met, put the evidence in the
+feature's own evidence_refs (a comment or the task's evidence is not
+enough), set it DONE and read it back. If its tasks are DONE and its check
+is not met, say on the feature what is missing; it stays open. When the
+numbers call reports the goal ready (`goal_ready`: no mandatory feature
+unfinished), bring the goal to the owner, who alone sets REACHED; first each
+unfinished feature in the goal, optional too, is moved to an open goal with
+`set_feature`, finished or cancelled on the owner's word.
 
 ## Course check and retrospective
 
-Whoever assigns the queue writes the course check as a comment on the
-goal's log on a day when something was delivered or the wait changed, and
-at a release, with the numbers from the numbers call:
+Whoever assigns the queue writes the course check as a comment on the goal's
+log on a day when something was delivered or the wait changed, and at a
+release, with the numbers from the numbers call. It opens with
+`**Course check` and the date, which is how the numbers call finds the last
+one and counts since it:
 
 1. The goal and its criterion.
 2. The distance: features DONE of those the criterion counts, and whether

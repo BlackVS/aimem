@@ -336,6 +336,13 @@ func (h *Hub) AddHist(id, title string, hist []string, deps ...string) {
 	h.Tasks = append(h.Tasks, &task{id: id, project: "alpha", epic: "goal", title: title, deps: deps, hist: revs(hist...)})
 }
 
+// AddFeature files a feature of project alpha in the goal, at a position,
+// mandatory or optional, with its confirmed tasks.
+func (h *Hub) AddFeature(id string, pos int, mark string, confirmed ...string) {
+	h.Tasks = append(h.Tasks, &task{id: id, project: "alpha", epic: "goal", title: "[feature] " + id, deps: confirmed,
+		hist: revs("BACKLOG", "2026-11-20T10:00:00Z"), feature: &feature{goal: "goal", position: pos, mark: mark}})
+}
+
 // Confirm adds a task to a feature's confirmed tasks.
 func (h *Hub) Confirm(feature, id string) {
 	f := h.task(feature)
