@@ -1150,7 +1150,11 @@ aimem process select https://github.com/BlackVS/aimem <tag> \
     --from-archive aimem-process.tar.gz --sums SHA256SUMS -p <project>
 ```
 
-or make it the hub's default, which `tasks on` applies to a project with
+To change a project that already has a selection, add `--expect` with
+its current commit, as `aimem process list` shows it; without it the hub
+refuses the change.
+
+Or make it the hub's default, which `tasks on` applies to a project with
 no process (see "On a hub host without network access" above):
 
 ```sh

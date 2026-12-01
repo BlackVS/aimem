@@ -19,10 +19,10 @@ A patch release with no schema change: the project schema stays at 27, and
 going back to 0.13.0 is the same binary swap, with no store to restore. It
 carries two changes. The reference process set, `processes/aimem`, now
 holds the goal-driven process a session works by, which is in force for a
-project only once its hub selects the set at this release's tag. And a
-session start keeps its text within what the client puts into the context,
-opening with the selected process or a pointer to it. Includes PRs #429
-and #430.
+project only once its hub selects the set at this release's tag. And
+with a selected process, a session start opens with the process or a
+pointer to it, and keeps its text within what the client puts into the
+context. Includes PRs #429 and #430.
 
 ### Upgrade notes
 
@@ -33,34 +33,53 @@ Do these in order once the release is verified:
    step that follows.
 2. **Select the process at the tag v0.13.1.** The goal-driven process
    reaches sessions only from a selection at this release. On each hub,
-   for each project that runs the reference set, change its selection
-   from the tag it has now:
+   `aimem process list` shows every project's selection: its commit, its
+   tag (a dash for a selection made by commit) and its manifest, and
+   `aimem project show -p <project>` its repository. For each project
+   whose selection is the reference set (repository
+   `https://github.com/BlackVS/aimem`, with or without `.git`, and
+   manifest `processes/aimem/manifest.json`), change it, giving its
+   current commit from that list:
 
    ```sh
-   aimem process select https://github.com/BlackVS/aimem.git v0.13.1 --expect <the current tag> -p <project>
+   aimem process select https://github.com/BlackVS/aimem.git v0.13.1 --expect <its current commit> -p <project>
    ```
 
-   `aimem process list` shows each project's selection. A project that
-   took the hub's default has its own selection too, so it is re-selected
-   the same way; also move the default with `aimem process default set
-   https://github.com/BlackVS/aimem.git v0.13.1`, so that a project whose
-   tasks are turned on later gets this set. In a closed network, select it
-   from the release's `aimem-process.tar.gz` as the admin manual shows
-   ("On a hub host without network access"). `aimem process show -p
-   <project>` then names v0.13.1's commit. A project that selects its own
-   process repository is not affected.
+   In a closed network, from the release's files, with the same
+   `--expect`:
+
+   ```sh
+   aimem process select https://github.com/BlackVS/aimem v0.13.1 \
+       --from-archive aimem-process.tar.gz --sums SHA256SUMS --expect <its current commit> -p <project>
+   ```
+
+   A project that took the hub's default has its own selection, so it is
+   changed the same way. Then run `aimem process default show`. Only when
+   the default is the reference set, move it, so that a project whose
+   tasks are turned on later gets this set:
+
+   ```sh
+   aimem process default set https://github.com/BlackVS/aimem.git v0.13.1
+   ```
+
+   A default that names another repository, and a hub with no default,
+   stay as they are. A project that selects its own process repository
+   is not affected. `aimem process list` then shows v0.13.1's commit for
+   each project changed.
 3. **Upgrade the clients** with the one-line installer. The new session
    start is the client's: a workstation still on 0.13.0 keeps the old text
    whichever process its hub selects.
-4. **Expect a different session-start text.** A new session now opens
-   with a head that names the selected process and its commit, and asks
+4. **Expect a different session-start text.** With a selected process, a
+   new session now opens with a head that names the process and its
+   commit, and asks
    that no task be taken and no file changed before the process is read.
    When the process fits beside the handoff, it follows in full; when it
    does not, the head names `aimem process show --full` first, then the
    `process_context` MCP tool. In a checkout that holds an accepted team
    attempt, the tool answers with a PINNED line: those are that attempt's
-   rules until it ends, and new work reads the command. Sessions already
-   open keep the text they started with until they start again.
+   rules until it ends, and new work reads the command. Without a
+   selected process, the text is as before. Sessions already open keep
+   the text they started with until they start again.
 
 No setting changes: no new environment setting, and the existing routes
 and tools keep their defaults.
@@ -83,10 +102,13 @@ and tools keep their defaults.
   instead of a 2,000-character preview of the handoff.** Claude Code and
   Codex put only a limited amount of a session-start hook's text into the
   context and replace a longer text by a preview, which held the start of
-  the handoff and none of the process. `aimem session-start` now keeps its
-  text within 9,500 characters, below the 10,000 measured on Claude Code,
-  and opens with a head naming the selected set and telling the session
-  to read the process before its first action. When the process does not
+  the handoff and none of the process. With a selected process,
+  `aimem session-start` now opens with a head naming the selected set and
+  telling the session to read the process before its first action, and
+  keeps its text within 9,500 characters, below the 10,000 measured on
+  Claude Code. Only when the notices alone pass that (dozens of
+  unresolved merge previews) is the text longer; the client's preview
+  then opens with the head. When the process does not
   fit beside the handoff, the head names `aimem process show --full` and
   the `process_context` MCP tool, and the handoff stays in, cut with its
   note only when the notices leave too little room. OpenCode runs no
