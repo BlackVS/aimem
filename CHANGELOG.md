@@ -40,12 +40,15 @@ it swaps the binary. Includes PRs #421, #422, #424, #425, #426 and #427.
   the installer makes before the new binary first opens the state,
   `<state root>.backup-<UTC time>`, whose path it prints: the hub one-liner,
   and on a workstation `aimem upgrade` (which runs the release's own
-  installer) on Linux, macOS and Windows alike. The installers keep the
-  newest two copies. If the new release does not come up healthy, the
-  installer puts the previous binary and that copy back itself. To go back
-  later, stop aimem, put the 0.12.2 binary back and replace the state root
-  with the copy; writes made since the upgrade are not in it. The access
-  schema stays at 10.
+  installer) on Linux, macOS and Windows alike. With a service manager, an
+  upgrade that does not come up healthy puts the previous binary and that
+  copy back itself, and one that does keeps the newest two copies. Without
+  one (`AIMEM_NO_SERVICE=1`, or no login session on a Mac), the installer
+  still takes the copy and swaps the binary, then leaves starting aimem,
+  any going back and the older copies to you (docs/ADMIN-MANUAL.md,
+  "Upgrades"). To go back later, stop aimem, put the 0.12.2 binary back
+  and replace the state root with the copy; writes made since the upgrade
+  are not in it. The access schema stays at 10.
 - **Hubs first, then workstations.** Comment redaction is the hub's: the
   route, the task page's actions and the store's change. Against a hub of
   0.12.2, which has no such route, `aimem admin comments` reports every
