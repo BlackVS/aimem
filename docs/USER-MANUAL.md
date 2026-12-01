@@ -130,6 +130,46 @@ Canonical session state, maintained by the agents per the protocol in
 claim, single writer, ends with a "Pick up here" line. You mostly just
 benefit from it; edit it only if you're taking over the driving session.
 
+## What a session receives at its start
+
+Claude Code and Codex run `aimem session-start` when a session starts and
+after every compaction, and put the text it prints into the agent's
+context. A client puts only a limited amount of such text in as it is.
+Claude Code documents 10,000 characters for each hook's text. Above that,
+it saves the text to a file and shows only the first 2,000 characters with
+the file's path. Codex documents about 2,500 tokens, and above that it
+likewise shows a preview. So the text session start prints stays within
+one limit for both clients (`sessionStartLimit` in `cmd/aimem/main.go`).
+
+In a project with a selected process, the text has one of two forms. Both
+open with a head that names the set and its commit and tells the session
+to take no task and change no file before it has read the process:
+
+- **Whole**, when everything fits: the head, the handoff, any notices
+  (a newer handoff on the hub, recalled facts, merge previews), the
+  process (the handbook and the checklists), and the fixed notices.
+- **Pointer**, when it does not: the process is left out, and the head
+  says how to read it in full before the first action: the aimem MCP
+  server's `process_context` tool, called with no arguments, or
+  `aimem process show --full`. The handoff stays in, whole up to its own
+  bound of 8 KiB, or cut to the room that remains with a note naming the
+  file.
+
+In a checkout that holds an accepted team attempt, the attempt keeps the
+process version it was accepted under until it ends, and the MCP tool
+returns that version; the head says so, and the command gives the
+selection it names, which applies to new work. The head comes first, so
+even a client whose limit is lower than expected shows it in its preview.
+When the notices alone pass the limit (dozens of unresolved merge
+previews), the client saves the text and shows its first 2,000 characters,
+which open with the head. Without a selected process there is no head: the
+handoff comes first, followed by a line on the process's state where tasks
+are on. A team conversation receives the handoff and one line about the
+team.
+
+OpenCode does not run this hook: its plugin injects only the handoff, so an
+OpenCode session reads the process through the same MCP tool.
+
 ## Shared documents
 
 Whole files the project keeps current on every machine — the handoff by
