@@ -9,12 +9,31 @@ upgrading a fleet.
 The format follows [Keep a Changelog](https://keepachangelog.com/1.1.0/);
 this project does not yet promise semantic versioning. The on-disk schema
 version is tracked separately (`currentSchema` in `internal/store/store.go`,
-currently 26); a binary refuses a database newer than it understands.
+currently 27); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
 ### Added
 
+- **A hub administrator can redact or edit a task comment.** Comments
+  stay append-only for every agent and every ordinary role. The person who
+  administers the hub can replace a comment's body with a line that says it
+  was redacted, or edit it to keep the rest. The line, naming the
+  administrator, the time and an optional reason, is written into the
+  stored body, so every reader sees it, and every read carries `changed`.
+  The comment keeps its id, sequence, author and time. The removed text is
+  kept nowhere the hub writes: the comment's row, the task search index, the
+  comment's retry receipt and the store's freed pages and WAL are all
+  covered. **Schema v27** adds `task_comments.changed` and the index's
+  update trigger. It is one-way: an older binary refuses the upgraded
+  store, while an older client reads a redacted comment as an ordinary one
+  whose body is the line. The change is made with the admin token only:
+  `aimem admin comments find|redact|edit` over the hub's TLS listener,
+  which shows the list first and asks before it changes anything, or the
+  `redact` and `edit` actions the task page shows that token. Neither MCP
+  facade has a tool for it, and an ordinary token, a team conversation
+  and a peer are refused. See docs/DESIGN-access-control.md, "Redacting a
+  comment", and docs/KANBAN-QUICKSTART.md, "Redact or edit a comment".
 - **A feature ready to close, and a goal ready for the owner.** When
   `update_task` moves a task to DONE, the answer names each feature of the
   task's project that confirms it and is now ready to close, with its check

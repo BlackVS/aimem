@@ -215,6 +215,8 @@ func (s *Server) Routes() []Route {
 		{"POST", "/v1/admin/reservations/{task_id}/recovery/release", s.recoverRelease, true},
 		{"POST", "/v1/admin/reservations/{task_id}/recovery/cancel", s.recoverCancel, true},
 		{"GET", "/v1/admin/reservations/{task_id}/recovery", s.recoveryStatus, true},
+		{"GET", "/v1/admin/comments/{id}", s.adminFindComment, true},
+		{"POST", "/v1/admin/comments/{id}/change", s.adminChangeComment, true},
 		{"GET", "/v1/admin/reservations/{task_id}/recovery/receipts/{operation}/{request_key_digest}", s.recoveryReceipts, true},
 		{"GET", "/v1/projects/{p}/tasks", s.listTasks, false},
 		{"GET", "/v1/projects/{p}/tasks/counts", s.countTasks, false},

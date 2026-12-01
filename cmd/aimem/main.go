@@ -152,6 +152,8 @@ func main() {
 		err = enrollCmd(args)
 	case "reservation":
 		err = reservationCmd(args)
+	case "admin":
+		err = adminCmd(args)
 	case "team-session":
 		err = aicrewSessionCmd(args)
 	case "review":
@@ -292,6 +294,10 @@ const mainUsage = `usage: aimem <command> [flags]
                              args for usage)
   reservation recover        operator recovery of a stuck task reservation, and the
                              recovery reader (hub TLS listener, admin token)
+  admin comments find|redact|edit
+                             the hub administrator's redaction or edit of a task
+                             comment, and its lookup by id (hub TLS listener, admin
+                             token; run without args for usage)
   team-session               the aicrew client's binding of one conversation to one team session
                              on the local service (run without args for usage)
   version                    print the binary version

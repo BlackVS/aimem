@@ -358,6 +358,44 @@ grant; the agent machine needs neither Git nor access to the repository.
 See the [manifest and cache
 contract](ADMIN-MANUAL.md#selecting-a-projects-process-documents).
 
+## Redact or edit a comment
+
+Comments are append-only for every agent and ordinary user. When one
+holds text that must not be there (another project's data, a secret, a
+personal detail), the hub administrator can redact it, or edit it to
+keep the rest. Either way the comment keeps its id, sequence, author and
+time, and its body starts with a line every reader sees, for example
+`[redacted by a hub administrator (alice) on 2026-12-01T10:38:23Z; reason: another project's data]`.
+The reason is optional and shown to everyone: do not repeat what you
+remove.
+
+From any machine that reaches the hub's TLS listener, with the admin
+token in a file only you can read:
+
+```sh
+HUB="--hub https://hub.example:8443 --admin-token-file ~/.aimem-admin.token"
+aimem admin comments find COMMENT_ID... $HUB
+aimem admin comments redact --reason "another project's data" COMMENT_ID... $HUB
+aimem admin comments edit --text-file keep.md COMMENT_ID $HUB
+```
+
+`find` shows where each comment is and its length, never its text.
+`redact` and `edit` show the same list and ask for `yes` (or take
+`--yes`); without a terminal and without `--yes` nothing changes. Many
+ids may be given, or one per line with `--ids-file`. The same command
+again changes nothing, so a batch that stopped can simply be run again.
+On the task page, the admin token sees `redact` and `edit` next to each
+comment, with the same note; other tokens do not.
+
+The hub removes the text from the comment, its search index and the
+stored answer of the request that added it, and checkpoints the file, so
+no copy is left in the project's database files. It does not reach the
+session journal or memories of sessions that read the text, clients'
+local queues and transcripts, the hub's backups, or another hub the
+data was copied to; clean those separately. Agents have no tool for
+this, and an ordinary token is refused. The hub cannot tell a person
+from an agent holding the admin token: keep that token for people.
+
 ## Disable, revoke, and troubleshoot
 
 Run these on the hub as the service user when needed:

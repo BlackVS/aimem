@@ -237,12 +237,99 @@ Disabled users and expired/revoked tokens cannot access tasks.
 Task comments use the same permissions: all authenticated task readers may read
 them; appending requires project write access. Comment authorship comes from the
 authenticated caller, using stable user/token IDs for ordinary credentials.
-Comments are append-only in v1, so no role has a comment edit/delete operation.
+Comments are append-only: no agent and no ordinary role has a comment edit or
+delete operation. A person who administers the hub has one exception, the
+redaction below, because text that must not be there can be written at any
+moment and the operator has to be able to clean it up.
 
 The hub enforces this for HTTP and MCP alike. Request parameters, current
 working directory, and task assignment are not authorization. Admin has full
 access but still uses normal data-integrity checks such as revision matching.
 Task ownership does not grant permissions or lock other same-project agents out.
+
+### Redacting a comment (task 01a22d54-ee2e)
+
+The principle, the owner's of 2026-11-30: the rule that records are only
+added to is a rule for agents and for every ordinary role. The person who
+administers the hub can remove text that was written by mistake, such as one
+project's private data in another project's task comments. The mechanism is
+one write with two forms:
+
+- **Redacted:** the body becomes one line, `[redacted by a hub administrator
+  (<name>) on <time>; reason: <reason>]`, without the reason when none was
+  given.
+- **Edited:** the body becomes the line `[edited by a hub administrator
+  (<name>) on <time>; reason: <reason>]`, a blank line, and the text the
+  person wrote. An edit that leaves no text is refused in favour of the
+  redaction.
+
+The comment keeps its id, sequence, author and time, so later comments and
+references to its number stay true. The author stays the author of what is
+left; the administrator is named in the line, never as the author. The line
+is written into the stored body, so every reader sees it: the HTTP API, both
+MCP facades, the board's page, the search, and an older client that knows
+nothing of the change. Every read also carries `changed` (`form`, `at`, `by`,
+`reason`) as a field of its own. The length of what was removed is neither
+stored nor shown. The reason is one line of at most 256 bytes; the person is
+asked not to repeat what was removed, and can correct the reason with the
+same operation.
+
+The same change again writes nothing (same form, same reason, same text).
+Each comment is changed in one transaction, so a reader sees the old body or
+the new one, never part of either.
+
+**The copies the hub holds, and what the change does to each** (each
+project has its own store, so this holds per project):
+
+| Copy | Where | What the change does |
+| --- | --- | --- |
+| The comment's row | `task_comments.body` | Rewritten in place; `changed` is set (schema v27). |
+| The task search index | `task_fts`, row kind `comment`, which keeps its own copy of the text and no comment id | The v27 trigger `task_comments_fts_au` removes the task's index rows whose text is the old body, adds the new body, and puts back any other comment of the task with the same body. An FTS5 `optimize` follows, because a delete leaves the term in the index's segments until they are merged. |
+| The comment's retry receipt | `task_requests`, operation `comment`: its result is the whole comment, and its digest is a SHA-256 over the canonical input, the old body included | The result becomes the comment as it now is, and the digest becomes the digest of the body as it now is. A retry with the original key and text then conflicts and inserts nothing; a retry with the body as it now is replays the changed comment. Deleting the receipt instead would let the first retry write the text again. |
+| Freed space in the store's file, and the WAL | the SQLite pages | The write runs on one connection with `secure_delete` on, which overwrites what it frees, and ends with `wal_checkpoint(TRUNCATE)`, so the WAL keeps no frame from before the change. While readers hold the WAL, the change is written, and the answer says that running it again finishes the checkpoint. |
+
+The hub's log carries a comment's id, never its body; the board feed, the
+peer reads and the task and epic history hold no comment text.
+
+**What the operation does not reach**, said to the operator in the manual:
+
+- the session journal: a session that wrote or read the comment through MCP
+  pushed its tool calls to the hub's `events`, and curation can carry the text
+  into memories. No tool removes one journal entry today; memories are
+  removed with `forget_memory`;
+- the clients' local queues and transcripts;
+- the hub's backups, and a second hub the data was copied to.
+
+**Who may change a comment** (the owner's choice of 2026-12-01). The
+operation is a route that takes only the hub administrator's token, the
+admin token minted on the hub's host with `aimem token add --role admin`.
+The `aimem admin comments` command calls it over HTTP, and the board's page
+offers it when the pasted token is that token. An ordinary token, a peer's
+credential and a team conversation are refused as on every other
+administrator route, and no MCP tool offers it, so no agent reaches it
+through either facade. The product cannot tell a person from an agent that
+holds the admin token: the hub has no person session, and the board's page
+takes a pasted token. The boundary is that credential, which stays on the
+hub's host and with the person who administers it.
+
+A hub administrator also finds a comment by its id alone: project, task,
+sequence, author, time, the body's length and `changed`, never the body. An
+ordinary reader does not get this lookup: the reader who may read the comment
+already reads it through its task.
+
+**The other kinds of record that can hold such text**, as increments of the
+same mechanism:
+
+| Kind | Removable by a person today | Increment |
+| --- | --- | --- |
+| A task comment | No | This section |
+| A task's fields | The fields, with `update_task`; every revision stays in `task_history` | M: a history revision and the task's index row |
+| An epic | The fields; `epic_history` keeps revisions | S |
+| A document | `update_doc`; `doc_revisions` keeps revisions | S |
+| A memory | `forget_memory`; its audit, sources and embeddings are to be checked | S |
+| A journal entry | No; only pruning by age and size | M: one entry and its index row |
+| A collection record | `col_revisions` keeps revisions | S |
+| A team message | No | S |
 
 ## Token Management
 
