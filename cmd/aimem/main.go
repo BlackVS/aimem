@@ -610,10 +610,13 @@ func sessionStartCmd(args []string) error {
 
 // sessionStartLimit is the most session-start text, in characters, that a
 // client puts into the context as it is. Claude Code documents 10,000
-// characters for each hook output string and shows only a preview of the
-// first 2,000 of a longer one; Codex documents about 2,500 tokens. The
-// value is the smaller limit with a margin (docs/USER-MANUAL.md, "What a
-// session receives at its start").
+// characters for each hook output string, and 10,000 characters was
+// measured on 2.1.286 (counted as characters, not bytes; each hook on its
+// own); a longer one is saved to a file with a preview of its first 2,000.
+// Codex documents about 2,500 tokens (not measured). The margin of 500
+// covers the measured threshold, which lies between 10,000 and 10,010, and
+// a small drop in a later client (docs/USER-MANUAL.md, "What a session
+// receives at its start").
 const sessionStartLimit = 9500
 
 // sessionHeadLimit is what a client shows of a longer text: Claude Code's
