@@ -22,7 +22,8 @@ holds the goal-driven process a session works by, which is in force for a
 project only once its hub selects the set at this release's tag. And
 with a selected process, a session start opens with the process or a
 pointer to it, and keeps its text within what the client puts into the
-context. Includes PRs #429 and #430.
+context unless the notices alone pass that; the client's preview then
+still opens with the head. Includes PRs #429 and #430.
 
 ### Upgrade notes
 
@@ -34,18 +35,20 @@ Do these in order once the release is verified:
 2. **Select the process at the tag v0.13.1.** The goal-driven process
    reaches sessions only from a selection at this release. On each hub,
    `aimem process list` shows every project's selection: its commit, its
-   tag (a dash for a selection made by commit) and its manifest, and
+   tag or branch (a dash when none was recorded) and its manifest, and
    `aimem project show -p <project>` its repository. For each project
    whose selection is the reference set (repository
    `https://github.com/BlackVS/aimem`, with or without `.git`, and
    manifest `processes/aimem/manifest.json`), change it, giving its
-   current commit from that list:
+   current commit from that list, whether it was selected by tag or by
+   commit:
 
    ```sh
    aimem process select https://github.com/BlackVS/aimem.git v0.13.1 --expect <its current commit> -p <project>
    ```
 
-   In a closed network, from the release's files, with the same
+   In a closed network, from the release's files (`aimem-process.tar.gz`
+   and `SHA256SUMS`), run in the directory that holds them, with the same
    `--expect`:
 
    ```sh
@@ -60,6 +63,13 @@ Do these in order once the release is verified:
 
    ```sh
    aimem process default set https://github.com/BlackVS/aimem.git v0.13.1
+   ```
+
+   In a closed network, in the same directory:
+
+   ```sh
+   aimem process default set https://github.com/BlackVS/aimem v0.13.1 \
+       --from-archive aimem-process.tar.gz --sums SHA256SUMS
    ```
 
    A default that names another repository, and a hub with no default,
