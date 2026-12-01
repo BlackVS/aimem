@@ -392,7 +392,12 @@ stored answer of the request that added it, and checkpoints the file, so
 no copy is left in the project's database files. It does not reach the
 session journal or memories of sessions that read the text, clients'
 local queues and transcripts, the hub's backups, or another hub the
-data was copied to; clean those separately. Agents have no tool for
+data was copied to; clean those separately. The hub's backups include
+the copies its own upgrade leaves beside the state root
+(`aimem.backup-<time>`, and `aimem.failed-<time>` after a rollback; see
+[Upgrades](ADMIN-MANUAL.md#upgrades)): one taken before the redaction
+still holds the text, so remove it once the hub runs well on the
+current release. Agents have no tool for
 this, and an ordinary token is refused. The hub cannot tell a person
 from an agent holding the admin token: keep that token for people.
 

@@ -952,6 +952,8 @@ words alone.
 
 For the complete enablement, user/grant/token and agent setup sequence,
 see the [Kanban quickstart](KANBAN-QUICKSTART.md).
+To redact or edit a task comment that holds text which must not be
+there, see [Redact or edit a comment](KANBAN-QUICKSTART.md#redact-or-edit-a-comment).
 
 Tasks (the Kanban work: the `/tasks` page, the task routes, the MCP task
 tools) are off for a project until an admin switches them on. Most

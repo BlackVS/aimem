@@ -298,7 +298,12 @@ peer reads and the task and epic history hold no comment text.
   into memories. No tool removes one journal entry today; memories are
   removed with `forget_memory`;
 - the clients' local queues and transcripts;
-- the hub's backups, and a second hub the data was copied to.
+- the hub's backups, and a second hub the data was copied to. These include
+  the copies the product's own upgrade leaves beside the state root
+  (`<state root>.backup-<UTC time>`, and `.failed-<UTC time>` after a
+  rollback; ADMIN-MANUAL.md, "Upgrades"): the installer keeps the newest
+  two, so a copy taken before the redaction holds the text until the
+  operator removes it or two later upgrades rotate it out.
 
 **Who may change a comment** (the owner's choice of 2026-12-01). The
 operation is a route that takes only the hub administrator's token, the
