@@ -609,3 +609,95 @@ func TestNoGoalBacklogOnly(t *testing.T) {
 		t.Errorf("next %+v note %q, want none with the note", n.NextTask, n.NextNote)
 	}
 }
+
+// The distance lists the features the hub marks ready to close, and says
+// the goal is ready for the owner only once no mandatory feature is
+// unfinished (an archived one included), naming the unfinished optional
+// features.
+func TestReadyToCloseAndGoalReady(t *testing.T) {
+	h := procviewtest.Example()
+	read := func() *Distance {
+		t.Helper()
+		n, err := Read(t.Context(), h.Call, Params{Project: "alpha", Now: procviewtest.TS("2026-12-02T12:00:00Z")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n.Distance
+	}
+	ids := func(fs []FeatureRef) string {
+		var out []string
+		for _, f := range fs {
+			out = append(out, f.ID)
+		}
+		return strings.Join(out, " ")
+	}
+	const at = "2026-12-02T11:00:00Z"
+	if d := read(); len(d.ReadyToClose) != 0 || d.GoalReady != "" {
+		t.Fatalf("at the start: ready %q, goal %q", ids(d.ReadyToClose), d.GoalReady)
+	}
+	for _, id := range []string{"P1", "D1", "LATE"} {
+		h.Move(id, "DONE", at)
+	}
+	if d := read(); ids(d.ReadyToClose) != "F2" || d.GoalReady != "" {
+		t.Fatalf("F2's tasks DONE: ready %q, goal %q", ids(d.ReadyToClose), d.GoalReady)
+	}
+	h.Move("F7", "CANCELLED", at)
+	if d := read(); d.GoalReady != "" {
+		t.Fatalf("F2 open and the archived F5 unfinished: goal %q", d.GoalReady)
+	}
+	h.Move("F2", "DONE", at)
+	if d := read(); d.GoalReady != "" || len(d.ReadyToClose) != 0 {
+		t.Fatalf("F2 DONE and the archived F5 unfinished: ready %q, goal %q", ids(d.ReadyToClose), d.GoalReady)
+	}
+	h.Move("F5", "CANCELLED", at)
+	d := read()
+	if d.GoalReady != GoalReadyLine || ids(d.UnfinishedOptional) != "F3 F4" || len(d.ReadyToClose) != 0 {
+		t.Fatalf("every mandatory feature finished: goal %q, optional %q, ready %q", d.GoalReady, ids(d.UnfinishedOptional), ids(d.ReadyToClose))
+	}
+	// Finished mandatory features that are archived still finish the goal.
+	h.Archive("F1")
+	h.Archive("F2")
+	if d := read(); d.GoalReady != GoalReadyLine {
+		t.Fatalf("the finished mandatory features archived: goal %q", d.GoalReady)
+	}
+	// A goal already REACHED, named explicitly, gets no line.
+	h.Epics[1]["state"] = "REACHED"
+	n, err := Read(t.Context(), h.Call, Params{Project: "alpha", Goal: h.Epics[1]["id"].(string), Now: procviewtest.TS("2026-12-02T12:00:00Z")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.Distance.GoalReady != "" || n.Distance.UnfinishedOptional != nil {
+		t.Fatalf("a REACHED goal: goal %q, optional %v", n.Distance.GoalReady, n.Distance.UnfinishedOptional)
+	}
+}
+
+// A goal of optional features only is ready for the owner once none is
+// mandatory and unfinished, naming the open optional ones; a goal with no
+// feature at all gets no line.
+func TestGoalReadyOptionalOnlyAndEmpty(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		keep map[string]bool
+		line string
+		opt  int
+	}{
+		{"optional only", map[string]bool{"F3": true, "F4": true}, GoalReadyLine, 2},
+		{"no feature", map[string]bool{}, "", 0},
+	} {
+		h := procviewtest.Example()
+		var keep []*procviewtest.Task
+		for _, tk := range h.Tasks {
+			if id := procviewtest.ID(tk); !strings.HasPrefix(id, "F") || c.keep[id] {
+				keep = append(keep, tk)
+			}
+		}
+		h.Tasks = keep
+		n, err := Read(t.Context(), h.Call, Params{Project: "alpha", Now: procviewtest.TS("2026-12-02T12:00:00Z")})
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if d := n.Distance; d.GoalReady != c.line || len(d.UnfinishedOptional) != c.opt {
+			t.Fatalf("%s: goal %q, optional %v", c.name, d.GoalReady, d.UnfinishedOptional)
+		}
+	}
+}

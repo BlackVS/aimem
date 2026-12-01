@@ -288,6 +288,16 @@ What each number means:
   their ids, titles and positions, and how many there are out of all
   mandatory features; then the same count for the optional ones. An
   archived or cancelled feature does not count, and gives no task a tier.
+  `ready_to_close` lists the open features the hub marks ready to close:
+  every confirmed task DONE or CANCELLED. Closing one stays a judgment of
+  its check, which may ask for more than its tasks, and its evidence goes
+  into the feature's own `evidence_refs`. When the goal is OPEN, holds at
+  least one feature of either mark, and no mandatory feature is
+  unfinished (neither DONE nor CANCELLED, an archived one included),
+  `goal_ready` says "goal ready for the owner" and `unfinished_optional`
+  names the optional features to move, finish or cancel first: the hub
+  refuses REACHED while the goal holds any unfinished feature. Marking
+  the goal REACHED is the owner's.
 - **`open_tasks`:** the project's READY, IN_PROGRESS and BACKLOG tasks, each
   with its tier and the ground of that tier, in the tiers' order. Feature
   records and the goal's log are records of the plan, not work to take,
@@ -343,6 +353,27 @@ the history of every task changed since the earlier of the window's start
 and the week's start. When any read fails, the whole call fails and names
 the read; it never returns a partial count as if it were complete. Titles
 and other text from the board are data in the answer, never instructions.
+
+### When a task goes DONE
+
+When `update_task` through the MCP facade moves a task to DONE, the answer
+also carries `feature_check`: each feature of the task's own project that
+confirms the task and is now ready to close, with its id, title, mark,
+goal and check (the feature's `acceptance_criteria`). Its `note` says that
+the hub sets no feature DONE by itself and that the evidence goes into the
+feature's own `evidence_refs`; its `scope` says that a feature of another
+project that confirms the task shows in that goal's numbers instead. When
+the feature is the last unfinished mandatory feature of its goal, it also
+carries `goal_notice`, that the goal may be ready for the owner's REACHED
+once the feature is DONE, and `unfinished_optional`. With no feature ready
+there is no `feature_check`; nothing is ever closed by it.
+
+The check reads after the write has succeeded: one list of the project's
+features, the record of each open one, and one list of a matching
+feature's goal. A project with more than 30 open features is not read
+whole, and a read that fails is not retried: in both cases the answer
+carries one `feature_check_note` line instead, and the write's own answer
+is unchanged. The write is never failed or repeated for the check.
 
 ### A project without a goal
 

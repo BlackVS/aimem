@@ -104,7 +104,8 @@ var taskToolDefs = append([]map[string]any{
 	{
 		"name": "update_task",
 		"description": "Replace a task's editable fields. Send EVERY field you want kept (omitted optional fields clear) " +
-			"and the expected_revision you read; a stale revision returns the current task instead.",
+			"and the expected_revision you read; a stale revision returns the current task instead. A move to DONE also names " +
+			"the features of the task's project that confirm it and are now ready to close, and a goal ready for the owner.",
 		"inputSchema": objSchema(taskContentProps(map[string]any{
 			"id":                prop("string", taskIDArg),
 			"expected_revision": prop("integer", "the revision you read"),
@@ -763,7 +764,11 @@ func (s *srv) taskTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", err
 		}
 		body["expected_revision"] = a.ExpectedRevision
-		return call("PUT", "/v1/tasks/"+id, body, k)
+		out, err := call("PUT", "/v1/tasks/"+id, body, k)
+		if err != nil || a.State != "DONE" {
+			return out, err
+		}
+		return withFeatureCheck(call, out), nil
 	case "triage_task":
 		id, err := taskID(a.ID)
 		if err != nil {
