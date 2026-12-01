@@ -153,3 +153,50 @@ func TestAdminCommentsCLIInterrupted(t *testing.T) {
 		t.Fatalf("again: %v\n%s", err, out)
 	}
 }
+
+// A lookup that fails in the preview stops the run before any change, and
+// the error says so.
+func TestAdminCommentsCLILookupFails(t *testing.T) {
+	var lookups atomic.Int64
+	g := newIdentityCLIRig(t, func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/admin/comments/") && lookups.Add(1) >= 2 {
+				conn, _, err := w.(http.Hijacker).Hijack()
+				if err == nil {
+					conn.Close()
+				}
+				return
+			}
+			h.ServeHTTP(w, r)
+		})
+	})
+	db, err := g.reg.Open("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetMeta(store.TasksMetaKey, "on"); err != nil {
+		t.Fatal(err)
+	}
+	actor := store.TaskActor{Kind: "admin", Name: "author"}
+	task, err := db.CreateTask(store.TaskContent{Title: "neutral", State: "READY"}, actor, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for i := range 2 {
+		c, err := db.AddTaskComment(task.ID, "private note", actor, "c"+string(rune('1'+i)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, c.ID)
+	}
+	_, err = g.admin(t, "", false, append([]string{"redact", "--yes"}, ids...)...)
+	if err == nil || !strings.HasSuffix(err.Error(), "no change was attempted in this run") {
+		t.Fatalf("lookup failure: %v", err)
+	}
+	for _, id := range ids {
+		if c, err := db.GetTaskComment(task.ID, id); err != nil || c.Changed != nil {
+			t.Fatalf("%s changed: %+v %v", id, c, err)
+		}
+	}
+}

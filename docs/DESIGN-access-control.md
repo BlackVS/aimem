@@ -306,8 +306,9 @@ their external-content search indexes are keyed on, so both indexes are
 rebuilt after every rewrite and before the checkpoint, as compaction does
 after its own `VACUUM` (architecture review C5). The rewrite and the
 rebuild need free disk space of up to twice the size of the project's
-store (SQLite's own figure for `VACUUM`) and hold the project's writers for
-their whole time. Measured on a development machine, on a 998 MB store that
+store (SQLite's own figure for `VACUUM`). They run on the project store's
+only connection (`SetMaxOpenConns(1)`), so every read and write of the
+project on the hub waits for their whole time. Measured on a development machine, on a 998 MB store that
 is mostly journal (31,400 events): the rewrite alone took 10.9 s, the index
 rebuild 73.5 s, and the whole change 85 s, so about 85 s per GB; a hub's
 disk decides. The eight-minute bound covers a store of about 5 GB at that
@@ -362,6 +363,7 @@ same mechanism:
 | A journal entry | No; only pruning by age and size | M: one entry and its index row |
 | A collection record | `col_revisions` keeps revisions | S |
 | A team message | No | S |
+| A new comment whose body begins like a change line | Not a change: only the `changed` field tells it apart, so a reader of the body alone can take it for one | S: when a comment is added, refuse or mark a body that begins like a change line |
 
 ## Token Management
 

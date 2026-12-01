@@ -46,7 +46,8 @@ repeat what you remove.
 Each change ends by rewriting the project's store file, so that no freed
 page keeps the removed text, and then rebuilding its journal and memory
 search indexes. This needs free disk space of up to twice the store's
-size and holds the project's writers for the whole time. On a development
+size, and the project's reads and writes on the hub wait for the whole
+time. On a development
 machine, a 1 GB store took 11 seconds for the rewrite alone and 85
 seconds in all; a hub's disk decides. The command waits up to 10 minutes
 for each comment; past that, the answer says the text may remain and the
@@ -180,6 +181,9 @@ func runAdmin(args []string, stdin io.Reader, out io.Writer, terminal bool) erro
 	for _, id := range ids {
 		f, status, err := adminCall(c, http.MethodGet, "/v1/admin/comments/"+url.PathEscape(id), nil)
 		switch {
+		case err != nil && verb != "find":
+			// Every lookup comes before the first change.
+			return fmt.Errorf("%w\nno change was attempted in this run", err)
 		case err != nil:
 			return err
 		case status == http.StatusNotFound:

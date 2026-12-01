@@ -402,17 +402,25 @@ freed. This:
 
 - needs free disk space of up to twice the size of the project's store
   (`journal.db` under the project's directory in the state root);
-- holds the project's writers for the whole time: an agent's write to
-  that project may wait, or fail as busy and need to be retried;
+- makes every read and write of that project on the hub wait for the
+  whole time (the project's store has one connection), the task page and
+  the agents' calls included;
 - took, on a development machine, 11 seconds for the rewrite alone and
   85 seconds in all on a 1 GB store that is mostly journal; a hub's disk
   decides. The command waits up to 10 minutes for each comment, which
   covers a store of about 5 GB at that rate.
 
-When the rewrite cannot finish (no disk space, the store busy, readers
+Run a change when no other maintenance of the hub is running (an upgrade,
+a backup, a compaction, or any other process that opens the project's
+store): a second process with the store open can leave the rewrite or the
+checkpoint unfinished.
+
+When a removal step cannot finish (no disk space, the store busy, readers
 holding it), the comment is still changed, and the command says that the
-removed text may remain in the store file and to run the same command
-again, which completes it. It does not reach the
+removed text may remain in the store file. Fix the cause first (free the
+disk space, or wait for the other process to end), because a run again
+needs the same space and starts its own wait. Then run the same command
+again, which completes it, and check that it ends without that warning. It does not reach the
 session journal or memories of sessions that read the text, clients'
 local queues and transcripts, the hub's backups, or another hub the
 data was copied to; clean those separately. The hub's backups include

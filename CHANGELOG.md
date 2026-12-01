@@ -26,8 +26,8 @@ currently 27); a binary refuses a database newer than it understands.
   comment's retry receipt and the store's freed pages and WAL are all
   covered. Each change ends by rewriting the project's store file
   (`VACUUM`) and rebuilding its journal and memory search indexes, which
-  needs free disk space of up to twice the store's size and holds the
-  project's writers throughout; on a development machine a 1 GB store took
+  needs free disk space of up to twice the store's size, and the project's
+  reads and writes on the hub wait throughout; on a development machine a 1 GB store took
   11 s for the rewrite and 85 s in all. When it cannot finish, the change
   stands and the answer says the same command completes it. **Schema v27** adds `task_comments.changed` and the index's
   update trigger. It is one-way: an older binary refuses the upgraded
