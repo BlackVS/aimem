@@ -395,17 +395,19 @@ comment, with the same note; other tokens do not.
 
 The hub removes the text from the comment, its search index and the
 stored answer of the request that added it, then rewrites the project's
-store file from its live content and checkpoints it, so no copy is left
-in the project's database files, including pages that earlier deletes
-freed. The rewrite:
+store file from its live content, rebuilds the project's journal and
+memory search indexes, and checkpoints the file, so no copy is left in
+the project's database files, including pages that earlier deletes
+freed. This:
 
 - needs free disk space of up to twice the size of the project's store
   (`journal.db` under the project's directory in the state root);
-- holds the project's writers while it runs: an agent's write to that
-  project may wait, or fail as busy and need to be retried;
-- took about 17 seconds per GB of store on a test machine (1.7 s for
-  97 MB, 17 s for 999 MB); the command waits up to 10 minutes for each
-  comment.
+- holds the project's writers for the whole time: an agent's write to
+  that project may wait, or fail as busy and need to be retried;
+- took, on a development machine, 11 seconds for the rewrite alone and
+  85 seconds in all on a 1 GB store that is mostly journal; a hub's disk
+  decides. The command waits up to 10 minutes for each comment, which
+  covers a store of about 5 GB at that rate.
 
 When the rewrite cannot finish (no disk space, the store busy, readers
 holding it), the comment is still changed, and the command says that the

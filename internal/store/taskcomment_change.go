@@ -128,7 +128,9 @@ func (d *DB) ChangeTaskComment(ctx context.Context, id, form, text, by, reason s
 // scrubResidue clears the removed text from the store's files: optimize
 // merges the index's segments (the trigger's deletes leave old tokens in
 // them until a merge), VACUUM rewrites the file from its live content only,
-// and the checkpoint copies that into the file and truncates the WAL. A
+// the journal's and the memories' indexes are rebuilt because VACUUM may
+// renumber the rowids they are keyed on, and the checkpoint copies all of
+// that into the file and truncates the WAL. A
 // variable so that a test can stop between the write and these steps.
 var scrubResidue = func(ctx context.Context, conn *sql.Conn) error {
 	if _, err := conn.ExecContext(ctx, `INSERT INTO task_fts(task_fts) VALUES('optimize')`); err != nil {
@@ -136,6 +138,14 @@ var scrubResidue = func(ctx context.Context, conn *sql.Conn) error {
 	}
 	if _, err := conn.ExecContext(ctx, `VACUUM`); err != nil {
 		return fmt.Errorf("rewrite: %w", err)
+	}
+	// VACUUM may renumber the implicit rowids that the journal's and the
+	// memories' indexes are keyed on, as after compaction's VACUUM
+	// (RebuildFTS; architecture review C5).
+	for _, ix := range []string{"events_fts", "memories_fts"} {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO `+ix+`(`+ix+`) VALUES('rebuild')`); err != nil {
+			return fmt.Errorf("rebuild %s: %w", ix, err)
+		}
 	}
 	return checkpoint(ctx, conn)
 }

@@ -44,10 +44,13 @@ so a batch that stopped can be run again. The reason is one line; do not
 repeat what you remove.
 
 Each change ends by rewriting the project's store file, so that no freed
-page keeps the removed text. The rewrite needs free disk space of up to
-twice the store's size, holds the project's writers meanwhile, and took
-about 17 seconds per GB of store on a test machine. The command waits up
-to 10 minutes for each comment.
+page keeps the removed text, and then rebuilding its journal and memory
+search indexes. This needs free disk space of up to twice the store's
+size and holds the project's writers for the whole time. On a development
+machine, a 1 GB store took 11 seconds for the rewrite alone and 85
+seconds in all; a hub's disk decides. The command waits up to 10 minutes
+for each comment; past that, the answer says the text may remain and the
+same command completes it.
 
 IDs may also be given one per line in a file with --ids-file PATH.
 

@@ -299,12 +299,20 @@ completes a removal that was interrupted. When one of them does not finish
 (another writer holds the store past its busy wait, the disk has no room,
 readers hold the WAL past ten seconds of tries), the change stands and the
 answer says that the removed text may remain in the store's file and that
-the same change again completes it; it never says that nothing remains. The
-rewrite holds the project's writers while it runs, needs free disk space of
-up to twice the size of the project's store (SQLite's own figure for
-`VACUUM`), and took about 17 seconds per GB of store on a test machine
-(1.7 s for a 97 MB store, 17 s for a 999 MB one). The command waits ten
-minutes for each comment.
+the same change again completes it; it never says that nothing remains.
+
+`VACUUM` may renumber the implicit rowids of `events` and `memories`, which
+their external-content search indexes are keyed on, so both indexes are
+rebuilt after every rewrite and before the checkpoint, as compaction does
+after its own `VACUUM` (architecture review C5). The rewrite and the
+rebuild need free disk space of up to twice the size of the project's
+store (SQLite's own figure for `VACUUM`) and hold the project's writers for
+their whole time. Measured on a development machine, on a 998 MB store that
+is mostly journal (31,400 events): the rewrite alone took 10.9 s, the index
+rebuild 73.5 s, and the whole change 85 s, so about 85 s per GB; a hub's
+disk decides. The eight-minute bound covers a store of about 5 GB at that
+rate, and the command waits ten minutes for each comment. Past the bound,
+the answer is the residue answer above.
 
 **What the operation does not reach**, said to the operator in the manual:
 
