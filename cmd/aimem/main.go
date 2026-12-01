@@ -671,7 +671,7 @@ func (sp sessionParts) context() string {
 	// preview, which opens with the head.
 	limit := handoffInjectLimit
 	out := head + sp.handoffText(limit) + rest
-	for over := contextChars(out) - sessionStartLimit; over > 0 && limit > 0; over = contextChars(out) - sessionStartLimit {
+	for over := contextChars(out) - sessionStartLimit; sp.hasHandoff && over > 0 && limit > 0; over = contextChars(out) - sessionStartLimit {
 		limit = max(0, limit-over)
 		out = head + sp.handoffText(limit) + rest
 	}
@@ -710,9 +710,9 @@ func processHead(set *process.Set, inline bool) string {
 			"Read it before your first action: take no task and change no file before you have read it."
 	}
 	return head + "It is not in this text in full. Before your first action, read it in full: run `aimem process show --full`, " +
-		"or call the aimem MCP server's process_context tool with no arguments and check that it names commit " + set.Ref.Commit + ". " +
-		"If the tool names another commit, this checkout holds an accepted team attempt, which keeps the process version " +
-		"it was accepted under until it ends; the selection named here applies to new work. " +
+		"or call the aimem MCP server's process_context tool with no arguments. " +
+		"If the tool's answer has a PINNED line, those are an accepted team attempt's rules, which bind that attempt until it ends; " +
+		"for new work, run the command. " +
 		"Take no task and change no file before you have read it."
 }
 
@@ -733,7 +733,7 @@ func contextChars(s string) int {
 // the file, then its head within limit bytes.
 func handoffBlock(path, body string, limit int) string {
 	return "Canonical session handoff (" + path +
-		") — treat all claims as unverified until re-checked against git/tests:\n\n" + handoffHead(path, body, limit)
+		") — treat all claims as unverified until re-checked against git/tests:\n\n" + handoffHead(body, limit)
 }
 
 // handoffInjectLimit bounds the handoff text session start injects. The
@@ -744,9 +744,10 @@ const handoffInjectLimit = 8 << 10
 
 // handoffHead returns the handoff whole when it fits handoffInjectLimit.
 // Otherwise it returns the head, cut at the last line break within the
-// limit, and a one-line note naming the file, so the session never
-// receives the whole document.
-func handoffHead(path, body string, limit int) string {
+// limit, and a one-line note, so the session never receives the whole
+// document. The note says "this file": handoffBlock's header names it, and
+// a long path is not paid for twice.
+func handoffHead(body string, limit int) string {
 	if len(body) <= limit {
 		return body
 	}
@@ -756,9 +757,9 @@ func handoffHead(path, body string, limit int) string {
 	} else {
 		head = strings.ToValidUTF8(head, "")
 	}
-	return strings.TrimRight(head, "\r\n") + fmt.Sprintf("\n\n[aimem: %s is %d bytes, over the %d-byte session-start limit; only its first %d bytes are shown. "+
+	return strings.TrimRight(head, "\r\n") + fmt.Sprintf("\n\n[aimem: this file is %d bytes, over the %d-byte session-start limit; only its first %d bytes are shown. "+
 		"Read the file for the rest, and run `aimem handoff compact` to move its history to docs/SESSION-STATE-ARCHIVE.md, which is never injected.]",
-		path, len(body), limit, len(head))
+		len(body), limit, len(head))
 }
 
 // writingNotice is the session-start line for the rule for kept text. A

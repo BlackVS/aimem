@@ -52,8 +52,8 @@ func TestSessionStartFullBudgetPointerForm(t *testing.T) {
 	}
 	head := headOf(out)
 	for _, want := range []string{set.Ref.Name, set.Ref.Commit, "run `aimem process show --full`",
-		"process_context tool with no arguments and check that it names commit " + set.Ref.Commit,
-		"keeps the process version it was accepted under", "Take no task and change no file before you have read it."} {
+		"process_context tool with no arguments",
+		"If the tool's answer has a PINNED line, those are an accepted team attempt's rules, which bind that attempt until it ends; for new work, run the command.", "Take no task and change no file before you have read it."} {
 		if !strings.Contains(head, want) {
 			t.Errorf("the first %d characters lack %q:\n%s", sessionHeadLimit, want, head)
 		}
@@ -100,7 +100,7 @@ func TestSessionStartPointerFormCutsTheHandoff(t *testing.T) {
 	if n := contextChars(out); n > sessionStartLimit {
 		t.Fatalf("%d characters, over the limit of %d", n, sessionStartLimit)
 	}
-	if !strings.Contains(out, "docs/SESSION-STATE.md is 8192 bytes") || strings.Contains(out, "HANDOFF-LAST") {
+	if !strings.Contains(out, "this file is 8192 bytes") || strings.Contains(out, "HANDOFF-LAST") {
 		t.Errorf("the handoff is not cut with its note:\n%s", out[len(out)-1500:])
 	}
 	if !strings.Contains(headOf(out), "process_context tool") {
@@ -175,8 +175,29 @@ func TestSessionStartLongHandoffPathFits(t *testing.T) {
 	if n := contextChars(out); n > sessionStartLimit {
 		t.Fatalf("%d characters with a %d-character path, over the limit of %d", n, len(path), sessionStartLimit)
 	}
-	if !strings.Contains(out, path+" is 8192 bytes") {
-		t.Error("the handoff is not cut with its note")
+	if !strings.Contains(out, "this file is 8192 bytes") || strings.Count(out, path) != 1 {
+		t.Error("the handoff is not cut with its note, or its path is named more than once")
+	}
+}
+
+// A path of thousands of characters with a dozen notices: the path is named
+// once, and the text still fits.
+func TestSessionStartVeryLongHandoffPathFits(t *testing.T) {
+	path := strings.Repeat("d/", 1740) + "docs/SESSION-STATE.md"
+	var notices strings.Builder
+	for i := range 12 {
+		fmt.Fprintf(&notices, "\n\nATTENTION: docs/shared-%02d.md.merge holds an unresolved shared-document merge preview "+
+			"— the hub and this machine both changed docs/shared-%02d.md. Run `aimem docs merge shared-%02d`, resolve any "+
+			"<<<<<<< markers in the bound file, and the next checkpoint publishes it (the .merge preview is removed by a completed merge).", i, i, i)
+	}
+	out := sessionParts{handoffPath: path, handoff: filled("HANDOFF-LINE", "HANDOFF-LAST", handoffInjectLimit), hasHandoff: true,
+		extra: notices.String(), process: filled("PROCESS-LINE", "PROCESS-LAST", 20480), set: limitTestSet(), unit: true,
+		tail: writingNotice + environmentNotice}.context()
+	if n := contextChars(out); n > sessionStartLimit {
+		t.Fatalf("%d characters with a %d-character path, over the limit of %d", n, len(path), sessionStartLimit)
+	}
+	if strings.Count(out, path) != 1 || !strings.HasPrefix(out, processHead(limitTestSet(), false)) {
+		t.Error("the path is named more than once, or the head is not first")
 	}
 }
 

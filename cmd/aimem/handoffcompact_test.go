@@ -312,7 +312,7 @@ func TestHandoffCompactSummarize(t *testing.T) {
 
 // The session-start note over the limit names the command.
 func TestSessionStartNoteNamesHandoffCompact(t *testing.T) {
-	if note := handoffHead("docs/SESSION-STATE.md", strings.Repeat("x\n", handoffInjectLimit), handoffInjectLimit); !strings.Contains(note, "`aimem handoff compact`") {
+	if note := handoffHead(strings.Repeat("x\n", handoffInjectLimit), handoffInjectLimit); !strings.Contains(note, "`aimem handoff compact`") {
 		t.Fatalf("note: %q", note[len(note)-300:])
 	}
 }

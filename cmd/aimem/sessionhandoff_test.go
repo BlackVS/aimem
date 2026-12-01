@@ -67,8 +67,8 @@ func TestSessionStartInjectsOnlyTheHeadOfAnOversizedHandoff(t *testing.T) {
 	}{{"personal", nil}, {"team", []string{teamsession.EnvVar + "=s-1"}}} {
 		ctx := sessionStartContext(t, dir, c.env)
 		start := strings.Index(ctx, "line 00000:")
-		end := strings.Index(ctx, "\n\n[aimem: "+path+" is ")
-		if start < 0 || end < 0 {
+		end := strings.Index(ctx, "\n\n[aimem: this file is ")
+		if start < 0 || end < 0 || strings.Count(ctx, path) != 1 {
 			t.Fatalf("%s: no handoff head or no note: %.300q", c.name, ctx)
 		}
 		head := ctx[start:end]
@@ -129,7 +129,7 @@ func TestOpenCodePluginUsesTheSessionStartLimit(t *testing.T) {
 	if strings.Contains(src, "HANDOFF_MAX_BYTES") {
 		t.Error("the plugin still has the old 64 KiB HANDOFF_MAX_BYTES")
 	}
-	note := handoffHead("docs/SESSION-STATE.md", strings.Repeat("a line of the handoff\n", 1000), handoffInjectLimit)
+	note := handoffHead(strings.Repeat("a line of the handoff\n", 1000), handoffInjectLimit)
 	for _, part := range []string{
 		"-byte session-start limit; ",
 		"Read the file for the rest, and run `aimem handoff compact` to move its history to docs/SESSION-STATE-ARCHIVE.md, which is never injected.]",
