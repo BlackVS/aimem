@@ -4,9 +4,13 @@ Status: **in force since 2026-11-23,** by the owner's decision at the
 review of its trial. It sets how work is chosen and how progress is seen
 in the development process that the aimem and aicrew projects follow
 ([the process handbook](../processes/aimem/handbook.md) and the pickup
-policy in [the roadmap](ROADMAP.md)). The handbook and the pickup policy
-take its wording in a later change; until then this document is the rule
-where the two differ.
+policy in [the roadmap](ROADMAP.md)). Since the change that wrote the rule
+into the process set, the rule is the set's:
+[the handbook](../processes/aimem/handbook.md), sections "The goal, its
+features and its tasks", "Tiers and pickup", "After a task's state
+changes" and "Course check and retrospective". This document keeps the
+history and the reasons; where it and the handbook differ, the handbook is
+the rule.
 
 It was written as a proposal on 2026-11-16, tried by hand for about a week
 in four projects, and kept with the review's changes. The proposal's
@@ -265,6 +269,9 @@ keeps that judgement open to review.
 
 ### 4.1 Three tiers
 
+The rule as it is now, with the urgent tier, the release and the undecided
+task, is the handbook's "Tiers and pickup"; this section keeps its reasons.
+
 For a worker, among the tasks it may take that are READY with their
 dependencies DONE:
 
@@ -320,7 +327,13 @@ Nothing unfinished stays in a reached goal (the owner's rule of
 
 ### 4.3 The budget for support work
 
-Support work has a budget: **one support task for every three tasks of
+The rule is the handbook's "Tiers and pickup", and it differs from this
+section's first wording: the budget is **one support task for every three
+path tasks delivered**, path DONE divided by three, as `process_numbers`
+computes it; next tasks are counted but stay out of the ratio. The rest of
+this section is the reasoning and the hand count of the trial.
+
+Support work had a budget: **one support task for every three tasks of
 tiers 1 and 2 delivered**, counted per project and calendar week. It is a
 number, not a stop. Work does not halt when the budget is spent; a breach
 goes to the owner in the sixth line of the course check
@@ -362,6 +375,10 @@ course check, so their number is seen.
 ## 5. Seeing progress
 
 ### 5.1 The course check
+
+The rule, with the line on whether the goal came closer and the
+retrospective that looks back, is the handbook's "Course check and
+retrospective"; this section and the next keep the reasons.
 
 Six lines, counted from the board:
 
@@ -797,7 +814,9 @@ answered them ([section 9](#9-the-trial)). They are kept as history.
 
 ## Appendix: the wording this would become
 
-Not yet applied to the handbook. The next task of the feature that carries
+Applied, in other words and with the review's changes, in the handbook's
+sections named at the top; kept as history. Before that, not applied to
+the handbook. The next task of the feature that carries
 the process gives the handbook's section "Scope, pickup and decomposition"
 and the roadmap's pickup policy text of this kind:
 

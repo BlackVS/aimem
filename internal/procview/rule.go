@@ -17,9 +17,11 @@ type verdict struct {
 }
 
 // tier is the reader's tier rule, in this file (tier, direct and the
-// release pass) until the process text carries the tiers; the check against
-// that text changes only this file. The rule (the architect's answer of 2026-11-30 on the owner's
-// review decision 3, docs/DESIGN-process-views.md section 11):
+// release pass). The process set states the same seven cases in the same
+// order (processes/aimem/handbook.md, "Tiers and pickup"), and
+// TestHandbookStatesTheRule holds the two together: a change to one is a
+// change to both. The rule (the architect's answer of 2026-11-30 on the
+// owner's review decision 3, docs/DESIGN-process-views.md section 11):
 //
 //  1. Urgent: the title's bracket starts with P0.
 //  2. Path: on the way of a mandatory feature of the goal (its confirmed

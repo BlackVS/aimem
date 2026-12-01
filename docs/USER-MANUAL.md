@@ -325,8 +325,9 @@ What each number means:
 - **`unreadable`:** a dependency the hub answers "not found" for. It is
   named and not followed.
 
-The tiers, until the process text carries them. The title's bracket is
-read at its start, or at its end when the start has none (as in
+The tiers, as the process set's handbook states them ("Tiers and
+pickup"). The title's bracket is read at its start, or at its end when
+the start has none (as in
 `... [P2/S, support]`); a leading `[feature]` or `[goal's log]` is not a
 bracket of terms.
 - **urgent:** the title's bracket starts with `P0`;
