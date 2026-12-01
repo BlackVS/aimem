@@ -594,7 +594,7 @@ func sessionStartCmd(args []string) error {
 	parts.process, parts.set = processBootstrap(".", "", false)
 	// An over-budget unit comes back as a notice with its set: the process
 	// is then read through the pointer, never shown inline.
-	parts.unit = parts.set != nil && !strings.Contains(parts.process, processUnavailable)
+	parts.unit = isUnit(parts.set, parts.process)
 	// The rule for kept text (docs/WRITING-PERSISTED-TEXT.md) also covers the
 	// Markdown files an agent saves, which no write tool's description
 	// reaches; remedies for environment failures are what aimem most often
@@ -665,8 +665,17 @@ func (sp sessionParts) context() string {
 	if pointer := head + sp.handoffText(handoffInjectLimit) + rest; contextChars(pointer) <= sessionStartLimit {
 		return pointer
 	}
-	room := sessionStartLimit - contextChars(head+rest) - handoffOverhead
-	return head + sp.handoffText(max(0, min(handoffInjectLimit, room))) + rest
+	// Cut the handoff by measuring what is printed: its header and its cut
+	// note grow with its path. If the notices alone pass the limit, the text
+	// passes it with the handoff cut to nothing; the client then shows a
+	// preview, which opens with the head.
+	limit := handoffInjectLimit
+	out := head + sp.handoffText(limit) + rest
+	for over := contextChars(out) - sessionStartLimit; over > 0 && limit > 0; over = contextChars(out) - sessionStartLimit {
+		limit = max(0, limit-over)
+		out = head + sp.handoffText(limit) + rest
+	}
+	return out
 }
 
 func (sp sessionParts) handoffText(limit int) string {
@@ -680,9 +689,13 @@ func (sp sessionParts) handoffText(limit int) string {
 // it cannot deliver whole.
 const processUnavailable = "process context unavailable: "
 
-// handoffOverhead bounds the handoff's header and its cut note, which
-// handoffText adds to the cut body.
-const handoffOverhead = 600
+// isUnit says whether the bootstrap text is the set's unit: processctx
+// gives an over-budget unit as a notice that starts with
+// processUnavailable, with its set. A handbook that quotes the phrase is
+// still the unit.
+func isUnit(set *process.Set, text string) bool {
+	return set != nil && !strings.HasPrefix(text, processUnavailable)
+}
 
 // processHead is the first text of a session with a selected process: the
 // set, and that no task is taken and no file changed before it is read.
@@ -693,12 +706,14 @@ func processHead(set *process.Set, inline bool) string {
 	}
 	head := fmt.Sprintf("aimem: this project's selected process is %s at commit %s. ", name, set.Ref.Commit)
 	if inline {
-		return head + "It is in full below, under \"Process context\". Read it before your first action: " +
-			"take no task and change no file before you have read it."
+		return head + "It is in full below, under \"Process context\"; if that is cut off, run `aimem process show --full`. " +
+			"Read it before your first action: take no task and change no file before you have read it."
 	}
-	return head + "It is not in this text in full. " +
-		"Before your first action, read it in full: call the aimem MCP server's process_context tool with no arguments, " +
-		"or run `aimem process show --full`. Take no task and change no file before you have read it."
+	return head + "It is not in this text in full. Before your first action, read it in full: run `aimem process show --full`, " +
+		"or call the aimem MCP server's process_context tool with no arguments and check that it names commit " + set.Ref.Commit + ". " +
+		"If the tool names another commit, this checkout holds an accepted team attempt, which keeps the process version " +
+		"it was accepted under until it ends; the selection named here applies to new work. " +
+		"Take no task and change no file before you have read it."
 }
 
 // contextChars counts characters as the clients count them: UTF-16 code

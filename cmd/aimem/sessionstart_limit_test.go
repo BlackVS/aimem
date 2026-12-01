@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,8 +51,9 @@ func TestSessionStartFullBudgetPointerForm(t *testing.T) {
 		t.Fatalf("session-start text is %d characters, over the limit of %d", n, sessionStartLimit)
 	}
 	head := headOf(out)
-	for _, want := range []string{set.Ref.Name, set.Ref.Commit, "process_context tool with no arguments",
-		"`aimem process show --full`", "Take no task and change no file before you have read it."} {
+	for _, want := range []string{set.Ref.Name, set.Ref.Commit, "run `aimem process show --full`",
+		"process_context tool with no arguments and check that it names commit " + set.Ref.Commit,
+		"keeps the process version it was accepted under", "Take no task and change no file before you have read it."} {
 		if !strings.Contains(head, want) {
 			t.Errorf("the first %d characters lack %q:\n%s", sessionHeadLimit, want, head)
 		}
@@ -74,8 +76,8 @@ func TestSessionStartWholeFormWhenItFits(t *testing.T) {
 	if !strings.HasPrefix(out, "aimem: this project's selected process is "+set.Ref.Name) {
 		t.Errorf("the whole form does not open with the head:\n%.300s", out)
 	}
-	if !strings.Contains(headOf(out), "It is in full below") {
-		t.Error("the whole form's head does not say the process follows")
+	if h := headOf(out); !strings.Contains(h, "It is in full below") || !strings.Contains(h, "if that is cut off, run `aimem process show --full`") {
+		t.Error("the whole form's head does not say the process follows, or how to read it when cut off")
 	}
 	if !strings.Contains(out, "PROCESS-LAST") || !strings.Contains(out, "HANDOFF-LAST") {
 		t.Error("the whole form lacks the process or the handoff")
@@ -136,6 +138,61 @@ func TestSessionStartOverBudgetUnitIsAPointer(t *testing.T) {
 func TestContextCharsCountsUTF16Units(t *testing.T) {
 	if got := contextChars("aф😀"); got != 4 {
 		t.Errorf("contextChars = %d, want 4 (1 + 1 + 2)", got)
+	}
+}
+
+// Forty merge-preview notices pass the limit on their own. The text is then
+// saved by the client, which shows a 2,000-character preview: the head
+// opens it, whole.
+func TestSessionStartManyNoticesKeepTheHeadFirst(t *testing.T) {
+	set := limitTestSet()
+	var notices strings.Builder
+	for i := range 40 {
+		fmt.Fprintf(&notices, "\n\nATTENTION: docs/shared-%02d.md.merge holds an unresolved shared-document merge preview "+
+			"— the hub and this machine both changed docs/shared-%02d.md. Run `aimem docs merge shared-%02d`, resolve any "+
+			"<<<<<<< markers in the bound file, and the next checkpoint publishes it (the .merge preview is removed by a completed merge).", i, i, i)
+	}
+	sp := sessionParts{handoffPath: "docs/SESSION-STATE.md", handoff: filled("HANDOFF-LINE", "HANDOFF-LAST", handoffInjectLimit), hasHandoff: true,
+		extra: notices.String(), process: filled("PROCESS-LINE", "PROCESS-LAST", 20480), set: set, unit: true,
+		tail: writingNotice + environmentNotice}
+	out := sp.context()
+	head := processHead(set, false)
+	if !strings.HasPrefix(out, head) || contextChars(head) > sessionHeadLimit {
+		t.Errorf("the head (%d characters) is not whole at the start:\n%.600s", contextChars(head), out)
+	}
+	if strings.Contains(out, "PROCESS-LINE") || strings.Count(out, "ATTENTION:") != 40 {
+		t.Error("the process is in the text, or a notice was dropped")
+	}
+}
+
+// A long handoff path lengthens the header and the cut note; the handoff is
+// cut by measuring, so the text still fits.
+func TestSessionStartLongHandoffPathFits(t *testing.T) {
+	path := strings.Repeat("a-long-directory-name/", 14) + "docs/SESSION-STATE.md"
+	out := sessionParts{handoffPath: path, handoff: filled("HANDOFF-LINE", "HANDOFF-LAST", handoffInjectLimit), hasHandoff: true,
+		extra: "\n\n" + strings.Repeat("n", 1500), process: filled("PROCESS-LINE", "PROCESS-LAST", 20480), set: limitTestSet(), unit: true,
+		tail: writingNotice + environmentNotice}.context()
+	if n := contextChars(out); n > sessionStartLimit {
+		t.Fatalf("%d characters with a %d-character path, over the limit of %d", n, len(path), sessionStartLimit)
+	}
+	if !strings.Contains(out, path+" is 8192 bytes") {
+		t.Error("the handoff is not cut with its note")
+	}
+}
+
+// A handbook that quotes processctx's notice is still the unit.
+func TestIsUnitOnlyForTheNoticeAtTheStart(t *testing.T) {
+	set := limitTestSet()
+	quoting := "Tasks (Kanban) are ON for project p.\n--- Process handbook ---\nIf you see \"" + processUnavailable + "...\", read the notice.\n"
+	if !isUnit(set, quoting) {
+		t.Error("a handbook that quotes the notice is taken for the notice")
+	}
+	if isUnit(set, processUnavailable+"process bootstrap is 30000 bytes") || isUnit(nil, quoting) {
+		t.Error("the notice, or a text without a set, is taken for the unit")
+	}
+	out := sessionParts{process: quoting, set: set, unit: isUnit(set, quoting)}.context()
+	if !strings.Contains(out, "It is in full below") || !strings.Contains(out, "If you see") {
+		t.Errorf("the quoting unit is not delivered whole:\n%s", out)
 	}
 }
 

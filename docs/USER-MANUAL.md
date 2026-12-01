@@ -155,8 +155,14 @@ to take no task and change no file before it has read the process:
   bound of 8 KiB, or cut to the room that remains with a note naming the
   file.
 
-The head comes first, so even a client whose limit is lower than expected
-shows it in its preview. Without a selected process there is no head: the
+In a checkout that holds an accepted team attempt, the attempt keeps the
+process version it was accepted under until it ends, and the MCP tool
+returns that version; the head says so, and the command gives the
+selection it names, which applies to new work. The head comes first, so
+even a client whose limit is lower than expected shows it in its preview.
+When the notices alone pass the limit (dozens of unresolved merge
+previews), the client saves the text and shows its first 2,000 characters,
+which open with the head. Without a selected process there is no head: the
 handoff comes first, followed by a line on the process's state where tasks
 are on. A team conversation receives the handoff and one line about the
 team.
