@@ -13,6 +13,73 @@ currently 27); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+## [0.13.0] — 2026-12-01
+
+The project schema moves to 27, and it is one-way: a binary of 0.12.2 or
+earlier refuses a project store that 0.13.0 has opened. Read the upgrade
+notes before upgrading a hub or a workstation. The version is 0.13.0, not
+0.12.3, for that step. The schema carries the new administrator's change to
+a task comment: the person who administers the hub can redact a comment, or
+edit it to keep the rest, with `aimem admin comments` or the task page's
+actions for the admin token. Each such change rewrites the project's store
+file, which costs disk space and time while that project's requests on the
+hub wait, and it does not reach the copies outside the hub's store. The
+release also adds a goal's process numbers in one call, for a project with
+or without a goal, and the features a task's DONE makes ready to close. Two
+fixes: the ssh sync no longer moves a cursor past events a cut stream never
+carried, and a Windows upgrade ends this installation's running sync before
+it swaps the binary. Includes PRs #421, #422, #424, #425, #426 and #427.
+
+### Upgrade notes
+
+- **Schema 27, and the way back.** The first 0.13.0 open of a project store
+  adds the comment table's `changed` column and the task index's update
+  trigger; a hub migrates each project's store, and a workstation its own.
+  A binary of 0.12.2 or earlier then refuses that store ("database schema
+  v27 is newer than this binary (v26)"). The way back is the state copy
+  the installer makes before the new binary first opens the state,
+  `<state root>.backup-<UTC time>`, whose path it prints: the hub one-liner,
+  and on a workstation `aimem upgrade` (which runs the release's own
+  installer) on Linux, macOS and Windows alike. With a service manager, an
+  upgrade that does not come up healthy puts the previous binary and that
+  copy back itself, and one that does keeps the newest two copies. Without
+  one (`AIMEM_NO_SERVICE=1`, or no login session on a Mac), the installer
+  still takes the copy and swaps the binary, then leaves starting aimem,
+  any going back and the older copies to you (docs/ADMIN-MANUAL.md,
+  "Upgrades"). To go back later, stop aimem, put the 0.12.2 binary back
+  and replace the state root with the copy; writes made since the upgrade
+  are not in it. The access schema stays at 10.
+- **Hubs first, then workstations.** Comment redaction is the hub's: the
+  route, the task page's actions and the store's change. Against a hub of
+  0.12.2, which has no such route, `aimem admin comments` reports every
+  comment as not found and changes nothing. A client of 0.12.2 against a
+  0.13.0 hub reads a changed comment as an ordinary one whose body begins
+  with the line that names the change. The process numbers and the
+  features ready to close are computed in the client from the routes and
+  fields a hub of 0.12.0 or later already serves (the epic's `check`, the
+  features listing's `ready_to_close`), so they need no hub upgrade.
+- **Before redacting a comment, know its cost and its reach.** Each change
+  rewrites the project's store file (`VACUUM`) and rebuilds its journal and
+  memory search indexes. It needs free disk space of up to twice the size
+  of that project's store, and every read and write of that project on the
+  hub waits until it ends: on a development machine, 11 s for the rewrite
+  and 85 s in all for a 1 GB store that is mostly journal; a hub's disk
+  decides. Run it when no other maintenance of the hub is running. When a
+  step cannot finish, the comment is still changed and the command says
+  that the text may remain: fix the cause, then run the same command
+  again. A redaction does not reach the session journal or the memories of
+  sessions that read the text, the clients' local queues and transcripts,
+  the hub's backups, among them the upgrade's own `<state
+  root>.backup-<time>` copies taken before the redaction, or another hub
+  the data was copied to: clean those separately. See
+  docs/KANBAN-QUICKSTART.md, "Redact or edit a comment".
+- **Running sessions:** the new MCP tool `process_numbers` and the DONE
+  answer's features ready to close are served by `aimem mcp`, so a session
+  that was open during the upgrade gets them when it restarts. Hooks run
+  the new binary at once.
+- **No setting changes.** No new environment setting; the existing routes
+  and tools keep their defaults.
+
 ### Added
 
 - **A hub administrator can redact or edit a task comment.** Comments
@@ -27,10 +94,11 @@ currently 27); a binary refuses a database newer than it understands.
   covered. Each change ends by rewriting the project's store file
   (`VACUUM`) and rebuilding its journal and memory search indexes, which
   needs free disk space of up to twice the store's size, and the project's
-  reads and writes on the hub wait throughout; on a development machine a 1 GB store took
-  11 s for the rewrite and 85 s in all. When it cannot finish, the change
-  stands and the answer says the same command completes it. **Schema v27** adds `task_comments.changed` and the index's
-  update trigger. It is one-way: an older binary refuses the upgraded
+  reads and writes on the hub wait throughout; on a development machine a
+  1 GB store took 11 s for the rewrite and 85 s in all. When it cannot
+  finish, the change stands and the answer says the same command completes
+  it. **Schema v27** adds `task_comments.changed` and the index's update
+  trigger. It is one-way: an older binary refuses the upgraded
   store, while an older client reads a redacted comment as an ordinary one
   whose body is the line. The change is made with the admin token only:
   `aimem admin comments find|redact|edit` over the hub's TLS listener,
