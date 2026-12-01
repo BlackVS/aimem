@@ -129,7 +129,7 @@ func TestOpenCodePluginUsesTheSessionStartLimit(t *testing.T) {
 	if strings.Contains(src, "HANDOFF_MAX_BYTES") {
 		t.Error("the plugin still has the old 64 KiB HANDOFF_MAX_BYTES")
 	}
-	note := handoffHead("docs/SESSION-STATE.md", strings.Repeat("a line of the handoff\n", 1000))
+	note := handoffHead("docs/SESSION-STATE.md", strings.Repeat("a line of the handoff\n", 1000), handoffInjectLimit)
 	for _, part := range []string{
 		"-byte session-start limit; ",
 		"Read the file for the rest, and run `aimem handoff compact` to move its history to docs/SESSION-STATE-ARCHIVE.md, which is never injected.]",

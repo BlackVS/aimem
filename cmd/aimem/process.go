@@ -707,13 +707,3 @@ func storedSet(proj string, ref process.Ref) (*process.Bundle, error) {
 	}
 	return &got.Set, nil
 }
-
-// processNotice is the session-start hook's slice: the bootstrap, or the
-// availability notice, as its own block after the handoff.
-func processNotice() string {
-	text, _ := processBootstrap(".", "", false)
-	if strings.TrimSpace(text) == "" {
-		return ""
-	}
-	return "\n\n--- Process context (docs/DESIGN-kanban-docs.md) ---\n" + strings.TrimSpace(text)
-}

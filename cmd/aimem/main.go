@@ -562,12 +562,9 @@ func sessionStartCmd(args []string) error {
 	}
 	ctx := ""
 	team := teamsession.Active()
-	if b, err := os.ReadFile(p); err == nil {
-		ctx = "Canonical session handoff (" + p +
-			") — treat all claims as unverified until re-checked against git/tests:\n\n" + handoffHead(p, string(b))
-		if !team {
-			ctx += hubHandoffNotice(string(b))
-		}
+	b, readErr := os.ReadFile(p)
+	if readErr == nil && team {
+		ctx = handoffBlock(p, string(b), handoffInjectLimit)
 	}
 	if team {
 		// A team conversation (E5b, D4): only the checkout's own handoff
@@ -582,27 +579,143 @@ func sessionStartCmd(args []string) error {
 			},
 		})
 	}
+	parts := sessionParts{handoffPath: p}
+	if readErr == nil {
+		parts.handoff, parts.hasHandoff = string(b), true
+		parts.hub = hubHandoffNotice(parts.handoff)
+	}
 	// Opt-in recalled knowledge rides along (FEATURE-PROPOSALS #6);
 	// empty unless .aimem.json sets "session_facts".
-	ctx += sessionFactsNotice()
-	ctx += mergePreviewNotice()
+	parts.extra = sessionFactsNotice() + mergePreviewNotice()
 	// The process context for a project whose tasks are on: the handbook
 	// and checklists from the selected Git commit, or an explicit
 	// availability notice (docs/DESIGN-kanban-docs.md). Bounded; never a
 	// blocked session start.
-	ctx += processNotice()
+	parts.process, parts.set = processBootstrap(".", "", false)
+	// An over-budget unit comes back as a notice with its set: the process
+	// is then read through the pointer, never shown inline.
+	parts.unit = parts.set != nil && !strings.Contains(parts.process, processUnavailable)
 	// The rule for kept text (docs/WRITING-PERSISTED-TEXT.md) also covers the
-	// Markdown files an agent saves, which no write tool's description reaches.
-	ctx += writingNotice
-	// Remedies for environment failures are what aimem most often holds and
-	// agents least often ask for.
-	ctx += environmentNotice
+	// Markdown files an agent saves, which no write tool's description
+	// reaches; remedies for environment failures are what aimem most often
+	// holds and agents least often ask for.
+	parts.tail = writingNotice + environmentNotice
 	return json.NewEncoder(os.Stdout).Encode(map[string]any{
 		"hookSpecificOutput": map[string]any{
 			"hookEventName":     "SessionStart",
-			"additionalContext": ctx,
+			"additionalContext": parts.context(),
 		},
 	})
+}
+
+// sessionStartLimit is the most session-start text, in characters, that a
+// client puts into the context as it is. Claude Code documents 10,000
+// characters for each hook output string and shows only a preview of the
+// first 2,000 of a longer one; Codex documents about 2,500 tokens. The
+// value is the smaller limit with a margin (docs/USER-MANUAL.md, "What a
+// session receives at its start").
+const sessionStartLimit = 9500
+
+// sessionHeadLimit is what a client shows of a longer text: Claude Code's
+// preview is its first 2,000 characters. The head must fit in it.
+const sessionHeadLimit = 2000
+
+// sessionParts are the pieces of the session-start text, in the order the
+// whole form prints them after its head.
+type sessionParts struct {
+	handoffPath string
+	handoff     string
+	hasHandoff  bool
+	hub         string // the hub's newer handoff, bounded
+	extra       string // recalled facts and merge previews
+	process     string // the bootstrap or the availability notice
+	set         *process.Set
+	unit        bool   // process is the set's unit, not a notice about it
+	tail        string // the fixed notices
+}
+
+// context is the session-start text. With a selected process it opens with
+// a head that names the set and says how to read it. The whole form carries
+// the process after the handoff; when that does not fit, or the unit is
+// over its budget, the pointer form leaves the process out and keeps the
+// handoff, cut to the room that remains. The text stays within
+// sessionStartLimit unless the notices alone pass it; the head is first
+// either way, so a client that shows only a preview still shows it.
+func (sp sessionParts) context() string {
+	proc := ""
+	if t := strings.TrimSpace(sp.process); t != "" {
+		proc = "\n\n--- Process context (docs/DESIGN-kanban-docs.md) ---\n" + t
+	}
+	notices := sp.hub + sp.extra
+	if sp.set == nil {
+		return strings.TrimLeft(sp.handoffText(handoffInjectLimit)+notices+proc+sp.tail, "\n")
+	}
+	if sp.unit {
+		whole := processHead(sp.set, true) + sp.handoffText(handoffInjectLimit) + notices + proc + sp.tail
+		if contextChars(whole) <= sessionStartLimit {
+			return whole
+		}
+		proc = ""
+	}
+	head := processHead(sp.set, false)
+	rest := notices + proc + sp.tail
+	if pointer := head + sp.handoffText(handoffInjectLimit) + rest; contextChars(pointer) <= sessionStartLimit {
+		return pointer
+	}
+	room := sessionStartLimit - contextChars(head+rest) - handoffOverhead
+	return head + sp.handoffText(max(0, min(handoffInjectLimit, room))) + rest
+}
+
+func (sp sessionParts) handoffText(limit int) string {
+	if !sp.hasHandoff {
+		return ""
+	}
+	return "\n\n" + handoffBlock(sp.handoffPath, sp.handoff, limit)
+}
+
+// processUnavailable starts the notice processctx gives in place of a unit
+// it cannot deliver whole.
+const processUnavailable = "process context unavailable: "
+
+// handoffOverhead bounds the handoff's header and its cut note, which
+// handoffText adds to the cut body.
+const handoffOverhead = 600
+
+// processHead is the first text of a session with a selected process: the
+// set, and that no task is taken and no file changed before it is read.
+func processHead(set *process.Set, inline bool) string {
+	name := set.Ref.Name
+	if name == "" {
+		name = set.Ref.Manifest
+	}
+	head := fmt.Sprintf("aimem: this project's selected process is %s at commit %s. ", name, set.Ref.Commit)
+	if inline {
+		return head + "It is in full below, under \"Process context\". Read it before your first action: " +
+			"take no task and change no file before you have read it."
+	}
+	return head + "It is not in this text in full. " +
+		"Before your first action, read it in full: call the aimem MCP server's process_context tool with no arguments, " +
+		"or run `aimem process show --full`. Take no task and change no file before you have read it."
+}
+
+// contextChars counts characters as the clients count them: UTF-16 code
+// units, so a character outside the Basic Multilingual Plane counts twice.
+func contextChars(s string) int {
+	n := 0
+	for _, r := range s {
+		n++
+		if r >= 0x10000 {
+			n++
+		}
+	}
+	return n
+}
+
+// handoffBlock is the handoff as session start shows it: a header naming
+// the file, then its head within limit bytes.
+func handoffBlock(path, body string, limit int) string {
+	return "Canonical session handoff (" + path +
+		") — treat all claims as unverified until re-checked against git/tests:\n\n" + handoffHead(path, body, limit)
 }
 
 // handoffInjectLimit bounds the handoff text session start injects. The
@@ -615,11 +728,11 @@ const handoffInjectLimit = 8 << 10
 // Otherwise it returns the head, cut at the last line break within the
 // limit, and a one-line note naming the file, so the session never
 // receives the whole document.
-func handoffHead(path, body string) string {
-	if len(body) <= handoffInjectLimit {
+func handoffHead(path, body string, limit int) string {
+	if len(body) <= limit {
 		return body
 	}
-	head := body[:handoffInjectLimit]
+	head := body[:limit]
 	if i := strings.LastIndexByte(head, '\n'); i >= 0 {
 		head = head[:i+1]
 	} else {
@@ -627,7 +740,7 @@ func handoffHead(path, body string) string {
 	}
 	return strings.TrimRight(head, "\r\n") + fmt.Sprintf("\n\n[aimem: %s is %d bytes, over the %d-byte session-start limit; only its first %d bytes are shown. "+
 		"Read the file for the rest, and run `aimem handoff compact` to move its history to docs/SESSION-STATE-ARCHIVE.md, which is never injected.]",
-		path, len(body), handoffInjectLimit, len(head))
+		path, len(body), limit, len(head))
 }
 
 // writingNotice is the session-start line for the rule for kept text. A

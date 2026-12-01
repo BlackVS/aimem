@@ -13,6 +13,20 @@ currently 27); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Fixed
+
+- A new session receives the selected process, or a pointer to it, instead
+  of a 2,000-character preview of the handoff. Claude Code and Codex put
+  only a limited amount of a session-start hook's text into the context
+  and replace a longer text by a preview, which held the start of the
+  handoff and none of the process. `aimem session-start` now keeps its text
+  within that limit, and opens with a head naming the selected set and
+  telling the session to read the process before its first action. When
+  the process does not fit beside the handoff, the head names the
+  `process_context` MCP tool and `aimem process show --full`, and the
+  handoff stays in. See the user manual, "What a session receives at its
+  start".
+
 ## [0.13.0] — 2026-12-01
 
 The project schema moves to 27, and it is one-way: a binary of 0.12.2 or
