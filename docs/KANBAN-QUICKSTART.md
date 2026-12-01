@@ -358,6 +358,80 @@ grant; the agent machine needs neither Git nor access to the repository.
 See the [manifest and cache
 contract](ADMIN-MANUAL.md#selecting-a-projects-process-documents).
 
+## Redact or edit a comment
+
+Comments are append-only for every agent and ordinary user. When one
+holds text that must not be there (another project's data, a secret, a
+personal detail), the hub administrator can redact it, or edit it to
+keep the rest. Either way the comment keeps its id, sequence, author and
+time, and its body starts with a line every reader sees, for example
+`[redacted by a hub administrator (alice) on 2026-12-01T10:38:23Z; reason: another project's data]`.
+The reason is optional and shown to everyone: do not repeat what you
+remove.
+
+From any machine that reaches the hub's TLS listener, with the admin
+token in a file only you can read:
+
+```sh
+HUB=https://hub.example:8443
+TOKEN="$HOME/.aimem-admin.token"
+aimem admin comments find COMMENT_ID... --hub "$HUB" --admin-token-file "$TOKEN"
+aimem admin comments redact --reason "another project's data" COMMENT_ID... --hub "$HUB" --admin-token-file "$TOKEN"
+aimem admin comments edit --text-file keep.md COMMENT_ID --hub "$HUB" --admin-token-file "$TOKEN"
+```
+
+Add `--hub-ca-file PATH` or `--hub-pin sha256-…` when the hub's
+certificate is not signed by a CA the machine trusts.
+
+`find` shows where each comment is and its length, never its text.
+`redact` and `edit` show the same list and ask for `yes` (or take
+`--yes`); without a terminal and without `--yes` nothing changes. Many
+ids may be given, or one per line with `--ids-file`. The same command
+again writes nothing and completes what a stopped run left, so a batch
+that stopped can simply be run again: its report lists the ids changed,
+those already so, and those not confirmed.
+On the task page, the admin token sees `redact` and `edit` next to each
+comment, with the same note; other tokens do not.
+
+The hub removes the text from the comment, its search index and the
+stored answer of the request that added it, then rewrites the project's
+store file from its live content, rebuilds the project's journal and
+memory search indexes, and checkpoints the file, so no copy is left in
+the project's database files, including pages that earlier deletes
+freed. This:
+
+- needs free disk space of up to twice the size of the project's store
+  (`journal.db` under the project's directory in the state root);
+- makes every read and write of that project on the hub wait for the
+  whole time (the project's store has one connection), the task page and
+  the agents' calls included;
+- took, on a development machine, 11 seconds for the rewrite alone and
+  85 seconds in all on a 1 GB store that is mostly journal; a hub's disk
+  decides. The command waits up to 10 minutes for each comment, which
+  covers a store of about 5 GB at that rate.
+
+Run a change when no other maintenance of the hub is running (an upgrade,
+a backup, a compaction, or any other process that opens the project's
+store): a second process with the store open can leave the rewrite or the
+checkpoint unfinished.
+
+When a removal step cannot finish (no disk space, the store busy, readers
+holding it), the comment is still changed, and the command says that the
+removed text may remain in the store file. Fix the cause first (free the
+disk space, or wait for the other process to end), because a run again
+needs the same space and starts its own wait. Then run the same command
+again, which completes it, and check that it ends without that warning. It does not reach the
+session journal or memories of sessions that read the text, clients'
+local queues and transcripts, the hub's backups, or another hub the
+data was copied to; clean those separately. The hub's backups include
+the copies its own upgrade leaves beside the state root
+(`aimem.backup-<time>`, and `aimem.failed-<time>` after a rollback; see
+[Upgrades](ADMIN-MANUAL.md#upgrades)): one taken before the redaction
+still holds the text, so remove it once the hub runs well on the
+current release. Agents have no tool for
+this, and an ordinary token is refused. The hub cannot tell a person
+from an agent holding the admin token: keep that token for people.
+
 ## Disable, revoke, and troubleshoot
 
 Run these on the hub as the service user when needed:

@@ -6583,6 +6583,95 @@
         }
       }
     },
+    "/v1/admin/comments/{id}": {
+      "get": {
+        "summary": "Find a task comment by its id",
+        "description": "The hub administrator's lookup of a comment by its id alone, across every project: {id, project, task_id, sequence, actor, created_at, body_bytes, changed}. Never the body. An ordinary token, a peer and a team conversation are refused. Not exposed as an MCP tool.",
+        "x-role": "admin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The comment, without its body"
+          },
+          "403": {
+            "description": "Not the hub administrator's token"
+          },
+          "404": {
+            "description": "No comment with this id"
+          }
+        }
+      }
+    },
+    "/v1/admin/comments/{id}/change": {
+      "post": {
+        "summary": "Redact or edit a task comment",
+        "description": "The hub administrator redacts a comment ({\"form\":\"redacted\",\"reason\":...}) or replaces its text ({\"form\":\"edited\",\"text\":...,\"reason\":...}). The stored body begins with a line naming the change, the administrator, the time and the reason; the comment keeps its id, sequence, author and time, and every read carries `changed`. The removed text is kept nowhere the hub writes: the row, the task search index, the comment's retry receipt, and the store's freed pages and WAL. The same change again writes nothing (written false). residue is set when the change stands but a removal step (the index merge, the rewrite of the store's file, the rebuild of the journal and memory indexes, or the checkpoint) did not finish: the removed text may remain in the store's files, and the same change again completes it. The answer carries no body. Not exposed as an MCP tool (docs/DESIGN-access-control.md, \"Redacting a comment\").",
+        "x-role": "admin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "form"
+                ],
+                "properties": {
+                  "form": {
+                    "type": "string",
+                    "enum": [
+                      "redacted",
+                      "edited"
+                    ]
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "maxLength": 256
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The comment after the change, without its body, with written and, when set, residue"
+          },
+          "400": {
+            "description": "Invalid form, text or reason"
+          },
+          "403": {
+            "description": "Not the hub administrator's token"
+          },
+          "404": {
+            "description": "No comment with this id"
+          }
+        }
+      }
+    },
     "/v1/admin/reservations/{task_id}/recovery/receipts/{operation}/{request_key_digest}": {
       "get": {
         "summary": "Recovery reader: receipts by key digest",

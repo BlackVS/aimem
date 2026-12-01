@@ -68,5 +68,5 @@ var reviewedHoles = []holeEntry{
 	{page: "tasks.html", ctx: ctxInline, expr: `taskURL(d)`, n: 1, ground: "dependency id", why: "go('…') of a dependency"},
 	{page: "tasks.html", ctx: ctxHTML, expr: `mine`, n: 1, why: "showConflict: the revision number of the task the page loaded"},
 	{page: "tasks.html", ctx: ctxInline, expr: `esc(JSON.stringify(attempt))`, n: 1, ground: "json literal", why: "reapply(…) of the viewer's own unsaved edit"},
-	{page: "tasks.html", ctx: ctxInline, expr: `esc(c.id)`, n: 1, ground: "hub-assigned id", why: "the copy link of a comment"},
+	{page: "tasks.html", ctx: ctxInline, expr: `esc(c.id)`, n: 3, ground: "hub-assigned id", why: "the copy link of a comment, and the hub administrator's redact and edit of it"},
 }

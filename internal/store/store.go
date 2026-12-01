@@ -535,7 +535,7 @@ func (r *Registry) Close() {
 	r.dbs = map[string]*DB{}
 }
 
-const currentSchema = 26
+const currentSchema = 27
 
 // SetMeta / GetMeta store small key-value project metadata (e.g. the
 // project's declared knowledge groups, stamped from event pushes so the
@@ -1202,6 +1202,32 @@ UPDATE meta SET value='25' WHERE key='schema_version';`); err != nil {
 		}
 		if err := d.step(add + `CREATE INDEX IF NOT EXISTS idx_tasks_kind ON tasks(kind, archived, state, id);
 UPDATE meta SET value='26' WHERE key='schema_version';`); err != nil {
+			return err
+		}
+	}
+	if v < 27 {
+		// A hub administrator's change to a comment (DESIGN-access-control.md,
+		// "Redacting a comment"): changed records it, and the trigger keeps
+		// the task search index in step with the new body. The index row of
+		// a comment has no comment id, so the trigger removes the rows of the
+		// task whose text is the old body and puts back those of any other
+		// comment of the task with the same body. The step is one-way: an
+		// older binary refuses a newer store.
+		var has bool
+		if err := d.sql.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('task_comments') WHERE name='changed')`).Scan(&has); err != nil {
+			return err
+		}
+		add := ""
+		if !has {
+			add = "ALTER TABLE task_comments ADD COLUMN changed TEXT NOT NULL DEFAULT '';\n"
+		}
+		if err := d.step(add + `CREATE TRIGGER IF NOT EXISTS task_comments_fts_au AFTER UPDATE OF body ON task_comments BEGIN
+  DELETE FROM task_fts WHERE task_id = old.task_id AND kind = 'comment' AND text = old.body;
+  INSERT INTO task_fts(task_id, kind, title, text) VALUES (new.task_id, 'comment', '', new.body);
+  INSERT INTO task_fts(task_id, kind, title, text) SELECT task_id, 'comment', '', body FROM task_comments
+    WHERE task_id = old.task_id AND body = old.body AND id <> old.id;
+END;
+UPDATE meta SET value='27' WHERE key='schema_version';`); err != nil {
 			return err
 		}
 	}

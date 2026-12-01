@@ -177,6 +177,9 @@ type TaskComment struct {
 	Body      string    `json:"body"`
 	Actor     TaskActor `json:"actor"`
 	CreatedAt string    `json:"created_at"`
+	// Changed is set once a hub administrator has redacted or edited the
+	// comment; its body then begins with the line that says so.
+	Changed *CommentChange `json:"changed,omitempty"`
 }
 
 // TaskConflict is the typed CAS failure; Current lets the writer re-read
@@ -731,15 +734,24 @@ func (d *DB) addTaskComment(taskID, body string, actor TaskActor, key string, ch
 
 type rowScanner interface{ Scan(dest ...any) error }
 
+// taskCommentColumns are the columns scanTaskComment reads.
+const taskCommentColumns = `id, task_id, sequence, body, actor, created_at, changed`
+
 func scanTaskComment(row rowScanner) (TaskComment, error) {
 	var c TaskComment
-	var actor string
-	err := row.Scan(&c.ID, &c.TaskID, &c.Sequence, &c.Body, &actor, &c.CreatedAt)
+	var actor, changed string
+	err := row.Scan(&c.ID, &c.TaskID, &c.Sequence, &c.Body, &actor, &c.CreatedAt, &changed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, ErrTaskNotFound
 	}
 	if err != nil {
 		return c, err
+	}
+	if changed != "" {
+		c.Changed = &CommentChange{}
+		if err := json.Unmarshal([]byte(changed), c.Changed); err != nil {
+			return c, err
+		}
 	}
 	return c, json.Unmarshal([]byte(actor), &c.Actor)
 }
@@ -750,7 +762,7 @@ func (d *DB) GetTaskComment(taskID, id string) (TaskComment, error) {
 		return TaskComment{}, ErrTaskNotFound
 	}
 	return scanTaskComment(d.sql.QueryRow(
-		`SELECT id, task_id, sequence, body, actor, created_at FROM task_comments WHERE task_id=? AND id=?`, taskID, id))
+		`SELECT `+taskCommentColumns+` FROM task_comments WHERE task_id=? AND id=?`, taskID, id))
 }
 
 func taskPageLimit(limit int) (int, error) {
@@ -1283,9 +1295,9 @@ func (d *DB) TaskCommentsOrdered(id string, after int64, limit int, desc bool) (
 	if _, err := d.GetTask(id); err != nil {
 		return out, err
 	}
-	query := `SELECT id, task_id, sequence, body, actor, created_at FROM task_comments WHERE task_id=? AND sequence > ? ORDER BY sequence LIMIT ?`
+	query := `SELECT ` + taskCommentColumns + ` FROM task_comments WHERE task_id=? AND sequence > ? ORDER BY sequence LIMIT ?`
 	if desc {
-		query = `SELECT id, task_id, sequence, body, actor, created_at FROM task_comments WHERE task_id=? AND (? = 0 OR sequence < ?) ORDER BY sequence DESC LIMIT ?`
+		query = `SELECT ` + taskCommentColumns + ` FROM task_comments WHERE task_id=? AND (? = 0 OR sequence < ?) ORDER BY sequence DESC LIMIT ?`
 	}
 	args := []any{id, after, limit + 1}
 	if desc {

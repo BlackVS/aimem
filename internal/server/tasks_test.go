@@ -915,6 +915,9 @@ func TestTasksPageIsPublicChrome(t *testing.T) {
 		`"/v1/projects/"+encodeURIComponent(PROJ)+"/epics?include_retired=true"`:                                        true,
 		`"/v1/projects/"+encodeURIComponent(PROJ)+"/epics/"+encodeURIComponent(GOAL)+"/features?include_archived=true"`: true,
 		`"/v1/tasks/"+encodeURIComponent(f.id)`:                                                                         true,
+		// The hub administrator's change to a comment: offered only to the
+		// admin token, which the route alone admits.
+		`"/v1/admin/comments/"+encodeURIComponent(id)+"/change"`: true,
 	}
 	got := map[string]bool{}
 	for _, expr := range apiCallSites(page) {

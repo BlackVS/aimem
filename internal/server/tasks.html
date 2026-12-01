@@ -112,6 +112,8 @@
   .comment.target{border-left-color:var(--moss)}
   .comment .who{color:var(--dim);font-size:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
   .comment .who b{color:var(--bone)}
+  .comment.changed{border-left-style:dashed}
+  .comment .chg{color:var(--rust,var(--dim));font-style:italic}
   .hrow{display:flex;gap:10px;padding:3px 0;border-bottom:1px solid var(--edge);font-size:13px;flex-wrap:wrap}
   .hrow .n{color:var(--amber);width:36px}
   .conflict{border-color:var(--rust)}
@@ -1080,15 +1082,61 @@ async function loadComments(reset){
     const p = await api("/v1/tasks/"+encodeURIComponent(CUR.id)+"/comments?limit=20&after="+CMT.after);
     if(my!==NAV || seq!==SEQ.cmt) return;
     for(const c of p.comments){
-      $("comments").insertAdjacentHTML("beforeend", `<div class="comment" id="c-${esc(c.id)}">
-        <div class="who"><span>${esc(c.actor.kind)}</span><b>${esc(c.actor.name)}</b><span>${ago(c.created_at)}</span><span>#${c.sequence}</span>
-          <button class="act" style="padding:0 6px;font-size:11px" onclick="copy(location.origin+taskURL(CUR.id,'${esc(c.id)}'),'comment link')">copy link</button></div>
-        <div class="prose">${md2html(c.body)}</div></div>`);
+      CMTS[c.id] = c;
+      $("comments").insertAdjacentHTML("beforeend", `<div class="comment${c.changed?' changed':''}" id="c-${esc(c.id)}">
+        <div class="who"><span>${esc(c.actor.kind)}</span><b>${esc(c.actor.name)}</b><span>${ago(c.created_at)}</span><span>#${c.sequence}</span>${c.changed?`<span class="chg">${esc(c.changed.form)} by a hub administrator (${esc(c.changed.by)}) ${ago(c.changed.at)}</span>`:''}
+          <button class="act" style="padding:0 6px;font-size:11px" onclick="copy(location.origin+taskURL(CUR.id,'${esc(c.id)}'),'comment link')">copy link</button>${ME&&ME.role==="admin"?`
+          <button class="act" style="padding:0 6px;font-size:11px" onclick="openChange('${esc(c.id)}','redacted')">redact</button>
+          <button class="act" style="padding:0 6px;font-size:11px" onclick="openChange('${esc(c.id)}','edited')">edit</button>`:''}</div>
+        <div class="prose">${md2html(c.body)}</div><div class="chgform" id="cf-${esc(c.id)}"></div></div>`);
     }
     CMT.after = p.next_cursor||0; $("cmtMore").hidden = !p.next_cursor;
     if(!$("comments").querySelector(".comment")) $("comments").innerHTML = '<div class="dim">no discussion yet</div>';
   }catch(e){ if(e.auth) return boot(); if(my===NAV && seq===SEQ.cmt) $("comments").innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
   finally{ if(seq===SEQ.cmt) $("cmtMore").disabled = false; }
+}
+/* ---------- The hub administrator's change to a comment (admin token only). ----------
+   The hub answers this route only for the admin token; the page offers it
+   only then. The removed text is kept nowhere: the form says so, and asks
+   for a reason that does not repeat it. */
+let CMTS = {};
+function commentText(c){
+  if(!c.changed) return c.body;
+  if(c.changed.form==="redacted") return "";
+  const i = c.body.indexOf("\n\n"); return i<0 ? "" : c.body.slice(i+2);
+}
+function openChange(id, form){
+  const c = CMTS[id], el = $("cf-"+id); if(!c || !el) return;
+  if(el.dataset.form===form){ el.textContent = ""; el.dataset.form = ""; return; }
+  el.dataset.form = form; el.textContent = "";
+  const note = document.createElement("div"); note.className = "dim"; note.style.margin = "6px 0";
+  note.textContent = (form==="redacted"
+      ? "The body is replaced by a line saying it was redacted, by you, now, and why."
+      : "Write the text to keep. A line saying it was edited, by you, now, and why, goes before it.")
+    + " The removed text cannot be recovered. The reason is shown to every reader: do not repeat what you remove.";
+  el.append(note);
+  let text = null;
+  if(form==="edited"){ text = document.createElement("textarea"); text.rows = 5; text.value = commentText(c); el.append(text); }
+  const row = document.createElement("div"); row.className = "row";
+  const reason = document.createElement("input"); reason.className = "grow"; reason.maxLength = 256;
+  reason.placeholder = "reason (optional, one line)"; reason.value = (c.changed && c.changed.reason) || "";
+  const go = document.createElement("button"); go.className = "act";
+  go.textContent = (form==="redacted" ? "redact" : "edit")+" comment #"+c.sequence;
+  const cancel = document.createElement("button"); cancel.className = "act"; cancel.textContent = "cancel";
+  go.addEventListener("click", () => submitChange(id, form, reason, text, go));
+  cancel.addEventListener("click", () => openChange(id, form));
+  row.append(reason, go, cancel); el.append(row);
+}
+async function submitChange(id, form, reason, text, btn){
+  const body = {form, reason: reason.value.trim()};
+  if(form==="edited"){ body.text = text.value; if(!body.text.trim()){ toast("an edit that leaves no text is a redaction: use redact"); return; } }
+  const my = NAV; btn.disabled = true;
+  try{
+    const r = await api("/v1/admin/comments/"+encodeURIComponent(id)+"/change", {method:"POST", body:JSON.stringify(body)});
+    if(my!==NAV) return;
+    toast(r.residue ? "written, but the removed text may remain in the store file: do it again to complete it" : r.written ? "comment #"+r.sequence+" "+form : "already so, unchanged");
+    await loadComments(true);
+  }catch(e){ if(e.auth) return boot(); if(my===NAV){ toast(e.message); btn.disabled = false; } }
 }
 async function addComment(){
   const body = $("cmtBody").value; if(!body.trim()) return;
