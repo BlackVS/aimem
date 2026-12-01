@@ -286,10 +286,25 @@ project has its own store, so this holds per project):
 | The comment's row | `task_comments.body` | Rewritten in place; `changed` is set (schema v27). |
 | The task search index | `task_fts`, row kind `comment`, which keeps its own copy of the text and no comment id | The v27 trigger `task_comments_fts_au` removes the task's index rows whose text is the old body, adds the new body, and puts back any other comment of the task with the same body. An FTS5 `optimize` follows, because a delete leaves the term in the index's segments until they are merged. |
 | The comment's retry receipt | `task_requests`, operation `comment`: its result is the whole comment, and its digest is a SHA-256 over the canonical input, the old body included | The result becomes the comment as it now is, and the digest becomes the digest of the body as it now is. A retry with the original key and text then conflicts and inserts nothing; a retry with the body as it now is replays the changed comment. Deleting the receipt instead would let the first retry write the text again. |
-| Freed space in the store's file, and the WAL | the SQLite pages | The write runs on one connection with `secure_delete` on, which overwrites what it frees, and ends with `wal_checkpoint(TRUNCATE)`, so the WAL keeps no frame from before the change. While readers hold the WAL, the change is written, and the answer says that running it again finishes the checkpoint. |
+| Freed space in the store's file, and the WAL | the SQLite pages: those the change frees, and those earlier deletes and index merges freed, which still hold old text on any store that has lived for a while | After the write, the store's file is rewritten (`VACUUM`) from its live content only, and `wal_checkpoint(TRUNCATE)` copies that into the file and empties the WAL. |
 
 The hub's log carries a comment's id, never its body; the board feed, the
 peer reads and the task and epic history hold no comment text.
+
+**The rewrite and its failure.** The index merge, the rewrite and the
+checkpoint run after the write has committed, to a bound of their own
+(eight minutes) even if the caller goes away, and they run again when the
+change is already in place: the same change repeated writes nothing and
+completes a removal that was interrupted. When one of them does not finish
+(another writer holds the store past its busy wait, the disk has no room,
+readers hold the WAL past ten seconds of tries), the change stands and the
+answer says that the removed text may remain in the store's file and that
+the same change again completes it; it never says that nothing remains. The
+rewrite holds the project's writers while it runs, needs free disk space of
+up to twice the size of the project's store (SQLite's own figure for
+`VACUUM`), and took about 17 seconds per GB of store on a test machine
+(1.7 s for a 97 MB store, 17 s for a 999 MB one). The command waits ten
+minutes for each comment.
 
 **What the operation does not reach**, said to the operator in the manual:
 
@@ -309,7 +324,11 @@ peer reads and the task and epic history hold no comment text.
 operation is a route that takes only the hub administrator's token, the
 admin token minted on the hub's host with `aimem token add --role admin`.
 The `aimem admin comments` command calls it over HTTP, and the board's page
-offers it when the pasted token is that token. An ordinary token, a peer's
+offers it when the pasted token is that token. The local socket's caller
+is the hub administrator for this operation too, as for every other
+administrator route (the permissions table above): it is the service's own
+user, who can read and write the store's files directly, and a change made
+over the socket names "the hub host" as who made it. An ordinary token, a peer's
 credential and a team conversation are refused as on every other
 administrator route, and no MCP tool offers it, so no agent reaches it
 through either facade. The product cannot tell a person from an agent that

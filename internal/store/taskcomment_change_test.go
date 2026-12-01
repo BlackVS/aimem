@@ -2,6 +2,8 @@ package store
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"strings"
@@ -186,16 +188,17 @@ func TestRedactedCommentRetry(t *testing.T) {
 	}
 }
 
-// The removed text is in none of the store's files after the change: the
-// database, the WAL and the shm file are searched for a marker string that
-// was only in the removed body. The marker is one search term, and the
-// search's tail is what the index stores of it whatever prefix it shares
-// with the term before it (the index stores terms prefix-compressed).
-func TestRedactedTextLeavesNoResidue(t *testing.T) {
-	_, db := taskDB(t)
+// residueStore is a store with a history: two comments hold a marker string,
+// thirty more fill pages, and the search index was rebuilt and checkpointed,
+// so pages that held the marker were freed before the change, as on any
+// store that has lived for a while. The marker is one search term, and the search is for its
+// tail, which is what the index stores of it whatever prefix it shares with
+// the term before it (the index stores terms prefix-compressed).
+func residueStore(t *testing.T) (db *DB, ids []string, holds func() []string) {
+	t.Helper()
+	_, db = taskDB(t)
 	const marker, tail = "zzqxv7741removedmarker", "qxv7741removedmarker"
 	task := mustCreate(t, db, "neutral task", "t1")
-	var ids []string
 	for i, body := range []string{"redact " + marker + " whole", "keep this; and " + marker + " out"} {
 		c, err := db.AddTaskComment(task.ID, body, aliceActor, "c"+string(rune('1'+i)))
 		if err != nil {
@@ -203,18 +206,27 @@ func TestRedactedTextLeavesNoResidue(t *testing.T) {
 		}
 		ids = append(ids, c.ID)
 	}
-	files := func() map[string][]byte {
-		out := map[string][]byte{}
-		for _, p := range []string{db.path, db.path + "-wal", db.path + "-shm"} {
-			if b, err := os.ReadFile(p); err == nil {
-				out[p] = b
-			}
+	for i := range 30 {
+		if _, err := db.AddTaskComment(task.ID, "an ordinary comment with ordinary words", aliceActor, "f"+string(rune('a'+i))); err != nil {
+			t.Fatal(err)
 		}
-		return out
 	}
-	holds := func() []string {
+	if err := db.RebuildFTS(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.sql.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		t.Fatal(err)
+	}
+	// The database file must be read; only a WAL or shm file that does not
+	// exist is skipped.
+	holds = func() []string {
+		t.Helper()
 		var in []string
-		for p, b := range files() {
+		for _, p := range []string{db.path, db.path + "-wal", db.path + "-shm"} {
+			b, err := os.ReadFile(p)
+			if err != nil && (p == db.path || !os.IsNotExist(err)) {
+				t.Fatalf("read %s: %v", p, err)
+			}
 			if bytes.Contains(b, []byte(tail)) {
 				in = append(in, p)
 			}
@@ -224,11 +236,51 @@ func TestRedactedTextLeavesNoResidue(t *testing.T) {
 	if len(holds()) == 0 {
 		t.Fatal("the marker is in no file before the change: the check would prove nothing")
 	}
+	return db, ids, holds
+}
+
+// The removed text is in none of the store's files after the change: the
+// database, the WAL and the shm file are searched for the marker, on a store
+// whose index was rebuilt before the change.
+func TestRedactedTextLeavesNoResidue(t *testing.T) {
+	db, ids, holds := residueStore(t)
 	if _, _, err := db.ChangeTaskComment(t.Context(), ids[0], CommentRedacted, "", "host-admin", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := db.ChangeTaskComment(t.Context(), ids[1], CommentEdited, "keep this", "host-admin", ""); err != nil {
 		t.Fatal(err)
+	}
+	if in := holds(); len(in) != 0 {
+		t.Fatalf("the removed text is still in %v", in)
+	}
+}
+
+// A change stopped between its write and the residue steps stands, says
+// that the removed text may remain, and the same change again writes
+// nothing and completes the removal.
+func TestRedactionInterruptedBeforeTheRewrite(t *testing.T) {
+	db, ids, holds := residueStore(t)
+	// The other comment that holds the marker is changed first, so that
+	// only the repeat below can clear what the stopped change left.
+	if _, _, err := db.ChangeTaskComment(t.Context(), ids[1], CommentRedacted, "", "host-admin", ""); err != nil {
+		t.Fatal(err)
+	}
+	orig := scrubResidue
+	scrubResidue = func(context.Context, *sql.Conn) error { return errors.New("stopped") }
+	c, wrote, err := db.ChangeTaskComment(t.Context(), ids[0], CommentRedacted, "", "host-admin", "")
+	scrubResidue = orig
+	if !errors.Is(err, ErrCommentResidue) || !wrote || c.Changed == nil || !strings.Contains(err.Error(), "may remain") {
+		t.Fatalf("stopped: wrote %v, %v", wrote, err)
+	}
+	if got, _ := db.FindTaskComment(ids[0]); got.Changed == nil {
+		t.Fatal("the write did not stand")
+	}
+	if len(holds()) == 0 {
+		t.Fatal("the stopped change left no residue: the repeat would prove nothing")
+	}
+	_, wrote, err = db.ChangeTaskComment(t.Context(), ids[0], CommentRedacted, "", "host-admin", "")
+	if err != nil || wrote {
+		t.Fatalf("repeat: wrote %v, %v", wrote, err)
 	}
 	if in := holds(); len(in) != 0 {
 		t.Fatalf("the removed text is still in %v", in)

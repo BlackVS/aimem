@@ -96,3 +96,32 @@ func TestAdminCommentRoutes(t *testing.T) {
 		t.Fatalf("the search still finds the removed word: %d %s", w.Code, w.Body)
 	}
 }
+
+// The local socket's caller is the hub administrator (the access design's
+// permissions table): through the socket's own handler chain it changes a
+// comment with no token, and the line names the hub host.
+func TestAdminCommentChangeOverTheSocket(t *testing.T) {
+	f := newTaskFixture(t)
+	w := taskReq(t, f.h, "POST", "/v1/projects/alpha/tasks", f.alice, "t1", taskBody)
+	if w.Code != 201 {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	var task, comment struct {
+		ID string `json:"id"`
+	}
+	json.Unmarshal(w.Body.Bytes(), &task)
+	w = taskReq(t, f.h, "POST", "/v1/tasks/"+task.ID+"/comments", f.alice, "c1", `{"body":"a private note"}`)
+	if w.Code != 201 {
+		t.Fatalf("comment: %d %s", w.Code, w.Body)
+	}
+	json.Unmarshal(w.Body.Bytes(), &comment)
+	socket := f.s.localTeamGate(f.s.Handler())
+	w = taskReq(t, socket, "POST", "/v1/admin/comments/"+comment.ID+"/change", "", "", `{"form":"redacted"}`)
+	if w.Code != 200 {
+		t.Fatalf("over the socket: %d %s", w.Code, w.Body)
+	}
+	w = taskReq(t, f.h, "GET", "/v1/tasks/"+task.ID+"/comments/"+comment.ID, f.alice, "", "")
+	if !strings.Contains(w.Body.String(), "redacted by a hub administrator (the hub host) on ") {
+		t.Fatalf("the line: %s", w.Body)
+	}
+}

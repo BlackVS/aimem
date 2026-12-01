@@ -16,7 +16,10 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 	"unicode/utf8"
+
+	"aimem/internal/store"
 )
 
 const adminUsage = `usage: aimem admin comments find   ID... [hub flags]
@@ -36,8 +39,15 @@ text is kept nowhere the hub writes.
 
 redact and edit first show what they will change. Without --yes they ask
 for "yes" on the terminal; any other answer, or no terminal, changes
-nothing. The same change again changes nothing, so a batch that stopped can
-be run again. The reason is one line; do not repeat what you remove.
+nothing. The same change again writes nothing and completes the removal,
+so a batch that stopped can be run again. The reason is one line; do not
+repeat what you remove.
+
+Each change ends by rewriting the project's store file, so that no freed
+page keeps the removed text. The rewrite needs free disk space of up to
+twice the store's size, holds the project's writers meanwhile, and took
+about 17 seconds per GB of store on a test machine. The command waits up
+to 10 minutes for each comment.
 
 IDs may also be given one per line in a file with --ids-file PATH.
 
@@ -50,7 +60,9 @@ Hub flags (after the other arguments), as for aimem reservation recover:
 
 What this does not reach: the session journal and the memories of sessions
 that read or wrote the text, the clients' local queues and transcripts, the
-hub's backups, and another hub the data was copied to (docs/USER-MANUAL.md).`
+hub's backups (the upgrade's own copies of the state included), and another
+hub the data was copied to (docs/KANBAN-QUICKSTART.md, "Redact or edit a
+comment").`
 
 func adminCmd(args []string) error {
 	return runAdmin(args, os.Stdin, os.Stdout, stdinIsTerminal())
@@ -156,6 +168,8 @@ func runAdmin(args []string, stdin io.Reader, out io.Writer, terminal bool) erro
 	if err != nil {
 		return err
 	}
+	// A change waits for the hub's rewrite of the project's store.
+	c.http.Timeout = adminCommentWait
 
 	// The list first: where each comment is, never its text.
 	var found []string
@@ -195,34 +209,41 @@ func runAdmin(args []string, stdin io.Reader, out io.Writer, terminal bool) erro
 		}
 	}
 
-	// The change, one comment at a time; a stop names what was done.
-	var done []string
+	// The change, one comment at a time; a stop names what was written,
+	// what was already so, and what is not confirmed.
+	var changed, already []string
 	residue := false
+	past := map[string]string{"redact": "redacted", "edit": "edited"}[verb]
 	for i, id := range found {
 		f, _, err := adminCall(c, http.MethodPost, "/v1/admin/comments/"+url.PathEscape(id)+"/change", body)
 		if err != nil {
-			return fmt.Errorf("%w\nchanged: %s\nnot confirmed: %s\nThe same command again changes only what is left.",
-				err, orNoneList(done), strings.Join(found[i:], " "))
+			return fmt.Errorf("%w\nchanged: %s\nalready so: %s\nnot confirmed: %s\nThe same command again changes only what is left.",
+				err, orNoneList(changed), orNoneList(already), strings.Join(found[i:], " "))
 		}
-		done = append(done, id)
-		switch {
-		case f.Residue != "":
+		state := "already so, unchanged"
+		if f.Written {
+			changed, state = append(changed, id), past
+		} else {
+			already = append(already, id)
+		}
+		if f.Residue != "" {
 			residue = true
-			fmt.Fprintf(out, "%s  %s, but the hub's write-ahead log still waits for a checkpoint\n", id, verb+"ed")
-		case f.Written:
-			fmt.Fprintf(out, "%s  %s\n", id, map[string]string{"redact": "redacted", "edit": "edited"}[verb])
-		default:
-			fmt.Fprintf(out, "%s  already so, unchanged\n", id)
+			state += ", but the removed text may remain in the hub's store file"
 		}
+		fmt.Fprintf(out, "%s  %s\n", id, state)
 	}
 	switch {
 	case residue:
-		return errors.New("run the same command again to finish the checkpoint")
+		return errors.New("the removed text may remain in a project's store file: run the same command again to complete it")
 	case missing > 0:
 		return fmt.Errorf("%d of %d comments not found", missing, len(ids))
 	}
 	return nil
 }
+
+// adminCommentWait is how long the command waits for one change: the hub's
+// bound for the residue steps, and room for the write and the answer.
+const adminCommentWait = store.ScrubBound + 2*time.Minute
 
 // adminIDs reads the comment IDs from the arguments and an optional file.
 func adminIDs(args []string, file string) ([]string, error) {

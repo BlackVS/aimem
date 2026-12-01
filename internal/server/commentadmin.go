@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"net/http"
+	"time"
 
 	"aimem/internal/store"
 )
@@ -64,12 +65,17 @@ func (s *Server) adminChangeComment(w http.ResponseWriter, r *http.Request) {
 	if !s.decodeTaskBody(w, r, &req) {
 		return
 	}
+	// The rewrite of the project's store can outlast the local socket's
+	// 30-second write deadline: the answer waits for its bound.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(store.ScrubBound + time.Minute))
 	project, db, _, err := s.reg.LocateComment(r.PathValue("id"))
 	if err != nil {
 		s.taskError(w, err)
 		return
 	}
-	admin := "hub-admin"
+	// The local socket's caller is the hub administrator too, with no
+	// token to name it: the line names the hub host.
+	admin := "the hub host"
 	if id, ok := IdentityFrom(r.Context()); ok && id.Name != "" {
 		admin = id.Name
 	}
@@ -78,6 +84,7 @@ func (s *Server) adminChangeComment(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, store.ErrCommentResidue):
 		out.Residue = err.Error()
+		s.log.Warn("task comment changed, residue steps did not finish", "project", project, "comment", c.ID, "err", err)
 	case err != nil:
 		s.taskError(w, err)
 		return

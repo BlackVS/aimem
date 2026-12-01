@@ -373,23 +373,44 @@ From any machine that reaches the hub's TLS listener, with the admin
 token in a file only you can read:
 
 ```sh
-HUB="--hub https://hub.example:8443 --admin-token-file ~/.aimem-admin.token"
-aimem admin comments find COMMENT_ID... $HUB
-aimem admin comments redact --reason "another project's data" COMMENT_ID... $HUB
-aimem admin comments edit --text-file keep.md COMMENT_ID $HUB
+HUB=https://hub.example:8443
+TOKEN="$HOME/.aimem-admin.token"
+aimem admin comments find COMMENT_ID... --hub "$HUB" --admin-token-file "$TOKEN"
+aimem admin comments redact --reason "another project's data" COMMENT_ID... --hub "$HUB" --admin-token-file "$TOKEN"
+aimem admin comments edit --text-file keep.md COMMENT_ID --hub "$HUB" --admin-token-file "$TOKEN"
 ```
+
+Add `--hub-ca-file PATH` or `--hub-pin sha256-…` when the hub's
+certificate is not signed by a CA the machine trusts.
 
 `find` shows where each comment is and its length, never its text.
 `redact` and `edit` show the same list and ask for `yes` (or take
 `--yes`); without a terminal and without `--yes` nothing changes. Many
 ids may be given, or one per line with `--ids-file`. The same command
-again changes nothing, so a batch that stopped can simply be run again.
+again writes nothing and completes what a stopped run left, so a batch
+that stopped can simply be run again: its report lists the ids changed,
+those already so, and those not confirmed.
 On the task page, the admin token sees `redact` and `edit` next to each
 comment, with the same note; other tokens do not.
 
 The hub removes the text from the comment, its search index and the
-stored answer of the request that added it, and checkpoints the file, so
-no copy is left in the project's database files. It does not reach the
+stored answer of the request that added it, then rewrites the project's
+store file from its live content and checkpoints it, so no copy is left
+in the project's database files, including pages that earlier deletes
+freed. The rewrite:
+
+- needs free disk space of up to twice the size of the project's store
+  (`journal.db` under the project's directory in the state root);
+- holds the project's writers while it runs: an agent's write to that
+  project may wait, or fail as busy and need to be retried;
+- took about 17 seconds per GB of store on a test machine (1.7 s for
+  97 MB, 17 s for 999 MB); the command waits up to 10 minutes for each
+  comment.
+
+When the rewrite cannot finish (no disk space, the store busy, readers
+holding it), the comment is still changed, and the command says that the
+removed text may remain in the store file and to run the same command
+again, which completes it. It does not reach the
 session journal or memories of sessions that read the text, clients'
 local queues and transcripts, the hub's backups, or another hub the
 data was copied to; clean those separately. The hub's backups include

@@ -1134,7 +1134,7 @@ async function submitChange(id, form, reason, text, btn){
   try{
     const r = await api("/v1/admin/comments/"+encodeURIComponent(id)+"/change", {method:"POST", body:JSON.stringify(body)});
     if(my!==NAV) return;
-    toast(r.residue ? "written; run it again to finish the hub's checkpoint" : r.written ? "comment #"+r.sequence+" "+form : "already so, unchanged");
+    toast(r.residue ? "written, but the removed text may remain in the store file: do it again to complete it" : r.written ? "comment #"+r.sequence+" "+form : "already so, unchanged");
     await loadComments(true);
   }catch(e){ if(e.auth) return boot(); if(my===NAV){ toast(e.message); btn.disabled = false; } }
 }

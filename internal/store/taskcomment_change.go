@@ -14,9 +14,11 @@ import (
 // "Redacting a comment"). Comments are append-only for every role; this is
 // the one exception, for text that must not be there. The removed text is
 // kept nowhere: the row is rewritten in place, the search index follows by
-// trigger (schema v27), the comment's retry receipt is rewritten, and the
-// write runs with secure_delete and ends in an index merge and a WAL
-// checkpoint, so no page of the store's files still holds it.
+// trigger (schema v27) and the comment's retry receipt is rewritten. Then
+// the residue steps run: an index merge, a rewrite of the store's file
+// (VACUUM) from its live content only, which also drops what earlier
+// deletes and index merges left in freed pages, and a WAL checkpoint, so no
+// page of the store's files still holds it.
 
 // The two forms of a change.
 const (
@@ -60,13 +62,27 @@ func commentText(c TaskComment) string {
 	}
 }
 
-// ErrCommentResidue is returned with a written change when the WAL could
-// not be checkpointed because readers held it: the old text may remain in
-// the WAL until a checkpoint. Running the same change again finishes it.
-var ErrCommentResidue = errors.New("the change is written, but the write-ahead log could not be checkpointed while readers held it; run the same change again to finish it")
+// ErrCommentResidue is returned with the comment when its change stands but
+// a residue step did not finish (the store was busy, the disk had no room,
+// readers held the WAL): the removed text may remain in the store's files.
+// The same change again writes nothing and runs the residue steps again.
+var ErrCommentResidue = errors.New("the change is written, but the removed text may remain in the project's store file; run the same change again to complete it")
 
-// checkpointTries bounds the checkpoint's retries while readers hold the WAL.
-var checkpointTries = 20
+// residueError is ErrCommentResidue with the step's own error.
+type residueError struct{ cause error }
+
+func (e residueError) Error() string        { return ErrCommentResidue.Error() + " (" + e.cause.Error() + ")" }
+func (e residueError) Is(target error) bool { return target == ErrCommentResidue }
+func (e residueError) Unwrap() error        { return e.cause }
+
+// ScrubBound bounds the residue steps of one change. The rewrite takes time
+// in proportion to the project's store; the bound is set from a measured
+// rewrite (docs/KANBAN-QUICKSTART.md, "Redact or edit a comment").
+const ScrubBound = 8 * time.Minute
+
+// checkpointWait bounds the checkpoint while readers hold the WAL: each try
+// gives up at once on a busy reader instead of waiting out busy_timeout.
+var checkpointWait = 10 * time.Second
 
 // FindTaskComment reads one comment by its id alone.
 func (d *DB) FindTaskComment(id string) (TaskComment, error) {
@@ -93,24 +109,35 @@ func (d *DB) ChangeTaskComment(ctx context.Context, id, form, text, by, reason s
 		return TaskComment{}, false, err
 	}
 	defer conn.Close()
-	// secure_delete overwrites what a write frees, in a page and on the
-	// freelist; it is set on this connection only, and reset before the
-	// connection goes back to the pool.
-	if _, err := conn.ExecContext(ctx, `PRAGMA secure_delete=ON`); err != nil {
-		return TaskComment{}, false, err
-	}
-	defer conn.ExecContext(context.Background(), `PRAGMA secure_delete=OFF`)
 
 	c, wrote, err := changeComment(ctx, conn, id, form, text, by, reason)
 	if err != nil {
 		return c, false, err
 	}
-	// The trigger's deletes leave the old tokens in the index's segments
-	// until a merge: optimize rewrites the index into one segment.
-	if _, err := conn.ExecContext(ctx, `INSERT INTO task_fts(task_fts) VALUES('optimize')`); err != nil {
-		return c, wrote, err
+	// The change is committed: the residue steps run to their own bound
+	// even if the caller goes away, and run again when the change is
+	// already in place, so a repeat completes an interrupted one.
+	scrubCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ScrubBound)
+	defer cancel()
+	if err := scrubResidue(scrubCtx, conn); err != nil {
+		return c, wrote, residueError{err}
 	}
-	return c, wrote, checkpoint(ctx, conn)
+	return c, wrote, nil
+}
+
+// scrubResidue clears the removed text from the store's files: optimize
+// merges the index's segments (the trigger's deletes leave old tokens in
+// them until a merge), VACUUM rewrites the file from its live content only,
+// and the checkpoint copies that into the file and truncates the WAL. A
+// variable so that a test can stop between the write and these steps.
+var scrubResidue = func(ctx context.Context, conn *sql.Conn) error {
+	if _, err := conn.ExecContext(ctx, `INSERT INTO task_fts(task_fts) VALUES('optimize')`); err != nil {
+		return fmt.Errorf("index merge: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, `VACUUM`); err != nil {
+		return fmt.Errorf("rewrite: %w", err)
+	}
+	return checkpoint(ctx, conn)
 }
 
 func commentChangeArgs(form, text, by, reason string) error {
@@ -196,15 +223,24 @@ func rewriteCommentReceipts(ctx context.Context, tx *sql.Tx, c TaskComment) erro
 }
 
 // checkpoint copies the WAL into the store's file and truncates it, so the
-// WAL holds no frame of a page from before the change.
+// WAL holds no frame of a page from before the change. Each try gives up at
+// once on a busy reader; the tries end at checkpointWait.
 func checkpoint(ctx context.Context, conn *sql.Conn) error {
-	for i := 0; i < checkpointTries; i++ {
+	if _, err := conn.ExecContext(ctx, `PRAGMA busy_timeout=0`); err != nil {
+		return err
+	}
+	defer conn.ExecContext(context.Background(), `PRAGMA busy_timeout=5000`)
+	deadline := time.Now().Add(checkpointWait)
+	for {
 		var busy, logFrames, done int
 		if err := conn.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logFrames, &done); err != nil {
-			return err
+			return fmt.Errorf("checkpoint: %w", err)
 		}
 		if busy == 0 {
 			return nil
+		}
+		if time.Now().After(deadline) {
+			return errors.New("checkpoint: readers held the write-ahead log")
 		}
 		select {
 		case <-ctx.Done():
@@ -212,7 +248,6 @@ func checkpoint(ctx context.Context, conn *sql.Conn) error {
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	return ErrCommentResidue
 }
 
 // LocateComment finds a comment by its id alone across every ordinary

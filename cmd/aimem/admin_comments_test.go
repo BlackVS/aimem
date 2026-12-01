@@ -102,8 +102,10 @@ func TestAdminCommentsCLI(t *testing.T) {
 	}
 }
 
-// A batch that loses the hub in the middle names what was changed and what
-// was not; the same command again finishes it.
+// A batch that loses the hub in the middle names what was changed, what
+// was already so and what is not confirmed; the same command again
+// finishes it. The batch starts with a comment that is already redacted,
+// which must not be reported as changed.
 func TestAdminCommentsCLIInterrupted(t *testing.T) {
 	var changes atomic.Int64
 	g := newIdentityCLIRig(t, func(h http.Handler) http.Handler {
@@ -138,12 +140,16 @@ func TestAdminCommentsCLIInterrupted(t *testing.T) {
 		}
 		ids = append(ids, c.ID)
 	}
+	if _, _, err := db.ChangeTaskComment(t.Context(), ids[0], store.CommentRedacted, "", "admin", ""); err != nil {
+		t.Fatal(err)
+	}
 	_, err = g.admin(t, "", false, append([]string{"redact", "--yes"}, ids...)...)
-	if err == nil || !strings.Contains(err.Error(), "changed: "+ids[0]) || !strings.Contains(err.Error(), "not confirmed: "+ids[1]+" "+ids[2]) {
+	if err == nil || !strings.Contains(err.Error(), "\nchanged: none\n") || !strings.Contains(err.Error(), "\nalready so: "+ids[0]+"\n") ||
+		!strings.Contains(err.Error(), "\nnot confirmed: "+ids[1]+" "+ids[2]+"\n") {
 		t.Fatalf("interrupted: %v", err)
 	}
 	out, err := g.admin(t, "", false, append([]string{"redact", "--yes"}, ids...)...)
-	if err != nil || !strings.Contains(out, ids[0]+"  already so, unchanged") || !strings.Contains(out, ids[2]+"  redacted") {
+	if err != nil || !strings.Contains(out, ids[0]+"  already so, unchanged") || !strings.Contains(out, ids[1]+"  redacted") || !strings.Contains(out, ids[2]+"  redacted") {
 		t.Fatalf("again: %v\n%s", err, out)
 	}
 }
