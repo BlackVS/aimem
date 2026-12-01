@@ -701,3 +701,27 @@ func TestGoalReadyOptionalOnlyAndEmpty(t *testing.T) {
 		}
 	}
 }
+
+// A position tie counts only among the features of a task's best tier: a
+// task on a mandatory and an optional feature at the same position is path.
+// Two features of that tier at one position leave it undecided.
+func TestTieOnlyWithinTheBestTier(t *testing.T) {
+	h := procviewtest.Example()
+	h.Add("M1", "[P1/S] on a mandatory and an optional feature at position 2", "READY")
+	h.Confirm("F2", "M1")
+	h.AddFeature("FO", 2, "optional", "M1")
+	h.Add("M2", "[P1/S] on two mandatory features at position 6", "READY")
+	h.AddFeature("FA", 6, "mandatory", "M2")
+	h.AddFeature("FB", 6, "mandatory", "M2")
+	n := readExample(t, h)
+	byID := map[string]OpenTask{}
+	for _, o := range append(slices.Clone(n.OpenTasks), n.Undecided...) {
+		byID[o.ID] = o
+	}
+	if o := byID["M1"]; o.Tier != Path {
+		t.Errorf("M1: %q %q, want path: the optional feature at the same position is not of its best tier", o.Tier, o.Ground)
+	}
+	if o := byID["M2"]; o.Tier != "" || !strings.Contains(o.Ground, "a tie") {
+		t.Errorf("M2: %q %q, want undecided by a tie", o.Tier, o.Ground)
+	}
+}

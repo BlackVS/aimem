@@ -17,13 +17,16 @@ type verdict struct {
 }
 
 // tier is the reader's tier rule, in this file (tier, direct and the
-// release pass) until the process text carries the tiers; the check against
-// that text changes only this file. The rule (the architect's answer of 2026-11-30 on the owner's
-// review decision 3, docs/DESIGN-process-views.md section 11):
+// release pass). The process set states the same seven cases in the same
+// order (processes/aimem/handbook.md, "Tiers and pickup"), and
+// TestHandbookStatesTheRule holds the two together: a change to one is a
+// change to both. The rule (the architect's answer of 2026-11-30 on the
+// owner's review decision 3, docs/DESIGN-process-views.md section 11):
 //
 //  1. Urgent: the title's bracket starts with P0.
-//  2. Path: on the way of a mandatory feature of the goal (its confirmed
-//     tasks and their dependencies, to any depth, across projects).
+//  2. Path: on the way of a mandatory feature of the goal that is not
+//     cancelled or archived (its confirmed tasks and their dependencies, to
+//     any depth, across projects).
 //  3. Next: the same for an optional feature.
 //  4. A task on a feature's way takes that tier even when marked support:
 //     what the task serves, not its label.
@@ -32,8 +35,9 @@ type verdict struct {
 //  6. Support: the bracket says `support`, or the task is on no feature's
 //     way and not in the goal's epic: it serves nothing of the goal.
 //  7. Otherwise undecided: a task in the goal's epic that nobody said what
-//     it serves; so is a task whose earliest feature, by position, shares
-//     that position with another feature it is on the way of.
+//     it serves; so is a task whose earliest feature of its best tier, by
+//     position, shares that position with another feature of that tier it
+//     is on the way of.
 func (r *reader) tier(id, title, epic string) (verdict, error) {
 	if v, ok := r.tiers[id]; ok {
 		return v, nil

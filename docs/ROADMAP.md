@@ -98,18 +98,21 @@ Only promote a task to READY once its objective, acceptance criteria,
 non-goals and next action are concrete. Dependencies express agreed delivery
 order; they are advisory and must be checked by the agent.
 
-Agent pickup policy: honor an explicit user selection first, while checking
-readiness and dependencies; otherwise select an eligible READY task whose
-dependencies are DONE, following the delivery sequence above. Break ties
-by oldest task ID. The service lists by ID (approximately creation order),
-not priority, and has no automatic allocator. Read the full task, then
-replace its state with IN_PROGRESS under the revision just read, preserving
-all content and setting the acting assignee when a configured identity is
-available. A conflict requires re-reading and choosing again; never continue
-on a stale claim. An IN_PROGRESS task needs an explicit handoff before a
-different agent resumes it. This is a process convention, not a server-side
-lease or ownership restriction. If nothing is eligible, triage backlog with
-the user instead of treating its display order as authorization to start.
+Agent pickup policy: the goal-driven pickup of the selected process set
+(processes/aimem/handbook.md, "Tiers and pickup") is the rule, and where
+this paragraph differs, the handbook wins. Honor an explicit user selection
+first, while checking readiness and dependencies; otherwise select an
+eligible READY task whose dependencies are DONE, following the delivery
+sequence above. Break ties by oldest task ID. The service lists by ID
+(approximately creation order), not priority, and has no automatic
+allocator. Read the full task, then replace its state with IN_PROGRESS under
+the revision just read, preserving all content and setting the acting
+assignee when a configured identity is available. A conflict requires
+re-reading and choosing again; never continue on a stale claim. An
+IN_PROGRESS task needs an explicit handoff before a different agent resumes
+it. This is a process convention, not a server-side lease or ownership
+restriction. If nothing is eligible, triage backlog with the user instead of
+treating its display order as authorization to start.
 
 This remains the standalone-agent workflow. Under the proposed team protocol,
 joined workers wait for addressed coordinator assignments and do not pick tasks

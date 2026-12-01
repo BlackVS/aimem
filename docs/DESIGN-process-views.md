@@ -475,8 +475,8 @@ for the numbers through the MCP tools alone, so the reads are offered as the
 tool `process_numbers` on the checkout-bound server as well as the command
 `aimem process draft` (section 6 held the tool back; it costs 1,203 bytes of
 the standalone set). Second, a task's tier follows what it serves, not its
-label (the review's decision 3), so the reader's rule replaces section 3's
-until the process text carries the tiers: urgent for a `P0` bracket; path or
+label (the review's decision 3), so the reader's rule replaces section 3's,
+as the process set's handbook now states it ("Tiers and pickup"): urgent for a `P0` bracket; path or
 next for a task on a mandatory or an optional feature's way, through
 dependencies at any depth and across projects, even when it is marked
 `support`; for a task marked `release` and on no feature's way, the best tier

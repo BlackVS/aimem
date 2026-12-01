@@ -36,7 +36,7 @@ type Params struct {
 }
 
 // Rule names the tier rule Read computes, so an answer says which one.
-const Rule = "the reader's rule until the process text carries the tiers (docs/DESIGN-process-views.md, section 11)"
+const Rule = "the tier rule of the process set's handbook, \"Tiers and pickup\" (docs/DESIGN-process-views.md, section 11)"
 
 // Numbers is the answer. Its JSON form is what process_numbers returns and
 // what `aimem process draft --json` prints.
