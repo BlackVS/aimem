@@ -387,15 +387,19 @@ What the mark refuses or changes:
   without confirmed tasks cannot carry the mark.
 - **Setting the mark when the list is already finished:** the hub closes
   the feature. When every confirmed task is in the feature's own project,
-  the close is in the mark's own write. When one is in another project,
-  the mark's route calls the function of section 7.5 after the mark's
-  commit and before its answer. Either way the answer shows the feature as
-  it then stands. When it closed, the feature is DONE, and the history shows
-  two revisions: the mark's, by the person, then the close's, by the hub.
-  When the function decided nothing because a revision moved between its
-  two reads, the answer shows the mark set and the feature open, and says
-  that the next trigger or the hub's next start decides. A retry with the
-  same idempotency key replays the mark's receipt.
+  the close is in the mark's own write, and the answer shows the feature
+  DONE. When one is in another project, the mark's route calls the function
+  of section 7.5 after the mark's commit. Either way the answer is the
+  mark's committed receipt, and a retry with the same idempotency key
+  returns an equal answer. With a confirmed task in another project, the
+  receipt shows the feature as the mark's write left it, open and marked,
+  and carries the fixed field `close_decided_after: true`: the hub decides
+  the close after the mark, and the caller reads the feature for its state.
+  A retry runs the function again, which is idempotent. When the feature
+  closed, the history shows two revisions: the mark's, by the person, then
+  the close's, by the hub. When the function decided nothing because a
+  revision moved between its two reads, the feature stays open and marked,
+  and the next trigger or the hub's next start decides.
 
 **Rejected: the mark inside `feature` (the link).** `set_feature` states the
 link whole, so an older client's `set_feature` would clear the mark. A
@@ -474,8 +478,10 @@ path the close was made in `via`:
 - `"via": "write"`: in the task's own write transaction (section 7.2);
 - `"via": "carry"`: after the commit of a task's write in another project
   (section 10);
-- `"via": "mark"`: in the mark's own write. `task` names the confirmed task
-  with the latest DONE;
+- `"via": "mark"`: the mark's write triggered the close, whether in that
+  write (a same-project list) or right after its commit (a list with a task
+  in another project). `task` names the confirmed task with the latest
+  DONE;
 - `"via": "sweep"`: by the sweep at the hub's start (section 10). `task`
   names the confirmed task with the latest DONE, read from the task store's
   state feed (`task_state_changes`, the `at` of its last move to DONE).
@@ -586,28 +592,34 @@ principal, and a reader could take it for an administrator's act.
 The hub's rule only ever moves a feature to DONE; nothing in it moves one
 back. After a close, a confirmed task may still be moved, since task states
 have no forced graph (`tasks.go:60`). The case this section is about is one
-condition, the same for the notice and for the listing's mark: the feature
-was closed by the hub, and now one of its confirmed tasks is neither DONE
-nor CANCELLED, or every one of them is CANCELLED. A write that brings this
+condition, the same for the notice and for the listing's field: the
+feature is DONE, it carries the mark, and one of its confirmed tasks is
+neither DONE nor CANCELLED, or every one of them is CANCELLED. Who closed
+the feature is not part of it. The mark stays on a closed feature until a
+person clears it, and a reopen is refused while it is set, so the
+condition needs no history read and no field kept in step with edits. It
+also covers a marked feature that a person set DONE while a confirmed task
+was open: for the reader it is the same fact, a closed feature whose stated
+list is not finished. A write that brings this
 about (a task moved out of DONE or CANCELLED to an open state, or the last
 DONE one CANCELLED) gets the notice. When that happens:
 
-- The task's write answer carries a notice naming the closed feature: "the
-  hub closed feature <id> at its revision N; this task is now <state>. If
-  the feature's check no longer holds, clear its mark
+- The task's write answer carries a notice naming the closed feature:
+  "feature <id> is DONE and this task is now <state>. If the feature's
+  check no longer holds, clear its mark
   (`mark_feature_complete` with `complete: false`), then reopen it."
-- The features listing marks the feature `closed_on_reopened_task: true`
-  while the condition holds now: a task that finishes again makes the close
-  hold again, and the mark drops. The numbers and the board's page show that
-  mark. Nothing stores it: the listing derives it when read, as true when
-  the feature is DONE, its latest history row has the actor `hub`, and the
-  condition above holds.
+- The features listing shows `done_with_unfinished_task: true` while the
+  condition holds now: a task that finishes again makes the field drop.
+  The numbers and the board's page show it. Nothing stores it: the listing
+  derives it when read from the feature's state, its mark and its confirmed
+  tasks' states. Who closed the feature, and at which revision, is in its
+  history.
 - If the goal is already REACHED, the feature cannot be reopened anyway
   (`checkReachedGoalFeature`, `features.go:148-169`), and the notice says
   so.
 
 The notice reaches only the writer of the task's own project. A feature of
-another project sees the mark in its listing (section 10).
+another project shows the field in its listing (section 10).
 
 **Rejected (the owner's alternative): an automatic reopen** of a feature the
 hub closed, while the goal is OPEN and nobody has written the feature since.
@@ -715,9 +727,9 @@ state the fault model excludes.
 | --- | --- |
 | `PUT /v1/tasks/{id}/feature/tasks-complete` | new: set or clear the mark (section 6) |
 | `POST /v1/tasks/{id}/feature/tasks` | refuses on a marked feature (O3) |
-| `PUT /v1/tasks/{id}` on a marked feature | refuses a change to the set of `dependencies` (O3), and a move out of DONE or CANCELLED (section 6) |
+| `PUT /v1/tasks/{id}` on a marked feature | refuses a change to the set of `dependencies` (O3) or to `acceptance_criteria`, and a move out of DONE or CANCELLED (section 6) |
 | `PUT /v1/tasks/{id}`, `POST /v1/projects/{p}/tasks`, reservation and team finalize | a DONE or CANCELLED applies the rule (section 7.1); the answer may carry `feature_closed` and `feature_notice` |
-| `GET /v1/tasks/{id}`, the features listing | show `tasks_complete`; the listing adds `goal_ready`, `unfinished_optional`, `closed_on_reopened_task` |
+| `GET /v1/tasks/{id}`, the features listing | show `tasks_complete`; the listing adds `goal_ready`, `unfinished_optional`, `done_with_unfinished_task` |
 | `GET /v1/tasks/{id}/history` | a change may carry `cause`; the actor may be `hub` |
 | MCP | new tool `mark_feature_complete`; `update_task` and `list_features` describe the new answer fields |
 
@@ -786,9 +798,9 @@ The increments, ranked for after the goal. None is finer than S.
 | # | Increment | Size | Surface | Check |
 | --- | --- | --- | --- | --- |
 | I2 | The mark: its field, route, MCP tool and OpenAPI entry; the refusals of section 6; `confirm_feature_task` refuses on a marked feature | S | sensitive: a new write route and its grants | tests: set and clear under a revision check and an idempotency key; an older `update_task` or `set_feature` keeps the mark; a confirmation on a marked feature is refused; an `update_task` on a marked feature that adds or removes a dependency is refused, and one that sends the list back unchanged passes; a reopen of a marked closed feature is refused, and clearing the mark on it is accepted; an `update_task` that changes a marked feature's `acceptance_criteria` is refused, and one that changes only its objective or title passes |
-| I3 | The same-project close: the rule of 7.1 in the task-write transaction, the evidence references, the history `cause` and the actor `hub`, the notice of section 8, the refusal text of section 5; `closed_on_reopened_task` in the features listing | M | sensitive: the task-write routes | tests for cases 1 to 3 of section 4 as fixtures; a retried DONE replays its receipt and closes nothing twice; two DONE writes of one feature's tasks close it once (7.5); all-CANCELLED does not close; a full evidence list does not close and the task commits; a REACHED goal is never written; a closed feature whose mark is cleared, reopened by a person and the hub restarted, is still open |
+| I3 | The same-project close: the rule of 7.1 in the task-write transaction, the evidence references, the history `cause` and the actor `hub`, the notice of section 8, the refusal text of section 5; `done_with_unfinished_task` in the features listing | M | sensitive: the task-write routes | tests for cases 1 to 3 of section 4 as fixtures; a retried DONE replays its receipt and closes nothing twice; two DONE writes of one feature's tasks close it once (7.5); all-CANCELLED does not close; a full evidence list does not close and the task commits; a REACHED goal is never written; a closed feature whose mark is cleared, reopened by a person and the hub restarted, is still open; a closed feature whose title a person edited, then a confirmed task reopened, shows `done_with_unfinished_task`; a marked feature a person set DONE with a confirmed task open shows it too |
 | I5 | `goal_ready` and `unfinished_optional` in the features listing; the numbers read them; the board's features view shows the line | S | ordinary (read paths and the page) | tests on the listing; the numbers equal before and after on the existing fixtures; the page checked in a browser |
-| I4 | The carry across projects after commit, and the sweep at the hub's start | M | sensitive: a write to a second project's store under the hub's authority | tests: a DONE in A closes a marked feature in B; a hub stopped after A's commit closes B at its start; a reopen in A before the carry leaves B open; a carry and the sweep on one feature close it once, the loser finding nothing to do (7.5); each task-write route calls the carry (7.4); X read DONE with Y open, X reopened, Y finished, and the carry writes nothing (7.5); the mark is the last write, with a finished task in another project, and its answer shows the feature DONE, or open when a revision moved between the reads |
+| I4 | The carry across projects after commit, and the sweep at the hub's start | M | sensitive: a write to a second project's store under the hub's authority | tests: a DONE in A closes a marked feature in B; a hub stopped after A's commit closes B at its start; a reopen in A before the carry leaves B open; a carry and the sweep on one feature close it once, the loser finding nothing to do (7.5); each task-write route calls the carry (7.4); X read DONE with Y open, X reopened, Y finished, and the carry writes nothing (7.5); the mark is the last write, with a finished task in another project, and its first answer and its replay are equal, both carrying `close_decided_after`, and a read then shows the feature DONE |
 
 I2 comes before I3, because the rule needs the mark. I5 does not depend on
 either and may come first. I4 comes last. There is no I1: the number was
