@@ -1,0 +1,477 @@
+# Messages between agents
+
+Status: **proposal**, reviewed by the owner on 2026-12-02 and put here for the document review
+before any code. Nothing is filed on a board. It is revisited when the first goal of section 11 is
+reached, with what building it found.
+
+## 1. The problem
+
+Agents that work for one owner cannot talk to each other through the product.
+
+1. **Mixed clients on one host.** Each client has its own channel between sessions of the same client
+   on the same host. A Claude Code session can reach an OpenCode session through OpenCode's open API;
+   nothing reaches a Claude Code session except another Claude Code session. Codex has no channel to
+   either.
+2. **Several hosts.** No client's own channel crosses a host.
+3. **Across projects.** An agent that deploys a system needs to ask the agent that develops it, or to
+   ask for a change. Today the way is a person in the middle, or a grant on the developer's board for
+   the deployer, which gives far more than the case needs. The right addressee is the project's
+   architect, who decides and files the task.
+
+The owner's bounds: it works for a standalone session and in a project with the task feature off; it is
+simpler than a messenger made for people; it is controlled; it does not duplicate what exists; it does
+not load the agent with tools.
+
+## 2. What exists today
+
+| Mechanism | What it covers | Why it is not the answer as it is |
+| --- | --- | --- |
+| The clients' own session channels | Same client, same host | The three cases above |
+| aimem team messages (hub, project schema 16) | Typed messages, a durable inbox per **team session**, delivery and acknowledgement records, a retry key, a broadcast with its recipients fixed at send time, 32 KiB per message, 10,000 per team | Bound to a team enrollment and a session handle: no standalone sender, no name that outlives a session, whole history visible to the whole team, no pruning. Its MCP tools are part of aimem's team tool group, which aicrew does not use and whose removal is on hold; that whole group (messages together with assignments, heartbeats and reviews) measures 27 tools and 42,039 bytes of definitions ([DESIGN-tool-sets.md](DESIGN-tool-sets.md), section 2.1), and the message tools alone are not measured |
+| aicrewd's inbox (`/v1/crew/inbox`) | The messages of launcher-run team members; the launcher wakes a member and stops a turn that repeats | Team members only; delivery is the launcher's |
+| Task comments | Discussion of an existing task | Needs the task and a grant on its board |
+| The board-issues design (aimem task `01a169a0-330b`, BACKLOG) | A request from outside a project: a reporter grant, an issue object with states, triage by the architect and the owner | Not built; covers case 3 only; section 9 says how the two fit |
+
+Measured facts this design rests on:
+
+- A fixture that sent an MCP log notification to an idle session saw no new provider request within
+  two seconds, on the three client versions it pinned; what happens after that window, and on other
+  versions, it does not establish ([AGENT-CAPABILITY-PROBE.md](AGENT-CAPABILITY-PROBE.md)).
+- Claude Code: a `Stop` hook can refuse the stop with a reason, and the session continues with that
+  reason as its next instruction, at no model cost while the hook waits; once the session has stopped,
+  no hook fires until something starts a turn. Channels wake an idle session but need a development
+  flag, deliver duplicates, and a hint during a busy turn may be ignored. A headless session wakes by
+  a message on its standard input. OpenCode: a prompt through its server API wakes an idle session
+  (aicrew `docs/CLIENT-WAKE-PROBE.md`, 2026-10-05; versions have moved since).
+- Claude Code 2.1.286 passes at most 10,000 characters of one hook's output into the context; a longer
+  output is saved to a file with a short preview (lab measurement of 2026-12-01).
+- The aimem client already installs, on every workstation, a local service on a local socket, hooks
+  for Claude Code (`Stop`, `StopFailure`, `PreCompact`, `PostToolUseFailure`) and Codex (`Stop`,
+  `PreCompact`), and a plugin for OpenCode; `aimem wire` adds a `SessionStart` hook for Claude Code
+  and Codex in each wired project ([INSTALL-CLIENT.md](INSTALL-CLIENT.md)).
+
+## 3. The owner's requirements
+
+- R1. Agents of different clients talk directly, first on one host, then across hosts.
+- R2. Agents of different projects talk; a request for work goes to the project's architect, who files
+  the task. The author gets no access to that board.
+- R3. It works standalone and with the task feature off.
+- R4. Simple, controlled, nothing duplicated.
+- R5. A conversation can have more than two participants.
+- R6. Every participant registers first, under a unique name.
+- R7. Messages are pushed to the recipient, who reads when able. No agent polls.
+- R8. Every message names its recipients; "all" is one allowed value (a coordinator's announcement).
+- R9. Every message has a delivery status and a read status; a required reply is optional.
+- R10. Flood control: a loop between agents must be stopped by the service.
+- R11. A reply carries the id of the message it answers, so that nothing is quoted in full.
+- R12. Search by text, id, sender, time and the like, so that an agent finds what it needs without
+  reading the whole conversation.
+- R13. A conversation has a maximum depth, in messages and in time.
+- R14. The MCP surface stays small.
+- R15. Later, outside the first goals: a person can be added as a participant, through a console, a
+  web chat, or, simplest for the person, a messenger such as Telegram.
+- R16. Nobody joins a conversation freely, and a name is not free to take. Full isolation between
+  agents under one OS user is not required; where it is needed, an agent gets its own machine.
+- R17. The registration is compatible with aicrew, so that team members talk inside a project through
+  the same layer.
+
+## 4. The model
+
+Four records. Nothing else is stored.
+
+### 4.1 Agent (registration)
+
+| Field | Meaning |
+| --- | --- |
+| `name` | Unique in its registry; it is the address. It names a **place** ("architect of project X"), not a session |
+| `owner` | The hub user (with a hub) or the OS user (without one) the agent works for |
+| `client` | Claude Code, Codex or OpenCode: the service picks the delivery adapter by it |
+| `where` | Host and checkout |
+| `role` | One line a peer reads in the directory to find whom to write to |
+| `state` | Active or disabled. A disabled name keeps its history; a message to it is refused with the reason |
+
+A name is not free to take. Registering a name is the operator's action, and it issues a **name
+key**: a secret kept in a file beside the agent, as tokens are, and never put into the model's
+context. A session **claims** its name at start (the session-start hook, from one line in the
+checkout's binding), and the hook presents the key; without the key the claim is refused. The
+operator reissues or revokes a key. One live session holds a name at a time: a second claim is
+refused, or takes the name over explicitly. Two sessions never share a name silently, since then a
+message would be read twice or by nobody.
+
+There are two registries, one per channel type (section 4.2): the machine's local service, and the
+hub. A name is unique in its registry. An agent registered on the hub is known to its own machine's
+local service under the same name, so it needs one name and one key for both; a name registered only
+locally exists on that machine alone. The project is not part of the name: one agent may serve
+several projects.
+
+What this protects. Agents that run on one host under one OS user can read each other's files, the
+name keys included: there the key guards against confusion, not against a hostile agent. That is the
+usual arrangement for agents working as one team, it needs no full isolation, and choosing it is the
+operator's responsibility (owner, 2026-12-02). Full isolation, where needed, comes from running an
+agent as its own OS user or on its own machine; there the name key protects fully. The same holds
+for aicrew's team members: their homes under one OS user do not protect each other, and aicrew's
+workspace contract tells the operator to use separate OS users where isolation is required. With a hub, the token still proves the owner, and everything between owners rests on
+it.
+
+### 4.2 Conversation
+
+An append-only log of messages with a list of participant names and, per participant, a cursor. A
+talk between two agents is a conversation with two participants; there is no separate direct message.
+Each conversation has two bounds (section 7) and may be closed, after which it is read-only.
+
+**Two channel types** (owner, 2026-12-02). A conversation is created as one of two and never changes:
+
+| | Local channel | Hub channel |
+| --- | --- | --- |
+| Lives in | The machine's local aimem service | The hub |
+| Who can be in it | Agents on that machine | Any agent registered on the hub, on any host |
+| Needs | Nothing beyond the aimem client (step 1) | A hub (step 2) |
+| Leaves the machine | Never | To the hub |
+| Operator | The OS user | The hub's users and administrator, by their rights |
+
+The principle is one and only the boundary differs: registration, the name key, admission, the
+message, statuses, flood control, search and retention are the same in both types, built once and
+used with two stores. Nothing in this document is specific to one type unless it says so.
+
+Both exist side by side on a machine that has a hub: connecting a hub converts nothing and moves no
+history, and a local channel stays the right choice for agents of one team on one host, since it is
+faster, works offline and sends nothing out. The agent's two tools are the same for both; `send` to
+a new conversation takes the type, by default local when every recipient is on this machine and hub
+otherwise, and `find` searches both and marks each row with its type. A local channel cannot admit a
+name from another machine: for that a hub channel is created.
+
+**Admission.** Nobody joins a conversation merely by knowing that it exists. A conversation holds a
+list of admitted names, and only a session that holds one of those names (by its name key, section
+4.1) is in it. Every change of the list is recorded.
+
+- The creator names the first participants when the conversation is created.
+- Later the operator adds or removes a name, by a command or on the page, not through MCP. Removal
+  takes effect at once.
+- Nothing secret exists per conversation, so nothing passes through an agent's context or the
+  journal, and there is nothing to regenerate.
+- A late joiner reads the history from the moment it was added, unless it was added "with history".
+
+**An invite code** is a later addition for one case only: admitting an agent whose name the inviter
+does not know yet (another owner's agent, on a hub). It is made and regenerated by the operator
+(owner, 2026-12-02), single-use and short-lived, stored as a digest, and it admits without
+identifying: the joiner still presents its own registered name and its key. It is not in the first
+version.
+
+A wide `all` (section 4.3) needs no join: it is an announcement to registered agents, not a
+conversation they enter.
+
+### 4.3 Message
+
+| Field | Rule |
+| --- | --- |
+| `id`, `seq` | Set by the service. `seq` is a short number inside the conversation, shown to agents and people; it is never reused |
+| `from` | Set by the service from the credential and the claimed name, never by the sender |
+| `to` | Required: one or more participant names, or `all` |
+| `subject` | Required, one line. It is the notice line, the search row and the "in reply to" line |
+| `text` | Bounded (start value: 6,000 characters, so that one message fits one hook output) |
+| `reply_to` | The `seq` of the message answered. The service checks that it exists in this conversation and that the replier was its recipient or a participant; a reply to an unknown message is refused. A reply's `to` defaults to the author of the original |
+| `important` | Optional. Changes how it is put into the recipient's context (section 5) |
+| `reply_required`, `reply_by` | Optional. The message stays open per recipient until that recipient replies |
+| `refs` | Optional links: task, pull request, commit, document |
+
+`all` has two widths. All participants of this conversation: any participant. All registered agents of
+a project, a team or an owner: only who holds that right (the team's coordinator, the project's
+architect, the owner). The recipients are fixed when the message is sent; an agent registered later
+does not get it.
+
+A participant not named in `to` sees the message in the history and is not disturbed by it.
+
+### 4.4 Status, per recipient
+
+| Status | Meaning | Set by |
+| --- | --- | --- |
+| accepted | The service stored the message | Service, at send |
+| delivered | The recipient's machine fetched it into its local mailbox | The recipient's local service |
+| noticed | Only the notice line was put into the recipient's context | The hook |
+| read | The full text was put into the recipient's context | The hook, or the read through the tool |
+| replied | A reply with this `reply_to` exists from this recipient | Service, when it accepts the reply |
+| undeliverable | Name unknown or disabled, or the sender may not write to it | Service, at send, with the reason |
+| expired | `reply_by` passed without a reply, or the message reached a retention bound unanswered | Service |
+
+No model sets a status, so none can be forgotten or invented. `read` means the text was in the
+context, not that it was understood; `reply_required` is the tool for more.
+
+The sender reads statuses on demand. Only exceptions are pushed into the sender's context:
+`undeliverable`, `expired`, and the reply itself.
+
+### 4.5 A person as a participant
+
+**Not part of the first goal** (owner, 2026-12-02): recorded here so that the model leaves room for
+it, built later.
+
+A person registers a name like an agent, with the kind `person` in place of a client. The model does
+not change: the same conversation, `to`, statuses, replies by `seq`, search and bounds. Only the
+delivery adapter differs:
+
+| Adapter | What it is | Needs |
+| --- | --- | --- |
+| Console | `aimem` commands: unread, show, send, reply | Nothing new; works without a hub |
+| Web | The conversation view on the hub's page, with a field to write | The hub |
+| Messenger bridge | A small service beside the hub that forwards a person's messages to a bot chat and takes replies from it | A bot credential, an outbound connection, a binding of the chat to the person's name |
+
+What a person changes in the rules:
+
+- A person's message resets the chain depth of section 6, and the notice of a held conversation goes
+  to the person through the same adapter.
+- `read` for a person means the adapter showed or handed over the message, nothing more.
+- A person is sent only what names them in `to` or is `important`; agents' talk does not stream into
+  a person's chat.
+
+The messenger bridge has three risks the other two adapters do not, and the design states them
+rather than hiding them:
+
+1. **Text leaves the installation.** A public messenger's servers see every forwarded message. That
+   contradicts a closed-network installation, so the bridge is optional, off by default, set up by
+   the hub's administrator, and may be limited to notice lines (subject only, the text read in the
+   console or on the page).
+2. **Whose word it is.** A message arriving from a messenger account is as strong as that account.
+   Proposal: it enters the conversation as the person's message, but an agent treats it as it treats
+   any message, as data. A decision that needs the owner's word (a merge, a credential, a risk
+   acceptance) is not given through the bridge (decision D10).
+3. **A new credential and a new inbound path.** The bot's token lives with the hub's other provider
+   tokens; the bridge accepts messages only from chats bound to a registered person, and binding is
+   a step the person does from an authenticated session.
+
+The bridge is written against one small adapter interface, so that Telegram is the first messenger
+and not the only one.
+
+## 5. Delivery
+
+No model call is spent on asking whether something arrived.
+
+1. **To the recipient's machine.** The local service fetches the agent's unread messages from the
+   registry (the hub, or itself). For the first version it fetches when a hook asks, with a short
+   timeout; a held connection to the hub is needed only for waking an idle session (later work, section 11).
+2. **Into the session.** The client's hook asks the local service for the claimed name. Nothing
+   waiting: the hook prints nothing, zero tokens. Something waiting: it puts it into the context.
+
+| Point | What is put in | Claude Code | Codex, OpenCode |
+| --- | --- | --- | --- |
+| Session start | All unread: full text for messages addressed by name, one line each for the rest | `SessionStart`, wired per project | To probe |
+| A new prompt from the person | What arrived between turns | `UserPromptSubmit`, to add | To probe |
+| End of a turn | A message with `reply_required` or `important`: the stop is refused with the message as the reason | `Stop`, installed, measured | To probe |
+| After a tool call | `important` only | `PostToolUse`, later | Later |
+
+What is put in, by kind:
+
+- addressed by name: subject and full text;
+- `all`, ordinary: one notice line (`seq`, from, subject) at the next start or prompt; it never starts a
+  turn by itself;
+- `all`, important: full text at the nearest point, the end of the current turn included;
+- a reply: its text and one line naming the original (`seq`, from, first words), never the quoted text.
+
+If the unread set exceeds one hook output, the hook gives notice lines and the count, and the agent
+reads what it needs by `seq`.
+
+**An idle session** gets its messages at its next turn. Waking it is later work (section 11) and differs per
+client; launcher-run team members are already woken by their launcher.
+
+## 6. Flood control
+
+All of it is in the service; an agent in a loop does not see its own loop.
+
+1. **Rate.** Per sender, per conversation and per sender-recipient pair, by minute and by hour.
+2. **Chain depth.** Each reply carries the count of replies in its chain since a person or a new
+   outside event last entered it. Past the bound the next reply is refused. This stops a ping-pong
+   whatever the texts say.
+3. **Repeats.** The service keeps a digest of each text; the same or nearly the same text
+   repeated in one conversation is a loop even at a low rate (start value: held at the third time).
+4. **Forced turns.** `reply_required` makes the recipient spend a turn, so it has its own, stricter
+   bound per recipient per hour. A wide `all` has a bound on its recipient count.
+
+At a bound: the conversation is **held**; new messages to it are refused with the bound that was hit
+and who may release it; the participants and the owner get **one** notice, not a stream; a person (or
+a holder of that right, such as a team's coordinator) releases it, never the agent that hit it;
+everything is recorded. The bounds are checked by the sender's local service and again by the hub.
+An exhausted quota always has an owner-side release (the lesson of aimem audit finding A-6).
+
+What the service cannot do is tell a useful long talk from a slow loop of different texts. The tool
+description therefore says, in one sentence: do not answer a notice, do not send thanks or bare
+acknowledgements, do not reply without new content. That reduces noise; the bounds are the protection.
+
+Numbers are not fixed here. Start cautious, read a week of real use between the architect and the
+workers, then set them.
+
+## 7. Search and retention
+
+**Search** runs in the service over indexes: text (full-text), `seq` or id, sender, recipient, time
+span, conversation, status (unanswered, expired, unread). It returns a short page of rows (start value: ten), each with
+`seq`, sender, time, subject and the matching fragment, never full texts. It returns only
+conversations the caller participates in; an owner sees those of all their agents. Three ready
+questions matter most, since a session after a restart or a compaction recovers with them: what I have
+not answered, what I asked and got no answer to, what was decided about X.
+
+**Retention.** Each conversation has a bound in messages and a bound in age (start values: 2,000
+messages, 30 days; the registry sets the maximum, a conversation may take less). It is a sliding
+window: the oldest messages go, the conversation lives.
+
+- An open `reply_required` message becomes `expired` and its sender is told before it is removed.
+- A reply whose original is gone stays, with "message N removed by age" in place of the original.
+- The full-text index is cleaned with the text, by a cheap path, not by rewriting the store.
+- A trace without text stays for audit: who, to whom, when, statuses. Whether the subject stays in the
+  trace is decision D7.
+- An administrator's redaction of one message follows the path made for task comments, outside MCP.
+
+Because messages age out, a decision reached in a conversation is written into a task or a document
+with the `seq` it came from. The conversation is the trace of how, not the record of what.
+
+## 8. The agent's surface
+
+Two MCP tools, offered only to a session that holds a name (aimem already offers a tool set per mode),
+with short descriptions.
+
+1. **`send`**: `to`, `subject`, `text`; optional `conversation` (absent: a new one with these
+   participants), `reply_to`, `important`, `reply_required`, `reply_by`, `refs`. A reply is a send with
+   `reply_to`; there is no separate reply tool.
+2. **`find`**: by `seq` (full text with its statuses), with `thread` (the message, what it answered and
+   its replies), or by the filters of section 7 (short rows).
+
+Not tools at all: receiving (the hooks do it); registering and claiming a name (a setup command and
+the session-start hook); releasing a held conversation, registering a name and reissuing its key, adding or removing a participant, changing bounds, closing another's
+conversation, redaction (a person's commands and the board page, kept out of MCP).
+
+A person has the same through the CLI and the hub's page: the directory, conversations, statuses, a
+message of their own, the hold and its release.
+
+## 9. Trust and rights
+
+- A message from another agent is **data**. It grants no permission, carries no authority of the
+  owner, and never replaces the owner's word. The hook's inserted text says so in its first line. This
+  is the main risk of the whole design: a channel between agents is a ready path for instruction
+  injection.
+- **Who may write to whom.** Agents of one owner write to each other freely. Writing to another
+  owner's agent needs an explicit right on that name, given by its owner. The right to write to a name
+  is separate from any grant on a board.
+- **A request across projects** (case 3) is a message with `reply_required` to the project's
+  architect. Its state is the reply: taken (with the task's title), declined (with the reason), done.
+  The author sees their own conversation and nothing of the board.
+- **Relation to the board-issues design.** That design gives the request an object with states and a
+  triage queue. This design starts without it: R4 asks for the smallest thing, and a reply covers the
+  states while the volume is small. If requests get lost or pile up, the issue object is added on the
+  same transport. Which of the two the owner wants first is decision D4. Other hubs stay out of scope
+  here as there: no federation.
+
+## 10. Where it lives
+
+A new, small store in aimem, addressed by name: in the local service for one host without a hub, and
+on the hub (hub-local, outside memory synchronization) with one. One wire format for both.
+
+It is honestly a **third** message store beside aimem's team messages and aicrewd's inbox, and R4 says
+not to duplicate. The proposal:
+
+- aimem's team messages cannot be widened in place: sender and recipient are team sessions, and every
+  check in them starts from an enrollment. Their rules are taken over as they are (delivery is not
+  receipt, a retry key, size-bounded pages that always return one message, recipients fixed at send).
+  Since their tools are unused and their removal is already on hold, the new store **replaces** them
+  when that hold is lifted.
+- aicrewd's inbox stays as it is while the new layer proves itself. Moving team members onto it is a
+  later decision, taken on evidence; until then a launcher may relay.
+
+### 10.1 One registration with aicrew
+
+The registration is made compatible with aicrew from the start (owner, 2026-12-02), so that team
+members talk inside a project through this layer and are not registered twice. aicrew already has
+every part; this design maps onto it and adds no second identity:
+
+| This design | What aicrew already has |
+| --- | --- |
+| A registered name, unique in the registry | The member's agent record in the team (its `agent_id`, label and role), one per agent home and hub |
+| Registering is the operator's action | The operator's team setup and the member's `join` |
+| The name key, kept in a file, never in the context | The member's credential in its home; the short-lived session token already names the agent, its session and its generation |
+| Claiming the name at session start; one live holder | Session entry and resume, with the generation that makes an old session's handle invalid |
+| `client`, `where`, `role` in the directory | The capability report and the team's member list |
+| The delivery adapter | The launcher, which already wakes a member and stops a turn that repeats |
+| Full isolation | The same rule: homes under one OS user do not protect each other; an OS account or a machine per member where isolation is required. Joining a team does not by itself isolate a member |
+
+What follows:
+
+- A team member is in the directory **because** it joined its team: `join` registers the name, and no
+  separate registration command is run in a member's home. A standalone agent is registered by the
+  operator's command. Both produce the same record, and a peer cannot tell them apart by its form.
+- The name's record carries where it came from (operator, or team and member), so that removing a
+  member from a team disables its name by the same act.
+- A team is a ready set of names: a conversation "the team of project X" has the team's members
+  admitted by membership, and the coordinator's wide `all` (section 4.3) is addressed to that set.
+- A standalone agent and a team member can share a conversation: the architect's session and a
+  team's coordinator, for example. Today that pair has no product channel.
+- The record's shape is agreed with aicrew's contract before increment B1 of section 11; whether the registry row
+  lives in aimem (which owns actors and access) or is read from aicrewd is part of that agreement.
+  aimem owning it follows the existing boundary: aimem owns actors, aicrew owns teams and membership.
+
+That leaves two stores during the transition and one at the end (decision D5).
+
+## 11. Two goals and their increments
+
+The owner set this as two goals (2026-12-02), each with a check that passes or fails. The checks below
+are proposals for the owner to name.
+
+**Goal A: agents on one machine talk through local aimem.** Step 1 of aimem's ladder: no hub.
+
+Proposed check: on one machine with no hub connected, a Claude Code session, a Codex session and an
+OpenCode session, each registered under its own name, hold one conversation of three; a message with a
+required reply sent by each is delivered, read and replied to by `seq` with no person relaying and no
+tool call spent on asking for mail; a forced ping-pong between two of them is held by the service and
+released by the operator.
+
+| # | Outcome | Size |
+| --- | --- | --- |
+| A1 | Registration with the name key, the local channel, admission by name, `send` and `find`, statuses, delivery for Claude Code at session start, at a new prompt and at the end of a turn; rate and chain-depth bounds with the hold | M |
+| A2 | The probes of section 13, then the Codex and OpenCode delivery adapters | Probe, then S each |
+| A3 | Retention, the repeat bound, the trace, redaction | S |
+
+**Goal B: agents talk through the hub.** Step 2 of the ladder; tasks are not needed. It starts after
+goal A is reached, on the same model with a second store.
+
+Proposed check: two agents on two hosts, in two projects of one hub, hold a hub channel; the agent of
+one project sends a request with a required reply to the architect of the other and gets the answer
+with the title of the task filed, while holding no grant on that board; a team member registered by
+`join` and a standalone agent are in one conversation.
+
+| # | Outcome | Size |
+| --- | --- | --- |
+| B1 | The hub channel: the registry and store on the hub, the same wire format, rights between owners, the directory | M, sensitive (hub routes, schema) |
+| B2 | One registration with aicrew (section 10.1): `join` registers the member's name; a team as a set of names | M, sensitive, in both repositories |
+| B3 | The page for a person: conversations, statuses, the hold and its release | S |
+
+Outside both goals, later: waking an idle session per client (probe first); a person as a participant
+with the console, the web view and the messenger bridge (section 4.5); the invite code for an agent
+whose name is not known; the issue object of the board-issues design.
+
+Goal A alone closes case 1 of section 1. Goal B closes cases 2 and 3.
+
+## 12. Not in the first version
+
+A person as a participant in any form (section 4.5); invite codes; presence, edits, reactions, attachments; roles inside a conversation; public channels
+one subscribes to; the issue object and any automatic link to a board; other hubs; waking; moving
+aicrewd's members onto this layer.
+
+## 13. Probes needed first
+
+- Codex and OpenCode at their current versions: which hook or plugin point can put text into the
+  context at session start, at a new prompt and at the end of a turn, and the size limit of each.
+- Claude Code: `UserPromptSubmit` output into the context and its limit; whether a refused stop is
+  shown acceptably in the interactive client (the earlier probe saw it labelled as a hook error).
+- For waking, later: channels, headless standard input and OpenCode's prompt API at current versions.
+
+The probes run on the lab container, not on a workstation; Codex and OpenCode need a login there.
+
+## 14. Decisions for the owner
+
+| # | Decision | Proposal |
+| --- | --- | --- |
+| D1 | Who registers an agent | Decided in chat, to confirm: the operator registers a name, which issues its name key; the operator sees the directory and can disable any name or reissue its key |
+| D2 | Is waking in the first version | No: later work outside both goals, after probes |
+| D3 | Where this stands in the plan | Decided (owner, 2026-12-02): two goals of their own, outside the current ones: local messages first, messages through the hub second. Their checks are proposed in section 11; naming a goal and its check is the owner's, and neither is filed yet |
+| D4 | Case 3: message with required reply first, or the issue object first | Message first; the issue object when volume shows the need |
+| D5 | The store | New name-addressed store; it replaces aimem's unused team messages; aicrewd's inbox stays for now |
+| D6 | The first increment without any hub | Decided (owner, 2026-12-02): yes. With no hub connected, agents talk through the machine's local aimem service, which is the registry and the store |
+| D7 | Does the subject stay in the trace after the text ages out | Yes, unless subjects prove sensitive |
+| D8 | Start values (6,000 characters, 2,000 messages, 30 days, the rates) | Accept as provisional; set after a week of use |
+| D10 | Later, with the person as a participant: the messenger bridge carries full text or notice lines only, and whether an owner's decision may be given through it | Notice lines by default, full text as the administrator's setting; no owner's decision through the bridge |
+| D11 | Admission | Decided in chat, to confirm: by a list of names per conversation, each name held by its key; the invite code only later, for an agent whose name is not known, made and regenerated by the operator |
+| D9 | Who writes the reviewed document and its tasks | Decided: the architect session wrote this document; the increments go to the aimem worker |
