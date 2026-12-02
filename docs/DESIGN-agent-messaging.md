@@ -45,8 +45,9 @@ Measured facts this design rests on:
 - Claude Code 2.1.286 passes at most 10,000 characters of one hook's output into the context; a longer
   output is saved to a file with a short preview (lab measurement of 2026-12-01).
 - The aimem client already installs, on every workstation, a local service on a local socket, hooks
-  for Claude Code (`Stop`, `StopFailure`, `PreCompact`, `PostToolUseFailure`, `SessionStart`) and Codex
-  (`Stop`, `PreCompact`, `SessionStart`), and a plugin for OpenCode.
+  for Claude Code (`Stop`, `StopFailure`, `PreCompact`, `PostToolUseFailure`) and Codex (`Stop`,
+  `PreCompact`), and a plugin for OpenCode; `aimem wire` adds a `SessionStart` hook for Claude Code
+  and Codex in each wired project ([INSTALL-CLIENT.md](INSTALL-CLIENT.md)).
 
 ## 3. The owner's requirements
 
@@ -249,7 +250,7 @@ No model call is spent on asking whether something arrived.
 
 | Point | What is put in | Claude Code | Codex, OpenCode |
 | --- | --- | --- | --- |
-| Session start | All unread: full text for messages addressed by name, one line each for the rest | `SessionStart`, installed | To probe |
+| Session start | All unread: full text for messages addressed by name, one line each for the rest | `SessionStart`, wired per project | To probe |
 | A new prompt from the person | What arrived between turns | `UserPromptSubmit`, to add | To probe |
 | End of a turn | A message with `reply_required` or `important`: the stop is refused with the message as the reason | `Stop`, installed, measured | To probe |
 | After a tool call | `important` only | `PostToolUse`, later | Later |
