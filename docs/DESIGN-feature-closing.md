@@ -230,9 +230,9 @@ tasks were complete:
   the optional features that must be moved, finished or cancelled first.
   The owner learns the rule before trying REACHED, not from its refusal.
 
-One thing would not change. The delivery half of the check counted by the
-owner's decision of that day (comment sequence 862), a judgment no task
-records. Without the mark the hub leaves this feature alone; with it, the
+One thing would not change. The delivery half of the check was counted by
+the owner's decision of that day (comment sequence 862), a judgment that no
+task records. Without the mark the hub leaves this feature alone; with it, the
 planner has accepted that the task list stands for the check.
 
 ### 4.3 Case 3: a feature ready to close with only its design done
@@ -400,6 +400,13 @@ and once the feature is DONE, condition 2 stops it.
 For a feature in the task's own project, the close runs inside the task's
 own write transaction, after the task's row and history are written. Either
 both commit or neither does.
+
+That transaction holds one project's store and cannot read another's. So
+the write path decides only a feature whose confirmed tasks are all in its
+own project. A feature with a confirmed task in another project is left to
+the daemon after the commit (section 10), which reads each confirmed task
+in its own store. The write path never reads an id it cannot find as
+finished, and never as open: it leaves that feature alone.
 
 A client that retries the task's write with its idempotency key gets the
 stored receipt. The receipt is the answer of the first commit, which
@@ -586,7 +593,9 @@ to reach a marked feature in project B, whose store is a different
 database.
 
 **Decision.** After the task's write in A has committed, the hub looks for
-marked, open features of other projects that confirm the task. It runs one
+marked, open features that confirm the task and that the write path left
+alone: those of other projects, and those of A with a confirmed task in
+another project (section 7.2). It runs one
 query per project store, the query of section 7.2. It applies the rule of
 section 7.1 to each feature it finds, as a write of B's store with the
 actor `hub` and `cause` naming the task in A.
