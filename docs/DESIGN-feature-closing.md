@@ -278,6 +278,11 @@ the same write that sets it DONE:
 - It keeps every reference already on the feature.
 - It adds one reference of kind `task` for each confirmed task that is DONE,
   with the note "closed by the hub: task DONE at revision N".
+- For a confirmed task in another project, the reference names the task by
+  its id only, and the note omits the revision: "closed by the hub: task
+  DONE". A `task` reference holds a task id and takes no scope
+  (`internal/store/taskrefs.go:87-99`), and the hub resolves an id in any
+  project. The ground is in section 7.3.
 - A confirmed task that is CANCELLED adds nothing.
 - Each task carries its own evidence (pull request, CI run), so a reader
   follows the reference to it.
@@ -489,6 +494,15 @@ path the close was made in `via`:
 So a reader can tell a close made in the task's own write from one made
 later by the sweep.
 
+For a confirmed task in another project, `cause` names the task by its id
+only, with no `project` and no `revision`; `via` stays. The ground: the id is what the feature's `dependencies` already show a reader of
+that project, and a reader who holds the grant resolves the id to its
+project and revision themselves; the revision and the project's name would
+be two facts about a project the reader may not read, written into a record
+they do read.
+For a task of the feature's own project nothing changes: project, id and
+revision, as above.
+
 The actor kind `hub` is new, but it is not the first kind beyond `user` and
 `admin`: `recovery` is already written to task history (section 3).
 `TaskActor.key()` stays as it is. The hub's close writes no retry receipt
@@ -614,6 +628,14 @@ DONE one CANCELLED) gets the notice. When that happens:
   derives it when read from the feature's state, its mark and its confirmed
   tasks' states. Who closed the feature, and at which revision, is in its
   history.
+- The listing derives the field for each reader only from the confirmed
+  tasks that reader may read, by the same check `ready_to_close` uses
+  (`confirmedFinished`, `internal/server/features.go:263-291`). The branch
+  "a confirmed task is neither DONE nor CANCELLED" is true only on a task
+  the reader may read. The branch "every one is CANCELLED" applies only when
+  the reader may read every confirmed task; with one unreadable, it is not
+  shown. So a reader's listing never changes on a write in a project they
+  cannot read. The notice stays with the task's writer, who reads that task.
 - If the goal is already REACHED, the feature cannot be reopened anyway
   (`checkReachedGoalFeature`, `features.go:148-169`), and the notice says
   so.
@@ -798,7 +820,7 @@ The increments, ranked for after the goal. None is finer than S.
 | # | Increment | Size | Surface | Check |
 | --- | --- | --- | --- | --- |
 | I2 | The mark: its field, route, MCP tool and OpenAPI entry; the refusals of section 6; `confirm_feature_task` refuses on a marked feature | S | sensitive: a new write route and its grants | tests: set and clear under a revision check and an idempotency key; an older `update_task` or `set_feature` keeps the mark; a confirmation on a marked feature is refused; an `update_task` on a marked feature that adds or removes a dependency is refused, and one that sends the list back unchanged passes; a reopen of a marked closed feature is refused, and clearing the mark on it is accepted; an `update_task` that changes a marked feature's `acceptance_criteria` is refused, and one that changes only its objective or title passes |
-| I3 | The same-project close: the rule of 7.1 in the task-write transaction, the evidence references, the history `cause` and the actor `hub`, the notice of section 8, the refusal text of section 5; `done_with_unfinished_task` in the features listing | M | sensitive: the task-write routes | tests for cases 1 to 3 of section 4 as fixtures; a retried DONE replays its receipt and closes nothing twice; two DONE writes of one feature's tasks close it once (7.5); all-CANCELLED does not close; a full evidence list does not close and the task commits; a REACHED goal is never written; a closed feature whose mark is cleared, reopened by a person and the hub restarted, is still open; a closed feature whose title a person edited, then a confirmed task reopened, shows `done_with_unfinished_task`; a marked feature a person set DONE with a confirmed task open shows it too |
+| I3 | The same-project close: the rule of 7.1 in the task-write transaction, the evidence references, the history `cause` and the actor `hub`, the notice of section 8, the refusal text of section 5; `done_with_unfinished_task` in the features listing | M | sensitive: the task-write routes | tests for cases 1 to 3 of section 4 as fixtures; a retried DONE replays its receipt and closes nothing twice; two DONE writes of one feature's tasks close it once (7.5); all-CANCELLED does not close; a full evidence list does not close and the task commits; a REACHED goal is never written; a closed feature whose mark is cleared, reopened by a person and the hub restarted, is still open; a closed feature whose title a person edited, then a confirmed task reopened, shows `done_with_unfinished_task`; a marked feature a person set DONE with a confirmed task open shows it too; a marked DONE feature in A confirming tasks in A and B, B's task reopened: a reader of both projects sees the field change, and a reader of A only gets the same listing before and after |
 | I5 | `goal_ready` and `unfinished_optional` in the features listing; the numbers read them; the board's features view shows the line | S | ordinary (read paths and the page) | tests on the listing; the numbers equal before and after on the existing fixtures; the page checked in a browser |
 | I4 | The carry across projects after commit, and the sweep at the hub's start | M | sensitive: a write to a second project's store under the hub's authority | tests: a DONE in A closes a marked feature in B; a hub stopped after A's commit closes B at its start; a reopen in A before the carry leaves B open; a carry and the sweep on one feature close it once, the loser finding nothing to do (7.5); each task-write route calls the carry (7.4); X read DONE with Y open, X reopened, Y finished, and the carry writes nothing (7.5); the mark is the last write, with a finished task in another project, and its first answer and its replay are equal, both carrying `close_decided_after`, and a read then shows the feature DONE |
 
