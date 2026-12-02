@@ -27,15 +27,16 @@ not load the agent with tools.
 | Mechanism | What it covers | Why it is not the answer as it is |
 | --- | --- | --- |
 | The clients' own session channels | Same client, same host | The three cases above |
-| aimem team messages (hub, project schema 16) | Typed messages, a durable inbox per **team session**, delivery and acknowledgement records, a retry key, a broadcast with its recipients fixed at send time, 32 KiB per message, 10,000 per team | Bound to a team enrollment and a session handle: no standalone sender, no name that outlives a session, whole history visible to the whole team, no pruning. Its MCP tools (27 tools, 42 KB of definitions) are not used by aicrew, and their removal is on hold |
+| aimem team messages (hub, project schema 16) | Typed messages, a durable inbox per **team session**, delivery and acknowledgement records, a retry key, a broadcast with its recipients fixed at send time, 32 KiB per message, 10,000 per team | Bound to a team enrollment and a session handle: no standalone sender, no name that outlives a session, whole history visible to the whole team, no pruning. Its MCP tools are part of aimem's team tool group, which aicrew does not use and whose removal is on hold; that whole group (messages together with assignments, heartbeats and reviews) measures 27 tools and 42,039 bytes of definitions ([DESIGN-tool-sets.md](DESIGN-tool-sets.md), section 2.1), and the message tools alone are not measured |
 | aicrewd's inbox (`/v1/crew/inbox`) | The messages of launcher-run team members; the launcher wakes a member and stops a turn that repeats | Team members only; delivery is the launcher's |
 | Task comments | Discussion of an existing task | Needs the task and a grant on its board |
 | The board-issues design (aimem task `01a169a0-330b`, BACKLOG) | A request from outside a project: a reporter grant, an issue object with states, triage by the architect and the owner | Not built; covers case 3 only; section 9 says how the two fit |
 
 Measured facts this design rests on:
 
-- An MCP log notification wakes no idle session of any of the three clients
-  ([AGENT-CAPABILITY-PROBE.md](AGENT-CAPABILITY-PROBE.md)).
+- A fixture that sent an MCP log notification to an idle session saw no new provider request within
+  two seconds, on the three client versions it pinned; what happens after that window, and on other
+  versions, it does not establish ([AGENT-CAPABILITY-PROBE.md](AGENT-CAPABILITY-PROBE.md)).
 - Claude Code: a `Stop` hook can refuse the stop with a reason, and the session continues with that
   reason as its next instruction, at no model cost while the hook waits; once the session has stopped,
   no hook fires until something starts a turn. Channels wake an idle session but need a development
@@ -107,8 +108,9 @@ What this protects. Agents that run on one host under one OS user can read each 
 name keys included: there the key guards against confusion, not against a hostile agent. That is the
 usual arrangement for agents working as one team, it needs no full isolation, and choosing it is the
 operator's responsibility (owner, 2026-12-02). Full isolation, where needed, comes from running an
-agent as its own OS user or on its own machine, as aicrew does for team members; there the name key
-protects fully. With a hub, the token still proves the owner, and everything between owners rests on
+agent as its own OS user or on its own machine; there the name key protects fully. The same holds
+for aicrew's team members: their homes under one OS user do not protect each other, and aicrew's
+workspace contract tells the operator to use separate OS users where isolation is required. With a hub, the token still proves the owner, and everything between owners rests on
 it.
 
 ### 4.2 Conversation
@@ -209,7 +211,7 @@ delivery adapter differs:
 | Adapter | What it is | Needs |
 | --- | --- | --- |
 | Console | `aimem` commands: unread, show, send, reply | Nothing new; works without a hub |
-| Web | The conversation view on the hub's page, with a field to write | The hub (increment 3) |
+| Web | The conversation view on the hub's page, with a field to write | The hub |
 | Messenger bridge | A small service beside the hub that forwards a person's messages to a bot chat and takes replies from it | A bot credential, an outbound connection, a binding of the chat to the person's name |
 
 What a person changes in the rules:
@@ -244,7 +246,7 @@ No model call is spent on asking whether something arrived.
 
 1. **To the recipient's machine.** The local service fetches the agent's unread messages from the
    registry (the hub, or itself). For the first version it fetches when a hook asks, with a short
-   timeout; a held connection to the hub is needed only for waking an idle session (increment 5).
+   timeout; a held connection to the hub is needed only for waking an idle session (later work, section 11).
 2. **Into the session.** The client's hook asks the local service for the claimed name. Nothing
    waiting: the hook prints nothing, zero tokens. Something waiting: it puts it into the context.
 
@@ -266,7 +268,7 @@ What is put in, by kind:
 If the unread set exceeds one hook output, the hook gives notice lines and the count, and the agent
 reads what it needs by `seq`.
 
-**An idle session** gets its messages at its next turn. Waking it is increment 5 and differs per
+**An idle session** gets its messages at its next turn. Waking it is later work (section 11) and differs per
 client; launcher-run team members are already woken by their launcher.
 
 ## 6. Flood control
@@ -277,8 +279,8 @@ All of it is in the service; an agent in a loop does not see its own loop.
 2. **Chain depth.** Each reply carries the count of replies in its chain since a person or a new
    outside event last entered it. Past the bound the next reply is refused. This stops a ping-pong
    whatever the texts say.
-3. **Repeats.** The service keeps a digest of each text; the same or nearly the same text a third
-   time in one conversation is a loop even at a low rate.
+3. **Repeats.** The service keeps a digest of each text; the same or nearly the same text
+   repeated in one conversation is a loop even at a low rate (start value: held at the third time).
 4. **Forced turns.** `reply_required` makes the recipient spend a turn, so it has its own, stricter
    bound per recipient per hour. A wide `all` has a bound on its recipient count.
 
@@ -298,7 +300,7 @@ workers, then set them.
 ## 7. Search and retention
 
 **Search** runs in the service over indexes: text (full-text), `seq` or id, sender, recipient, time
-span, conversation, status (unanswered, expired, unread). It returns at most about ten rows, each with
+span, conversation, status (unanswered, expired, unread). It returns a short page of rows (start value: ten), each with
 `seq`, sender, time, subject and the matching fragment, never full texts. It returns only
 conversations the caller participates in; an owner sees those of all their agents. Three ready
 questions matter most, since a session after a restart or a compaction recovers with them: what I have
@@ -384,7 +386,7 @@ every part; this design maps onto it and adds no second identity:
 | Claiming the name at session start; one live holder | Session entry and resume, with the generation that makes an old session's handle invalid |
 | `client`, `where`, `role` in the directory | The capability report and the team's member list |
 | The delivery adapter | The launcher, which already wakes a member and stops a turn that repeats |
-| Full isolation | An OS account or a machine per member |
+| Full isolation | The same rule: homes under one OS user do not protect each other; an OS account or a machine per member where isolation is required. Joining a team does not by itself isolate a member |
 
 What follows:
 
@@ -397,7 +399,7 @@ What follows:
   admitted by membership, and the coordinator's wide `all` (section 4.3) is addressed to that set.
 - A standalone agent and a team member can share a conversation: the architect's session and a
   team's coordinator, for example. Today that pair has no product channel.
-- The record's shape is agreed with aicrew's contract before increment 3; whether the registry row
+- The record's shape is agreed with aicrew's contract before increment B1 of section 11; whether the registry row
   lives in aimem (which owns actors and access) or is read from aicrewd is part of that agreement.
   aimem owning it follows the existing boundary: aimem owns actors, aicrew owns teams and membership.
 
@@ -454,7 +456,7 @@ aicrewd's members onto this layer.
   context at session start, at a new prompt and at the end of a turn, and the size limit of each.
 - Claude Code: `UserPromptSubmit` output into the context and its limit; whether a refused stop is
   shown acceptably in the interactive client (the earlier probe saw it labelled as a hook error).
-- For increment 5: channels, headless standard input and OpenCode's prompt API at current versions.
+- For waking, later: channels, headless standard input and OpenCode's prompt API at current versions.
 
 The probes run on the lab container, not on a workstation; Codex and OpenCode need a login there.
 
@@ -463,7 +465,7 @@ The probes run on the lab container, not on a workstation; Codex and OpenCode ne
 | # | Decision | Proposal |
 | --- | --- | --- |
 | D1 | Who registers an agent | Decided in chat, to confirm: the operator registers a name, which issues its name key; the operator sees the directory and can disable any name or reissue its key |
-| D2 | Is waking in the first version | No: increment 5, after probes |
+| D2 | Is waking in the first version | No: later work outside both goals, after probes |
 | D3 | Where this stands in the plan | Decided (owner, 2026-12-02): two goals of their own, outside the current ones: local messages first, messages through the hub second. Their checks are proposed in section 11; naming a goal and its check is the owner's, and neither is filed yet |
 | D4 | Case 3: message with required reply first, or the issue object first | Message first; the issue object when volume shows the need |
 | D5 | The store | New name-addressed store; it replaces aimem's unused team messages; aicrewd's inbox stays for now |
