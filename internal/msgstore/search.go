@@ -26,6 +26,9 @@ const FragmentLimit = 160
 const (
 	queryLimit = 200
 	queryWords = 16
+	// a search's own filters are bounded before anything reads or repeats them
+	timeBytes   = 64
+	statusBytes = 16
 )
 
 // The statuses a search filters by. Each has one meaning, whatever else the
@@ -72,19 +75,18 @@ func matchQuery(text string) (all, any string, err error) {
 	if err := validText("text", text, queryLimit, true, false); err != nil {
 		return "", "", err
 	}
-	words := strings.Fields(text)
-	if len(words) > queryWords {
-		return "", "", refuse("invalid", "the text has %d words; a search takes at most %d", len(words), queryWords)
-	}
 	var phrases []string
-	for _, w := range words {
+	for _, w := range strings.Fields(text) {
 		if !strings.ContainsFunc(w, wordRune) {
 			continue
 		}
 		phrases = append(phrases, `"`+strings.ReplaceAll(w, `"`, `""`)+`"`)
 	}
 	if len(phrases) == 0 {
-		return "", "", refuse("invalid", "the text %q has no word to search: a word holds a letter or a digit", text)
+		return "", "", refuse("invalid", "the text %s has no word to search: a word holds a letter or a digit", quote(text))
+	}
+	if len(phrases) > queryWords {
+		return "", "", refuse("invalid", "the text has %d words; a search takes at most %d", len(phrases), queryWords)
 	}
 	return strings.Join(phrases, " "), "body : (" + strings.Join(phrases, " OR ") + ")", nil
 }
@@ -103,16 +105,24 @@ func wordRune(r rune) bool {
 // for a stored time, at >= since and at < until then hold exactly as they
 // would against the time given.
 func searchTime(field, v string) (string, error) {
+	if len(v) > timeBytes {
+		return "", refuse("invalid", "the %s is at most %d bytes", field, timeBytes)
+	}
+	if _, frac, ok := strings.Cut(v, "."); ok {
+		if n := len(frac) - len(strings.TrimLeft(frac, "0123456789")); n > 9 {
+			return "", refuse("invalid", "%s %s has %d digits after the second; a time has at most nine", field, quote(v), n)
+		}
+	}
 	t, err := time.Parse(time.RFC3339Nano, v)
 	if err != nil {
-		return "", refuse("invalid", "%s %q is not a time: give RFC 3339, such as 2026-12-03T10:00:00Z", field, v)
+		return "", refuse("invalid", "%s %s is not a time: give RFC 3339, such as 2026-12-03T10:00:00Z", field, quote(v))
 	}
 	if r := t.Truncate(time.Microsecond); !r.Equal(t) {
 		t = r.Add(time.Microsecond)
 	}
 	// the store compares times as text in its layout, which holds four digits of year
 	if y := t.UTC().Year(); y < 1 || y > 9999 {
-		return "", refuse("invalid", "%s %q is year %d in UTC; a time is between the years 1 and 9999", field, v, y)
+		return "", refuse("invalid", "%s %s is year %d in UTC; a time is between the years 1 and 9999", field, quote(v), y)
 	}
 	return t.UTC().Format(timeLayout), nil
 }
@@ -148,13 +158,33 @@ func (r FindRequest) filters() (filters, error) {
 			return f, err
 		}
 	}
+	if len(r.Status) > statusBytes {
+		return f, refuse("invalid", "the status is at most %d bytes", statusBytes)
+	}
 	switch r.Status {
 	case "", StatusUnanswered, StatusAwaiting, StatusUnread:
 		f.status = r.Status
 	default:
-		return f, refuse("invalid", "status %q is not one a search takes: %s, %s or %s", r.Status, StatusUnanswered, StatusAwaiting, StatusUnread)
+		return f, refuse("invalid", "status %s is not one a search takes: %s, %s or %s", quote(r.Status), StatusUnanswered, StatusAwaiting, StatusUnread)
 	}
 	return f, nil
+}
+
+// next is the request of a search's next page: each filter as the store
+// read it, in canonical form, and after the given address. Its length so
+// follows the bounds of the filters, whatever the caller's spelling.
+func (f filters) next(text, after string) *FindRequest {
+	n := &FindRequest{Text: text, Since: f.since, Until: f.until, Status: f.status, After: after}
+	if f.from != "" {
+		n.From = Address(f.from)
+	}
+	if f.to != "" {
+		n.To = Address(f.to)
+	}
+	if f.conv > 0 {
+		n.Conversation = ConversationAddress(f.conv)
+	}
+	return n
 }
 
 // search is find by filters for a session that holds name: at most
@@ -236,6 +266,9 @@ func (s *Store) search(name, session string, req FindRequest) (Thread, error) {
 			rows = rows[:SearchPage]
 		}
 		out = Thread{Messages: rows, Search: true, More: more, After: after}
+		if more {
+			out.Next = f.next(req.Text, rows[len(rows)-1].Address)
+		}
 		return nil
 	})
 	if err != nil {
@@ -320,11 +353,32 @@ func (q *searchQuery) run(tx *sql.Tx, f filters) ([]Message, error) {
 }
 
 // Fragment folds every line break of a fragment to a space, by the rule
-// that frames a text, then cuts it to FragmentLimit characters.
+// that frames a text, then cuts it to FragmentLimit characters. A cut never
+// leaves a mark open: when the last opening mark follows the last closing
+// one, the cut's last character becomes a closing mark, or an opening mark
+// that is itself the last character is dropped. A text that holds a mark
+// character of its own may so get a spare closing mark.
 func Fragment(s string) string {
 	s = strings.Join(SplitLines(s), " ")
 	if utf8.RuneCountInString(s) <= FragmentLimit {
 		return s
 	}
-	return string([]rune(s)[:FragmentLimit])
+	r := []rune(s)[:FragmentLimit]
+	if open, closed := lastRune(r, []rune(markOpen)[0]), lastRune(r, []rune(markClose)[0]); open > closed {
+		if open == len(r)-1 {
+			r = r[:open]
+		} else {
+			r[len(r)-1] = []rune(markClose)[0]
+		}
+	}
+	return string(r)
+}
+
+func lastRune(r []rune, c rune) int {
+	for i := len(r) - 1; i >= 0; i-- {
+		if r[i] == c {
+			return i
+		}
+	}
+	return -1
 }

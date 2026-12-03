@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -289,6 +290,19 @@ type Refusal struct {
 }
 
 func (r *Refusal) Error() string { return r.Reason }
+
+// quoteLimit bounds how much of a caller's value a refusal repeats.
+const quoteLimit = 64
+
+// quote is a caller's value as a refusal repeats it: quoted, and past
+// quoteLimit characters cut, with "…" after the closing quote. A value of
+// any length so gives a refusal of bounded length.
+func quote(v string) string {
+	if r := []rune(v); len(r) > quoteLimit {
+		return strconv.Quote(string(r[:quoteLimit])) + "…"
+	}
+	return strconv.Quote(v)
+}
 
 func refuse(kind, format string, a ...any) error {
 	return &Refusal{Kind: kind, Reason: fmt.Sprintf(format, a...)}

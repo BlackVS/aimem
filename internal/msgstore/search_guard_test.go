@@ -327,3 +327,155 @@ func TestSearchGuardQuery(t *testing.T) {
 		t.Fatalf("empty: %v", err)
 	}
 }
+
+// A time filter is at most 64 bytes and nine digits after the second, both
+// refused before the parser reads it: digits past the ninth would be dropped
+// by the parser, so a time a part of a nanosecond after a stored one would
+// read as equal to it. A status is at most 16 bytes.
+func TestSearchGuardTimeSpelling(t *testing.T) {
+	s := world(t, "arch", "worker")
+	s.clock = func() time.Time { return time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC) }
+	send(t, s, "arch", SendRequest{To: []string{"worker"}, Subject: "at ten", Text: "t"})
+	if got := len(search(t, s, "worker", FindRequest{Since: "2026-12-03T10:00:00.000000000+00:00"}).Messages); got != 1 {
+		t.Fatalf("nine digits: %d rows", got)
+	}
+	for _, v := range []string{"2026-12-03T10:00:00.0000000001Z", "2026-12-03T10:00:00.0000000000Z", "2026-12-03T10:00:00." + strings.Repeat("0", 32001) + "Z"} {
+		for _, f := range []FindRequest{{Since: v}, {Until: v}} {
+			_, err := s.Find("worker", "s-worker", f)
+			if kind(err) != "invalid" || !(strings.Contains(err.Error(), "at most nine") || strings.Contains(err.Error(), "at most 64 bytes")) {
+				t.Errorf("%d bytes: %v", len(v), err)
+			}
+		}
+	}
+	if _, err := s.Find("worker", "s-worker", FindRequest{Since: "2026-12-03T10:00:00.0000000001Z"}); err == nil || !strings.Contains(err.Error(), "10 digits after the second") {
+		t.Errorf("ten digits: %v", err)
+	}
+	if _, err := s.Find("worker", "s-worker", FindRequest{Status: strings.Repeat("u", 17)}); kind(err) != "invalid" || !strings.Contains(err.Error(), "at most 16 bytes") {
+		t.Errorf("a long status: %v", err)
+	}
+}
+
+// The word count is over the fields that hold a word: a field of separators
+// is left out, and a field with separators inside is one word.
+func TestSearchGuardWordCount(t *testing.T) {
+	s := world(t, "arch", "worker")
+	ticking(s)
+	send(t, s, "arch", SendRequest{To: []string{"worker"}, Subject: "plan", Text: "the secret plan"})
+	find := func(text string) (string, error) {
+		th, err := s.Find("worker", "s-worker", FindRequest{Text: text})
+		return addresses(th.Messages), err
+	}
+	letters := strings.Split("abcdefghijklmnopq", "")
+	words := make([]string, 17)
+	for i := range words {
+		words[i] = "w" + letters[i]
+	}
+	for _, tc := range []struct{ text, want string }{
+		{"plan" + strings.Repeat(" -", 16), "local:c1#1"},
+		{"plan" + strings.Repeat(" «»", 40), "local:c1#1"},
+		{strings.Join(letters, "-"), ""},
+		{strings.Join(words[:16], " "), ""},
+	} {
+		if got, err := find(tc.text); err != nil || got != tc.want {
+			t.Errorf("%q: %q, %v; want %q", tc.text, got, err, tc.want)
+		}
+	}
+	if _, err := find(strings.Join(words, " ")); kind(err) != "invalid" || !strings.Contains(err.Error(), "has 17 words") {
+		t.Errorf("17 words: %v", err)
+	}
+}
+
+// A fragment's cut never leaves a mark open.
+func TestSearchGuardFragmentMark(t *testing.T) {
+	s := world(t, "arch", "worker")
+	ticking(s)
+	send(t, s, "arch", SendRequest{To: []string{"worker"}, Subject: "long", Text: strings.Repeat("w", 200)})
+	th := search(t, s, "worker", FindRequest{Text: strings.Repeat("w", 200)})
+	if len(th.Messages) != 1 {
+		t.Fatalf("rows: %d", len(th.Messages))
+	}
+	want := "«" + strings.Repeat("w", 158) + "»"
+	if f := th.Messages[0].Fragment; f != want {
+		t.Errorf("the 200-letter match: %q (%d characters)", f, len([]rune(f)))
+	}
+	long := strings.Repeat("x", 300)
+	for _, tc := range []struct{ in, want string }{
+		{strings.Repeat("a", 159) + "«" + long, strings.Repeat("a", 159)},
+		{strings.Repeat("a", 150) + "«bb»" + long, strings.Repeat("a", 150) + "«bb»" + strings.Repeat("x", 6)},
+		{strings.Repeat("a", 150) + "«bbbbbbbbbbbbbbbbbbbbb»" + long, strings.Repeat("a", 150) + "«bbbbbbbb»"},
+		// a mark of the text's own: a spare closing mark
+		{"«" + long, "«" + strings.Repeat("x", 158) + "»"},
+	} {
+		got := Fragment(tc.in)
+		if got != tc.want {
+			t.Errorf("Fragment(%.20q…): %q, want %q", tc.in, got, tc.want)
+		}
+		if n := len([]rune(got)); n > FragmentLimit {
+			t.Errorf("%d characters", n)
+		}
+	}
+}
+
+// A refusal repeats at most quoteLimit characters of a caller's value, so a
+// value of any length gives a refusal of bounded length. Each row is a
+// refusal that repeats a value; the value is as long as a request carries,
+// of the character that quoting makes longest.
+func TestSearchGuardRefusalSize(t *testing.T) {
+	s := world(t, "arch", "worker")
+	ticking(s)
+	send(t, s, "arch", SendRequest{To: []string{"worker"}, Subject: "plan", Text: "the plan"})
+	huge := strings.Repeat("\U0010ffff", 256<<10/4)
+	reqs := map[string]FindRequest{
+		"since not a time":       {Since: strings.Repeat("\U0010ffff", 16)},
+		"since past 9999":        {Since: "9999-12-31T23:59:59.123456789-23:59"},
+		"until with ten digits":  {Until: "2026-12-03T10:00:00.0123456789Z"},
+		"status":                 {Status: strings.Repeat("\U0010ffff", 4)},
+		"from, another registry": {From: huge + ":" + huge},
+		"to, not a name":         {To: "local:" + strings.Repeat("\U0010ffff", 16)},
+		"conversation":           {Conversation: "local:" + huge, Text: "plan"},
+		"conversation registry":  {Conversation: huge + ":c1", Text: "plan"},
+		"after":                  {After: huge, Text: "plan"},
+		"after seq":              {After: "local:c1#" + huge, Text: "plan"},
+		"text with no word":      {Text: strings.Repeat("\u200b", 200)},
+		"message (a read)":       {Message: huge},
+	}
+	longest := 0
+	for name, req := range reqs {
+		_, err := s.Find("worker", "s-worker", req)
+		if kind(err) != "invalid" {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		n := len([]rune(err.Error()))
+		longest = max(longest, n)
+		// two quoted values at most, each of quoteLimit characters of ten in quoting, and the sentence
+		if n > 2*(quoteLimit*10+3)+200 {
+			t.Errorf("%s: %d characters: %.200s", name, n, err)
+		}
+	}
+	t.Logf("the longest refusal: %d characters", longest)
+}
+
+// The next page's request is the store's reading of the filters, in
+// canonical form, never the caller's spelling of them.
+func TestSearchGuardNextCanonical(t *testing.T) {
+	s := world(t, "arch", "worker")
+	ticking(s)
+	c := send(t, s, "arch", SendRequest{To: []string{"worker"}, Subject: "s0", Text: "plan"}).Conversation
+	for i := 1; i <= 10; i++ {
+		send(t, s, "arch", SendRequest{Conversation: c, To: []string{"worker"}, Subject: fmt.Sprint("s", i), Text: "plan"})
+	}
+	th := search(t, s, "worker", FindRequest{Text: "plan", From: "arch", To: "local:worker", Conversation: "c" + strings.Repeat("0", 5000) + "1",
+		Since: "2000-01-01T00:00:00.123456789+05:30", Until: "9998-12-31T00:00:00-05:30", Status: StatusUnread})
+	if !th.More || th.Next == nil {
+		t.Fatalf("more %v, next %v", th.More, th.Next)
+	}
+	want := FindRequest{Text: "plan", From: "local:arch", To: "local:worker", Conversation: "local:c1",
+		Since: "1999-12-31T18:30:00.123457Z", Until: "9998-12-31T05:30:00.000000Z", Status: StatusUnread, After: th.Messages[9].Address}
+	if *th.Next != want {
+		t.Fatalf("next %+v\nwant %+v", *th.Next, want)
+	}
+	if got := search(t, s, "worker", *th.Next); addresses(got.Messages) != "local:c1#1" || got.More {
+		t.Fatalf("the next page: %s, more %v", addresses(got.Messages), got.More)
+	}
+}

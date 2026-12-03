@@ -225,7 +225,11 @@ cursor; a text is read with `find` `message` on its row's address.
   matches its parts next to each other in that order. Each word matches
   whole and as written: no stemming, no prefixes, and no operators (`OR`,
   `NEAR`, `*`, `:` and `"` are words or separators).
-  At most 16 words and 200 characters; a text with no word is refused.
+  At most 16 words and 200 characters, where a word is counted as written
+  between spaces and only if it holds a letter or a digit: a run with
+  separators inside, such as `tool-set`, counts as one, and a run of
+  separators alone, such as `-`, is left out. A text with no word is
+  refused.
 - `status` is one of `unanswered` (a message that asks a reply of you,
   which you have not replied to), `awaiting` (your own message that asks
   for a reply, where a recipient has neither replied nor been unreachable)
@@ -235,11 +239,17 @@ cursor; a text is read with `find` `message` on its row's address.
   decided about X.
 - A message sent to `all` is sent to each participant, so `to` with a
   participant's name finds it; `to` `all` is refused, since `all` is no
-  name. `since` and `until` are refused outside the years 1 to 9999 in UTC.
+  name. `since` and `until` are at most 64 bytes with at most nine digits
+  after the second, and are refused outside the years 1 to 9999 in UTC;
+  `status` is at most 16 bytes.
 - When more rows match, the answer names the next page's call: the same
-  filters with `after` set to the last row's address. `after` is a
+  filters as the service read them, in canonical form (a name as
+  `local:NAME`, a conversation as `local:cN`, a time in UTC with six
+  digits after the second), with `after` set to the last row's address. `after` is a
   position only: one the session may not read is refused as an unknown
   message.
+- A refusal that repeats a value given quotes at most its first 64
+  characters, then `…`.
 
 One `find` answer is at most **32,000 characters** as the tools print it,
 every field counted: subjects, refs, statuses and the texts with their

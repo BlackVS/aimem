@@ -157,13 +157,13 @@ func ParseConversation(addr string) (int64, error) {
 	c := addr
 	if reg, rest, ok := strings.Cut(addr, ":"); ok {
 		if reg != Registry {
-			return 0, refuse("invalid", "the address %q names the registry %q; this machine's local service knows only %q conversations", addr, reg, Registry)
+			return 0, refuse("invalid", "the address %s names the registry %s; this machine's local service knows only %q conversations", quote(addr), quote(reg), Registry)
 		}
 		c = rest
 	}
 	n := conversationNumber(c)
 	if n == 0 {
-		return 0, refuse("invalid", "%q is not a conversation: a conversation is local:cN, such as local:c12", addr)
+		return 0, refuse("invalid", "%s is not a conversation: a conversation is local:cN, such as local:c12", quote(addr))
 	}
 	return n, nil
 }
@@ -172,7 +172,7 @@ func ParseConversation(addr string) (int64, error) {
 func ParseMessage(addr string) (int64, int64, error) {
 	c, s, ok := strings.Cut(addr, "#")
 	if !ok {
-		return 0, 0, refuse("invalid", "%q is not a message: a message is local:cN#SEQ, such as local:c12#3", addr)
+		return 0, 0, refuse("invalid", "%s is not a message: a message is local:cN#SEQ, such as local:c12#3", quote(addr))
 	}
 	num, err := ParseConversation(c)
 	if err != nil {
@@ -180,7 +180,7 @@ func ParseMessage(addr string) (int64, int64, error) {
 	}
 	seq, err := strconv.ParseInt(s, 10, 64)
 	if err != nil || seq <= 0 {
-		return 0, 0, refuse("invalid", "%q is not a message: its number after '#' is 1 or more", addr)
+		return 0, 0, refuse("invalid", "%s is not a message: its number after '#' is 1 or more", quote(addr))
 	}
 	return num, seq, nil
 }
@@ -837,6 +837,9 @@ type Thread struct {
 	After            int64     `json:"after,omitempty"`
 	UpNotListed      int       `json:"up_not_listed"`
 	RepliesNotListed int       `json:"replies_not_listed"`
+	// Next is a search's next page when More: its filters as the store
+	// read them, in canonical form, never as the caller spelled them.
+	Next *FindRequest `json:"next,omitempty"`
 }
 
 // bound keeps thread within AnswerLimit: the asked message (at index asked)

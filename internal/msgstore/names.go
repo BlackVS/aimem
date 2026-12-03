@@ -28,14 +28,14 @@ func ValidName(name string) error {
 	for i, r := range name {
 		ok := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || (i > 0 && (r == '-' || r == '.'))
 		if !ok {
-			return refuse("invalid", "the name %q is not valid: use lowercase letters, digits, '-' and '.', starting with a letter or a digit", name)
+			return refuse("invalid", "the name %s is not valid: use lowercase letters, digits, '-' and '.', starting with a letter or a digit", quote(name))
 		}
 	}
 	if name == "all" {
 		return refuse("invalid", `"all" is not a name: it addresses every participant of a conversation`)
 	}
 	if conversationLike(name) {
-		return refuse("invalid", "the name %q is not valid: 'c' followed by digits only is a conversation's address (local:%s)", name, name)
+		return refuse("invalid", "the name %s is not valid: 'c' followed by digits only is a conversation's address (local:%s)", quote(name), name)
 	}
 	return nil
 }
@@ -49,7 +49,7 @@ func ParseAddress(addr string) (string, error) {
 	name := addr
 	if reg, rest, ok := strings.Cut(addr, ":"); ok {
 		if reg != Registry {
-			return "", refuse("invalid", "the address %q names the registry %q; this machine's local service knows only %q names", addr, reg, Registry)
+			return "", refuse("invalid", "the address %s names the registry %s; this machine's local service knows only %q names", quote(addr), quote(reg), Registry)
 		}
 		name = rest
 	}

@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"aimem/internal/msgstore"
 )
@@ -214,15 +215,20 @@ func TestSearchVisibilityAndRefusalsThroughTheTools(t *testing.T) {
 // The largest search answer: ten rows with 200-character subjects and
 // 160-character fragments, and the next call with a 200-character text and
 // every filter set, within the answer bound.
-func TestSearchLargestAnswerWithinBound(t *testing.T) {
+// largestWorld is eleven messages from arch to worker in local:c1, each
+// with the longest subject and a text that holds the longest search text,
+// so a search of that text gives the largest page: ten rows, each with a
+// full fragment, and the next call.
+func largestWorld(t *testing.T) (worker *srv, text string) {
 	m := newMessaging(t)
-	arch, worker := m.named("arch"), m.named("worker")
+	arch := m.named("arch")
+	worker = m.named("worker")
 	var words []string
 	for i := 0; i < 16; i++ {
 		words = append(words, fmt.Sprintf("word%02dxxxxx", i))
 	}
 	words[15] += strings.Repeat("y", 200-len(strings.Join(words, " ")))
-	text := strings.Join(words, " ")
+	text = strings.Join(words, " ")
 	if n := len([]rune(text)); n != 200 {
 		t.Fatalf("the text is %d characters", n)
 	}
@@ -234,6 +240,11 @@ func TestSearchLargestAnswerWithinBound(t *testing.T) {
 		}
 		sendCall(t, arch, args)
 	}
+	return worker, text
+}
+
+func TestSearchLargestAnswerWithinBound(t *testing.T) {
+	worker, text := largestWorld(t)
 	args := map[string]any{"text": text, "from": "local:arch", "to": "local:worker", "status": "unread", "conversation": "local:c1",
 		"since": "2000-01-01T00:00:00.123456789+05:30", "until": "9998-12-31T00:00:00.123456789-05:30"}
 	answer := searchCall(t, worker, args) // searchCall holds it within the bound
@@ -247,4 +258,34 @@ func TestSearchLargestAnswerWithinBound(t *testing.T) {
 		}
 	}
 	t.Logf("the largest answer: %d characters of %d", len([]rune(answer)), msgstore.AnswerLimit)
+}
+
+// The answer's length does not follow the caller's spelling: each filter
+// spelled at its longest (every character a JSON escape, the conversation
+// with leading zeros up to the request's size, the times with nine digits
+// and an offset) gives the same next call as the shortest spelling, in
+// canonical form.
+func TestSearchAnswerBoundAgainstSpelling(t *testing.T) {
+	worker, text := largestWorld(t)
+	escaped := func(v string) string {
+		var b strings.Builder
+		b.WriteByte('"')
+		for _, u := range utf16.Encode([]rune(v)) {
+			fmt.Fprintf(&b, `\u%04x`, u)
+		}
+		return b.String() + `"`
+	}
+	raw := json.RawMessage(`{"text":` + escaped(text) + `,"from":` + escaped("local:arch") + `,"to":` + escaped("local:worker") +
+		`,"status":` + escaped("unread") + `,"conversation":"local:c` + strings.Repeat("0", 180_000) + `1"` +
+		`,"since":` + escaped("2000-01-01T00:00:00.123456789+05:30") + `,"until":` + escaped("9998-12-31T00:00:00.123456789-05:30") + `}`)
+	answer, isErr := call(t, worker, "find", raw)
+	if isErr {
+		t.Fatalf("find: %.300s", answer)
+	}
+	withinBound(t, answer)
+	next, _ := json.Marshal(map[string]string{"conversation": "local:c1"})
+	if !strings.Contains(answer, strings.Trim(string(next), "{}")) || strings.Contains(answer, "000000000000") || strings.Contains(answer, `\u`) {
+		t.Fatalf("the next call is not canonical:\n%.2000s", answer)
+	}
+	t.Logf("the largest answer, longest spellings: %d characters of %d", len([]rune(answer)), msgstore.AnswerLimit)
 }
