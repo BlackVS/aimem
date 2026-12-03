@@ -22,8 +22,7 @@ func TestThreadTextRowsAndNotice(t *testing.T) {
 	first := strings.SplitN(got, "\n", 2)[0]
 	if first != fmt.Sprintf("This answer does not show the whole thread: it is bounded to %d characters, 50 messages up and 50 replies. "+
 		"1 messages are rows without their text: read each with find message on its address. "+
-		"3 later replies to local:c1#3 are not listed. The last reply listed is local:c1#4. Read each with find message on its address; "+
-		"this version has no call that lists them. "+
+		"3 later replies to local:c1#3 are not listed: read them with find thread on local:c1#3 after local:c1#4. "+
 		"2 messages further up are not listed: read them with find thread on local:c1#2, the message local:c1#3 answers.", msgstore.AnswerLimit) ||
 		!strings.Contains(got, "\n\nlocal:c1#4 from local:worker at T2, in reply to #3, subject: two (text not shown)") ||
 		strings.Contains(got, "local:arch accepted") {

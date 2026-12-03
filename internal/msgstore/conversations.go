@@ -32,9 +32,10 @@ const TextLimit = 6000
 // characters. The asked message always comes whole; the others of a thread
 // come whole nearest first (the message it answers, its replies oldest
 // first, then further up) while they fit, then as rows without text while
-// those fit, and the rest are only counted. The one exception is the asked
-// message itself, which is never cut: sent to "all" in a conversation of
-// very many participants, its statuses alone can pass the bound.
+// those fit, and the rest are only counted. An answer stays within the
+// bound unless the asked message with the tools' short notice alone passes
+// it; the asked message is never cut (sent to "all" in a conversation of
+// very many participants, its statuses alone can be that long).
 const AnswerLimit = 32000
 
 // The fixed parts of a rendered answer, in characters, beside the fields
@@ -67,6 +68,14 @@ func fullSize(m Message) int {
 
 // rowSize is a message's size as a row: its subject and the allowance.
 func rowSize(m Message) int { return rowAllowance + utf8.RuneCountInString(m.Subject) }
+
+// Row is a message as find shows it without its text: its address, sender,
+// time, subject and what it answers, and nothing else, so the local route
+// answers what the tools print.
+func Row(m Message) Message {
+	return Message{Address: m.Address, Conversation: m.Conversation, Seq: m.Seq, From: m.From, At: m.At,
+		Subject: m.Subject, ReplyTo: m.ReplyTo, TextWithheld: true}
+}
 
 // SubjectLimit is the bound on a subject, in characters.
 const SubjectLimit = 200
@@ -201,7 +210,7 @@ type Message struct {
 	Address       string      `json:"address"`
 	Conversation  string      `json:"conversation"`
 	Seq           int64       `json:"seq"`
-	ID            string      `json:"id"`
+	ID            string      `json:"id,omitempty"`
 	From          string      `json:"from"`
 	ToAll         bool        `json:"to_all,omitempty"`
 	Subject       string      `json:"subject"`
@@ -212,13 +221,14 @@ type Message struct {
 	ReplyBy       string      `json:"reply_by,omitempty"`
 	Refs          []string    `json:"refs,omitempty"`
 	At            string      `json:"at"`
-	Recipients    []Recipient `json:"recipients"`
+	Recipients    []Recipient `json:"recipients,omitempty"`
 	// Repeated is set when a retry with the same key returned this
 	// message instead of storing another.
 	Repeated bool `json:"repeated,omitempty"`
-	// TextWithheld is set on a message of a thread that find returned as a
-	// row, past what AnswerLimit leaves for whole messages: it set no
-	// status and moved no cursor.
+	// TextWithheld is set on a row (Row): a message of a thread that find
+	// returned without its text and statuses, past what AnswerLimit leaves
+	// for whole messages or as the asked message of a page of replies. It
+	// set no status and moved no cursor.
 	TextWithheld bool `json:"text_withheld,omitempty"`
 }
 
@@ -622,12 +632,16 @@ func message(q interface {
 }
 
 // FindRequest names a message by its conversation and seq, or by its
-// address; Thread adds what it answered and its replies.
+// address; Thread adds what it answered and its replies. After, with
+// Thread, is a position: the address of a reply to the asked message, or
+// of the asked message itself, and the answer is a page of the replies
+// after it.
 type FindRequest struct {
 	Conversation string `json:"conversation,omitempty"`
 	Seq          int64  `json:"seq,omitempty"`
 	Message      string `json:"message,omitempty"`
 	Thread       bool   `json:"thread,omitempty"`
+	After        string `json:"after,omitempty"`
 }
 
 // Find returns a message's full text with its statuses to a session that
@@ -652,6 +666,9 @@ func (s *Store) Find(name, session string, req FindRequest) (Thread, error) {
 	if addr == "" || seq <= 0 {
 		return Thread{}, refuse("invalid", "find names a message: message local:cN#SEQ, or conversation with seq")
 	}
+	if req.After != "" && !req.Thread {
+		return Thread{}, refuse("invalid", "after is a position among a thread's replies: give it with thread")
+	}
 	var out Thread
 	err := s.write(func(tx *sql.Tx) error {
 		if err := actAs(tx, name, session); err != nil {
@@ -670,9 +687,40 @@ func (s *Store) Find(name, session string, req FindRequest) (Thread, error) {
 		if err != nil {
 			return err
 		}
+		// after is a position only: a message the name may not read answers
+		// as one that does not exist, and the reasons below name nothing of
+		// a message beyond what its own address says.
+		after := int64(0)
+		if req.After != "" {
+			ac, as, err := ParseMessage(req.After)
+			if err != nil {
+				return err
+			}
+			if ac != conv {
+				return refuse("invalid", "after names a message of another conversation than %s", MessageAddress(conv, seq))
+			}
+			hidden := refuse("not_found", "no message %s for %s", MessageAddress(ac, as), Address(name))
+			if !visible(as) {
+				return hidden
+			}
+			if as != seq {
+				var to int64
+				err := tx.QueryRow(`SELECT reply_to FROM messages WHERE conv = ? AND seq = ?`, conv, as).Scan(&to)
+				if errors.Is(err, sql.ErrNoRows) {
+					return hidden
+				}
+				if err != nil {
+					return err
+				}
+				if to != seq {
+					return refuse("invalid", "after names %s, which is not a reply to %s", MessageAddress(conv, as), MessageAddress(conv, seq))
+				}
+			}
+			after = as
+		}
 		var thread []Message
 		asked, upBeyond, repliesBeyond := 0, 0, 0 // past the 50 messages up and the 50 replies read
-		if req.Thread {
+		if req.Thread && req.After == "" {        // a page of replies lists no messages up
 			up := m.ReplyTo
 			for ; up > 0 && visible(up) && len(thread) < 50; up = thread[0].ReplyTo {
 				p, err := message(tx, conv, up, true)
@@ -687,15 +735,15 @@ func (s *Store) Find(name, session string, req FindRequest) (Thread, error) {
 				}
 			}
 			asked = len(thread)
-			var replies int
-			if err := tx.QueryRow(`SELECT COUNT(*) FROM messages WHERE conv = ? AND reply_to = ? AND seq >= ?`, conv, seq, a.fromSeq).Scan(&replies); err != nil {
-				return err
-			}
-			repliesBeyond = max(replies-50, 0)
 		}
 		thread = append(thread, m)
 		if req.Thread {
-			rows, err := tx.Query(`SELECT seq FROM messages WHERE conv = ? AND reply_to = ? AND seq >= ? ORDER BY seq LIMIT 50`, conv, seq, a.fromSeq)
+			var total int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM messages WHERE conv = ? AND reply_to = ? AND seq >= ? AND seq > ?`, conv, seq, a.fromSeq, after).Scan(&total); err != nil {
+				return err
+			}
+			repliesBeyond = max(total-50, 0)
+			rows, err := tx.Query(`SELECT seq FROM messages WHERE conv = ? AND reply_to = ? AND seq >= ? AND seq > ? ORDER BY seq LIMIT 50`, conv, seq, a.fromSeq, after)
 			if err != nil {
 				return err
 			}
@@ -717,7 +765,7 @@ func (s *Store) Find(name, session string, req FindRequest) (Thread, error) {
 				thread = append(thread, p)
 			}
 		}
-		thread, upLeft, repliesLeft := bound(thread, asked)
+		thread, upLeft, repliesLeft := bound(thread, asked, req.After == "")
 		now := s.now()
 		var last int64
 		for i, t := range thread {
@@ -740,7 +788,7 @@ func (s *Store) Find(name, session string, req FindRequest) (Thread, error) {
 		if _, err := tx.Exec(`INSERT INTO cursors(conv, name, seq) VALUES(?,?,?) ON CONFLICT(conv, name) DO UPDATE SET seq = MAX(seq, excluded.seq)`, conv, name, last); err != nil {
 			return err
 		}
-		out = Thread{Messages: thread, Asked: seq, UpNotListed: upLeft + upBeyond, RepliesNotListed: repliesLeft + repliesBeyond}
+		out = Thread{Messages: thread, Asked: seq, After: after, UpNotListed: upLeft + upBeyond, RepliesNotListed: repliesLeft + repliesBeyond}
 		return nil
 	})
 	if err != nil {
@@ -750,21 +798,24 @@ func (s *Store) Find(name, session string, req FindRequest) (Thread, error) {
 }
 
 // Thread is find's answer: the messages it lists, the asked message's seq,
-// and how many more of the thread it does not list, past AnswerLimit or
-// past the 50 messages up and the 50 replies it reads: messages further up
-// the asked message's chain, and later replies to the asked message.
+// the position of a page of replies (After, 0 for a thread read), and how
+// many more of the thread it does not list, past AnswerLimit or past the 50
+// messages up and the 50 replies it reads: messages further up the asked
+// message's chain, and later replies to the asked message.
 type Thread struct {
 	Messages         []Message `json:"messages"`
 	Asked            int64     `json:"asked"`
+	After            int64     `json:"after,omitempty"`
 	UpNotListed      int       `json:"up_not_listed"`
 	RepliesNotListed int       `json:"replies_not_listed"`
 }
 
 // bound keeps thread within AnswerLimit: the asked message (at index asked)
-// whole, then the others nearest first whole while they fit, then as rows
-// without text while those fit. It returns the messages kept, in thread
-// order, and how many it left out further up and among the replies.
-func bound(thread []Message, asked int) (kept []Message, up, replies int) {
+// whole, or as a row on a page of replies (whole false), then the others
+// nearest first whole while they fit, then as rows while those fit. It
+// returns the messages kept, in thread order, and how many it left out
+// further up and among the replies.
+func bound(thread []Message, asked int, whole bool) (kept []Message, up, replies int) {
 	order := []int{}
 	if asked > 0 {
 		order = append(order, asked-1)
@@ -778,6 +829,10 @@ func bound(thread []Message, asked int) (kept []Message, up, replies int) {
 	keep := make([]bool, len(thread))
 	keep[asked] = true
 	used := NoticeAllowance + fullSize(thread[asked])
+	if !whole {
+		thread[asked] = Row(thread[asked])
+		used = NoticeAllowance + rowSize(thread[asked])
+	}
 	full := true
 	for k, i := range order {
 		if n := fullSize(thread[i]); full && used+n <= AnswerLimit {
@@ -797,7 +852,7 @@ func bound(thread []Message, asked int) (kept []Message, up, replies int) {
 			break
 		}
 		used, keep[i] = used+n, true
-		thread[i].Text, thread[i].TextWithheld = "", true
+		thread[i] = Row(thread[i])
 	}
 	for i, m := range thread {
 		if keep[i] {

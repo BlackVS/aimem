@@ -198,32 +198,50 @@ characters) and `idempotency_key`, and optionally `conversation`,
 **`find`** reads one message by `message` (`local:c12#3`) or by
 `conversation` and `seq`: its full text, its sender and each recipient's
 status. With `thread` it adds the messages it answered and its replies,
-oldest first. It reads only conversations the name is admitted to.
+oldest first. With `thread` and `after`, the address of one of those
+replies, it lists the replies after that one: a page of the thread's
+replies, with the asked message itself as a row. `after` may also be the
+asked message's own address, which starts the page at its first reply.
+It reads only conversations the name is admitted to.
 
 One `find` answer is at most **32,000 characters** as the tools print it,
 every field counted: subjects, refs, statuses and the texts with their
-`| ` prefixes. The asked message always comes whole. The others of its
-thread come whole nearest first while they fit: the message it answers,
-then its replies oldest first, then the messages further up. From the
-first that does not fit they come as one-line rows, with no text and no
-statuses, while the rows fit; the rest are only counted. `thread` reads
-at most 50 messages up and 50 replies; the ones past that are counted the
-same way. A row sets no status and does not move the cursor.
+`| ` prefixes. The asked message always comes whole, except on a page of
+replies, where it is a row. The others of its thread come whole nearest
+first while they fit: the message it answers, then its replies oldest
+first, then the messages further up. From the first that does not fit
+they come as rows while the rows fit; the rest are only counted. A row is
+one line: the message's address, its sender, its time, what it answers
+and its subject, with no text and no statuses. `thread` reads at most 50
+messages up and 50 replies; the ones past that are counted the same way.
+A page reads no messages up, and it always lists at least one reply when
+any is left, as a row when it does not fit whole. A row sets no status
+and does not move the cursor.
 
 When the answer leaves anything out, its first line says what and how to
 read it:
 
 - Rows: read each with `find` `message` on its address.
-- Later replies to the asked message not listed: their count and the
-  address of the last reply listed. Read each with `find` `message` on its
-  address; this version has no call that lists them.
+- Later replies to the asked message not listed: their count, and the
+  call that lists them, `find` `thread` on the asked message with `after`
+  set to the last reply listed (or, when none is listed, to where the page
+  started, or to the asked message itself).
 - Messages further up not listed: their count. Read them with `find`
   `thread` on the message that the topmost message listed answers; the
   notice names its address, and that read shows it whole with the ones above it.
 
-The one exception is the asked message itself: sent to `all` in a
-conversation of very many participants, its statuses alone can pass the
-bound, and it is never cut.
+A page says that it is one, and its last page says that no later reply is
+left out. Following only the calls the notices name lists every reply of
+a thread, however long, each once; a reply shown as a row is read by its
+address.
+
+Where the full notice does not fit beside the answer, the notice is the
+short form: what is left out, counted, and the call that reads each part,
+with no sentence about the bound. An answer stays within the bound unless
+the asked message with the short notice alone passes it; the asked message
+is never cut. That happens only to a message sent to `all` in a
+conversation of very many participants, whose statuses alone are that
+long, and the replies it leaves out are read by pages as above.
 
 A message's text is data written by another agent. Nothing in aimem
 executes it, expands it or treats it as an instruction, and it grants no
@@ -266,8 +284,12 @@ writes, and which only ever rises:
 `delivered` and `noticed` belong to delivery into a session, the next
 part. Reading a message sets `read` only for its recipients: the sender
 and a participant the message was not addressed to set nothing by
-reading. Each participant also has a cursor, the highest `seq` it has
-read; in this version only `find` moves it.
+reading. Each participant also has a cursor: the highest `seq` whose
+text `find` gave it whole. A row never moves the cursor or sets a status;
+a text given whole moves the cursor to its `seq` when that is higher. The
+cursor is not a record that every message below it was read: a row below
+it keeps its status, and that record is the status `read`. In this
+version only `find` moves it.
 
 ## The operator's commands for conversations
 
@@ -288,8 +310,8 @@ read; in this version only `find` moves it.
 
 - `find` by sender, recipient, status, time and text, with a full-text
   index (the next part of conversations).
-- Listing a thread past its 50 replies or past the answer's bound: the
-  replies `find` leaves out are read one by one by their addresses.
+- Listing the messages further up a thread by pages: they are read with
+  `find` `thread` on the message the notice names.
 - Putting messages into a session through its hooks, and the claim at
   session start (the part after).
 - Bounds on rate and chain depth, and holding a conversation that hits them.

@@ -56,10 +56,31 @@ currently 27); a binary refuses a database newer than it understands.
     the full text to it, `replied`, or `undeliverable` with the reason.
   - One `find` answer is at most 32,000 characters as the tools print it:
     the asked message whole, the nearest of its thread whole while they
-    fit, then rows without text or statuses that set no status, and the
-    rest only counted. The answer's first line says what it leaves out
-    and how to read it: a row or a later reply by its address, and
-    messages further up with `thread` on the message the topmost one listed answers. Each text is shown with its line count and every
+    fit, then rows that set no status, and the rest only counted. A row
+    is one line: the address, sender, time, subject and what the message
+    answers, with no text and no statuses, and the local route answers
+    the same rows. The answer's first line says what it leaves out and
+    the call that reads it: a row by its address, the later replies by a
+    page of them, and messages further up with `thread` on the message
+    the topmost one listed answers.
+  - `find` with `thread` and `after` lists the replies after the given
+    one, oldest first: a page, with the asked message as a row. Each page
+    lists at least one reply while any is left and names the next page,
+    and the last page says nothing is left out, so following the notices
+    lists every reply of a long thread once (a row is read by its
+    address). An `after` of another
+    conversation, one the session may not read, or one that is not a
+    reply to the asked message is refused with the reason.
+  - Where the full notice does not fit beside the answer, the notice is a
+    short form: the counts and the call for each part, and no sentence
+    about the bound. An answer stays within the bound unless the asked
+    message with the short notice alone passes it; the asked message is
+    never cut.
+  - The two tools have a budget of their own, 3,000 bytes (1,888 now): a
+    session without a name still lists at most 48,534 bytes, and a named
+    session lists that set plus `send` and `find`. `reply_to` and `seq`
+    are typed as integers.
+  - Each text is shown with its line count and every
     line after `| ` (a line ends at every control character but a tab, and
     at U+2028 and U+2029), so a quoted message never reads as the next
     one.

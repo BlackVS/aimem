@@ -384,8 +384,8 @@ DROP TABLE conversations; DELETE FROM sqlite_sequence WHERE name IN ('conversati
 }
 
 // A thread stays within AnswerLimit: the asked message whole, then the
-// nearest that fit; the rest come without text, keep their statuses, and
-// the cursor does not pass them.
+// nearest that fit; the rest come as rows, set no status, and the cursor
+// does not pass them.
 func TestThreadTextBound(t *testing.T) {
 	s := world(t, "arch", "worker")
 	// A text of line breaks renders each line after "| ": about 18,000
@@ -403,9 +403,18 @@ func TestThreadTextBound(t *testing.T) {
 	if th[1].Text != tall || th[0].Text != full || th[0].TextWithheld || !th[2].TextWithheld || th[2].Text != "" {
 		t.Fatalf("which texts came whole: #1 %v/%d, #2 %d, #3 %v/%d", th[0].TextWithheld, len(th[0].Text), len(th[1].Text), th[2].TextWithheld, len(th[2].Text))
 	}
-	// worker is #1's and #3's recipient: #1 is read, #3 keeps accepted.
-	if status(th[0], "worker") != "replied" || status(th[2], "worker") != "accepted" {
-		t.Fatalf("statuses: #1 %s, #3 %s", status(th[0], "worker"), status(th[2], "worker"))
+	// worker is #1's and #3's recipient: #1 stays replied, #3 keeps
+	// accepted. #3 is a row: address, sender, time, subject and what it
+	// answers, with no statuses.
+	var kept string
+	if err := s.db.QueryRow(`SELECT status FROM recipients WHERE conv = 1 AND seq = 3 AND name = 'worker'`).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	if status(th[0], "worker") != "replied" || kept != "accepted" {
+		t.Fatalf("statuses: #1 %s, #3 %s", status(th[0], "worker"), kept)
+	}
+	if r := th[2]; r.Recipients != nil || r.ID != "" || r.Address != "local:c1#3" || r.From != "arch" || r.Subject != "three" || r.ReplyTo != 2 || r.At == "" {
+		t.Fatalf("the row of #3 = %+v", r)
 	}
 	var cursor int64
 	if err := s.db.QueryRow(`SELECT seq FROM cursors WHERE conv = 1 AND name = 'worker'`).Scan(&cursor); err != nil || cursor != 2 {

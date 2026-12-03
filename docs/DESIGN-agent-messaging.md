@@ -340,13 +340,28 @@ listing.)
    its replies), or by the filters of section 7 (short rows). One answer is at most 32,000 characters as
    the tools print it, every field counted: the asked message always whole, the others of its thread whole
    nearest first (the message it answers, its replies oldest first, then further up) while they fit, then
-   as rows without text or statuses that set no status and move no cursor, and the rest only counted in
-   the answer's first line, which says how each part is read: a row and a later reply by its address
-   (no call of part 1b-1 lists the replies past those shown), messages further up by `thread` on the
-   message the topmost one listed answers. The one exception is the asked message: sent to `all` in a conversation of
-   very many participants, its statuses alone can pass the bound, and it is never cut. A client cuts a
-   tool result past its limit, so a `read` set on a text the model never received would be false. (Added
-   in part 1b-1.)
+   as rows that set no status and move no cursor, and the rest only counted in the answer's first line,
+   which says how each part is read: a row by its address, the later replies by a page of them (`thread`
+   with `after`, below), messages further up by `thread` on the message the topmost one listed answers.
+   Where the full notice does not fit beside the answer, the notice is a short form: the counts and the
+   call for each part, and no sentence about the bound. An answer stays within the bound unless the asked
+   message with the short notice alone passes it; the asked message is never cut (a message sent to `all`
+   in a conversation of very many participants can be that long). A client cuts a tool result past its limit, so a
+   `read` set on a text the model never received would be false. (Added in part 1b-1.)
+
+   A row is one compact form for every message `find` shows without its text: its address, sender,
+   time, subject and the `seq` it answers, with no text and no statuses; the local route answers the same
+   rows. `thread` with `after`, the address of a reply to the asked message or of the asked message
+   itself, lists the replies after it, oldest first, within the same bound: a page, which lists no
+   messages further up, shows the asked message as a row, and lists at least one reply when any is left,
+   as a row when it does not fit whole. The notice of each answer names the `after` of the next page only
+   while replies remain, and the last page says that none is left out, so the named calls list every
+   reply of a thread of any length once and end; a reply shown as a row is read by its address. A row
+   never moves the cursor or sets a status; a text returned whole moves the cursor to its `seq` when
+   higher. The cursor is the highest `seq` whose text the name was given, not a record that everything
+   below it was read; that record is the status `read`. `after` is a position only: one the caller may not read, one
+   of another conversation, and one that is not a reply to the asked message are refused with a reason
+   that reveals nothing beyond its own address. (Added in part 1b-2a.)
 
 Not tools at all: receiving (the hooks do it); registering and claiming a name (a setup command and
 the session-start hook); releasing a held conversation, registering a name and reissuing its key, adding or removing a participant, changing bounds, closing another's
