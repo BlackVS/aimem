@@ -221,8 +221,10 @@ cursor; a text is read with `find` `message` on its row's address.
 - `text` matches messages whose subject or text holds every word given.
   A word is a run of letters and digits; every other character, `-`,
   `_`, `'` and `.` included, separates words, and case and accents do not
-  count. Each word matches whole and as written: no stemming, no prefixes,
-  and no operators (`OR`, `*`, `"` and the like are words or separators).
+  count. A word written with a separator inside, such as `tool-set`,
+  matches its parts next to each other in that order. Each word matches
+  whole and as written: no stemming, no prefixes, and no operators (`OR`,
+  `NEAR`, `*`, `:` and `"` are words or separators).
   At most 16 words and 200 characters; a text with no word is refused.
 - `status` is one of `unanswered` (a message that asks a reply of you,
   which you have not replied to), `awaiting` (your own message that asks

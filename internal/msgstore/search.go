@@ -89,11 +89,17 @@ func matchQuery(text string) (all, any string, err error) {
 	return strings.Join(phrases, " "), "body : (" + strings.Join(phrases, " OR ") + ")", nil
 }
 
-// searchTime reads a time filter as RFC 3339 into the store's layout.
+// searchTime reads a time filter as RFC 3339 into the store's layout. The
+// store keeps microseconds, so a finer time is rounded up to the next one:
+// for a stored time, at >= since and at < until then hold exactly as they
+// would against the time given.
 func searchTime(field, v string) (string, error) {
 	t, err := time.Parse(time.RFC3339Nano, v)
 	if err != nil {
 		return "", refuse("invalid", "%s %q is not a time: give RFC 3339, such as 2026-12-03T10:00:00Z", field, v)
+	}
+	if r := t.Truncate(time.Microsecond); !r.Equal(t) {
+		t = r.Add(time.Microsecond)
 	}
 	return t.UTC().Format(timeLayout), nil
 }
