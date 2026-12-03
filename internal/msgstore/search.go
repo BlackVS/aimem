@@ -78,7 +78,7 @@ func matchQuery(text string) (all, any string, err error) {
 	}
 	var phrases []string
 	for _, w := range words {
-		if !strings.ContainsFunc(w, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) {
+		if !strings.ContainsFunc(w, wordRune) {
 			continue
 		}
 		phrases = append(phrases, `"`+strings.ReplaceAll(w, `"`, `""`)+`"`)
@@ -87,6 +87,15 @@ func matchQuery(text string) (all, any string, err error) {
 		return "", "", refuse("invalid", "the text %q has no word to search: a word holds a letter or a digit", text)
 	}
 	return strings.Join(phrases, " "), "body : (" + strings.Join(phrases, " OR ") + ")", nil
+}
+
+// wordRune reports a character that may make a word of the index: a letter
+// or a digit, or a character unassigned in Go's Unicode tables (Cn), which
+// the index's own tables may know as a letter (Garay, of Unicode 16, is
+// one). A word the index finds no token in matches nothing alone and adds
+// nothing beside other words.
+func wordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.Is(unicode.Cn, r)
 }
 
 // searchTime reads a time filter as RFC 3339 into the store's layout. The
@@ -100,6 +109,10 @@ func searchTime(field, v string) (string, error) {
 	}
 	if r := t.Truncate(time.Microsecond); !r.Equal(t) {
 		t = r.Add(time.Microsecond)
+	}
+	// the store compares times as text in its layout, which holds four digits of year
+	if y := t.UTC().Year(); y < 1 || y > 9999 {
+		return "", refuse("invalid", "%s %q is year %d in UTC; a time is between the years 1 and 9999", field, v, y)
 	}
 	return t.UTC().Format(timeLayout), nil
 }

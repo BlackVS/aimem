@@ -233,6 +233,9 @@ cursor; a text is read with `find` `message` on its row's address.
   the three questions a session asks after a restart: what I have not
   answered, what I asked and got no answer to, and, with `text`, what was
   decided about X.
+- A message sent to `all` is sent to each participant, so `to` with a
+  participant's name finds it; `to` `all` is refused, since `all` is no
+  name. `since` and `until` are refused outside the years 1 to 9999 in UTC.
 - When more rows match, the answer names the next page's call: the same
   filters with `after` set to the last row's address. `after` is a
   position only: one the session may not read is refused as an unknown

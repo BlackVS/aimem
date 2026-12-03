@@ -132,6 +132,38 @@ func TestSearchGuardVisibility(t *testing.T) {
 	}
 }
 
+// The search and a read by address agree: for every state and every
+// message, a search finds the message if and only if find by its address
+// returns it to the same name. Two writings of visibility, held equal.
+func TestSearchGuardAgreesWithRead(t *testing.T) {
+	s := guardWorld(t)
+	var every []string
+	for seq := 1; seq <= 14; seq++ {
+		every = append(every, fmt.Sprintf("local:c1#%d", seq))
+	}
+	every = append(every, "local:c2#1")
+	names := []string{"arch", "start", "removed", "readd-n", "readd-h", "late-n", "late-h", "never", "other"}
+	found := map[string]map[string]bool{}
+	for _, n := range names {
+		found[n] = map[string]bool{}
+		for _, m := range all(t, s, n, FindRequest{Since: "0001-01-01T00:00:00Z"}) {
+			found[n][m.Address] = true
+		}
+	}
+	// the reads come after every search: a read sets a status, never an admission
+	for _, n := range names {
+		for _, addr := range every {
+			_, err := s.Find(n, "s-"+n, FindRequest{Message: addr})
+			if err != nil && kind(err) != "not_found" && kind(err) != "not_admitted" {
+				t.Fatalf("%s reads %s: %v", n, addr, err)
+			}
+			if found[n][addr] != (err == nil) {
+				t.Errorf("%s, %s: the search finds it %v, the read returns it %v (%v)", n, addr, found[n][addr], err == nil, err)
+			}
+		}
+	}
+}
+
 // The cursor: readable, not readable, absent, another conversation, a
 // message that does not match, and malformed.
 func TestSearchGuardCursor(t *testing.T) {
@@ -143,6 +175,13 @@ func TestSearchGuardCursor(t *testing.T) {
 		"absent seq":              "local:c1#99",
 		"absent conversation":     "local:c9#1",
 		"a conversation not read": "local:c1#2",
+	}
+	// late-h never joined local:c2: its message, and one of a conversation that does not exist
+	for what, after := range map[string]string{"never joined": "local:c2#1", "no such conversation": "local:c9#1", "no such seq": "local:c1#99"} {
+		_, err := s.Find("late-h", "s-late-h", FindRequest{Text: "secret", After: after})
+		if kind(err) != "not_found" || strings.Replace(err.Error(), after, "X", 1) != "no message X for local:late-h" {
+			t.Fatalf("late-h, %s: %v", what, err)
+		}
 	}
 	var reasons []string
 	for what, after := range refusedAlike {
@@ -194,9 +233,19 @@ func TestSearchGuardTimes(t *testing.T) {
 		{Since: "2026-12-03T09:59:59.9999995Z"}: 1, {Until: "2026-12-03T10:00:00Z"}: 0, {Until: "2026-12-03T10:00:00.0000005Z"}: 1,
 		{Until: "2026-12-03T09:59:59.9999995Z"}: 0, {Since: "2026-12-03T11:00:00+01:00"}: 1, {Since: "2026-12-03T05:00:00.000001-05:00"}: 0,
 		{Since: "2026-12-03T10:00:00Z", Until: "2026-12-03T10:00:00Z"}: 0, {Since: "2026-12-03T10:00:00Z", Until: "2026-12-03T10:00:00.000001Z"}: 1,
+		{Since: "9999-12-31T23:59:59Z"}: 0, {Until: "9999-12-31T23:59:59Z"}: 1, {Since: "0001-01-01T00:00:00Z"}: 1, {Until: "0001-01-01T00:00:00Z"}: 0,
+		{Since: "0001-01-01T23:59:59+23:59"}: 1,
 	} {
 		if got := len(search(t, s, "worker", f).Messages); got != want {
 			t.Errorf("since %q until %q: %d rows, want %d", f.Since, f.Until, got, want)
+		}
+	}
+	// past the calendar's ends in UTC: the text order of the store's layout would misread them
+	for _, v := range []string{"9999-12-31T23:59:59-23:59", "0001-01-01T00:00:00+23:59"} {
+		for _, f := range []FindRequest{{Since: v}, {Until: v}} {
+			if _, err := s.Find("worker", "s-worker", f); kind(err) != "invalid" || !strings.Contains(err.Error(), "between the years 1 and 9999") {
+				t.Errorf("%+v: %v", f, err)
+			}
 		}
 	}
 }
@@ -229,7 +278,7 @@ func TestSearchGuardQuery(t *testing.T) {
 	c := send(t, s, "arch", SendRequest{To: []string{"worker"}, Subject: "plan", Text: "the secret plan, not near"}).Conversation
 	send(t, s, "arch", SendRequest{Conversation: c, To: []string{"worker"}, Subject: "or and", Text: "subject body conv seq"})
 	send(t, s, "arch", SendRequest{Conversation: c, To: []string{"worker"}, Subject: "long", Text: strings.Repeat("w", 200)})
-	send(t, s, "arch", SendRequest{Conversation: c, To: []string{"worker"}, Subject: "scripts", Text: "𞤀𞤁 café ٣"})
+	send(t, s, "arch", SendRequest{Conversation: c, To: []string{"worker"}, Subject: "scripts", Text: "𞤀𞤁 café ٣ 𐵐𐵑"})
 	rows := func(text string) (string, error) {
 		th, err := s.Find("worker", "s-worker", FindRequest{Text: text})
 		return addresses(th.Messages), err
@@ -252,6 +301,8 @@ func TestSearchGuardQuery(t *testing.T) {
 		{"𞤀𞤁", "local:c1#4"}, {"𞤀", ""}, {"cafe", "local:c1#4"}, {"CAFÉ", "local:c1#4"}, {"٣", "local:c1#4"}, {"3", ""},
 		// a letter with a combining accent folds to the letter
 		{"café", "local:c1#4"},
+		// letters of a script newer than Go's tables (Garay, Unicode 16) are words the index holds
+		{"𐵐𐵑", "local:c1#4"}, {"𐵐", ""},
 		// a very long word: whole, at the limit
 		{strings.Repeat("w", 200), "local:c1#3"}, {strings.Repeat("w", 199), ""},
 	}

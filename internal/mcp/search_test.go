@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"aimem/internal/msgstore"
 )
 
 var (
@@ -207,4 +209,42 @@ func TestSearchVisibilityAndRefusalsThroughTheTools(t *testing.T) {
 			t.Fatalf("%v: %q", tc.args, text)
 		}
 	}
+}
+
+// The largest search answer: ten rows with 200-character subjects and
+// 160-character fragments, and the next call with a 200-character text and
+// every filter set, within the answer bound.
+func TestSearchLargestAnswerWithinBound(t *testing.T) {
+	m := newMessaging(t)
+	arch, worker := m.named("arch"), m.named("worker")
+	var words []string
+	for i := 0; i < 16; i++ {
+		words = append(words, fmt.Sprintf("word%02dxxxxx", i))
+	}
+	words[15] += strings.Repeat("y", 200-len(strings.Join(words, " ")))
+	text := strings.Join(words, " ")
+	if n := len([]rune(text)); n != 200 {
+		t.Fatalf("the text is %d characters", n)
+	}
+	body := strings.Repeat("filler ", 100) + text + strings.Repeat(" filler", 100)
+	for i := 1; i <= 11; i++ {
+		args := map[string]any{"to": []string{"worker"}, "subject": fmt.Sprintf("%03d", i) + strings.Repeat("é", 197), "text": body, "idempotency_key": fmt.Sprint("k", i)}
+		if i > 1 {
+			args["conversation"] = "local:c1"
+		}
+		sendCall(t, arch, args)
+	}
+	args := map[string]any{"text": text, "from": "local:arch", "to": "local:worker", "status": "unread", "conversation": "local:c1",
+		"since": "2000-01-01T00:00:00.123456789+05:30", "until": "9998-12-31T00:00:00.123456789-05:30"}
+	answer := searchCall(t, worker, args) // searchCall holds it within the bound
+	addrs, _ := rows(answer)
+	if len(addrs) != 10 || !searchNext.MatchString(answer) || strings.Count(answer, "\n| ") != 10 {
+		t.Fatalf("not the largest shape: %d rows\n%s", len(addrs), answer)
+	}
+	for _, line := range strings.Split(answer, "\n") {
+		if strings.HasPrefix(line, "| ") && len([]rune(line)) < 2+150 {
+			t.Fatalf("a short fragment: %q", line)
+		}
+	}
+	t.Logf("the largest answer: %d characters of %d", len([]rune(answer)), msgstore.AnswerLimit)
 }
