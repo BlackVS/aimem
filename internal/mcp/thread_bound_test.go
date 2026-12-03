@@ -14,18 +14,18 @@ import (
 // answer leaves out and the call that reads each part.
 func TestThreadTextRowsAndNotice(t *testing.T) {
 	th := msgstore.Thread{Messages: []msgstore.Message{
-		{Address: "local:c1#1", Seq: 1, From: "arch", At: "T1", Subject: "one", Text: "a"},
-		{Address: "local:c1#2", Seq: 2, From: "worker", At: "T2", ReplyTo: 1, Subject: "two", TextWithheld: true,
+		{Address: "local:c1#3", Conversation: "local:c1", Seq: 3, From: "arch", At: "T1", ReplyTo: 2, Subject: "one", Text: "a"},
+		{Address: "local:c1#4", Conversation: "local:c1", Seq: 4, From: "worker", At: "T2", ReplyTo: 3, Subject: "two", TextWithheld: true,
 			Recipients: []msgstore.Recipient{{Name: "arch", Status: "accepted"}}},
-	}, Asked: 1, UpNotListed: 2, RepliesNotListed: 3}
+	}, Asked: 3, UpNotListed: 2, RepliesNotListed: 3}
 	got := threadText(th)
 	first := strings.SplitN(got, "\n", 2)[0]
 	if first != fmt.Sprintf("This answer does not show the whole thread: it is bounded to %d characters, 50 messages up and 50 replies. "+
 		"1 messages are rows without their text: read each with find message on its address. "+
-		"3 later replies to local:c1#1 are not listed. The last reply listed is local:c1#2. Read each with find message on its address; "+
+		"3 later replies to local:c1#3 are not listed. The last reply listed is local:c1#4. Read each with find message on its address; "+
 		"this version has no call that lists them. "+
-		"2 messages further up are not listed: read them with find thread on local:c1#1.", msgstore.AnswerLimit) ||
-		!strings.Contains(got, "\n\nlocal:c1#2 from local:worker at T2, in reply to #1, subject: two (text not shown)") ||
+		"2 messages further up are not listed: read them with find thread on local:c1#2, the message local:c1#3 answers.", msgstore.AnswerLimit) ||
+		!strings.Contains(got, "\n\nlocal:c1#4 from local:worker at T2, in reply to #3, subject: two (text not shown)") ||
 		strings.Contains(got, "local:arch accepted") {
 		t.Fatalf("thread text:\n%s", got)
 	}
@@ -113,11 +113,15 @@ func TestLargestThreadAnswer(t *testing.T) {
 			if askedSeen != 1 || listed+notListed != 106 || notListed == 0 || !strings.HasPrefix(got, "This answer does not show the whole thread") {
 				t.Fatalf("listed %d (the asked message %d times), not listed %d of 106", listed, askedSeen, notListed)
 			}
-			if th.UpNotListed > 0 { // the notice's instruction: thread on the topmost message listed reads the ones above it
+			if th.UpNotListed > 0 { // the notice's instruction: thread on the message the topmost one listed answers
 				top := th.Messages[0]
-				above, err := s.Find(reader, "s"+reader, msgstore.FindRequest{Message: top.Address, Thread: true})
-				if err != nil || !slices.ContainsFunc(above.Messages, func(x msgstore.Message) bool { return x.Seq == top.ReplyTo }) {
-					t.Fatalf("thread on the topmost message listed (%s) does not list the one above it: %v", top.Address, err)
+				parent := msgstore.MessageAddress(1, top.ReplyTo)
+				if !strings.Contains(got, "read them with find thread on "+parent+", the message "+top.Address+" answers.") {
+					t.Fatalf("the notice does not name %s:\n%.800s", parent, got)
+				}
+				above, err := s.Find(reader, "s"+reader, msgstore.FindRequest{Message: parent, Thread: true})
+				if err != nil || !slices.ContainsFunc(above.Messages, func(x msgstore.Message) bool { return x.Seq == top.ReplyTo && !x.TextWithheld }) {
+					t.Fatalf("thread on %s does not show it whole: %v", parent, err)
 				}
 			}
 		})

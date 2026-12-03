@@ -157,7 +157,8 @@ func threadText(th msgstore.Thread) string {
 // threadNotice says what a thread's answer leaves out and how each part is
 // read in this version: a row by its address, a later reply by its address
 // (no call lists them), and messages further up by a thread read on the
-// topmost message listed. msgstore's NoticeAllowance bounds its length.
+// message the topmost one listed answers. msgstore's NoticeAllowance bounds
+// its length.
 func threadNotice(th msgstore.Thread, rows int) string {
 	notice := []string{fmt.Sprintf("This answer does not show the whole thread: it is bounded to %d characters, "+
 		"50 messages up and 50 replies.", msgstore.AnswerLimit)}
@@ -181,9 +182,12 @@ func threadNotice(th msgstore.Thread, rows int) string {
 		notice = append(notice, fmt.Sprintf("%d later replies to %s are not listed. %s Read each with find message on its address; "+
 			"this version has no call that lists them.", th.RepliesNotListed, asked, after))
 	}
-	if th.UpNotListed > 0 && len(th.Messages) > 0 {
-		notice = append(notice, fmt.Sprintf("%d messages further up are not listed: read them with find thread on %s.",
-			th.UpNotListed, th.Messages[0].Address))
+	if th.UpNotListed > 0 && len(th.Messages) > 0 && th.Messages[0].ReplyTo > 0 {
+		// the message the topmost one listed answers: the nearest not listed, which a
+		// thread read on it shows whole, never the call just made
+		top := th.Messages[0]
+		notice = append(notice, fmt.Sprintf("%d messages further up are not listed: read them with find thread on %s#%d, the message %s answers.",
+			th.UpNotListed, top.Conversation, top.ReplyTo, top.Address))
 	}
 	return strings.Join(notice, " ")
 }

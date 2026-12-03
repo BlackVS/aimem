@@ -218,7 +218,8 @@ read it:
   address of the last reply listed. Read each with `find` `message` on its
   address; this version has no call that lists them.
 - Messages further up not listed: their count. Read them with `find`
-  `thread` on the topmost message listed, which lists the ones above it.
+  `thread` on the message that the topmost message listed answers; the
+  notice names its address, and that read shows it whole with the ones above it.
 
 The one exception is the asked message itself: sent to `all` in a
 conversation of very many participants, its statuses alone can pass the

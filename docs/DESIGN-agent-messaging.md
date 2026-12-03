@@ -343,7 +343,7 @@ listing.)
    as rows without text or statuses that set no status and move no cursor, and the rest only counted in
    the answer's first line, which says how each part is read: a row and a later reply by its address
    (no call of part 1b-1 lists the replies past those shown), messages further up by `thread` on the
-   topmost one listed. The one exception is the asked message: sent to `all` in a conversation of
+   message the topmost one listed answers. The one exception is the asked message: sent to `all` in a conversation of
    very many participants, its statuses alone can pass the bound, and it is never cut. A client cuts a
    tool result past its limit, so a `read` set on a text the model never received would be false. (Added
    in part 1b-1.)
