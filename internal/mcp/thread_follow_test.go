@@ -140,6 +140,20 @@ func TestThreadRepliesByPages(t *testing.T) {
 	if !slices.Equal(notices, want) {
 		t.Fatalf("notices:\n%s", strings.Join(notices, "\n"))
 	}
+	// the last page lists all its replies whole: its notice is still there,
+	// since the asked message is a row, and that row is the one it counts
+	last, _ := call(t, arch, "find", map[string]any{"message": "local:c1#1", "thread": true, "after": "local:c1#97"})
+	if a := readAnswer(last); a.notice != want[2] || strings.Count(last, "(text not shown)") != 1 || !a.listed[0].row || a.listed[0].address != "local:c1#1" {
+		t.Fatalf("the last page:\n%.800s", last)
+	}
+	// the first page from the asked message's own address: the replies from
+	// the first, the same cut as the thread read, and the same next page
+	first, _ := call(t, arch, "find", map[string]any{"message": "local:c1#1", "thread": true, "after": "local:c1#1"})
+	if a := readAnswer(first); a.notice != "This answer is a page of the replies to local:c1#1 after local:c1#1: at most 50, bounded to 32000 characters, with local:c1#1 itself as a row. "+
+		"1 messages are rows without their text: read each with find message on its address. "+
+		"72 later replies to local:c1#1 are not listed: read them with find thread on local:c1#1 after local:c1#49." || a.listed[1].address != "local:c1#2" {
+		t.Fatalf("the first page from the asked message:\n%.800s", first)
+	}
 }
 
 // Replies cut by the character bound: texts of line breaks, about 18,000

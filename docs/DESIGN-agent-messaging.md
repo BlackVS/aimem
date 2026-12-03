@@ -354,8 +354,11 @@ listing.)
    itself, lists the replies after it, oldest first, within the same bound: a page, which lists no
    messages further up, shows the asked message as a row, and lists at least one reply when any is left,
    as a row when it does not fit whole. The notice of each answer names the `after` of the next page only
-   while replies remain, and the last page says that none is left out, so the named calls read every
-   reply of a thread of any length and end. `after` is a position only: one the caller may not read, one
+   while replies remain, and the last page says that none is left out, so the named calls list every
+   reply of a thread of any length once and end; a reply shown as a row is read by its address. A row
+   never moves the cursor or sets a status; a text returned whole moves the cursor to its `seq` when
+   higher. The cursor is the highest `seq` whose text the name was given, not a record that everything
+   below it was read; that record is the status `read`. `after` is a position only: one the caller may not read, one
    of another conversation, and one that is not a reply to the asked message are refused with a reason
    that reveals nothing beyond its own address. (Added in part 1b-2a.)
 

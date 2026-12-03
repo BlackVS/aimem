@@ -231,8 +231,9 @@ read it:
   notice names its address, and that read shows it whole with the ones above it.
 
 A page says that it is one, and its last page says that no later reply is
-left out. Following only the calls the notices name reads every reply of
-a thread, however long, each once.
+left out. Following only the calls the notices name lists every reply of
+a thread, however long, each once; a reply shown as a row is read by its
+address.
 
 The one exception is the asked message itself: sent to `all` in a
 conversation of very many participants, its statuses alone can pass the
@@ -281,8 +282,12 @@ writes, and which only ever rises:
 `delivered` and `noticed` belong to delivery into a session, the next
 part. Reading a message sets `read` only for its recipients: the sender
 and a participant the message was not addressed to set nothing by
-reading. Each participant also has a cursor, the highest `seq` it has
-read; in this version only `find` moves it.
+reading. Each participant also has a cursor: the highest `seq` whose
+text `find` gave it whole. A row never moves the cursor or sets a status;
+a text given whole moves the cursor to its `seq` when that is higher. The
+cursor is not a record that every message below it was read: a row below
+it keeps its status, and that record is the status `read`. In this
+version only `find` moves it.
 
 ## The operator's commands for conversations
 

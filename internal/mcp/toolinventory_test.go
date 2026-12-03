@@ -78,7 +78,7 @@ var inventoryConfigs = []inventoryConfig{
 const standaloneByteLimit = 48534
 
 // messageToolBudget is the messaging tools' own budget (the owner's decision
-// of 2026-12-04): a session with a resolved name lists the standalone set,
+// of 2026-12-03): a session with a resolved name lists the standalone set,
 // within standaloneByteLimit, plus send and find within this.
 const messageToolBudget = 3000
 

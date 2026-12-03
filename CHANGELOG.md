@@ -66,8 +66,9 @@ currently 27); a binary refuses a database newer than it understands.
   - `find` with `thread` and `after` lists the replies after the given
     one, oldest first: a page, with the asked message as a row. Each page
     lists at least one reply while any is left and names the next page,
-    and the last page says nothing is left out, so every reply of a long
-    thread is read by following the notices. An `after` of another
+    and the last page says nothing is left out, so following the notices
+    lists every reply of a long thread once (a row is read by its
+    address). An `after` of another
     conversation, one the session may not read, or one that is not a
     reply to the asked message is refused with the reason.
   - When the asked message alone passes the bound (sent to `all` in a

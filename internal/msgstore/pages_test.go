@@ -8,7 +8,7 @@ import (
 // A page of replies: the asked message comes as a row and sets no status;
 // the replies after the position come oldest first, each one read whole
 // sets read, and the cursor moves to the last text returned whole, never
-// past a row.
+// past a row given on the same page.
 func TestPageOfReplies(t *testing.T) {
 	s := world(t, "arch", "worker")
 	send(t, s, "worker", SendRequest{To: []string{"arch"}, Subject: "asked", Text: "a"}) // #1, to arch
@@ -73,6 +73,18 @@ func TestPageOfReplies(t *testing.T) {
 	}
 	if len(rows) == 0 || cursor() != whole[len(whole)-1] || cursor() >= rows[0] {
 		t.Fatalf("whole %v, rows %v, cursor %d: the cursor stops at the last text returned whole, before the first row", whole, rows, cursor())
+	}
+
+	// the page after #6 gives #7 whole: the cursor moves to 7, past #6, a row
+	// of the page before that was never given whole. The cursor is the
+	// highest seq given whole, not a record that all below it was read: #6
+	// keeps accepted (task comment 784).
+	th, err = s.Find("arch", "s-arch", FindRequest{Message: "local:c1#1", Thread: true, After: "local:c1#6"})
+	if err != nil || len(th.Messages) != 2 || th.Messages[1].Seq != 7 || th.Messages[1].TextWithheld {
+		t.Fatalf("the page after #6 = %+v, %v", th, err)
+	}
+	if cursor() != 7 || stored(6) != "accepted" || stored(7) != "read" {
+		t.Fatalf("cursor %d, #6 %s, #7 %s; want 7, accepted, read", cursor(), stored(6), stored(7))
 	}
 
 	// the page after the last reply is empty and says so: nothing below
