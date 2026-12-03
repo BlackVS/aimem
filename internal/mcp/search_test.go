@@ -295,8 +295,9 @@ func TestSearchAnswerBoundAgainstSpelling(t *testing.T) {
 }
 
 // A request as long as the service takes, through the tool: each argument
-// of find and send, and a field's name, as long as the 256 KiB limit allows.
-// Every printed refusal stays well within the cap.
+// of find and send, a field's name, and a number for an integer field (whose
+// literal the decoder's own message repeats), as long as the 256 KiB limit
+// allows. Every printed refusal stays well within the cap.
 func TestMessageToolLongestRequests(t *testing.T) {
 	m := newMessaging(t)
 	arch, worker := m.named("arch"), m.named("worker")
@@ -314,6 +315,13 @@ func TestMessageToolLongestRequests(t *testing.T) {
 		[2]string{"send", `{"conversation":"` + long + `","to":["worker"],"subject":"s","text":"t","idempotency_key":"k4"}`},
 		[2]string{"send", `{"to":["worker"],"subject":"` + long + `","text":"t","idempotency_key":"k5"}`},
 		[2]string{"send", `{"to":["worker"],"subject":"s","text":"t","idempotency_key":"` + long + `"}`},
+	)
+	digits, decimal := strings.Repeat("9", len(long)), "1."+strings.Repeat("0", len(long))+"1"
+	cases = append(cases,
+		[2]string{"find", `{"conversation":"local:c1","seq":` + digits + `}`},
+		[2]string{"find", `{"conversation":"local:c1","seq":` + decimal + `}`},
+		[2]string{"send", `{"conversation":"local:c1","to":["arch"],"subject":"s","text":"t","idempotency_key":"k6","reply_to":` + digits + `}`},
+		[2]string{"send", `{"conversation":"local:c1","to":["arch"],"subject":"s","text":"t","idempotency_key":"k7","reply_to":` + decimal + `}`},
 	)
 	longest := 0
 	for _, c := range cases {
