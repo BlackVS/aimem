@@ -297,10 +297,15 @@ DROP TABLE messages_text; PRAGMA user_version = 2`); err != nil {
 	if s, err = Open(root); err != nil {
 		t.Fatalf("open of a version 2 file: %v", err)
 	}
-	t.Cleanup(func() { s.Close() })
 	same(t, "the old message", subjects(search(t, s, "worker", FindRequest{Text: "before index"})), []string{"old"})
 	send(t, s, "arch", SendRequest{Conversation: "local:c1", To: []string{"worker"}, Subject: "new", Text: "written after the index"})
-	same(t, "both", subjects(search(t, s, "worker", FindRequest{Text: "written"})), []string{"new", "old"})
+	// a store already at version 3 opens as it is: the index is neither made again nor filled twice
+	s.Close()
+	if s, err = Open(root); err != nil {
+		t.Fatalf("open of a version 3 file: %v", err)
+	}
+	t.Cleanup(func() { s.Close() })
+	same(t, "both, once each", subjects(search(t, s, "worker", FindRequest{Text: "written"})), []string{"new", "old"})
 }
 
 // The index keeps its own copy keyed by (conv, seq): compacting the file,

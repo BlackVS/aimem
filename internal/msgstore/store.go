@@ -138,8 +138,10 @@ func (s *Store) migrate() error {
 			return err
 		}
 	}
-	if err := migrate3(tx); err != nil {
-		return err
+	if v < 3 {
+		if err := migrate3(tx); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 		return err
