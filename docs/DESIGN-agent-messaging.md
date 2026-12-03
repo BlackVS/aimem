@@ -343,9 +343,10 @@ listing.)
    as rows that set no status and move no cursor, and the rest only counted in the answer's first line,
    which says how each part is read: a row by its address, the later replies by a page of them (`thread`
    with `after`, below), messages further up by `thread` on the message the topmost one listed answers.
-   The one exception is the asked message: sent to `all` in a conversation of very many participants, its
-   statuses alone can pass the bound, and it is never cut; its notice then says that the asked message
-   alone passes the bound instead of printing the bound. A client cuts a tool result past its limit, so a
+   Where the full notice does not fit beside the answer, the notice is a short form: the counts and the
+   call for each part, and no sentence about the bound. An answer stays within the bound unless the asked
+   message with the short notice alone passes it; the asked message is never cut (a message sent to `all`
+   in a conversation of very many participants can be that long). A client cuts a tool result past its limit, so a
    `read` set on a text the model never received would be false. (Added in part 1b-1.)
 
    A row is one compact form for every message `find` shows without its text: its address, sender,

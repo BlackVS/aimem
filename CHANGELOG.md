@@ -71,9 +71,11 @@ currently 27); a binary refuses a database newer than it understands.
     address). An `after` of another
     conversation, one the session may not read, or one that is not a
     reply to the asked message is refused with the reason.
-  - When the asked message alone passes the bound (sent to `all` in a
-    conversation of very many participants), its notice says so instead
-    of printing a bound the answer exceeds.
+  - Where the full notice does not fit beside the answer, the notice is a
+    short form: the counts and the call for each part, and no sentence
+    about the bound. An answer stays within the bound unless the asked
+    message with the short notice alone passes it; the asked message is
+    never cut.
   - The two tools have a budget of their own, 3,000 bytes (1,888 now): a
     session without a name still lists at most 48,534 bytes, and a named
     session lists that set plus `send` and `find`. `reply_to` and `seq`

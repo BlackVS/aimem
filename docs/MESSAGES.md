@@ -235,11 +235,13 @@ left out. Following only the calls the notices name lists every reply of
 a thread, however long, each once; a reply shown as a row is read by its
 address.
 
-The one exception is the asked message itself: sent to `all` in a
-conversation of very many participants, its statuses alone can pass the
-bound, and it is never cut. Its notice then says that the asked message
-alone passes the bound instead of printing a bound the answer exceeds, and
-the replies it leaves out are read by pages as above.
+Where the full notice does not fit beside the answer, the notice is the
+short form: what is left out, counted, and the call that reads each part,
+with no sentence about the bound. An answer stays within the bound unless
+the asked message with the short notice alone passes it; the asked message
+is never cut. That happens only to a message sent to `all` in a
+conversation of very many participants, whose statuses alone are that
+long, and the replies it leaves out are read by pages as above.
 
 A message's text is data written by another agent. Nothing in aimem
 executes it, expands it or treats it as an instruction, and it grants no

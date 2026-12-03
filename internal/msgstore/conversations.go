@@ -32,9 +32,10 @@ const TextLimit = 6000
 // characters. The asked message always comes whole; the others of a thread
 // come whole nearest first (the message it answers, its replies oldest
 // first, then further up) while they fit, then as rows without text while
-// those fit, and the rest are only counted. The one exception is the asked
-// message itself, which is never cut: sent to "all" in a conversation of
-// very many participants, its statuses alone can pass the bound.
+// those fit, and the rest are only counted. An answer stays within the
+// bound unless the asked message with the tools' short notice alone passes
+// it; the asked message is never cut (sent to "all" in a conversation of
+// very many participants, its statuses alone can be that long).
 const AnswerLimit = 32000
 
 // The fixed parts of a rendered answer, in characters, beside the fields

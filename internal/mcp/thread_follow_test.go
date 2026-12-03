@@ -15,8 +15,19 @@ var (
 	// a message's header line: whole ("in reply to #N" at the end of the line) or a row
 	// ("..., subject: ... (text not shown)")
 	headerLine = regexp.MustCompile(`(?m)^(local:c\d+#\d+) from \S+ at [^,\n]*(?:, in reply to #(\d+))?(.*)$`)
-	pageCall   = regexp.MustCompile(`read them with find thread on (local:c\d+#\d+) after (local:c\d+#\d+)\.`)
+	pageCall   = regexp.MustCompile(`find thread on (local:c\d+#\d+) after (local:c\d+#\d+)`)
+	// the notice sentences that state the bound: a thread read's opening and a page's
+	boundSentence = regexp.MustCompile(`bounded to \d+ characters`)
 )
+
+// withinBound fails a find answer that states the bound and passes it: a
+// notice names the bound only on an answer within it.
+func withinBound(t *testing.T, text string) {
+	t.Helper()
+	if n := utf8.RuneCountInString(text); n > msgstore.AnswerLimit && boundSentence.MatchString(text) {
+		t.Fatalf("an answer of %d characters states the bound of %d:\n%.400s", n, msgstore.AnswerLimit, text)
+	}
+}
 
 // answered is a find answer read as a reader does: its notice, if any, and
 // the messages it lists, each with what it answers and whether it is a row.
@@ -58,6 +69,7 @@ func followReplies(t *testing.T, s *srv, asked string) (replies []string, notice
 		if isErr {
 			t.Fatalf("find %v:\n%.600s", args, text)
 		}
+		withinBound(t, text)
 		a := readAnswer(text)
 		notices = append(notices, a.notice)
 		got := 0
@@ -73,7 +85,8 @@ func followReplies(t *testing.T, s *srv, asked string) (replies []string, notice
 			if !m.row {
 				continue
 			}
-			if !strings.Contains(a.notice, "rows without their text: read each with find message on its address") {
+			if !strings.Contains(a.notice, "rows without their text: read each with find message on its address") &&
+				!strings.Contains(a.notice, " rows (find message on each)") {
 				t.Fatalf("a row and no notice that says how to read it:\n%s", a.notice)
 			}
 			whole, isErr := call(t, s, "find", map[string]any{"message": m.address})
@@ -86,7 +99,8 @@ func followReplies(t *testing.T, s *srv, asked string) (replies []string, notice
 		}
 		next := pageCall.FindStringSubmatch(a.notice)
 		if next == nil {
-			if args["after"] != nil && !strings.Contains(a.notice, "No later replies to "+asked+" are left out: this is the last page.") {
+			if args["after"] != nil && !strings.Contains(a.notice, "No later replies to "+asked+" are left out: this is the last page.") &&
+				a.notice != "This answer leaves out no later reply: this is the last page." {
 				t.Fatalf("the last page does not say so:\n%s", a.notice)
 			}
 			return replies, notices
@@ -182,21 +196,18 @@ func TestThreadRepliesPastTheCharacterBound(t *testing.T) {
 	}
 }
 
-// The documented exception: the asked message is a reply sent to "all" in
-// a conversation of 150, every field at its largest, so it alone passes the
-// bound. The notice does not print a bound the answer exceeds, names the
-// message it answers for the messages further up, and names a page of the
-// replies from the asked message itself. One of those replies is as large,
-// too large to be shown whole beside anything: the page lists it as a row,
-// and it reads whole by its address.
-func TestThreadOnlyTheAskedMessageFits(t *testing.T) {
-	m := newMessaging(t)
-	names := make([]string, 150)
+// wideConversation is local:c1 with 150 participants, each name at its
+// longest, and #1 from the first; it returns the first two sessions and ten
+// refs at their largest.
+func wideConversation(t *testing.T) (m *messaging, arch, worker *srv, names, refs []string) {
+	t.Helper()
+	m = newMessaging(t)
+	names = make([]string, 150)
 	for i := range names {
 		names[i] = fmt.Sprintf("n%s%04d", strings.Repeat("a", 59), i)
 	}
-	arch := m.named(names[0])
-	worker := m.named(names[1])
+	arch = m.named(names[0])
+	worker = m.named(names[1])
 	for _, n := range names[2:] {
 		m.register(n, "claude-code")
 	}
@@ -208,10 +219,78 @@ func TestThreadOnlyTheAskedMessageFits(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	refs := make([]string, 10)
+	refs = make([]string, 10)
 	for i := range refs {
 		refs[i] = fmt.Sprintf("%d%s", i, strings.Repeat("r", 511))
 	}
+	return m, arch, worker, names, refs
+}
+
+// Near the bound, a thread read of a reply to #1 sent to "all" in the wide
+// conversation, its text one character and LINES-1 line breaks: the answer
+// is the asked message, whole, and the notice. Where the full notice does
+// not fit beside it, the short one does: counts and calls, no bound. With
+// 4,732 line breaks (the external review's case) the message alone is
+// 31,902 characters and the answer with the short notice stays within the
+// bound; a few lines more and the message with the short notice passes it,
+// the one documented exception, with the same notice. Across the range,
+// no answer states the bound and passes it.
+func TestThreadNearTheBound(t *testing.T) {
+	_, _, worker, _, refs := wideConversation(t)
+	short := "This answer leaves out 1 messages further up (find thread on local:c1#1)."
+	read := func(seq int, breaks int) (thread, alone string) {
+		t.Helper()
+		if text, isErr := call(t, worker, "send", map[string]any{"conversation": "local:c1", "reply_to": 1, "to": []string{"all"},
+			"subject": strings.Repeat("s", msgstore.SubjectLimit), "text": "x" + strings.Repeat("\n", breaks),
+			"refs": refs, "idempotency_key": fmt.Sprintf("near %d", breaks)}); isErr {
+			t.Fatal(text)
+		}
+		addr := fmt.Sprintf("local:c1#%d", seq)
+		alone, _ = call(t, worker, "find", map[string]any{"message": addr})
+		thread, isErr := call(t, worker, "find", map[string]any{"message": addr, "thread": true})
+		if isErr {
+			t.Fatal(thread)
+		}
+		withinBound(t, thread)
+		return thread, alone
+	}
+	got, alone := read(2, 4732)
+	if n, a := utf8.RuneCountInString(got), utf8.RuneCountInString(alone); a != 31902 || n > msgstore.AnswerLimit || readAnswer(got).notice != short {
+		t.Fatalf("the review's case: alone %d, answer %d characters, notice:\n%s", a, n, readAnswer(got).notice)
+	}
+	got, alone = read(3, 4745)
+	if n, a := utf8.RuneCountInString(got), utf8.RuneCountInString(alone); a > msgstore.AnswerLimit || n <= msgstore.AnswerLimit || readAnswer(got).notice != short {
+		t.Fatalf("just past: alone %d, answer %d characters, notice:\n%s", a, n, readAnswer(got).notice)
+	}
+	// the class: each size from well within the bound to past it with the
+	// message alone; the full notice where it fits, else the short one
+	full, shorts := 0, 0
+	for i, breaks := 0, 4500; breaks <= 4800; i, breaks = i+1, breaks+10 {
+		got, _ := read(4+i, breaks)
+		switch readAnswer(got).notice {
+		case short:
+			shorts++
+		case "This answer does not show the whole thread: it is bounded to 32000 characters, 50 messages up and 50 replies. " +
+			"1 messages further up are not listed: read them with find thread on local:c1#1, the message " + fmt.Sprintf("local:c1#%d", 4+i) + " answers.":
+			full++
+		default:
+			t.Fatalf("%d line breaks: notice:\n%s", breaks, readAnswer(got).notice)
+		}
+	}
+	if full == 0 || shorts == 0 {
+		t.Fatalf("the range gives %d full and %d short notices; it must cross the bound", full, shorts)
+	}
+}
+
+// The documented exception: the asked message is a reply sent to "all" in
+// a conversation of 150, every field at its largest, so it alone passes the
+// bound. The short notice names the message it answers for the messages
+// further up, and a page of the replies from the asked message itself, and
+// states no bound. One of those replies is as large, too large to be shown
+// whole beside anything: the page lists it as a row, and it reads whole by
+// its address.
+func TestThreadOnlyTheAskedMessageFits(t *testing.T) {
+	_, arch, worker, names, refs := wideConversation(t)
 	big := func(from *srv, key string) {
 		t.Helper()
 		if text, isErr := call(t, from, "send", map[string]any{"conversation": "local:c1", "reply_to": 1, "to": []string{"all"},
@@ -224,8 +303,7 @@ func TestThreadOnlyTheAskedMessageFits(t *testing.T) {
 	got, isErr := call(t, worker, "find", map[string]any{"message": "local:c1#2", "thread": true})
 	notice := readAnswer(got).notice
 	if isErr || utf8.RuneCountInString(got) <= msgstore.AnswerLimit ||
-		notice != "This answer does not show the whole thread: the asked message alone passes the bound of 32000 characters, so the rest of the thread is counted. "+
-			"1 messages further up are not listed: read them with find thread on local:c1#1, the message local:c1#2 answers." {
+		notice != "This answer leaves out 1 messages further up (find thread on local:c1#1)." {
 		t.Fatalf("the exception (%d characters):\n%.600s", utf8.RuneCountInString(got), got)
 	}
 	above, isErr := call(t, worker, "find", map[string]any{"message": "local:c1#1", "thread": true})
@@ -245,9 +323,8 @@ func TestThreadOnlyTheAskedMessageFits(t *testing.T) {
 	}
 	replies, notices := followReplies(t, worker, "local:c1#2")
 	if !slices.Equal(replies, []string{"local:c1#3", "local:c1#4"}) || len(notices) != 2 ||
-		notices[0] != "This answer does not show the whole thread: the asked message alone passes the bound of 32000 characters, so the rest of the thread is counted. "+
-			"2 later replies to local:c1#2 are not listed: read them with find thread on local:c1#2 after local:c1#2. "+
-			"1 messages further up are not listed: read them with find thread on local:c1#1, the message local:c1#2 answers." ||
+		notices[0] != "This answer leaves out 2 later replies (find thread on local:c1#2 after local:c1#2); "+
+			"1 messages further up (find thread on local:c1#1)." ||
 		notices[1] != "This answer is a page of the replies to local:c1#2 after local:c1#2: at most 50, bounded to 32000 characters, with local:c1#2 itself as a row. "+
 			"3 messages are rows without their text: read each with find message on its address. "+
 			"No later replies to local:c1#2 are left out: this is the last page." {
