@@ -223,6 +223,8 @@ func TestTheHolderActs(t *testing.T) {
 func TestRemovalAndLateJoiners(t *testing.T) {
 	s := world(t, "arch", "worker", "late", "early")
 	m := send(t, s, "arch", SendRequest{To: []string{"worker"}, Subject: "first", Text: "t"})
+	reply := SendRequest{Conversation: m.Conversation, ReplyTo: 1, Subject: "ack", Text: "t", IdempotencyKey: "w-before"}
+	send(t, s, "worker", reply)
 	if _, err := s.Remove(m.Conversation, "worker"); err != nil {
 		t.Fatal(err)
 	}
@@ -231,6 +233,10 @@ func TestRemovalAndLateJoiners(t *testing.T) {
 	}
 	if _, err := s.Send("worker", "s-worker", SendRequest{Conversation: m.Conversation, To: []string{"arch"}, Subject: "x", Text: "t", IdempotencyKey: "k"}); kind(err) != "not_admitted" {
 		t.Fatalf("a removed name sends: %v", err)
+	}
+	// Nor does a retry of a message it sent before its removal read it back.
+	if _, err := s.Send("worker", "s-worker", reply); kind(err) != "not_admitted" {
+		t.Fatalf("a removed name's retry: %v", err)
 	}
 	if _, err := s.Admit(m.Conversation, "late", false); err != nil {
 		t.Fatal(err)
@@ -364,5 +370,37 @@ DROP TABLE conversations; DELETE FROM sqlite_sequence WHERE name IN ('conversati
 	}
 	if m := send(t, s, "arch", SendRequest{To: []string{"worker"}, Subject: "s", Text: "t"}); m.Address != "local:c1#1" {
 		t.Fatalf("first message after the migration = %s", m.Address)
+	}
+}
+
+// A thread's texts stay within ThreadTextLimit: the asked message whole,
+// then the nearest that fit; the rest come without text, keep their
+// statuses, and the cursor does not pass them.
+func TestThreadTextBound(t *testing.T) {
+	s := world(t, "arch", "worker")
+	full := strings.Repeat("x", TextLimit)
+	send(t, s, "arch", SendRequest{To: []string{"worker"}, Subject: "one", Text: full})
+	send(t, s, "worker", SendRequest{Conversation: "local:c1", ReplyTo: 1, Subject: "two", Text: full})
+	send(t, s, "arch", SendRequest{Conversation: "local:c1", ReplyTo: 2, Subject: "three", Text: full})
+
+	th := find(t, s, "worker", FindRequest{Message: "local:c1#2", Thread: true})
+	if len(th) != 3 || th[0].Seq != 1 || th[1].Seq != 2 || th[2].Seq != 3 {
+		t.Fatalf("thread = %+v", th)
+	}
+	// #2 is asked; #1, the message it answers, is nearest and fits; #3 does not.
+	if th[1].Text != full || th[0].Text != full || th[0].TextWithheld || !th[2].TextWithheld || th[2].Text != "" {
+		t.Fatalf("which texts came whole: #1 %v/%d, #2 %d, #3 %v/%d", th[0].TextWithheld, len(th[0].Text), len(th[1].Text), th[2].TextWithheld, len(th[2].Text))
+	}
+	// worker is #1's and #3's recipient: #1 is read, #3 keeps accepted.
+	if status(th[0], "worker") != "replied" || status(th[2], "worker") != "accepted" {
+		t.Fatalf("statuses: #1 %s, #3 %s", status(th[0], "worker"), status(th[2], "worker"))
+	}
+	var cursor int64
+	if err := s.db.QueryRow(`SELECT seq FROM cursors WHERE conv = 1 AND name = 'worker'`).Scan(&cursor); err != nil || cursor != 2 {
+		t.Fatalf("the cursor = %d, %v; want 2, not past the withheld #3", cursor, err)
+	}
+	// Asked directly, #3 comes whole and is read.
+	if got := find(t, s, "worker", FindRequest{Message: "local:c1#3"}); got[0].TextWithheld || got[0].Text != full || status(got[0], "worker") != "read" {
+		t.Fatalf("#3 asked = withheld %v, status %s", got[0].TextWithheld, status(got[0], "worker"))
 	}
 }

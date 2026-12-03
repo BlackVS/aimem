@@ -27,6 +27,13 @@ import (
 // fits one hook output (design section 4.3).
 const TextLimit = 6000
 
+// ThreadTextLimit is the bound on the texts of one find answer, in
+// characters: two messages at TextLimit. The asked message always comes
+// whole; the others of a thread come whole nearest first (the message it
+// answers, its replies oldest first, then further up) while they fit, and
+// the rest as rows without text.
+const ThreadTextLimit = 2 * TextLimit
+
 // SubjectLimit is the bound on a subject, in characters.
 const SubjectLimit = 200
 
@@ -133,6 +140,10 @@ type Message struct {
 	// Repeated is set when a retry with the same key returned this
 	// message instead of storing another.
 	Repeated bool `json:"repeated,omitempty"`
+	// TextWithheld is set on a message of a thread that find returned as a
+	// row, its text past ThreadTextLimit: it set no status and moved no
+	// cursor.
+	TextWithheld bool `json:"text_withheld,omitempty"`
 }
 
 // Undeliverable lists the recipients the message did not reach, with their
@@ -333,6 +344,12 @@ func (s *Store) Send(from, session string, req SendRequest) (Message, error) {
 			if stored != digest {
 				return refuse("exists", "the idempotency_key %q was used for another message by %s; a retry sends the same content, a new message takes a new key", req.IdempotencyKey, Address(from))
 			}
+			// A retry reads the stored message: a name removed since is refused it, as any read.
+			if a, err := admissionOf(tx, conv, from); err != nil {
+				return err
+			} else if !a.admitted {
+				return refuse("not_admitted", "%s is not a participant of %s; the operator adds a name with `aimem conversations add`", Address(from), ConversationAddress(conv))
+			}
 			m, err := message(tx, conv, seq, true)
 			if err != nil {
 				return err
@@ -367,13 +384,15 @@ func (s *Store) Send(from, session string, req SendRequest) (Message, error) {
 		}
 
 		to := req.To
-		if len(to) == 0 { // a reply's to defaults to the author of the original
+		if len(to) == 0 { // a reply's to defaults to the author of the original, checked above
 			var author string
-			if err := tx.QueryRow(`SELECT sender FROM messages WHERE conv = ? AND seq = ?`, conv, req.ReplyTo).Scan(&author); err == nil && author != from {
-				to = []string{author}
-			} else if err == nil {
+			if err := tx.QueryRow(`SELECT sender FROM messages WHERE conv = ? AND seq = ?`, conv, req.ReplyTo).Scan(&author); err != nil {
+				return err
+			}
+			if author == from {
 				return refuse("invalid", "a reply to %s's own message names its recipients in to", Address(from))
 			}
+			to = []string{author}
 		}
 		var names []string
 		toAll := len(to) == 1 && to[0] == "all"
@@ -569,6 +588,7 @@ func (s *Store) Find(name, session string, req FindRequest) ([]Message, error) {
 			return err
 		}
 		var thread []Message
+		asked := 0
 		if req.Thread {
 			for up := m.ReplyTo; up > 0 && visible(up) && len(thread) < 50; {
 				p, err := message(tx, conv, up, true)
@@ -578,6 +598,7 @@ func (s *Store) Find(name, session string, req FindRequest) ([]Message, error) {
 				thread = append([]Message{p}, thread...)
 				up = p.ReplyTo
 			}
+			asked = len(thread)
 		}
 		thread = append(thread, m)
 		if req.Thread {
@@ -603,9 +624,13 @@ func (s *Store) Find(name, session string, req FindRequest) ([]Message, error) {
 				thread = append(thread, p)
 			}
 		}
+		withhold(thread, asked)
 		now := s.now()
 		var last int64
 		for i, t := range thread {
+			if t.TextWithheld {
+				continue
+			}
 			// read: the full text reached a recipient; a sender or a
 			// participant who was not a recipient sets nothing by reading.
 			res, err := tx.Exec(`UPDATE recipients SET status = 'read', updated_at = ? WHERE conv = ? AND seq = ? AND name = ? AND status IN ('accepted','delivered','noticed')`, now, conv, t.Seq, name)
@@ -629,6 +654,33 @@ func (s *Store) Find(name, session string, req FindRequest) ([]Message, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// withhold keeps the texts of thread within ThreadTextLimit: the asked
+// message (at index asked) whole, then the others nearest first while they
+// fit; from the first that does not, the rest lose their text.
+func withhold(thread []Message, asked int) {
+	order := []int{}
+	if asked > 0 {
+		order = append(order, asked-1)
+	}
+	for i := asked + 1; i < len(thread); i++ {
+		order = append(order, i)
+	}
+	for i := asked - 2; i >= 0; i-- {
+		order = append(order, i)
+	}
+	used := utf8.RuneCountInString(thread[asked].Text)
+	full := true
+	for _, i := range order {
+		n := utf8.RuneCountInString(thread[i].Text)
+		if full && used+n <= ThreadTextLimit {
+			used += n
+			continue
+		}
+		full = false
+		thread[i].Text, thread[i].TextWithheld = "", true
+	}
 }
 
 // Admission is one record of a conversation's admitted names.

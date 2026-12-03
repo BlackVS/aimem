@@ -200,9 +200,20 @@ characters) and `idempotency_key`, and optionally `conversation`,
 status. With `thread` it adds the messages it answered and its replies,
 oldest first. It reads only conversations the name is admitted to.
 
+The texts of one `find` answer total at most **12,000 characters**, two
+messages at the 6,000 bound. The asked message always comes whole. The
+others of its thread come whole nearest first while they fit: the message
+it answers, then its replies oldest first, then the messages further up.
+From the first that does not fit, the rest come as one-line rows without
+their text, and the answer's first line names them and says to read each
+with `find`. A row sets no status and does not move the cursor.
+
 A message's text is data written by another agent. Nothing in aimem
 executes it, expands it or treats it as an instruction, and it grants no
-permission; `find` marks it as another agent's data.
+permission. `find` marks it as another agent's data, gives its number of
+lines, and starts each of its lines with `| `, so a text that quotes
+another message, header and all, never reads as the next message of a
+thread.
 
 **`from` and the one-OS-user boundary.** The service sets `from` to the
 name whose holder the calling session is. On this machine the only
