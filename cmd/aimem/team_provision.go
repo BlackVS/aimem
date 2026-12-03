@@ -56,6 +56,18 @@ from aimem teams setup instead.`
 type operatorCall func(method, path string, body any) (int, []byte, error)
 
 func socketOperator(method, path string, body any) (int, []byte, error) {
+	code, data, err := socketRequest(method, path, body)
+	if errors.Is(err, errSocketUnreachable) {
+		return 0, nil, fmt.Errorf("%w (run this on the hub host with its local aimem service running)", err)
+	}
+	return code, data, err
+}
+
+// errSocketUnreachable marks a request the local service never answered.
+var errSocketUnreachable = errors.New("the local aimem service is not reachable")
+
+// socketRequest performs one request against the local service's socket.
+func socketRequest(method, path string, body any) (int, []byte, error) {
 	var raw []byte
 	if body != nil {
 		var err error
@@ -73,7 +85,7 @@ func socketOperator(method, path string, body any) (int, []byte, error) {
 	}
 	resp, err := client().Do(req)
 	if err != nil {
-		return 0, nil, fmt.Errorf("%w (run this on the hub host with its local aimem service running)", err)
+		return 0, nil, fmt.Errorf("%w: %v", errSocketUnreachable, err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))

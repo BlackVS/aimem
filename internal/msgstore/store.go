@@ -1,0 +1,202 @@
+// Package msgstore is the local service's store of messages between agents
+// (docs/DESIGN-agent-messaging.md, sections 4 and 10). This first part holds
+// the registry of names: who may write under which name, the digest of each
+// name's key, the live claim of each name and the record of every change.
+//
+// The store is a SQLite file of its own under the state root, opened only by
+// the local service and reached only through its socket. It is not part of
+// any project's journal and is never synchronized: a name belongs to this
+// machine's registry, not to a project.
+package msgstore
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+// timeLayout is the store's fixed-width UTC time, so times sort as text
+// and line up in a listing.
+const timeLayout = "2006-01-02T15:04:05.000000Z"
+
+// schemaVersion is the version of messages.db this binary writes.
+const schemaVersion = 1
+
+// Dir is the directory of the store under the state root.
+func Dir(root string) string { return filepath.Join(root, "messages") }
+
+// Store is the open messages database.
+type Store struct {
+	db    *sql.DB
+	clock func() time.Time
+	// fault, set only by this package's tests, fails a write at a named
+	// step inside its transaction, to prove that the write leaves the last
+	// complete state.
+	fault func(step string) error
+}
+
+// Open opens (creating and migrating when needed) the store under root:
+// the directory owner-only, the database file owner-only.
+func Open(root string) (*Store, error) {
+	dir := Dir(root)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, "messages.db")
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("the messages database %s is a symlink", path)
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.Close(); err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return nil, err
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	p := filepath.ToSlash(abs)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	u := url.URL{Scheme: "file", Path: p}
+	db, err := sql.Open("sqlite", u.String()+"?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	s := &Store{db: db}
+	if err := s.migrate(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// Close closes the database.
+func (s *Store) Close() error { return s.db.Close() }
+
+func (s *Store) now() string {
+	t := time.Now()
+	if s.clock != nil {
+		t = s.clock()
+	}
+	return t.UTC().Format(timeLayout)
+}
+
+func (s *Store) step(name string) error {
+	if s.fault != nil {
+		return s.fault(name)
+	}
+	return nil
+}
+
+func (s *Store) migrate() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var v int
+	if err := tx.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
+		return err
+	}
+	if v > schemaVersion {
+		return fmt.Errorf("the messages database has schema %d, newer than this binary's %d", v, schemaVersion)
+	}
+	if v == schemaVersion {
+		return nil
+	}
+	// Version 1: the registry of names. A name's key is kept only as its
+	// SHA-256 digest; an empty digest is a revoked key. A claim row exists
+	// for every name: an empty holder is no live claim, and the generation
+	// counts the claims ever made, so a take-over is never confused with
+	// the claim it replaced.
+	if _, err := tx.Exec(`
+CREATE TABLE names(
+ name TEXT PRIMARY KEY,
+ registry TEXT NOT NULL CHECK(registry = 'local'),
+ owner TEXT NOT NULL,
+ client TEXT NOT NULL CHECK(client IN ('claude-code','codex','opencode')),
+ host TEXT NOT NULL,
+ checkout TEXT NOT NULL,
+ role TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(state IN ('active','disabled')),
+ key_digest TEXT NOT NULL,
+ key_generation INTEGER NOT NULL,
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL
+);
+CREATE TABLE claims(
+ name TEXT PRIMARY KEY REFERENCES names(name),
+ holder TEXT NOT NULL,
+ generation INTEGER NOT NULL,
+ claimed_at TEXT NOT NULL
+);
+CREATE TABLE name_events(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ name TEXT NOT NULL,
+ at TEXT NOT NULL,
+ actor TEXT NOT NULL,
+ action TEXT NOT NULL CHECK(action IN ('registered','disabled','enabled','key_reissued','key_revoked','claimed','taken_over','claim_refused')),
+ detail TEXT NOT NULL
+);
+CREATE INDEX name_events_by_name ON name_events(name, id);
+PRAGMA user_version = 1;`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Refusal is a request the registry refuses, with the reason a person or
+// an agent reads. Kind tells the caller which HTTP status it is.
+type Refusal struct {
+	Kind   string // "invalid", "not_found", "exists", "key", "disabled", "held"
+	Reason string
+}
+
+func (r *Refusal) Error() string { return r.Reason }
+
+func refuse(kind, format string, a ...any) error {
+	return &Refusal{Kind: kind, Reason: fmt.Sprintf(format, a...)}
+}
+
+// Digest is the stored form of a key: the hex SHA-256 of its text.
+func Digest(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:])
+}
+
+func validDigest(d string) bool {
+	if len(d) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(d)
+	return err == nil && strings.ToLower(d) == d
+}
+
+// event appends one record of the registry's history inside tx.
+func (s *Store) event(tx *sql.Tx, name, actor, action, detail string) error {
+	_, err := tx.Exec(`INSERT INTO name_events(name, at, actor, action, detail) VALUES(?,?,?,?,?)`,
+		name, s.now(), actor, action, detail)
+	return err
+}

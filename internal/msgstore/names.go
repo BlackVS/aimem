@@ -1,0 +1,419 @@
+package msgstore
+
+import (
+	"crypto/subtle"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"unicode"
+)
+
+// Registry is the one registry of this goal: the machine's local service.
+// A hub registry comes with the hub channel.
+const Registry = "local"
+
+// Clients a name may be registered for: the service picks the delivery
+// adapter by it in a later part.
+var Clients = []string{"claude-code", "codex", "opencode"}
+
+// ValidName checks a name: 1 to 64 characters of lowercase letters, digits,
+// '-' and '.', starting with a letter or a digit, and never "all", which is
+// the recipient value for every participant of a conversation. A name
+// carries no ':', so an address can carry its registry in front of it.
+func ValidName(name string) error {
+	if name == "" || len(name) > 64 {
+		return refuse("invalid", "a name is 1 to 64 characters long")
+	}
+	for i, r := range name {
+		ok := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || (i > 0 && (r == '-' || r == '.'))
+		if !ok {
+			return refuse("invalid", "the name %q is not valid: use lowercase letters, digits, '-' and '.', starting with a letter or a digit", name)
+		}
+	}
+	if name == "all" {
+		return refuse("invalid", `"all" is not a name: it addresses every participant of a conversation`)
+	}
+	return nil
+}
+
+// Address is how a tool shows a name: its registry, a colon and the name.
+func Address(name string) string { return Registry + ":" + name }
+
+// ParseAddress reads a name as a person or a tool gives it: "local:NAME",
+// or a bare NAME, which in this goal is a local name.
+func ParseAddress(addr string) (string, error) {
+	name := addr
+	if reg, rest, ok := strings.Cut(addr, ":"); ok {
+		if reg != Registry {
+			return "", refuse("invalid", "the address %q names the registry %q; this machine's local service knows only %q names", addr, reg, Registry)
+		}
+		name = rest
+	}
+	if err := ValidName(name); err != nil {
+		return "", err
+	}
+	return name, nil
+}
+
+// ValidSession checks a client's session id as the claim records it.
+func ValidSession(id string) error {
+	if id == "" || len(id) > 128 {
+		return refuse("invalid", "a session id is 1 to 128 characters long")
+	}
+	for _, r := range id {
+		if !(r < unicode.MaxASCII && (unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("-_.:", r))) {
+			return refuse("invalid", "a session id holds only ASCII letters, digits and '-', '_', '.', ':'")
+		}
+	}
+	return nil
+}
+
+func validLine(field, v string, max int, required bool) error {
+	if required && strings.TrimSpace(v) == "" {
+		return refuse("invalid", "the %s is required", field)
+	}
+	if len(v) > max {
+		return refuse("invalid", "the %s is at most %d bytes", field, max)
+	}
+	for _, r := range v {
+		if unicode.IsControl(r) || r == unicode.ReplacementChar {
+			return refuse("invalid", "the %s is one line of text", field)
+		}
+	}
+	return nil
+}
+
+// NewName is a registration as the operator's command sends it. The key
+// itself never reaches the service: only its digest.
+type NewName struct {
+	Name      string `json:"name"`
+	Client    string `json:"client"`
+	Role      string `json:"role"`
+	Checkout  string `json:"checkout"`
+	KeyDigest string `json:"key_digest"`
+}
+
+// Name is a registered name as the directory shows it. It holds no key and
+// no key digest.
+type Name struct {
+	Name          string `json:"name"`
+	Address       string `json:"address"`
+	Registry      string `json:"registry"`
+	Owner         string `json:"owner"`
+	Client        string `json:"client"`
+	Host          string `json:"host"`
+	Checkout      string `json:"checkout"`
+	Role          string `json:"role"`
+	State         string `json:"state"`
+	HasKey        bool   `json:"has_key"`
+	KeyGeneration int64  `json:"key_generation"`
+	Holder        string `json:"holder"`
+	Claim         int64  `json:"claim_generation"`
+	ClaimedAt     string `json:"claimed_at,omitempty"`
+	CreatedAt     string `json:"created_at"`
+	UpdatedAt     string `json:"updated_at"`
+}
+
+// Event is one record of a name's history.
+type Event struct {
+	At     string `json:"at"`
+	Actor  string `json:"actor"`
+	Action string `json:"action"`
+	Detail string `json:"detail"`
+}
+
+// Operator is the actor of every command the operator runs.
+const Operator = "operator"
+
+// Register adds a name to the registry with the digest of its key. owner
+// and host are the service's own: the OS user it runs as and its machine.
+func (s *Store) Register(n NewName, owner, host string) (Name, error) {
+	if err := ValidName(n.Name); err != nil {
+		return Name{}, err
+	}
+	known := false
+	for _, c := range Clients {
+		known = known || n.Client == c
+	}
+	if !known {
+		return Name{}, refuse("invalid", "the client is one of %s", strings.Join(Clients, ", "))
+	}
+	if err := validLine("role", n.Role, 200, true); err != nil {
+		return Name{}, err
+	}
+	if err := validLine("checkout", n.Checkout, 1024, false); err != nil {
+		return Name{}, err
+	}
+	if !validDigest(n.KeyDigest) {
+		return Name{}, refuse("invalid", "the key digest is 64 lowercase hex digits")
+	}
+	err := s.write(func(tx *sql.Tx) error {
+		var one int
+		switch err := tx.QueryRow(`SELECT 1 FROM names WHERE name = ?`, n.Name).Scan(&one); {
+		case err == nil:
+			return refuse("exists", "the name %s is already registered", n.Name)
+		case !errors.Is(err, sql.ErrNoRows):
+			return err
+		}
+		now := s.now()
+		if _, err := tx.Exec(`INSERT INTO names(name, registry, owner, client, host, checkout, role, state, key_digest, key_generation, created_at, updated_at)
+VALUES(?,?,?,?,?,?,?,'active',?,1,?,?)`, n.Name, Registry, owner, n.Client, host, n.Checkout, n.Role, n.KeyDigest, now, now); err != nil {
+			return err
+		}
+		if err := s.step("register"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO claims(name, holder, generation, claimed_at) VALUES(?, '', 0, '')`, n.Name); err != nil {
+			return err
+		}
+		return s.event(tx, n.Name, Operator, "registered", "client "+n.Client)
+	})
+	if err != nil {
+		return Name{}, err
+	}
+	return s.Get(n.Name)
+}
+
+// write runs fn in one transaction: every write of the registry is whole
+// or absent.
+func (s *Store) write(fn func(tx *sql.Tx) error) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+const nameColumns = `n.name, n.registry, n.owner, n.client, n.host, n.checkout, n.role, n.state, n.key_digest != '', n.key_generation, c.holder, c.generation, c.claimed_at, n.created_at, n.updated_at`
+
+type scanner interface{ Scan(dest ...any) error }
+
+func scanName(r scanner) (Name, error) {
+	var n Name
+	if err := r.Scan(&n.Name, &n.Registry, &n.Owner, &n.Client, &n.Host, &n.Checkout, &n.Role, &n.State, &n.HasKey,
+		&n.KeyGeneration, &n.Holder, &n.Claim, &n.ClaimedAt, &n.CreatedAt, &n.UpdatedAt); err != nil {
+		return Name{}, err
+	}
+	n.Address = Address(n.Name)
+	if n.Holder == "" {
+		n.ClaimedAt = ""
+	}
+	return n, nil
+}
+
+// Get reads one name.
+func (s *Store) Get(name string) (Name, error) {
+	n, err := scanName(s.db.QueryRow(`SELECT `+nameColumns+` FROM names n JOIN claims c USING(name) WHERE n.name = ?`, name))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Name{}, refuse("not_found", "no name %s is registered", name)
+	}
+	return n, err
+}
+
+// List is the directory: every name, in name order.
+func (s *Store) List() ([]Name, error) {
+	rows, err := s.db.Query(`SELECT ` + nameColumns + ` FROM names n JOIN claims c USING(name) ORDER BY n.name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Name{}
+	for rows.Next() {
+		n, err := scanName(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// Events is a name's history, oldest first.
+func (s *Store) Events(name string) ([]Event, error) {
+	if _, err := s.Get(name); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Query(`SELECT at, actor, action, detail FROM name_events WHERE name = ? ORDER BY id`, name)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Event{}
+	for rows.Next() {
+		var e Event
+		if err := rows.Scan(&e.At, &e.Actor, &e.Action, &e.Detail); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// release ends the name's live claim inside tx; the generation stays.
+func release(tx *sql.Tx, name string) error {
+	_, err := tx.Exec(`UPDATE claims SET holder = '', claimed_at = '' WHERE name = ?`, name)
+	return err
+}
+
+// SetState disables or enables a name. Disabling ends its live claim; a
+// disabled name keeps its history, and enabling it does not restore the
+// claim: the session claims again.
+func (s *Store) SetState(name, state string) (Name, error) {
+	if state != "active" && state != "disabled" {
+		return Name{}, refuse("invalid", "the state is active or disabled")
+	}
+	err := s.write(func(tx *sql.Tx) error {
+		var cur string
+		if err := tx.QueryRow(`SELECT state FROM names WHERE name = ?`, name).Scan(&cur); errors.Is(err, sql.ErrNoRows) {
+			return refuse("not_found", "no name %s is registered", name)
+		} else if err != nil {
+			return err
+		}
+		if cur == state {
+			return nil
+		}
+		if _, err := tx.Exec(`UPDATE names SET state = ?, updated_at = ? WHERE name = ?`, state, s.now(), name); err != nil {
+			return err
+		}
+		if err := s.step("state"); err != nil {
+			return err
+		}
+		action := "enabled"
+		if state == "disabled" {
+			action = "disabled"
+			if err := release(tx, name); err != nil {
+				return err
+			}
+		}
+		return s.event(tx, name, Operator, action, "")
+	})
+	if err != nil {
+		return Name{}, err
+	}
+	return s.Get(name)
+}
+
+// SetKey replaces a name's key by the digest of a new one (a reissue), or
+// removes it when digest is empty (a revocation). Either way the old key
+// stops working and the live claim ends.
+func (s *Store) SetKey(name, digest string) (Name, error) {
+	if digest != "" && !validDigest(digest) {
+		return Name{}, refuse("invalid", "the key digest is 64 lowercase hex digits")
+	}
+	err := s.write(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE names SET key_digest = ?, key_generation = key_generation + 1, updated_at = ? WHERE name = ?`, digest, s.now(), name)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return refuse("not_found", "no name %s is registered", name)
+		}
+		if err := s.step("key"); err != nil {
+			return err
+		}
+		if err := release(tx, name); err != nil {
+			return err
+		}
+		action := "key_reissued"
+		if digest == "" {
+			action = "key_revoked"
+		}
+		return s.event(tx, name, Operator, action, "")
+	})
+	if err != nil {
+		return Name{}, err
+	}
+	return s.Get(name)
+}
+
+// Claim makes session the live holder of name, when key is the name's key.
+// A claim by the session that already holds the name changes nothing, so a
+// repeated claim is safe. A claim while another session holds the name is
+// refused, unless takeOver, which replaces the holder and is recorded.
+// Every refusal of a registered name is recorded too.
+func (s *Store) Claim(name, key, session string, takeOver bool) (Name, error) {
+	if err := ValidName(name); err != nil {
+		return Name{}, err
+	}
+	if err := ValidSession(session); err != nil {
+		return Name{}, err
+	}
+	var refusal error
+	err := s.write(func(tx *sql.Tx) error {
+		var state, digest, holder string
+		var gen int64
+		err := tx.QueryRow(`SELECT n.state, n.key_digest, c.holder, c.generation FROM names n JOIN claims c USING(name) WHERE n.name = ?`, name).
+			Scan(&state, &digest, &holder, &gen)
+		if errors.Is(err, sql.ErrNoRows) {
+			return refuse("not_found", "no name %s is registered", name)
+		} else if err != nil {
+			return err
+		}
+		switch {
+		case state != "active":
+			refusal = refuse("disabled", "the name %s is disabled; the operator enables it with `aimem names enable %s`", name, name)
+		case digest == "":
+			refusal = refuse("key", "the name %s has no key: its key was revoked; the operator issues a new one with `aimem names reissue-key %s`", name, name)
+		case subtle.ConstantTimeCompare([]byte(Digest(key)), []byte(digest)) != 1:
+			refusal = refuse("key", "the key does not match the name %s", name)
+		case holder == session:
+			return nil
+		case holder != "" && !takeOver:
+			refusal = refuse("held", "the name %s is held by another session; claim it with --take-over to take it over", name)
+		}
+		if refusal != nil {
+			return s.event(tx, name, name, "claim_refused", refusal.Error())
+		}
+		if _, err := tx.Exec(`UPDATE claims SET holder = ?, generation = ?, claimed_at = ? WHERE name = ?`, session, gen+1, s.now(), name); err != nil {
+			return err
+		}
+		if err := s.step("claim"); err != nil {
+			return err
+		}
+		if holder != "" {
+			return s.event(tx, name, name, "taken_over", fmt.Sprintf("session %s replaces session %s", session, holder))
+		}
+		return s.event(tx, name, name, "claimed", "session "+session)
+	})
+	if err != nil {
+		return Name{}, err
+	}
+	if refusal != nil {
+		return Name{}, refusal
+	}
+	return s.Get(name)
+}
+
+// Holds says whether session is the live holder of name, and when it is not,
+// why. This is the session link: a session acts under a name only while its
+// own session id is the one the claim recorded.
+func (s *Store) Holds(name, session string) (bool, string, error) {
+	n, err := s.Get(name)
+	if err != nil {
+		var r *Refusal
+		if errors.As(err, &r) {
+			return false, r.Reason, nil
+		}
+		return false, "", err
+	}
+	switch {
+	case session == "":
+		return false, "this session has no session id from its client, so it cannot be told apart from another session; it does not hold the name " + name, nil
+	case n.State != "active":
+		return false, "the name " + name + " is disabled", nil
+	case !n.HasKey:
+		return false, "the name " + name + " has no key: its key was revoked", nil
+	case n.Holder == "":
+		return false, "the name " + name + " is not claimed; a session claims it at its start with `aimem names claim`", nil
+	case n.Holder != session:
+		return false, "the name " + name + " is held by another session: this session's id is not the one the claim recorded", nil
+	}
+	return true, "", nil
+}

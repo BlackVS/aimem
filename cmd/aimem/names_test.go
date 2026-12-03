@@ -1,0 +1,330 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+
+	"aimem/internal/msgstore"
+	"aimem/internal/server"
+	"aimem/internal/store"
+)
+
+// syncBuffer is the service log, written from the server's goroutines.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.String()
+}
+
+// namesWorld is a real local service on a socket with no hub configured,
+// and the commands' surroundings: a state root, a checkout and a session's
+// environment.
+type namesWorld struct {
+	t        *testing.T
+	root     string
+	checkout string
+	env      map[string]string
+	log      *syncBuffer
+	srv      *server.Server
+	// transcript holds every command's output and error, to prove that no
+	// key appears in any of them.
+	transcript strings.Builder
+}
+
+func newNamesWorld(t *testing.T) *namesWorld {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("AIMEM_STATE_DIR", root)
+	sock := filepath.Join(os.TempDir(), fmt.Sprintf("aimem-names-%d.sock", os.Getpid()))
+	os.Remove(sock)
+	t.Setenv("AIMEM_SOCKET", sock)
+	for _, v := range []string{"AIMEM_HUB", "AIMEM_HUB_URL", "AIMEM_HTTP_LISTEN", msgstore.NameEnv, "CLAUDE_CODE_SESSION_ID"} {
+		t.Setenv(v, "")
+	}
+	reg, err := store.NewRegistry(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logBuf := &syncBuffer{}
+	srv := server.New(reg, slog.New(slog.NewJSONHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	httpSrv, ln, err := srv.ListenAndServe(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { httpSrv.Close(); ln.Close(); srv.Close(); reg.Close(); os.Remove(sock) })
+	return &namesWorld{t: t, root: root, checkout: t.TempDir(), env: map[string]string{}, log: logBuf, srv: srv}
+}
+
+func (w *namesWorld) run(args ...string) (string, error) {
+	var out bytes.Buffer
+	err := runNames(args, namesEnv{call: socketRequest, root: w.root, dir: w.checkout, getenv: func(k string) string { return w.env[k] }, out: &out})
+	fmt.Fprintf(&w.transcript, "$ aimem names %s\n%s", strings.Join(args, " "), out.String())
+	if err != nil {
+		fmt.Fprintf(&w.transcript, "error: %v\n", err)
+	}
+	return out.String(), err
+}
+
+func (w *namesWorld) ok(args ...string) string {
+	w.t.Helper()
+	out, err := w.run(args...)
+	if err != nil {
+		w.t.Fatalf("aimem names %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return out
+}
+
+func (w *namesWorld) refused(want string, args ...string) {
+	w.t.Helper()
+	_, err := w.run(args...)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		w.t.Fatalf("aimem names %s: err = %v, want one containing %q", strings.Join(args, " "), err, want)
+	}
+}
+
+func (w *namesWorld) key(name string) string {
+	w.t.Helper()
+	k, err := msgstore.ReadKey(msgstore.DefaultKeyFile(w.root, name))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return k
+}
+
+func (w *namesWorld) history(name string) string {
+	w.t.Helper()
+	out := w.ok("show", name)
+	_, h, _ := strings.Cut(out, "history:\n")
+	var a []string
+	for _, line := range strings.Split(strings.TrimSpace(h), "\n") {
+		if f := strings.Fields(line); len(f) > 1 {
+			a = append(a, f[1])
+		}
+	}
+	return strings.Join(a, ",")
+}
+
+// TestNamesScenarios runs every documented path of the names commands
+// against a real local service with no hub configured.
+func TestNamesScenarios(t *testing.T) {
+	w := newNamesWorld(t)
+	var keys []string
+
+	// Register: the key goes into a private file; the output names the
+	// file and never the key.
+	out := w.ok("register", "arch", "--client", "claude-code", "--role", "the architect of project X", "--checkout", w.checkout)
+	if !strings.Contains(out, "registered local:arch") || !strings.Contains(out, msgstore.DefaultKeyFile(w.root, "arch")) {
+		t.Fatalf("register output: %s", out)
+	}
+	keys = append(keys, w.key("arch"))
+	if runtime.GOOS != "windows" {
+		fi, _ := os.Stat(msgstore.DefaultKeyFile(w.root, "arch"))
+		if fi.Mode().Perm() != 0o600 {
+			t.Fatalf("key file mode %o", fi.Mode().Perm())
+		}
+	}
+	w.ok("register", "worker", "--client", "codex", "--role", "a worker")
+	keys = append(keys, w.key("worker"))
+	w.refused("already exists", "register", "arch", "--client", "claude-code", "--role", "again")
+	w.refused("client is one of", "register", "odd", "--client", "vim", "--role", "r")
+	w.refused(`"all" is not a name`, "register", "all", "--client", "codex", "--role", "r")
+	if _, err := os.Stat(msgstore.DefaultKeyFile(w.root, "odd")); !os.IsNotExist(err) {
+		t.Fatalf("a refused registration left a key file: %v", err)
+	}
+
+	list := w.ok("list")
+	for _, want := range []string{"local:arch", "local:worker", "claude-code", "the architect of project X", "gen 1"} {
+		if !strings.Contains(list, want) {
+			t.Fatalf("list lacks %q:\n%s", want, list)
+		}
+	}
+
+	// Bind, then claim from the binding.
+	w.ok("bind", "arch")
+	w.refused("needs --session", "claim")
+	out = w.ok("claim", "--session", "s1")
+	if !strings.Contains(out, "session s1 holds local:arch") || !strings.Contains(out, "checkout's binding") {
+		t.Fatalf("claim output: %s", out)
+	}
+	w.ok("claim", "--session", "s1") // a repeated claim is safe
+
+	// The session link: the matching session id holds the name; an absent
+	// or differing one does not, with the reason.
+	w.env["CLAUDE_CODE_SESSION_ID"] = "s1"
+	if out := w.ok("status"); !strings.Contains(out, "holds local:arch") {
+		t.Fatalf("status: %s", out)
+	}
+	w.env["CLAUDE_CODE_SESSION_ID"] = ""
+	w.refused("no session id", "status")
+	w.env["CLAUDE_CODE_SESSION_ID"] = "s9"
+	w.refused("held by another session", "status")
+
+	// A second live claim is refused; a take-over is recorded, and the old
+	// session no longer holds the name.
+	w.refused("held by another session", "claim", "--session", "s9")
+	w.ok("claim", "--session", "s9", "--take-over")
+	w.ok("status")
+	w.refused("held by another session", "status", "--session", "s1")
+
+	// AIMEM_NAME overrides the binding: a second session in the same
+	// checkout acts under another name.
+	w.env[msgstore.NameEnv] = "worker"
+	out = w.ok("claim", "--session", "s2")
+	if !strings.Contains(out, "holds local:worker") || !strings.Contains(out, "variable AIMEM_NAME") {
+		t.Fatalf("claim under AIMEM_NAME: %s", out)
+	}
+	// worker is a Codex name: this goal knows no Codex session source yet.
+	w.refused("no session id", "status")
+	w.ok("status", "--session", "s2")
+	delete(w.env, msgstore.NameEnv)
+
+	// A claim without the key: a wrong key file, then a missing one.
+	other := filepath.Join(t.TempDir(), "other.key")
+	if tmp, err := msgstore.WriteKeyTemp(other, "aimem-name-key-not-this-one"); err != nil {
+		t.Fatal(err)
+	} else if err := os.Rename(tmp, other); err != nil {
+		t.Fatal(err)
+	}
+	w.refused("does not match", "claim", "arch", "--session", "s3", "--key-file", other)
+	w.refused("does not exist", "claim", "arch", "--session", "s3", "--key-file", other+".missing")
+
+	// Disable refuses the name and ends its claim; enable accepts it again.
+	w.ok("disable", "arch")
+	w.refused("is disabled", "claim", "arch", "--session", "s9")
+	w.refused("is disabled", "status", "--session", "s9")
+	w.ok("enable", "arch")
+	w.refused("is not claimed", "status", "--session", "s9")
+	w.ok("claim", "arch", "--session", "s9")
+
+	// Reissue: the old key stops working and the claim ends.
+	oldKey := w.key("arch")
+	w.ok("reissue-key", "arch")
+	keys = append(keys, w.key("arch"))
+	if w.key("arch") == oldKey {
+		t.Fatal("reissue kept the key")
+	}
+	stale := filepath.Join(t.TempDir(), "stale.key")
+	if tmp, err := msgstore.WriteKeyTemp(stale, oldKey); err != nil {
+		t.Fatal(err)
+	} else if err := os.Rename(tmp, stale); err != nil {
+		t.Fatal(err)
+	}
+	w.refused("does not match", "claim", "arch", "--session", "s9", "--key-file", stale)
+	w.ok("claim", "arch", "--session", "s9")
+
+	// Revoke: nobody claims the name until a new key is issued.
+	w.ok("revoke-key", "arch")
+	w.refused("no key", "claim", "arch", "--session", "s9")
+	w.ok("reissue-key", "arch")
+	keys = append(keys, w.key("arch"))
+	w.ok("claim", "arch", "--session", "s9")
+
+	// Every step is in the name's history.
+	want := "registered,claimed,claim_refused,taken_over,claim_refused,disabled,claim_refused,enabled,claimed,key_reissued,claim_refused,claimed,key_revoked,claim_refused,key_reissued,claimed"
+	if got := w.history("arch"); got != want {
+		t.Fatalf("history of arch:\n got %s\nwant %s", got, want)
+	}
+
+	w.ok("unbind")
+	delete(w.env, msgstore.NameEnv)
+	w.refused("no name", "claim", "--session", "s1")
+	w.refused("no name ghost is registered", "show", "ghost")
+
+	// No key in any command's output or error, nor in the service's log.
+	for _, k := range keys {
+		if strings.Contains(w.transcript.String(), k) {
+			t.Fatal("a command's output or error holds a key")
+		}
+		if strings.Contains(w.log.String(), k) {
+			t.Fatal("the service log holds a key")
+		}
+	}
+	if !strings.Contains(w.log.String(), "name claimed") {
+		t.Fatal("the service log was not captured; the test proves nothing about it")
+	}
+	if path := os.Getenv("AIMEM_NAMES_TRANSCRIPT"); path != "" {
+		os.WriteFile(path, []byte(w.transcript.String()), 0o600)
+	}
+}
+
+// TestNamesRoutesAreLocalOnly: the hub's TCP listener does not serve the
+// names routes, and the route table its OpenAPI document is pinned to does
+// not list them.
+func TestNamesRoutesAreLocalOnly(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("AIMEM_STATE_DIR", root)
+	reg, err := store.NewRegistry(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reg.Close()
+	srv := server.New(reg, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
+	defer srv.Close()
+	const token = "hub-test-token"
+	hub := httptest.NewServer(srv.TCPHandler(token, nil))
+	defer hub.Close()
+	for _, r := range []struct{ method, path string }{
+		{"GET", "/v1/names"}, {"POST", "/v1/names"}, {"GET", "/v1/names/arch"},
+		{"POST", "/v1/names/arch/claim"}, {"GET", "/v1/names/arch/holder"}, {"PUT", "/v1/names/arch/key"},
+	} {
+		req, _ := http.NewRequest(r.method, hub.URL+r.path, strings.NewReader("{}"))
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("hub %s %s = %d, want 404", r.method, r.path, resp.StatusCode)
+		}
+	}
+	for _, rt := range srv.Routes() {
+		if strings.HasPrefix(rt.Pattern, "/v1/names") {
+			t.Errorf("the hub's route table lists %s %s", rt.Method, rt.Pattern)
+		}
+	}
+	// The socket's surface serves them.
+	local := httptest.NewServer(srv.LocalHandler())
+	defer local.Close()
+	resp, err := http.Get(local.URL + "/v1/names")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("socket GET /v1/names = %d", resp.StatusCode)
+	}
+}
+
+// An unreachable service is named as such, without the hub-host hint of
+// the team commands: names run on any machine.
+func TestNamesUnreachableService(t *testing.T) {
+	down := func(string, string, any) (int, []byte, error) {
+		return 0, nil, fmt.Errorf("%w: dial unix: no such file", errSocketUnreachable)
+	}
+	var out bytes.Buffer
+	err := runNames([]string{"list"}, namesEnv{call: down, root: t.TempDir(), dir: t.TempDir(), getenv: func(string) string { return "" }, out: &out})
+	if err == nil || !strings.Contains(err.Error(), "is `aimem serve` running?") || strings.Contains(err.Error(), "hub host") {
+		t.Fatalf("err = %v", err)
+	}
+}
