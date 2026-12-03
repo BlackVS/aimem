@@ -110,12 +110,12 @@ func (s *srv) messageTools() []map[string]any {
 }
 
 // refusalCap is the largest refusal the two message tools print, in
-// characters; a longer one is cut there. Every refusal they can give is
-// bounded on its own (the longest measured is 1,381 characters, a refusal
-// quoting two values of the longest quoted character), so the cap is about
-// three times that, and an eighth of the answer's bound (msgstore.AnswerLimit):
-// it holds a refusal nobody measured within the bound without cutting one
-// that was.
+// characters, the mark of a cut included; a longer one is cut to fit.
+// Every refusal they can give is bounded on its own (the longest measured
+// is 1,381 characters, a refusal quoting two values of the longest quoted
+// character), so the cap is about three times that, and an eighth of the
+// answer's bound (msgstore.AnswerLimit): it holds a refusal nobody measured
+// within the bound without cutting one that was.
 const refusalCap = 4000
 
 // messageTool runs send or find; a refusal is cut to refusalCap characters.
@@ -124,13 +124,14 @@ func (s *srv) messageTool(name string, args json.RawMessage, meta map[string]any
 	return text, capRefusal(err)
 }
 
-// capRefusal cuts a refusal past refusalCap characters, with "…" after it.
+// capRefusal cuts a refusal past refusalCap characters to refusalCap-1 of
+// them and "…", so a cut refusal is refusalCap characters long.
 func capRefusal(err error) error {
 	if err == nil {
 		return nil
 	}
 	if r := []rune(err.Error()); len(r) > refusalCap {
-		return errors.New(string(r[:refusalCap]) + "…")
+		return errors.New(string(r[:refusalCap-1]) + "…")
 	}
 	return err
 }

@@ -471,6 +471,14 @@ func TestSearchGuardRefusalSize(t *testing.T) {
 		}
 	}
 	t.Logf("the longest refusal: %d characters", longest)
+	// the number itself, as the document says it: a value's first 64
+	// characters are quoted, then the mark; a value of 64 is quoted whole
+	if got, want := quote(strings.Repeat("é", 65)), `"`+strings.Repeat("é", 64)+`"…`; quoteLimit != 64 || got != want {
+		t.Errorf("a value of 65 characters is quoted as %s", got)
+	}
+	if got := quote(strings.Repeat("é", 64)); got != `"`+strings.Repeat("é", 64)+`"` {
+		t.Errorf("a value of 64 characters is quoted as %s", got)
+	}
 }
 
 // The next page's request is the store's reading of the filters, in
@@ -495,4 +503,144 @@ func TestSearchGuardNextCanonical(t *testing.T) {
 	if got := search(t, s, "worker", *th.Next); addresses(got.Messages) != "local:c1#1" || got.More {
 		t.Fatalf("the next page: %s, more %v", addresses(got.Messages), got.More)
 	}
+}
+
+// The time filter as a whole, over the product of its edges: the first and
+// last instants of the years 0, 1, 2, 9998 and 9999 (a year has four digits,
+// so 10000 cannot be written); no fraction, and one to nine digits, all
+// nines or a single one last; Z and the largest offset each way; since and
+// until. The answer each value should get is computed here from its fields
+// by integer arithmetic on the calendar, apart from the code under test:
+// refused when the time given or the time rounded up to the microsecond is
+// outside the years 1 to 9999 in UTC, else that rounded time in the store's
+// layout.
+func TestSearchTimeEdges(t *testing.T) {
+	type edge struct {
+		y, mo, d, h, mi, s int64
+		frac               string // the digits after the point
+		off                int64  // minutes east of UTC
+		zone               string
+	}
+	var fracs []string
+	fracs = append(fracs, "")
+	for n := 1; n <= 9; n++ {
+		fracs = append(fracs, strings.Repeat("9", n), strings.Repeat("0", n-1)+"1")
+	}
+	zones := map[string]int64{"Z": 0, "+23:59": 23*60 + 59, "-23:59": -(23*60 + 59)}
+	var edges []edge
+	for _, y := range []int64{0, 1, 2, 9998, 9999} {
+		for _, at := range [][5]int64{{1, 1, 0, 0, 0}, {12, 31, 23, 59, 59}} {
+			for _, f := range fracs {
+				for zone, off := range zones {
+					edges = append(edges, edge{y, at[0], at[1], at[2], at[3], at[4], f, off, zone})
+				}
+			}
+		}
+	}
+	refused, accepted := 0, 0
+	for _, e := range edges {
+		v := fmt.Sprintf("%04d-%02d-%02dT%02d:%02d:%02d", e.y, e.mo, e.d, e.h, e.mi, e.s)
+		if e.frac != "" {
+			v += "." + e.frac
+		}
+		v += e.zone
+
+		// the expected answer, from the fields
+		secs := civilDays(e.y, e.mo, e.d)*86400 + e.h*3600 + e.mi*60 + e.s - e.off*60
+		nanos := int64(0)
+		for _, c := range e.frac + strings.Repeat("0", 9-len(e.frac)) {
+			nanos = nanos*10 + int64(c-'0')
+		}
+		givenYear, _, _, _ := civilTime(secs)
+		micros := nanos / 1000
+		if nanos%1000 != 0 {
+			micros++
+		}
+		if micros == 1e6 {
+			secs, micros = secs+1, 0
+		}
+		roundYear, mo, d, sod := civilTime(secs)
+		want := ""
+		if givenYear >= 1 && givenYear <= 9999 && roundYear >= 1 && roundYear <= 9999 {
+			want = fmt.Sprintf("%04d-%02d-%02dT%02d:%02d:%02d.%06dZ", roundYear, mo, d, sod/3600, sod/60%60, sod%60, micros)
+		}
+
+		for _, field := range []string{"since", "until"} {
+			req := FindRequest{Since: v}
+			if field == "until" {
+				req = FindRequest{Until: v}
+			}
+			f, err := req.filters()
+			got := f.since
+			if field == "until" {
+				got = f.until
+			}
+			switch {
+			case want == "" && (kind(err) != "invalid" || !strings.Contains(err.Error(), "a time is between the years 1 and 9999")):
+				t.Errorf("%s %s: got %q, %v; want refused by the year", field, v, got, err)
+			case want != "" && (err != nil || got != want):
+				t.Errorf("%s %s: got %q, %v; want %s", field, v, got, err, want)
+			}
+		}
+		if want == "" {
+			refused++
+		} else {
+			accepted++
+		}
+	}
+	// the value the third external review found: one nanosecond before year 1
+	if _, err := (FindRequest{Since: "0000-12-31T23:59:59.999999999Z"}).filters(); kind(err) != "invalid" {
+		t.Errorf("one nanosecond before year 1: %v", err)
+	}
+	t.Logf("%d values, each as since and as until: %d refused, %d accepted", len(edges), refused, accepted)
+}
+
+// civilDays is the number of days from 1970-01-01 to a date of the
+// proleptic Gregorian calendar (H. Hinnant's days_from_civil).
+func civilDays(y, m, d int64) int64 {
+	if m <= 2 {
+		y--
+	}
+	era := y
+	if era < 0 {
+		era -= 399
+	}
+	era /= 400
+	yoe := y - era*400
+	mp := m - 3
+	if m <= 2 {
+		mp = m + 9
+	}
+	doy := (153*mp+2)/5 + d - 1
+	doe := yoe*365 + yoe/4 - yoe/100 + doy
+	return era*146097 + doe - 719468
+}
+
+// civilTime is the year, month, day and second of the day of a count of
+// seconds from 1970-01-01T00:00:00Z (H. Hinnant's civil_from_days).
+func civilTime(secs int64) (y, m, d, sod int64) {
+	z, sod := secs/86400, secs%86400
+	if sod < 0 {
+		z, sod = z-1, sod+86400
+	}
+	z += 719468
+	era := z
+	if era < 0 {
+		era -= 146096
+	}
+	era /= 146097
+	doe := z - era*146097
+	yoe := (doe - doe/1460 + doe/36524 - doe/146096) / 365
+	y = yoe + era*400
+	doy := doe - (365*yoe + yoe/4 - yoe/100)
+	mp := (5*doy + 2) / 153
+	d = doy - (153*mp+2)/5 + 1
+	m = mp + 3
+	if mp >= 10 {
+		m = mp - 9
+	}
+	if m <= 2 {
+		y++
+	}
+	return y, m, d, sod
 }

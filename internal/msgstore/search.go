@@ -125,14 +125,27 @@ func searchTime(field, v string) (string, error) {
 	if err != nil {
 		return "", refuse("invalid", "%s %s is not a time: give RFC 3339, such as 2026-12-03T10:00:00Z", field, quote(v))
 	}
+	// The store compares times as text in its layout, which holds four
+	// digits of year. The time given and the time rounded up are each in
+	// those years: the rounding must not carry a time from before year 1
+	// into it.
+	if err := searchYear(field, v, t); err != nil {
+		return "", err
+	}
 	if r := t.Truncate(time.Microsecond); !r.Equal(t) {
 		t = r.Add(time.Microsecond)
 	}
-	// the store compares times as text in its layout, which holds four digits of year
-	if y := t.UTC().Year(); y < 1 || y > 9999 {
-		return "", refuse("invalid", "%s %s is year %d in UTC; a time is between the years 1 and 9999", field, quote(v), y)
+	if err := searchYear(field, v, t); err != nil {
+		return "", err
 	}
 	return t.UTC().Format(timeLayout), nil
+}
+
+func searchYear(field, v string, t time.Time) error {
+	if y := t.UTC().Year(); y < 1 || y > 9999 {
+		return refuse("invalid", "%s %s is year %d in UTC; a time is between the years 1 and 9999", field, quote(v), y)
+	}
+	return nil
 }
 
 func (r FindRequest) filters() (filters, error) {

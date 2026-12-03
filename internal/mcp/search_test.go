@@ -342,7 +342,7 @@ func TestMessageToolLongestRequests(t *testing.T) {
 // it is.
 func TestRefusalCap(t *testing.T) {
 	long := errors.New(strings.Repeat("é", refusalCap+1))
-	if got := []rune(capRefusal(long).Error()); len(got) != refusalCap+1 || got[refusalCap] != '…' {
+	if got := []rune(capRefusal(long).Error()); len(got) != refusalCap || got[refusalCap-1] != '…' {
 		t.Fatalf("cut to %d characters, ending %q", len(got), got[len(got)-1])
 	}
 	short := &apiError{msg: strings.Repeat("é", refusalCap), code: "invalid"}
@@ -366,7 +366,7 @@ func TestMessageToolCutsALongRefusal(t *testing.T) {
 	if !isErr || !strings.HasSuffix(out, "…") {
 		t.Fatalf("not a cut refusal: %.100s", out)
 	}
-	if n := len([]rune(out)); n > len("error: ")+refusalCap+1 {
+	if n := len([]rune(out)); n != len("error: ")+refusalCap {
 		t.Fatalf("%d characters printed", n)
 	}
 }
