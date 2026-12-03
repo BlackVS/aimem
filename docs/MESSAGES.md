@@ -204,6 +204,38 @@ replies, with the asked message itself as a row. `after` may also be the
 asked message's own address, which starts the page at its first reply.
 It reads only conversations the name is admitted to.
 
+**`find` without `message` or `seq` searches.** Its filters are `text`,
+`from`, `to`, `since`, `until` (RFC 3339; `since` inclusive, `until`
+exclusive), `status` and `conversation`, any number of them together, each
+narrowing the others. The answer is a page of at most ten rows, newest
+first, from the conversations the name is admitted to now, and within a
+conversation from where its admission lets it read: a removed name finds
+nothing there, and a late joiner nothing before it joined. A row is the
+same one line as above, with no text and no statuses. Where the text of
+the message holds a word of the search, the row is followed by a line
+`| ` with the matching part of the text, its line breaks folded to spaces,
+at most 160 characters, the matching words marked `«` `»`. That part is
+data from the sender, like the text. A search sets no status and moves no
+cursor; a text is read with `find` `message` on its row's address.
+
+- `text` matches messages whose subject or text holds every word given.
+  A word is a run of letters and digits; every other character, `-`,
+  `_`, `'` and `.` included, separates words, and case and accents do not
+  count. Each word matches whole and as written: no stemming, no prefixes,
+  and no operators (`OR`, `*`, `"` and the like are words or separators).
+  At most 16 words and 200 characters; a text with no word is refused.
+- `status` is one of `unanswered` (a message that asks a reply of you,
+  which you have not replied to), `awaiting` (your own message that asks
+  for a reply, where a recipient has neither replied nor been unreachable)
+  and `unread` (sent to you, its text not yet returned to you). These are
+  the three questions a session asks after a restart: what I have not
+  answered, what I asked and got no answer to, and, with `text`, what was
+  decided about X.
+- When more rows match, the answer names the next page's call: the same
+  filters with `after` set to the last row's address. `after` is a
+  position only: one the session may not read is refused as an unknown
+  message.
+
 One `find` answer is at most **32,000 characters** as the tools print it,
 every field counted: subjects, refs, statuses and the texts with their
 `| ` prefixes. The asked message always comes whole, except on a page of
@@ -308,8 +340,8 @@ version only `find` moves it.
 
 ## Not yet
 
-- `find` by sender, recipient, status, time and text, with a full-text
-  index (the next part of conversations).
+- The status `expired`, and a search for it: it comes with `reply_by`
+  and retention.
 - Listing the messages further up a thread by pages: they are read with
   `find` `thread` on the message the notice names.
 - Putting messages into a session through its hooks, and the claim at

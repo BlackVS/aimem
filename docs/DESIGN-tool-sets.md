@@ -28,6 +28,8 @@ which together stay within 3,000 bytes. No other tool's description is
 shortened to make room for them. The inventory test asserts both limits.
 Measured when the budget was set: the standalone set 46,746 bytes, `send`
 1,229 and `find` 659 (1,888 together), so a named session lists 48,634.
+With the search's filters (part 1b-2b) `find` is 1,205 bytes, 2,434
+together, and a named session lists 49,180.
 
 ## 2. The inventory
 

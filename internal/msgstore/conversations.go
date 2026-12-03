@@ -66,8 +66,11 @@ func fullSize(m Message) int {
 	return n
 }
 
-// rowSize is a message's size as a row: its subject and the allowance.
-func rowSize(m Message) int { return rowAllowance + utf8.RuneCountInString(m.Subject) }
+// rowSize is a message's size as a row: its subject, its fragment and the
+// allowance.
+func rowSize(m Message) int {
+	return rowAllowance + utf8.RuneCountInString(m.Subject) + utf8.RuneCountInString(m.Fragment)
+}
 
 // Row is a message as find shows it without its text: its address, sender,
 // time, subject and what it answers, and nothing else, so the local route
@@ -230,6 +233,10 @@ type Message struct {
 	// for whole messages or as the asked message of a page of replies. It
 	// set no status and moved no cursor.
 	TextWithheld bool `json:"text_withheld,omitempty"`
+	// Fragment is a search's row's matching part of the text, its line
+	// breaks folded and at most FragmentLimit characters: empty when the
+	// text holds no matching word.
+	Fragment string `json:"fragment,omitempty"`
 }
 
 // Undeliverable lists the recipients the message did not reach, with their
@@ -636,12 +643,22 @@ func message(q interface {
 // Thread, is a position: the address of a reply to the asked message, or
 // of the asked message itself, and the answer is a page of the replies
 // after it.
+//
+// Without a message or a seq it searches (search): Conversation, Text, From,
+// To, Since, Until and Status are filters, and After is the address of the
+// last row of the page before.
 type FindRequest struct {
 	Conversation string `json:"conversation,omitempty"`
 	Seq          int64  `json:"seq,omitempty"`
 	Message      string `json:"message,omitempty"`
 	Thread       bool   `json:"thread,omitempty"`
 	After        string `json:"after,omitempty"`
+	Text         string `json:"text,omitempty"`
+	From         string `json:"from,omitempty"`
+	To           string `json:"to,omitempty"`
+	Since        string `json:"since,omitempty"`
+	Until        string `json:"until,omitempty"`
+	Status       string `json:"status,omitempty"`
 }
 
 // Find returns a message's full text with its statuses to a session that
@@ -651,6 +668,12 @@ type FindRequest struct {
 // text returned to a recipient sets its status to read, and moves the
 // name's cursor; a row sets nothing.
 func (s *Store) Find(name, session string, req FindRequest) (Thread, error) {
+	if req.searching() {
+		return s.search(name, session, req)
+	}
+	if req.Text != "" || req.From != "" || req.To != "" || req.Since != "" || req.Until != "" || req.Status != "" {
+		return Thread{}, refuse("invalid", "give message, or conversation with seq, to read one message; the filters search, without them")
+	}
 	conv, seq := int64(0), req.Seq
 	addr := req.Conversation
 	if req.Message != "" {
@@ -664,7 +687,7 @@ func (s *Store) Find(name, session string, req FindRequest) (Thread, error) {
 		conv, seq, addr = c, sq, ConversationAddress(c)
 	}
 	if addr == "" || seq <= 0 {
-		return Thread{}, refuse("invalid", "find names a message: message local:cN#SEQ, or conversation with seq")
+		return Thread{}, refuse("invalid", "find names a message (message local:cN#SEQ, or conversation with seq) or searches with a filter")
 	}
 	if req.After != "" && !req.Thread {
 		return Thread{}, refuse("invalid", "after is a position among a thread's replies: give it with thread")
@@ -802,8 +825,14 @@ func (s *Store) Find(name, session string, req FindRequest) (Thread, error) {
 // many more of the thread it does not list, past AnswerLimit or past the 50
 // messages up and the 50 replies it reads: messages further up the asked
 // message's chain, and later replies to the asked message.
+//
+// A search's answer sets Search: its Messages are rows, newest first, More
+// says that more rows match after the last, and After is the seq of the
+// position it started below.
 type Thread struct {
 	Messages         []Message `json:"messages"`
+	Search           bool      `json:"search,omitempty"`
+	More             bool      `json:"more,omitempty"`
 	Asked            int64     `json:"asked"`
 	After            int64     `json:"after,omitempty"`
 	UpNotListed      int       `json:"up_not_listed"`
