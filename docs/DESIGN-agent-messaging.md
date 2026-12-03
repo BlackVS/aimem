@@ -322,12 +322,20 @@ with the `seq` it came from. The conversation is the trace of how, not the recor
 
 ## 8. The agent's surface
 
-Two MCP tools, offered only to a session that holds a name (aimem already offers a tool set per mode),
-with short descriptions.
+Two MCP tools with short descriptions (aimem already offers a tool set per mode). They are listed
+to a session for which a name resolves (the explicit name, then `AIMEM_NAME`, then the checkout's
+binding) and whose client gives its session id; a session with no name lists neither. Listing is not
+permission: every call checks that the session holds the name, and refuses one that does not, with the
+reason. No call acts without a live claim. (Amended in part 1b-1: an MCP server lists its tools once at
+its start, before a claim the session makes later, so the claim is checked per call rather than at
+listing.)
 
-1. **`send`**: `to`, `subject`, `text`; optional `conversation` (absent: a new one with these
+1. **`send`**: `to`, `subject`, `text`, `idempotency_key`; optional `conversation` (absent: a new one with these
    participants), `reply_to`, `important`, `reply_required`, `reply_by`, `refs`. A reply is a send with
-   `reply_to`; there is no separate reply tool.
+   `reply_to`; there is no separate reply tool. `idempotency_key` is required and scoped to the sending
+   name: the same key with the same content returns the stored message, the same key with other content
+   is refused. The agent supplies it, since only the agent's retry carries the same key. (Added in part
+   1b-1.)
 2. **`find`**: by `seq` (full text with its statuses), with `thread` (the message, what it answered and
    its replies), or by the filters of section 7 (short rows).
 

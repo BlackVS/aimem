@@ -30,6 +30,8 @@ func toolGroup(name string) string {
 		return "guidance"
 	case name == "process_context" || name == "process_numbers":
 		return "process"
+	case name == "send" || name == "find":
+		return "messages"
 	case name == "write_report" || name == "session_context":
 		return "team-mode"
 	case strings.HasPrefix(name, "team_"):
@@ -63,6 +65,7 @@ var inventoryConfigs = []inventoryConfig{
 		dir, root := joinedCheckout(t)
 		return &srv{taskState: taskStateEnabled, local: &localCheckout{dir: dir, root: root}}
 	}},
+	{"standalone, named", func(t *testing.T) *srv { return newMessaging(t).named("arch") }},
 	{"personal, no checkout", func(*testing.T) *srv { return &srv{taskState: taskStateEnabled} }},
 	{"personal, tasks disabled", func(*testing.T) *srv { return &srv{taskState: taskStateDisabled} }},
 	{"tasks-only", func(*testing.T) *srv { return &srv{tasksOnly: true} }},
@@ -103,6 +106,7 @@ func wantSets() map[string]map[string]bool {
 	work := teamWorkToolNames()
 	return map[string]map[string]bool{
 		"standalone":              standalone,
+		"standalone, named":       with(standalone, "send", "find"),
 		"teams":                   with(standalone, work...),
 		"tasks-only":              tasksOnly,
 		"tasks-only, tools=teams": with(tasksOnly, work...),
@@ -177,7 +181,7 @@ func TestToolInventory(t *testing.T) {
 				}
 			}
 		}
-		if c.name == "standalone" && total > standaloneByteLimit {
+		if strings.HasPrefix(c.name, "standalone") && total > standaloneByteLimit {
 			t.Errorf("standalone lists %d bytes, more than %d", total, standaloneByteLimit)
 		}
 		summary = append(summary, fmt.Sprintf("| %s | %d | %d |", c.name, len(defs), total))

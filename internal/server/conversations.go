@@ -1,0 +1,190 @@
+package server
+
+// Local conversations between agents (docs/DESIGN-agent-messaging.md,
+// sections 4.2 to 4.4 and 8). Like the names, these routes are served on the
+// local socket only. The operator's routes (list, show, add, remove) and the
+// agents' routes (send, find) share the socket; an agent's route names the
+// name it acts as and its session, and the store checks inside the call's
+// transaction that the session holds the name.
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+
+	"aimem/internal/msgstore"
+)
+
+// conversationRoutes are composed into localRoutes.
+func (s *Server) conversationRoutes() []Route {
+	return []Route{
+		{"GET", "/v1/conversations", s.listConversations, false},
+		{"GET", "/v1/conversations/{conv}", s.showConversation, false},
+		{"POST", "/v1/conversations/{conv}/participants", s.addParticipant, false},
+		{"DELETE", "/v1/conversations/{conv}/participants/{name}", s.removeParticipant, false},
+		{"POST", "/v1/messages", s.sendMessage, false},
+		{"POST", "/v1/messages/find", s.findMessages, false},
+	}
+}
+
+// ServiceSetFields are the fields of a message the service sets and a
+// sender never gives. A request that carries one is refused, so none of
+// them is ever taken from the sender.
+var ServiceSetFields = []string{"from", "id", "seq", "address", "at", "status", "statuses", "recipients", "admitted", "participants", "repeated"}
+
+// messageBodyLimit bounds an agent's request: a text of 6,000 characters is
+// at most 24 KiB of UTF-8, and the rest is small.
+const messageBodyLimit = 64 << 10
+
+// decodeAgent reads an agent's request: the name and session it acts as,
+// and the request itself into v. A field in reserved is refused by name.
+func decodeAgent(w http.ResponseWriter, r *http.Request, v any, reserved []string) (name, session string, err error) {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, messageBodyLimit))
+	if err != nil {
+		return "", "", &msgstore.Refusal{Kind: "invalid", Reason: "the request body is too large or unreadable"}
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return "", "", &msgstore.Refusal{Kind: "invalid", Reason: "the request body is not a JSON object"}
+	}
+	var set []string
+	for k := range fields {
+		if slices.Contains(reserved, k) {
+			set = append(set, k)
+		}
+	}
+	if len(set) > 0 {
+		slices.Sort(set)
+		return "", "", &msgstore.Refusal{Kind: "invalid", Reason: "the service sets " + strings.Join(set, ", ") + "; a sender never gives it"}
+	}
+	var as struct {
+		Name    string `json:"name"`
+		Session string `json:"session"`
+	}
+	json.Unmarshal(fields["name"], &as.Name)
+	json.Unmarshal(fields["session"], &as.Session)
+	delete(fields, "name")
+	delete(fields, "session")
+	rest, _ := json.Marshal(fields)
+	dec := json.NewDecoder(bytes.NewReader(rest))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return "", "", &msgstore.Refusal{Kind: "invalid", Reason: "the request is not valid: " + err.Error()}
+	}
+	n, err := msgstore.ParseAddress(as.Name)
+	if err != nil {
+		return "", "", err
+	}
+	return n, as.Session, nil
+}
+
+func (s *Server) listConversations(w http.ResponseWriter, r *http.Request) {
+	db, ok := s.messages(w)
+	if !ok {
+		return
+	}
+	cs, err := db.Conversations()
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	if cs == nil {
+		cs = []msgstore.Conversation{}
+	}
+	s.ok(w, map[string]any{"conversations": cs})
+}
+
+func (s *Server) showConversation(w http.ResponseWriter, r *http.Request) {
+	db, ok := s.messages(w)
+	if !ok {
+		return
+	}
+	c, err := db.ShowConversation(r.PathValue("conv"))
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	s.ok(w, c)
+}
+
+func (s *Server) addParticipant(w http.ResponseWriter, r *http.Request) {
+	db, ok := s.messages(w)
+	if !ok {
+		return
+	}
+	var req struct {
+		Name    string `json:"name"`
+		History bool   `json:"history"`
+	}
+	if err := decodeName(w, r, &req); err != nil {
+		s.nameError(w, err)
+		return
+	}
+	c, err := db.Admit(r.PathValue("conv"), req.Name, req.History)
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	s.log.Info("participant added", "conversation", c.Address, "name", req.Name, "history", req.History)
+	s.ok(w, c)
+}
+
+func (s *Server) removeParticipant(w http.ResponseWriter, r *http.Request) {
+	db, ok := s.messages(w)
+	if !ok {
+		return
+	}
+	c, err := db.Remove(r.PathValue("conv"), r.PathValue("name"))
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	s.log.Info("participant removed", "conversation", c.Address, "name", r.PathValue("name"))
+	s.ok(w, c)
+}
+
+// sendMessage stores an agent's message. The log names the message and its
+// sender, never its text.
+func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) {
+	db, ok := s.messages(w)
+	if !ok {
+		return
+	}
+	var req msgstore.SendRequest
+	name, session, err := decodeAgent(w, r, &req, ServiceSetFields)
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	m, err := db.Send(name, session, req)
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	if !m.Repeated {
+		s.log.Info("message sent", "message", m.Address, "from", m.From, "recipients", len(m.Recipients), "undeliverable", len(m.Undeliverable()))
+	}
+	s.ok(w, m)
+}
+
+func (s *Server) findMessages(w http.ResponseWriter, r *http.Request) {
+	db, ok := s.messages(w)
+	if !ok {
+		return
+	}
+	var req msgstore.FindRequest
+	name, session, err := decodeAgent(w, r, &req, nil)
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	ms, err := db.Find(name, session, req)
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	s.ok(w, map[string]any{"messages": ms})
+}

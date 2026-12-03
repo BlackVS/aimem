@@ -34,8 +34,31 @@ currently 27); a binary refuses a database newer than it understands.
   against a hostile agent of that user. The registry is the local
   service's own database, `<state root>/messages/messages.db`, served on
   the local socket only and never by a hub's listener. No project schema
-  changes. Nothing is sent yet: conversations and the `send` and `find`
-  tools come with the next part.
+  changes. A name of the form `c` followed by digits only is refused: that
+  is a conversation's address.
+- **Local conversations between named agents, with the MCP tools `send`
+  and `find`** (the next part of the same design; user page
+  [MESSAGES](docs/MESSAGES.md)). A session that holds a name writes to
+  other names on this machine with `send` and reads one message, or its
+  thread, with `find`. Conversations are addressed as `local:c12` and
+  messages as `local:c12#3`.
+  - A new conversation admits the sender and the registered names in
+    `to`. Afterwards only the operator admits or removes a name, with
+    `aimem conversations add|remove`, and a removed name is refused at its
+    next call. `aimem conversations list|show` show who wrote to whom and
+    each recipient's status, never a message's text.
+  - Every call checks that the session holds its name. `send` takes a
+    required `idempotency_key`, so a retried send is stored once. The
+    service sets `from`, `seq` and every status, and refuses an argument
+    that tries to set one. Recipients a message did not reach are listed
+    first in the result, with the reason.
+  - Each recipient has a status: `accepted`, `read` when `find` returns
+    the full text to it, `replied`, or `undeliverable` with the reason.
+  - The tools are listed only to a session for which a name resolves and
+    whose client gives its session id: Claude Code in this version.
+    Nothing is put into a session by itself yet; that comes with delivery
+    through the hooks. The message store moves to its schema version 2,
+    migrated in place; the project schema does not change.
 
 ## [0.13.1] — 2026-12-01
 
