@@ -235,6 +235,12 @@ credential is the OS user, and the session id is what the session's
 client tells its MCP server. A process of the same OS user that presents
 another session's id is not stopped: like the key, `from` guards against
 confusion between sessions, not against a hostile agent of the same user.
+The same holds for admission: the operator's routes (adding and removing a
+participant, and the names commands) are on the same socket, so a process
+of the same OS user can call them too. "Admission is the operator's" is a
+rule the tools keep, since none of it is offered through MCP, not one the
+socket enforces; it too guards against confusion, not against a hostile
+agent of the same user.
 
 ## Statuses
 

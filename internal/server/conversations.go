@@ -35,9 +35,15 @@ func (s *Server) conversationRoutes() []Route {
 // them is ever taken from the sender.
 var ServiceSetFields = []string{"from", "id", "seq", "address", "at", "status", "statuses", "recipients", "admitted", "participants", "repeated"}
 
-// messageBodyLimit bounds an agent's request: a text of 6,000 characters is
-// at most 24 KiB of UTF-8, and the rest is small.
-const messageBodyLimit = 64 << 10
+// messageBodyLimit bounds an agent's request. The facade passes a client's
+// arguments through as written, so the bound holds every documented field
+// under \u escaping, where a character outside the BMP is 12 bytes and any
+// other at most 6: a 6,000-character text 72,000; a 200-character subject
+// 2,400; ten refs of 512 bytes 30,720; 32 names of 64 characters in to
+// 12,288; the key (128 bytes), reply_by (64), the conversation and the
+// claim's name and session a few thousand more. About 123,000 bytes in
+// all, so 256 KiB leaves twice that.
+const messageBodyLimit = 256 << 10
 
 // decodeAgent reads an agent's request: the name and session it acts as,
 // and the request itself into v. A field in reserved is refused by name.
