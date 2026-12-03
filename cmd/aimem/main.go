@@ -126,6 +126,8 @@ func main() {
 		err = teamsCmd(args)
 	case "names":
 		err = namesCmd(args)
+	case "conversations":
+		err = conversationsCmd(args)
 	case "task-token":
 		err = taskTokenCmd(args)
 	case "process":
@@ -311,6 +313,9 @@ const mainUsage = `usage: aimem <command> [flags]
   names      register|list|show|disable|enable|reissue-key|revoke-key|bind|unbind|claim|status
                              the local registry of names for messages between
                              agents on this machine (aimem names help)
+  conversations list|show|add|remove
+                             the local conversations between named agents
+                             (aimem conversations help)
   teams      list|show|create|configure|events  team administration (on the hub host)
   teams      setup TEAM <worker|coordinator>  verified team onboarding from a checkout
                              (checks, join or reconcile, role entry; aimem teams setup for flags)

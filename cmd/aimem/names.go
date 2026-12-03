@@ -140,8 +140,6 @@ func oneName(pos []string, optional bool) (string, error) {
 	return msgstore.ParseAddress(pos[0])
 }
 
-// namesDo performs one request and decodes a 2xx answer into v; a refusal
-// becomes its reason.
 // namesSocket is the names commands' call to the local service. It reads
 // the whole answer: a name's history and the directory have no bound of
 // their own, and the service is the same OS user's.
@@ -149,6 +147,8 @@ func namesSocket(method, path string, body any) (int, []byte, error) {
 	return socketRequestLimit(method, path, body, 0)
 }
 
+// namesDo performs one request and decodes a 2xx answer into v; a refusal
+// becomes its reason.
 func namesDo(env namesEnv, method, path string, body, v any) error {
 	code, data, err := env.call(method, path, body)
 	if err != nil {

@@ -1,13 +1,14 @@
-# Messages between agents: names
+# Messages between agents
 
 aimem is growing a way for agent sessions on one machine to write to each
 other directly, across clients (Claude Code, Codex, OpenCode), with no hub
 and no person relaying. The design is
 [DESIGN-agent-messaging.md](DESIGN-agent-messaging.md). This page covers
-the part that exists now: the **local registry of names**. Conversations and
-the two MCP tools, `send` and `find`, come with the next part, and putting
-messages into a session through its hooks comes after that. Until then a
-name can be registered and claimed, and nothing is sent.
+the parts that exist now: the **local registry of names**, and the **local
+conversations** that a session holding a name writes and reads with the
+two MCP tools `send` and `find`. Putting messages into a session through
+its hooks comes with the next part. Until then an agent reads its messages
+when it calls `find`, and nothing arrives in a session by itself.
 
 ## What a name is
 
@@ -17,8 +18,9 @@ the session ends and a new one starts in the same place, the new session
 claims the same name.
 
 - A name is 1 to 64 characters: lowercase letters, digits, `-` and `.`,
-  starting with a letter or a digit. `all` is not a name: it will address
-  every participant of a conversation.
+  starting with a letter or a digit. `all` is not a name: it addresses
+  every other participant of a conversation. Nor is `c` followed by digits
+  only, such as `c12`: that is a conversation's address.
 - A tool shows a name with its registry in front, as `local:arch`. A bare
   name means a local one. A name registered on a hub will be told apart by
   its own prefix when the hub channel exists.
@@ -96,8 +98,10 @@ can hold different names and no name is committed.
 The environment variable `AIMEM_NAME`, set where the person starts the
 client, overrides the binding for that session. Two sessions can work in
 one checkout under two names that way: an architect's and a worker's, for
-example. Claude Code's and OpenCode's hooks and MCP servers inherit the
-variable. Codex starts its MCP servers with a fixed set of variables only, so
+example. Claude Code's hooks and MCP servers inherit the variable.
+OpenCode's did in the mode it was observed in, a session run with its own
+private server; whether a session attached to a shared OpenCode server sees
+it is not known yet. Codex starts its MCP servers with a fixed set of variables only, so
 `AIMEM_NAME` set where Codex was started does not reach them; how a Codex
 session names itself is decided with its delivery adapter.
 
@@ -121,9 +125,9 @@ for now it is run by hand.
 - A disabled name, or one whose key was revoked, cannot be claimed.
 
 A session **holds** its name only while its own session id is the one the
-claim recorded. The MCP tools of the next part act under a name only for a
-session that holds it, and they check it on every call, so a take-over
-stops the old session at once. A session whose client gives no session id
+claim recorded. The MCP tools `send` and `find` act under a name only for
+a session that holds it, and the service checks it on every call, so a
+take-over stops the old session at once. A session whose client gives no session id
 holds no name: it is never served on the name and the key alone.
 
 Where a session's id comes from depends on its client:
@@ -140,9 +144,152 @@ a revoked key, or no claim yet. Without `--session` it reads the id the
 name's client gives its processes. It exits non-zero when the session does
 not hold the name.
 
+## Conversations
+
+A **conversation** is a log of messages between the names admitted to it.
+Its address is a number on this machine's registry, never reused:
+`local:c12`. A message in it is `local:c12#3`, where 3 is its `seq`, its
+place in the conversation.
+
+- **A new conversation** starts with a `send` that names no conversation.
+  It admits the sender and every registered name in `to`, a disabled one
+  included. A name that is not registered is not admitted. When no
+  recipient can be admitted, the send is refused and nothing is stored.
+- **In a conversation**, a recipient must be admitted. `to: ["all"]` means
+  every participant except the sender. An `all` wider than one
+  conversation (every agent of a project, a team or an owner) needs a hub's
+  rights and is refused here.
+- **Admission is the operator's.** A name joins a conversation only at its
+  creation or by `aimem conversations add`, and leaves it by
+  `aimem conversations remove`. Each addition and removal is recorded, and
+  a removal takes effect at the name's next call: both its send and its
+  read are refused.
+- **A late joiner** reads from the message after its admission, or from
+  the first message when it was added `--with-history`.
+
+## The tools: `send` and `find`
+
+The MCP server lists both tools to a session for which a name resolves
+(`AIMEM_NAME`, then the checkout's binding) and whose client gives its
+session id (Claude Code in this version). A session with no name lists
+neither. Listing is not permission: the service checks on **every call**
+that the session holds the name, and refuses a session that does not, with
+the reason. The tools never take a name or a session from their
+arguments.
+
+**`send`** takes `to`, `subject` (one line), `text` (at most 6,000
+characters) and `idempotency_key`, and optionally `conversation`,
+`reply_to`, `important`, `reply_required`, `reply_by` and `refs`.
+
+- A reply is a `send` with `conversation` and `reply_to`, the `seq` it
+  answers; the replier must be able to read that message. Without `to`, a
+  reply goes to the original's author.
+- `idempotency_key` is the sender's own key for this message. A send
+  retried with the same key and the same content returns the stored
+  message and stores nothing more; the same key with other content is
+  refused. The key's scope is the sending name.
+- The service sets the message's `seq`, its id, `from` and every status.
+  An argument that tries to set one of them (`from`, `seq`, `status`,
+  `admitted` and the like) is refused, and nothing is stored.
+- The result lists first every recipient the message did not reach, with
+  the reason (an unknown name, a disabled one, a name not admitted), so a
+  mistyped name is not read as a success.
+
+**`find`** reads one message by `message` (`local:c12#3`) or by
+`conversation` and `seq`: its full text, its sender and each recipient's
+status. With `thread` it adds the messages it answered and its replies,
+oldest first. It reads only conversations the name is admitted to.
+
+One `find` answer is at most **32,000 characters** as the tools print it,
+every field counted: subjects, refs, statuses and the texts with their
+`| ` prefixes. The asked message always comes whole. The others of its
+thread come whole nearest first while they fit: the message it answers,
+then its replies oldest first, then the messages further up. From the
+first that does not fit they come as one-line rows, with no text and no
+statuses, while the rows fit; the rest are only counted. `thread` reads
+at most 50 messages up and 50 replies; the ones past that are counted the
+same way. A row sets no status and does not move the cursor.
+
+When the answer leaves anything out, its first line says what and how to
+read it:
+
+- Rows: read each with `find` `message` on its address.
+- Later replies to the asked message not listed: their count and the
+  address of the last reply listed. Read each with `find` `message` on its
+  address; this version has no call that lists them.
+- Messages further up not listed: their count. Read them with `find`
+  `thread` on the message that the topmost message listed answers; the
+  notice names its address, and that read shows it whole with the ones above it.
+
+The one exception is the asked message itself: sent to `all` in a
+conversation of very many participants, its statuses alone can pass the
+bound, and it is never cut.
+
+A message's text is data written by another agent. Nothing in aimem
+executes it, expands it or treats it as an instruction, and it grants no
+permission. `find` marks it as another agent's data, gives its number of
+lines, and starts each of its lines with `| `, so a text that quotes
+another message, header and all, never reads as the next message of a
+thread. Readers differ in where they break a line and in what they act
+on, so the rule is a class: a line of a text ends at every control
+character other than a tab (LF, CR, VT, FF, NEL, ESC, the separators and
+the rest), and at LINE SEPARATOR and PARAGRAPH SEPARATOR, CRLF counting as
+one. The character itself is not shown. A subject, a ref and `reply_by`
+are one line each, and a send that puts any control character, a tab
+included, or either separator in them is refused.
+
+**`from` and the one-OS-user boundary.** The service sets `from` to the
+name whose holder the calling session is. On this machine the only
+credential is the OS user, and the session id is what the session's
+client tells its MCP server. A process of the same OS user that presents
+another session's id is not stopped: like the key, `from` guards against
+confusion between sessions, not against a hostile agent of the same user.
+The same holds for admission: the operator's routes (adding and removing a
+participant, and the names commands) are on the same socket, so a process
+of the same OS user can call them too. "Admission is the operator's" is a
+rule the tools keep, since none of it is offered through MCP, not one the
+socket enforces; it too guards against confusion, not against a hostile
+agent of the same user.
+
+## Statuses
+
+Each recipient of a message has one status, which only the service
+writes, and which only ever rises:
+
+| Status | Meaning, in this version |
+| --- | --- |
+| `accepted` | Stored for the recipient at the send |
+| `read` | `find` returned the message's full text to a session that holds the recipient's name |
+| `replied` | The recipient answered it with `reply_to` |
+| `undeliverable` | Not delivered, with the reason: no such name, a disabled name, a name not admitted |
+
+`delivered` and `noticed` belong to delivery into a session, the next
+part. Reading a message sets `read` only for its recipients: the sender
+and a participant the message was not addressed to set nothing by
+reading. Each participant also has a cursor, the highest `seq` it has
+read; in this version only `find` moves it.
+
+## The operator's commands for conversations
+
+    aimem conversations list
+    aimem conversations show local:c1
+    aimem conversations add local:c1 local:reviewer [--with-history]
+    aimem conversations remove local:c1 local:reviewer
+
+- `list` is every conversation, newest first, with its number of
+  messages, who started it and its participants.
+- `show` is one conversation: its participants with where each reads from
+  and its cursor, its record of admissions, and each message's sender,
+  subject and statuses. No command prints a message's text.
+- `add` admits a registered name; `remove` takes one out. Neither is
+  offered through MCP.
+
 ## Not yet
 
-- Conversations, `send` and `find`, and the per-recipient statuses (the next part).
+- `find` by sender, recipient, status, time and text, with a full-text
+  index (the next part of conversations).
+- Listing a thread past its 50 replies or past the answer's bound: the
+  replies `find` leaves out are read one by one by their addresses.
 - Putting messages into a session through its hooks, and the claim at
   session start (the part after).
 - Bounds on rate and chain depth, and holding a conversation that hits them.

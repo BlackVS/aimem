@@ -322,14 +322,31 @@ with the `seq` it came from. The conversation is the trace of how, not the recor
 
 ## 8. The agent's surface
 
-Two MCP tools, offered only to a session that holds a name (aimem already offers a tool set per mode),
-with short descriptions.
+Two MCP tools with short descriptions (aimem already offers a tool set per mode). They are listed
+to a session for which a name resolves (the explicit name, then `AIMEM_NAME`, then the checkout's
+binding) and whose client gives its session id; a session with no name lists neither. Listing is not
+permission: every call checks that the session holds the name, and refuses one that does not, with the
+reason. No call acts without a live claim. (Amended in part 1b-1: an MCP server lists its tools once at
+its start, before a claim the session makes later, so the claim is checked per call rather than at
+listing.)
 
-1. **`send`**: `to`, `subject`, `text`; optional `conversation` (absent: a new one with these
+1. **`send`**: `to`, `subject`, `text`, `idempotency_key`; optional `conversation` (absent: a new one with these
    participants), `reply_to`, `important`, `reply_required`, `reply_by`, `refs`. A reply is a send with
-   `reply_to`; there is no separate reply tool.
+   `reply_to`; there is no separate reply tool. `idempotency_key` is required and scoped to the sending
+   name: the same key with the same content returns the stored message, the same key with other content
+   is refused. The agent supplies it, since only the agent's retry carries the same key. (Added in part
+   1b-1.)
 2. **`find`**: by `seq` (full text with its statuses), with `thread` (the message, what it answered and
-   its replies), or by the filters of section 7 (short rows).
+   its replies), or by the filters of section 7 (short rows). One answer is at most 32,000 characters as
+   the tools print it, every field counted: the asked message always whole, the others of its thread whole
+   nearest first (the message it answers, its replies oldest first, then further up) while they fit, then
+   as rows without text or statuses that set no status and move no cursor, and the rest only counted in
+   the answer's first line, which says how each part is read: a row and a later reply by its address
+   (no call of part 1b-1 lists the replies past those shown), messages further up by `thread` on the
+   message the topmost one listed answers. The one exception is the asked message: sent to `all` in a conversation of
+   very many participants, its statuses alone can pass the bound, and it is never cut. A client cuts a
+   tool result past its limit, so a `read` set on a text the model never received would be false. (Added
+   in part 1b-1.)
 
 Not tools at all: receiving (the hooks do it); registering and claiming a name (a setup command and
 the session-start hook); releasing a held conversation, registering a name and reissuing its key, adding or removing a participant, changing bounds, closing another's

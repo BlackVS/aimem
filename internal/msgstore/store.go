@@ -1,7 +1,9 @@
 // Package msgstore is the local service's store of messages between agents
-// (docs/DESIGN-agent-messaging.md, sections 4 and 10). This first part holds
-// the registry of names: who may write under which name, the digest of each
-// name's key, the live claim of each name and the record of every change.
+// (docs/DESIGN-agent-messaging.md, sections 4 and 10). It holds the registry
+// of names (who may write under which name, the digest of each name's key,
+// the live claim of each name and the record of every change) and the
+// local conversations: their messages, the names admitted to each, and
+// each recipient's status.
 //
 // The store is a SQLite file of its own under the state root, opened only by
 // the local service and reached only through its socket. It is not part of
@@ -29,7 +31,7 @@ import (
 const timeLayout = "2006-01-02T15:04:05.000000Z"
 
 // schemaVersion is the version of messages.db this binary writes.
-const schemaVersion = 1
+const schemaVersion = 2
 
 // Dir is the directory of the store under the state root.
 func Dir(root string) string { return filepath.Join(root, "messages") }
@@ -126,6 +128,22 @@ func (s *Store) migrate() error {
 	if v == schemaVersion {
 		return nil
 	}
+	if v < 1 {
+		if err := migrate1(tx); err != nil {
+			return err
+		}
+	}
+	if err := migrate2(tx); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// migrate1 creates version 1: the registry of names.
+func migrate1(tx *sql.Tx) error {
 	// Version 1: the registry of names. A name's key is kept only as its
 	// SHA-256 digest; an empty digest is a revoked key. A claim row exists
 	// for every name: an empty holder is no live claim, and the generation
@@ -160,11 +178,72 @@ CREATE TABLE name_events(
  action TEXT NOT NULL CHECK(action IN ('registered','disabled','enabled','key_reissued','key_revoked','claimed','taken_over','claim_refused')),
  detail TEXT NOT NULL
 );
-CREATE INDEX name_events_by_name ON name_events(name, id);
-PRAGMA user_version = 1;`); err != nil {
+CREATE INDEX name_events_by_name ON name_events(name, id);`); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return nil
+}
+
+// migrate2 adds version 2: the local conversations. A conversation's
+// number is never reused (AUTOINCREMENT), so local:cN always names one
+// conversation. Admissions and messages are append-only; a recipient's
+// status and a participant's cursor are the two rows that change.
+func migrate2(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+CREATE TABLE conversations(
+ num INTEGER PRIMARY KEY AUTOINCREMENT,
+ id TEXT NOT NULL UNIQUE,
+ creator TEXT NOT NULL,
+ created_at TEXT NOT NULL,
+ next_seq INTEGER NOT NULL
+);
+CREATE TABLE admissions(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ conv INTEGER NOT NULL REFERENCES conversations(num),
+ name TEXT NOT NULL,
+ action TEXT NOT NULL CHECK(action IN ('added','removed')),
+ from_seq INTEGER NOT NULL,
+ actor TEXT NOT NULL,
+ at TEXT NOT NULL
+);
+CREATE INDEX admissions_by_conv ON admissions(conv, name, id);
+CREATE TABLE messages(
+ conv INTEGER NOT NULL REFERENCES conversations(num),
+ seq INTEGER NOT NULL,
+ id TEXT NOT NULL UNIQUE,
+ sender TEXT NOT NULL,
+ to_all INTEGER NOT NULL,
+ subject TEXT NOT NULL,
+ body TEXT NOT NULL,
+ reply_to INTEGER NOT NULL,
+ important INTEGER NOT NULL,
+ reply_required INTEGER NOT NULL,
+ reply_by TEXT NOT NULL,
+ refs TEXT NOT NULL,
+ retry_key TEXT NOT NULL,
+ content_digest TEXT NOT NULL,
+ at TEXT NOT NULL,
+ PRIMARY KEY(conv, seq)
+);
+CREATE UNIQUE INDEX messages_by_retry_key ON messages(sender, retry_key);
+CREATE INDEX messages_by_reply ON messages(conv, reply_to);
+CREATE TABLE recipients(
+ conv INTEGER NOT NULL,
+ seq INTEGER NOT NULL,
+ name TEXT NOT NULL,
+ status TEXT NOT NULL CHECK(status IN ('accepted','delivered','noticed','read','replied','undeliverable','expired')),
+ reason TEXT NOT NULL,
+ updated_at TEXT NOT NULL,
+ PRIMARY KEY(conv, seq, name),
+ FOREIGN KEY(conv, seq) REFERENCES messages(conv, seq)
+);
+CREATE TABLE cursors(
+ conv INTEGER NOT NULL REFERENCES conversations(num),
+ name TEXT NOT NULL,
+ seq INTEGER NOT NULL,
+ PRIMARY KEY(conv, name)
+);`)
+	return err
 }
 
 // Refusal is a request the registry refuses, with the reason a person or

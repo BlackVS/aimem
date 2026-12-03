@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -290,6 +291,8 @@ func TestNamesRoutesAreLocalOnly(t *testing.T) {
 	for _, r := range []struct{ method, path string }{
 		{"GET", "/v1/names"}, {"POST", "/v1/names"}, {"GET", "/v1/names/arch"},
 		{"POST", "/v1/names/arch/claim"}, {"GET", "/v1/names/arch/holder"}, {"PUT", "/v1/names/arch/key"},
+		{"GET", "/v1/conversations"}, {"GET", "/v1/conversations/c1"}, {"POST", "/v1/conversations/c1/participants"},
+		{"DELETE", "/v1/conversations/c1/participants/arch"}, {"POST", "/v1/messages"}, {"POST", "/v1/messages/find"},
 	} {
 		req, _ := http.NewRequest(r.method, hub.URL+r.path, strings.NewReader("{}"))
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -303,7 +306,7 @@ func TestNamesRoutesAreLocalOnly(t *testing.T) {
 		}
 	}
 	for _, rt := range srv.Routes() {
-		if strings.HasPrefix(rt.Pattern, "/v1/names") {
+		if strings.HasPrefix(rt.Pattern, "/v1/names") || strings.HasPrefix(rt.Pattern, "/v1/conversations") || strings.HasPrefix(rt.Pattern, "/v1/messages") {
 			t.Errorf("the hub's route table lists %s %s", rt.Method, rt.Pattern)
 		}
 	}
@@ -443,13 +446,24 @@ func TestNamesReadTheWholeAnswer(t *testing.T) {
 	go hs.Serve(ln)
 	t.Cleanup(func() { hs.Close(); os.Remove(sock) })
 
-	var out bytes.Buffer
-	if err := runNames([]string{"show", "arch"}, namesEnv{call: namesSocket, root: root, dir: t.TempDir(),
-		getenv: func(string) string { return "" }, out: &out}); err != nil {
+	// Through the command itself, so its own choice of reader is what runs.
+	r, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := os.Stdout
+	os.Stdout = pw
+	printed := make(chan string)
+	go func() { b, _ := io.ReadAll(r); printed <- string(b) }()
+	err = namesCmd([]string{"show", "arch"})
+	pw.Close()
+	os.Stdout = stdout
+	s := <-printed
+	if err != nil {
 		t.Fatalf("show of a history over 4 MiB: %v", err)
 	}
-	if s := out.String(); !strings.Contains(s, "address:  local:arch") || !strings.HasSuffix(strings.TrimSpace(s), "the last event") {
-		t.Fatalf("show did not print the name and its whole history (%d bytes)", out.Len())
+	if !strings.Contains(s, "address:  local:arch") || !strings.HasSuffix(strings.TrimSpace(s), "the last event") {
+		t.Fatalf("show did not print the name and its whole history (%d bytes)", len(s))
 	}
 	if _, data, err := socketRequest(http.MethodGet, "/v1/names/arch/events", nil); err != nil || len(data) != operatorReadLimit {
 		t.Fatalf("the team commands' read = %d bytes, %v; want its %d-byte limit", len(data), err, operatorReadLimit)

@@ -8,7 +8,7 @@ import "sort"
 // documentation check compares the docs' tool names against it.
 func ToolNames() []string {
 	seen := map[string]bool{}
-	for _, defs := range [][]map[string]any{toolDefs, taskToolDefs, scopedKnowledgeToolDefs, onboardToolDefs, processToolDefs, numbersToolDefs, guidanceToolDefs, teamToolList()} {
+	for _, defs := range [][]map[string]any{toolDefs, taskToolDefs, scopedKnowledgeToolDefs, onboardToolDefs, processToolDefs, numbersToolDefs, messageToolDefs, guidanceToolDefs, teamToolList()} {
 		for _, d := range defs {
 			seen[d["name"].(string)] = true
 		}

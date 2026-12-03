@@ -236,6 +236,10 @@ var sessionSources = map[string]func(getenv func(string) string, meta map[string
 	"claude-code": func(getenv func(string) string, _ map[string]any) string { return getenv("CLAUDE_CODE_SESSION_ID") },
 }
 
+// HasSessionSource says whether this version can tell the sessions of
+// client apart; a name of any other client is offered no message tools.
+func HasSessionSource(client string) bool { _, ok := sessionSources[client]; return ok }
+
 // Session is the client session a request belongs to, as its client tells
 // it: from the process's environment, or from the request itself (meta is
 // a tool call's _meta, nil outside one). "" when the client gives none, and

@@ -101,6 +101,9 @@ type srv struct {
 	teamsByURL bool
 	// listChanged asks Serve to announce the changed list after the reply.
 	listChanged bool
+	// getenv reads this process's environment for the session's name and
+	// session id (messages.go); nil is os.Getenv.
+	getenv func(string) string
 }
 
 // newTeamSrv is the facade of a team conversation: no local API client, no
@@ -170,13 +173,15 @@ func (s *srv) handle(ctx context.Context, raw []byte) []byte {
 			return reply(req.ID, map[string]any{"tools": append(tools, guidanceToolDefs...)}, nil)
 		}
 		if s.taskState == taskStateDisabled {
-			return reply(req.ID, map[string]any{"tools": append(append([]map[string]any{}, toolDefs...), guidanceToolDefs...)}, nil)
+			tools := append(append([]map[string]any{}, toolDefs...), s.messageTools()...)
+			return reply(req.ID, map[string]any{"tools": append(tools, guidanceToolDefs...)}, nil)
 		}
 		tools := append(append([]map[string]any{}, toolDefs...), taskSetDefs(s.teamsOn(), nil)...)
 		if s.local != nil {
 			tools = append(tools, onboardToolDefs...)
 			tools = append(tools, processToolDefs...)
 			tools = append(tools, numbersToolDefs...)
+			tools = append(tools, s.messageTools()...)
 		}
 		tools = append(tools, guidanceToolDefs...)
 		return reply(req.ID, map[string]any{"tools": tools}, nil)
@@ -382,6 +387,7 @@ func (s *srv) toolCall(ctx context.Context, req rpcRequest) []byte {
 	var head struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
+		Meta      map[string]any  `json:"_meta"`
 	}
 	if err := json.Unmarshal(req.Params, &head); err != nil {
 		return reply(req.ID, nil, &rpcError{Code: -32602, Message: err.Error()})
@@ -400,6 +406,8 @@ func (s *srv) toolCall(ctx context.Context, req rpcRequest) []byte {
 		if reservationTools[head.Name] {
 			err = newReservationRefusal("task_unavailable", err.Error(), "", false, "")
 		}
+	case isMessageTool(head.Name) && !s.tasksOnly:
+		text, err = s.messageTool(head.Name, head.Arguments, head.Meta)
 	case isOnboardTool(head.Name):
 		text, extra, err = s.onboardTool(head.Name, head.Arguments)
 	case head.Name == "process_numbers":

@@ -19,7 +19,7 @@ import (
 
 // localRoutes are the routes of the socket listener alone.
 func (s *Server) localRoutes() []Route {
-	return []Route{
+	routes := []Route{
 		{"GET", "/v1/names", s.listNames, false},
 		{"POST", "/v1/names", s.registerName, false},
 		{"GET", "/v1/names/{name}", s.getName, false},
@@ -30,6 +30,7 @@ func (s *Server) localRoutes() []Route {
 		{"GET", "/v1/names/{name}/holder", s.nameHolder, false},
 		{"GET", "/v1/names/{name}/events", s.nameEvents, false},
 	}
+	return append(routes, s.conversationRoutes()...)
 }
 
 // LocalHandler is the socket listener's surface: the route table and the
@@ -85,6 +86,7 @@ func (s *Server) nameError(w http.ResponseWriter, err error) {
 	code := map[string]int{
 		"invalid": http.StatusBadRequest, "not_found": http.StatusNotFound, "exists": http.StatusConflict,
 		"key": http.StatusForbidden, "disabled": http.StatusForbidden, "held": http.StatusConflict,
+		"not_holder": http.StatusForbidden, "not_admitted": http.StatusForbidden, "undeliverable": http.StatusUnprocessableEntity,
 	}[r.Kind]
 	if code == 0 {
 		code = http.StatusBadRequest

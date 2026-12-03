@@ -34,6 +34,9 @@ func ValidName(name string) error {
 	if name == "all" {
 		return refuse("invalid", `"all" is not a name: it addresses every participant of a conversation`)
 	}
+	if conversationLike(name) {
+		return refuse("invalid", "the name %q is not valid: 'c' followed by digits only is a conversation's address (local:%s)", name, name)
+	}
 	return nil
 }
 
@@ -77,7 +80,7 @@ func validLine(field, v string, max int, required bool) error {
 		return refuse("invalid", "the %s is at most %d bytes", field, max)
 	}
 	for _, r := range v {
-		if unicode.IsControl(r) || r == unicode.ReplacementChar {
+		if unicode.IsControl(r) || IsLineBreak(r) || r == unicode.ReplacementChar {
 			return refuse("invalid", "the %s is one line of text", field)
 		}
 	}
@@ -441,8 +444,12 @@ func (s *Store) Claim(name, key, session string, takeOver bool) (Name, error) {
 // Holds says whether session is the live holder of name, and when it is not,
 // why. This is the session link: a session acts under a name only while its
 // own session id is the one the claim recorded.
-func (s *Store) Holds(name, session string) (bool, string, error) {
-	n, err := s.Get(name)
+func (s *Store) Holds(name, session string) (bool, string, error) { return holds(s.db, name, session) }
+
+// holds is Holds read through q, so a write checks the holder inside its
+// own transaction.
+func holds(q querier, name, session string) (bool, string, error) {
+	n, err := get(q, name)
 	if err != nil {
 		var r *Refusal
 		if errors.As(err, &r) {
