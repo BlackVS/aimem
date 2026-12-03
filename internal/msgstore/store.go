@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,7 +32,7 @@ import (
 const timeLayout = "2006-01-02T15:04:05.000000Z"
 
 // schemaVersion is the version of messages.db this binary writes.
-const schemaVersion = 2
+const schemaVersion = 3
 
 // Dir is the directory of the store under the state root.
 func Dir(root string) string { return filepath.Join(root, "messages") }
@@ -133,8 +134,15 @@ func (s *Store) migrate() error {
 			return err
 		}
 	}
-	if err := migrate2(tx); err != nil {
-		return err
+	if v < 2 {
+		if err := migrate2(tx); err != nil {
+			return err
+		}
+	}
+	if v < 3 {
+		if err := migrate3(tx); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 		return err
@@ -246,6 +254,34 @@ CREATE TABLE cursors(
 	return err
 }
 
+// migrate3 creates version 3: the full-text index of the messages. It keeps
+// its own copy of each subject and text, with the conversation and seq
+// beside them as columns that are not indexed, and a search joins it back
+// to messages by (conv, seq). An index that pointed at the messages' rows
+// could only point at their implicit row numbers, which compacting the file
+// may change. The triggers write it in the transaction of the send, and the
+// migration indexes every existing message in its one transaction.
+//
+// A message is removed from the index by its conversation and seq, which
+// are not indexed columns, so the delete trigger reads the whole index. No
+// version of the store deletes a message yet: retention and redaction,
+// which will, give the index a keyed path when they come.
+func migrate3(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+CREATE VIRTUAL TABLE messages_text USING fts5(subject, body, conv UNINDEXED, seq UNINDEXED);
+CREATE TRIGGER messages_text_insert AFTER INSERT ON messages BEGIN
+ INSERT INTO messages_text(subject, body, conv, seq) VALUES(new.subject, new.body, new.conv, new.seq);
+END;
+CREATE TRIGGER messages_text_delete AFTER DELETE ON messages BEGIN
+ DELETE FROM messages_text WHERE conv = old.conv AND seq = old.seq;
+END;
+CREATE TRIGGER messages_text_update AFTER UPDATE OF subject, body ON messages BEGIN
+ UPDATE messages_text SET subject = new.subject, body = new.body WHERE conv = new.conv AND seq = new.seq;
+END;
+INSERT INTO messages_text(subject, body, conv, seq) SELECT subject, body, conv, seq FROM messages;`)
+	return err
+}
+
 // Refusal is a request the registry refuses, with the reason a person or
 // an agent reads. Kind tells the caller which HTTP status it is.
 type Refusal struct {
@@ -254,6 +290,22 @@ type Refusal struct {
 }
 
 func (r *Refusal) Error() string { return r.Reason }
+
+// quoteLimit bounds how much of a caller's value a refusal repeats.
+const quoteLimit = 64
+
+// quote is a caller's value as a refusal repeats it: quoted, and past
+// quoteLimit characters cut, with "…" after the closing quote. A value of
+// any length so gives a refusal of bounded length.
+func quote(v string) string {
+	if r := []rune(v); len(r) > quoteLimit {
+		return strconv.Quote(string(r[:quoteLimit])) + "…"
+	}
+	return strconv.Quote(v)
+}
+
+// Quote is quote for a refusal written outside this package.
+func Quote(v string) string { return quote(v) }
 
 func refuse(kind, format string, a ...any) error {
 	return &Refusal{Kind: kind, Reason: fmt.Sprintf(format, a...)}

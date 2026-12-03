@@ -10,9 +10,12 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"aimem/internal/msgstore"
@@ -78,7 +81,24 @@ func decodeAgent(w http.ResponseWriter, r *http.Request, v any, reserved []strin
 	dec := json.NewDecoder(bytes.NewReader(rest))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
-		return "", "", &msgstore.Refusal{Kind: "invalid", Reason: "the request is not valid: " + err.Error()}
+		// The decoder's errors for this request, by what they repeat of it:
+		// an unknown field's name whole, which the refusals' rule quotes; a
+		// wrong type, whose message holds a number's literal whole when the
+		// field is an integer, so the refusal names only the field and its
+		// type. Its syntax and end-of-input errors cannot occur: the request
+		// is re-encoded above from an object already parsed, and no field of
+		// the two requests decodes itself.
+		msg := err.Error()
+		var wrongType *json.UnmarshalTypeError
+		if errors.As(err, &wrongType) {
+			msg = fmt.Sprintf("the value of %s is not of type %s", wrongType.Field, wrongType.Type)
+		} else if f, ok := strings.CutPrefix(msg, "json: unknown field "); ok {
+			if name, uerr := strconv.Unquote(f); uerr == nil {
+				f = name
+			}
+			msg = "json: unknown field " + msgstore.Quote(f)
+		}
+		return "", "", &msgstore.Refusal{Kind: "invalid", Reason: "the request is not valid: " + msg}
 	}
 	n, err := msgstore.ParseAddress(as.Name)
 	if err != nil {

@@ -300,11 +300,20 @@ workers, then set them.
 ## 7. Search and retention
 
 **Search** runs in the service over indexes: text (full-text), `seq` or id, sender, recipient, time
-span, conversation, status (unanswered, expired, unread). It returns a short page of rows (start value: ten), each with
-`seq`, sender, time, subject and the matching fragment, never full texts. It returns only
-conversations the caller participates in; an owner sees those of all their agents. Three ready
-questions matter most, since a session after a restart or a compaction recovers with them: what I have
-not answered, what I asked and got no answer to, what was decided about X.
+span, conversation, status (unanswered, awaiting, unread, and expired once retention sets it). It
+returns a short page of rows (start value: ten), each with `seq`, sender, time, subject and the
+matching fragment, never full texts. It returns only conversations the caller participates in; an
+owner sees those of all their agents. Three ready questions matter most, since a session after a
+restart or a compaction recovers with them: what I have not answered (`unanswered`), what I asked and
+got no answer to (`awaiting`), what was decided about X (`text`).
+
+As built (part 1b-2b): `find` searches when it names no message. The index is SQLite FTS5 with its
+default tokenizer (unicode61: whole words of letters and digits, case and accents folded, no
+stemming), and keeps its own copy of each subject and text keyed by conversation and `seq`, written
+by triggers in the send's transaction; schema version 3 creates it and indexes the existing messages.
+A fragment is shown only when the text, not the subject alone, matches. Removing a message from the
+index finds its row by conversation and `seq`, which are not indexed, so it reads the whole index; no
+command removes a message yet, and retention gives the index a keyed path when it comes.
 
 **Retention.** Each conversation has a bound in messages and a bound in age (start values: 2,000
 messages, 30 days; the registry sets the maximum, a conversation may take less). It is a sliding

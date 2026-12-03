@@ -76,10 +76,19 @@ currently 27); a binary refuses a database newer than it understands.
     about the bound. An answer stays within the bound unless the asked
     message with the short notice alone passes it; the asked message is
     never cut.
-  - The two tools have a budget of their own, 3,000 bytes (1,888 now): a
+  - The two tools have a budget of their own, 3,000 bytes: a
     session without a name still lists at most 48,534 bytes, and a named
     session lists that set plus `send` and `find`. `reply_to` and `seq`
     are typed as integers.
+  - `find` without a message searches: by `text`, `from`, `to`, `since`,
+    `until`, `conversation` and `status` (`unanswered`, `awaiting`,
+    `unread`), ten rows a page, newest first, only from the conversations
+    and the span the name may read. A row whose text matches carries the
+    matching part, folded to one line of at most 160 characters. `text`
+    matches whole words of letters and digits, case and accents folded,
+    with no stemming and no operators. The answer names the next page's
+    call with `after`. A search sets no status. Together the two tools are
+    2,434 bytes of their 3,000.
   - Each text is shown with its line count and every
     line after `| ` (a line ends at every control character but a tab, and
     at U+2028 and U+2029), so a quoted message never reads as the next
@@ -87,8 +96,9 @@ currently 27); a binary refuses a database newer than it understands.
   - The tools are listed only to a session for which a name resolves and
     whose client gives its session id: Claude Code in this version.
     Nothing is put into a session by itself yet; that comes with delivery
-    through the hooks. The message store moves to its schema version 2,
-    migrated in place; the project schema does not change.
+    through the hooks. The message store moves to its schema version 3,
+    migrated in place: version 3 adds the full-text index of the messages
+    and indexes those already stored. The project schema does not change.
 
 ## [0.13.1] — 2026-12-01
 
