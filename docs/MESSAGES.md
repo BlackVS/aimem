@@ -206,11 +206,19 @@ every field counted: subjects, refs, statuses and the texts with their
 thread come whole nearest first while they fit: the message it answers,
 then its replies oldest first, then the messages further up. From the
 first that does not fit they come as one-line rows, with no text and no
-statuses, while the rows fit; the rest are only counted. When the answer
-leaves anything out, its first line says how many rows and how many
-messages not listed, and how to read them with `find`. A row sets no
-status and does not move the cursor. `thread` reads at most 50 messages up
-and 50 replies; the ones past that are counted the same way.
+statuses, while the rows fit; the rest are only counted. `thread` reads
+at most 50 messages up and 50 replies; the ones past that are counted the
+same way. A row sets no status and does not move the cursor.
+
+When the answer leaves anything out, its first line says what and how to
+read it:
+
+- Rows: read each with `find` `message` on its address.
+- Later replies to the asked message not listed: their count and the
+  address of the last reply listed. Read each with `find` `message` on its
+  address; this version has no call that lists them.
+- Messages further up not listed: their count. Read them with `find`
+  `thread` on the topmost message listed, which lists the ones above it.
 
 The one exception is the asked message itself: sent to `all` in a
 conversation of very many participants, its statuses alone can pass the
@@ -279,6 +287,8 @@ read; in this version only `find` moves it.
 
 - `find` by sender, recipient, status, time and text, with a full-text
   index (the next part of conversations).
+- Listing a thread past its 50 replies or past the answer's bound: the
+  replies `find` leaves out are read one by one by their addresses.
 - Putting messages into a session through its hooks, and the claim at
   session start (the part after).
 - Bounds on rate and chain depth, and holding a conversation that hits them.

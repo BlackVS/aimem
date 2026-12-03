@@ -46,7 +46,7 @@ const AnswerLimit = 32000
 const (
 	messageAllowance = 600
 	rowAllowance     = 300
-	noticeAllowance  = 300
+	NoticeAllowance  = 700
 )
 
 // fullSize is a message's size as find renders it whole: its fields, each
@@ -671,7 +671,7 @@ func (s *Store) Find(name, session string, req FindRequest) (Thread, error) {
 			return err
 		}
 		var thread []Message
-		asked, beyond := 0, 0 // beyond: messages of the thread past the 50 up and the 50 replies read
+		asked, upBeyond, repliesBeyond := 0, 0, 0 // past the 50 messages up and the 50 replies read
 		if req.Thread {
 			up := m.ReplyTo
 			for ; up > 0 && visible(up) && len(thread) < 50; up = thread[0].ReplyTo {
@@ -681,7 +681,7 @@ func (s *Store) Find(name, session string, req FindRequest) (Thread, error) {
 				}
 				thread = append([]Message{p}, thread...)
 			}
-			for ; up > 0 && visible(up); beyond++ {
+			for ; up > 0 && visible(up); upBeyond++ {
 				if err := tx.QueryRow(`SELECT reply_to FROM messages WHERE conv = ? AND seq = ?`, conv, up).Scan(&up); err != nil {
 					return err
 				}
@@ -691,7 +691,7 @@ func (s *Store) Find(name, session string, req FindRequest) (Thread, error) {
 			if err := tx.QueryRow(`SELECT COUNT(*) FROM messages WHERE conv = ? AND reply_to = ? AND seq >= ?`, conv, seq, a.fromSeq).Scan(&replies); err != nil {
 				return err
 			}
-			beyond += max(replies-50, 0)
+			repliesBeyond = max(replies-50, 0)
 		}
 		thread = append(thread, m)
 		if req.Thread {
@@ -717,7 +717,7 @@ func (s *Store) Find(name, session string, req FindRequest) (Thread, error) {
 				thread = append(thread, p)
 			}
 		}
-		thread, left := bound(thread, asked)
+		thread, upLeft, repliesLeft := bound(thread, asked)
 		now := s.now()
 		var last int64
 		for i, t := range thread {
@@ -740,7 +740,7 @@ func (s *Store) Find(name, session string, req FindRequest) (Thread, error) {
 		if _, err := tx.Exec(`INSERT INTO cursors(conv, name, seq) VALUES(?,?,?) ON CONFLICT(conv, name) DO UPDATE SET seq = MAX(seq, excluded.seq)`, conv, name, last); err != nil {
 			return err
 		}
-		out = Thread{Messages: thread, NotListed: left + beyond}
+		out = Thread{Messages: thread, Asked: seq, UpNotListed: upLeft + upBeyond, RepliesNotListed: repliesLeft + repliesBeyond}
 		return nil
 	})
 	if err != nil {
@@ -749,19 +749,22 @@ func (s *Store) Find(name, session string, req FindRequest) (Thread, error) {
 	return out, nil
 }
 
-// Thread is find's answer: the messages it lists, and how many more of the
-// thread it does not (past AnswerLimit, or past the 50 messages up and the
-// 50 replies it reads).
+// Thread is find's answer: the messages it lists, the asked message's seq,
+// and how many more of the thread it does not list, past AnswerLimit or
+// past the 50 messages up and the 50 replies it reads: messages further up
+// the asked message's chain, and later replies to the asked message.
 type Thread struct {
-	Messages  []Message `json:"messages"`
-	NotListed int       `json:"not_listed"`
+	Messages         []Message `json:"messages"`
+	Asked            int64     `json:"asked"`
+	UpNotListed      int       `json:"up_not_listed"`
+	RepliesNotListed int       `json:"replies_not_listed"`
 }
 
 // bound keeps thread within AnswerLimit: the asked message (at index asked)
 // whole, then the others nearest first whole while they fit, then as rows
 // without text while those fit. It returns the messages kept, in thread
-// order, and how many it left out.
-func bound(thread []Message, asked int) ([]Message, int) {
+// order, and how many it left out further up and among the replies.
+func bound(thread []Message, asked int) (kept []Message, up, replies int) {
 	order := []int{}
 	if asked > 0 {
 		order = append(order, asked-1)
@@ -774,8 +777,8 @@ func bound(thread []Message, asked int) ([]Message, int) {
 	}
 	keep := make([]bool, len(thread))
 	keep[asked] = true
-	used := noticeAllowance + fullSize(thread[asked])
-	full, left := true, 0
+	used := NoticeAllowance + fullSize(thread[asked])
+	full := true
 	for k, i := range order {
 		if n := fullSize(thread[i]); full && used+n <= AnswerLimit {
 			used, keep[i] = used+n, true
@@ -784,19 +787,24 @@ func bound(thread []Message, asked int) ([]Message, int) {
 		full = false
 		n := rowSize(thread[i])
 		if used+n > AnswerLimit {
-			left = len(order) - k
+			for _, j := range order[k:] {
+				if j < asked {
+					up++
+				} else {
+					replies++
+				}
+			}
 			break
 		}
 		used, keep[i] = used+n, true
 		thread[i].Text, thread[i].TextWithheld = "", true
 	}
-	var out []Message
 	for i, m := range thread {
 		if keep[i] {
-			out = append(out, m)
+			kept = append(kept, m)
 		}
 	}
-	return out, left
+	return kept, up, replies
 }
 
 // Admission is one record of a conversation's admitted names.

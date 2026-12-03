@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -9,17 +10,21 @@ import (
 	"aimem/internal/msgstore"
 )
 
-// A row carries no text and no statuses, and the notice says how much of
-// the thread the answer leaves out.
+// A row carries no text and no statuses, and the notice says what the
+// answer leaves out and the call that reads each part.
 func TestThreadTextRowsAndNotice(t *testing.T) {
 	th := msgstore.Thread{Messages: []msgstore.Message{
-		{Address: "local:c1#1", From: "arch", At: "T1", Subject: "one", Text: "a"},
-		{Address: "local:c1#2", From: "worker", At: "T2", ReplyTo: 1, Subject: "two", TextWithheld: true,
+		{Address: "local:c1#1", Seq: 1, From: "arch", At: "T1", Subject: "one", Text: "a"},
+		{Address: "local:c1#2", Seq: 2, From: "worker", At: "T2", ReplyTo: 1, Subject: "two", TextWithheld: true,
 			Recipients: []msgstore.Recipient{{Name: "arch", Status: "accepted"}}},
-	}, NotListed: 3}
+	}, Asked: 1, UpNotListed: 2, RepliesNotListed: 3}
 	got := threadText(th)
 	first := strings.SplitN(got, "\n", 2)[0]
-	if !strings.HasPrefix(first, fmt.Sprintf("This answer is bounded to %d characters: 1 messages of this thread are rows without their text, 3 more are not listed.", msgstore.AnswerLimit)) ||
+	if first != fmt.Sprintf("This answer does not show the whole thread: it is bounded to %d characters, 50 messages up and 50 replies. "+
+		"1 messages are rows without their text: read each with find message on its address. "+
+		"3 later replies to local:c1#1 are not listed. The last reply listed is local:c1#2. Read each with find message on its address; "+
+		"this version has no call that lists them. "+
+		"2 messages further up are not listed: read them with find thread on local:c1#1.", msgstore.AnswerLimit) ||
 		!strings.Contains(got, "\n\nlocal:c1#2 from local:worker at T2, in reply to #1, subject: two (text not shown)") ||
 		strings.Contains(got, "local:arch accepted") {
 		t.Fatalf("thread text:\n%s", got)
@@ -94,15 +99,26 @@ func TestLargestThreadAnswer(t *testing.T) {
 			if n := utf8.RuneCountInString(got); n > msgstore.AnswerLimit {
 				t.Fatalf("the rendered answer is %d characters; the bound is %d", n, msgstore.AnswerLimit)
 			}
-			listed := 0
+			listed, askedSeen := 0, 0
 			for _, x := range th.Messages {
 				listed++
-				if x.Seq == asked.Seq && (x.TextWithheld || x.Text != tc.text) {
-					t.Fatal("the asked message did not come whole")
+				if x.Seq == asked.Seq {
+					askedSeen++
+					if x.TextWithheld || x.Text != tc.text {
+						t.Fatal("the asked message did not come whole")
+					}
 				}
 			}
-			if listed+th.NotListed != 106 || th.NotListed == 0 || !strings.HasPrefix(got, "This answer is bounded") {
-				t.Fatalf("listed %d, not listed %d of 106", listed, th.NotListed)
+			notListed := th.UpNotListed + th.RepliesNotListed
+			if askedSeen != 1 || listed+notListed != 106 || notListed == 0 || !strings.HasPrefix(got, "This answer does not show the whole thread") {
+				t.Fatalf("listed %d (the asked message %d times), not listed %d of 106", listed, askedSeen, notListed)
+			}
+			if th.UpNotListed > 0 { // the notice's instruction: thread on the topmost message listed reads the ones above it
+				top := th.Messages[0]
+				above, err := s.Find(reader, "s"+reader, msgstore.FindRequest{Message: top.Address, Thread: true})
+				if err != nil || !slices.ContainsFunc(above.Messages, func(x msgstore.Message) bool { return x.Seq == top.ReplyTo }) {
+					t.Fatalf("thread on the topmost message listed (%s) does not list the one above it: %v", top.Address, err)
+				}
 			}
 		})
 	}

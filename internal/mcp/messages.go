@@ -148,13 +148,44 @@ func threadText(th msgstore.Thread) string {
 		}
 		parts = append(parts, messageText(m))
 	}
-	if rows > 0 || th.NotListed > 0 {
-		head := fmt.Sprintf("This answer is bounded to %d characters: %d messages of this thread are rows without their text, "+
-			"%d more are not listed. Read a row with find message, and the rest with find thread on a message nearer them.",
-			msgstore.AnswerLimit, rows, th.NotListed)
-		parts = append([]string{head}, parts...)
+	if rows > 0 || th.UpNotListed > 0 || th.RepliesNotListed > 0 {
+		parts = append([]string{threadNotice(th, rows)}, parts...)
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+// threadNotice says what a thread's answer leaves out and how each part is
+// read in this version: a row by its address, a later reply by its address
+// (no call lists them), and messages further up by a thread read on the
+// topmost message listed. msgstore's NoticeAllowance bounds its length.
+func threadNotice(th msgstore.Thread, rows int) string {
+	notice := []string{fmt.Sprintf("This answer does not show the whole thread: it is bounded to %d characters, "+
+		"50 messages up and 50 replies.", msgstore.AnswerLimit)}
+	if rows > 0 {
+		notice = append(notice, fmt.Sprintf("%d messages are rows without their text: read each with find message on its address.", rows))
+	}
+	if th.RepliesNotListed > 0 {
+		asked, last := "", ""
+		for _, m := range th.Messages {
+			if m.Seq == th.Asked {
+				asked = m.Address
+			}
+			if m.ReplyTo == th.Asked {
+				last = m.Address
+			}
+		}
+		after := "None of its replies is listed."
+		if last != "" {
+			after = "The last reply listed is " + last + "."
+		}
+		notice = append(notice, fmt.Sprintf("%d later replies to %s are not listed. %s Read each with find message on its address; "+
+			"this version has no call that lists them.", th.RepliesNotListed, asked, after))
+	}
+	if th.UpNotListed > 0 && len(th.Messages) > 0 {
+		notice = append(notice, fmt.Sprintf("%d messages further up are not listed: read them with find thread on %s.",
+			th.UpNotListed, th.Messages[0].Address))
+	}
+	return strings.Join(notice, " ")
 }
 
 // messageRow is a message of a thread shown without its text or statuses.

@@ -57,7 +57,9 @@ currently 27); a binary refuses a database newer than it understands.
   - One `find` answer is at most 32,000 characters as the tools print it:
     the asked message whole, the nearest of its thread whole while they
     fit, then rows without text or statuses that set no status, and the
-    rest only counted. Each text is shown with its line count and every
+    rest only counted. The answer's first line says what it leaves out
+    and how to read it: a row or a later reply by its address, and
+    messages further up with `thread` on the topmost one listed. Each text is shown with its line count and every
     line after `| ` (a line ends at every control character but a tab, and
     at U+2028 and U+2029), so a quoted message never reads as the next
     one.
