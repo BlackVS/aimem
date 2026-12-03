@@ -75,7 +75,7 @@ func namesCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	return runNames(args, namesEnv{call: socketRequest, root: stateRoot(), dir: dir, getenv: os.Getenv, out: os.Stdout})
+	return runNames(args, namesEnv{call: namesSocket, root: stateRoot(), dir: dir, getenv: os.Getenv, out: os.Stdout})
 }
 
 func runNames(args []string, env namesEnv) error {
@@ -142,6 +142,13 @@ func oneName(pos []string, optional bool) (string, error) {
 
 // namesDo performs one request and decodes a 2xx answer into v; a refusal
 // becomes its reason.
+// namesSocket is the names commands' call to the local service. It reads
+// the whole answer: a name's history and the directory have no bound of
+// their own, and the service is the same OS user's.
+func namesSocket(method, path string, body any) (int, []byte, error) {
+	return socketRequestLimit(method, path, body, 0)
+}
+
 func namesDo(env namesEnv, method, path string, body, v any) error {
 	code, data, err := env.call(method, path, body)
 	if err != nil {

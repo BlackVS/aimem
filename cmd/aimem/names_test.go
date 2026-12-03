@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -79,7 +81,7 @@ func newNamesWorld(t *testing.T) *namesWorld {
 
 func (w *namesWorld) run(args ...string) (string, error) {
 	var out bytes.Buffer
-	err := runNames(args, namesEnv{call: socketRequest, root: w.root, dir: w.checkout, getenv: func(k string) string { return w.env[k] }, out: &out})
+	err := runNames(args, namesEnv{call: namesSocket, root: w.root, dir: w.checkout, getenv: func(k string) string { return w.env[k] }, out: &out})
 	fmt.Fprintf(&w.transcript, "$ aimem names %s\n%s", strings.Join(args, " "), out.String())
 	if err != nil {
 		fmt.Fprintf(&w.transcript, "error: %v\n", err)
@@ -340,6 +342,9 @@ func TestNamesOverlappingReissues(t *testing.T) {
 	w.ok("register", "arch", "--client", "claude-code", "--role", "the architect")
 
 	paused, release := make(chan struct{}), make(chan struct{})
+	var released sync.Once
+	free := func() { released.Do(func() { close(release) }) }
+	t.Cleanup(free)
 	var calls atomic.Int32
 	beforeKeyRename = func() {
 		if calls.Add(1) == 1 {
@@ -353,20 +358,24 @@ func TestNamesOverlappingReissues(t *testing.T) {
 		done := make(chan error, 1)
 		go func() {
 			var out bytes.Buffer
-			done <- runNames([]string{"reissue-key", "arch"}, namesEnv{call: socketRequest, root: w.root, dir: w.checkout,
+			done <- runNames([]string{"reissue-key", "arch"}, namesEnv{call: namesSocket, root: w.root, dir: w.checkout,
 				getenv: func(string) string { return "" }, out: &out})
 		}()
 		return done
 	}
 	first := reissue()
-	<-paused
+	select {
+	case <-paused:
+	case err := <-first:
+		t.Fatalf("the first reissue ended before its rename (err %v)", err)
+	}
 	second := reissue()
 	select {
 	case err := <-second:
 		t.Fatalf("the second reissue finished while the first held the key file (err %v)", err)
 	case <-time.After(500 * time.Millisecond):
 	}
-	close(release)
+	free()
 	if err := <-first; err != nil {
 		t.Fatal(err)
 	}
@@ -399,5 +408,50 @@ func TestNamesRelativeKeyFile(t *testing.T) {
 	w.checkout = other // a claim from the other checkout reads the bound file
 	if out := w.ok("claim", "--session", "s1"); !strings.Contains(out, "holds local:arch") {
 		t.Fatalf("claim from the other checkout: %s", out)
+	}
+}
+
+// TestNamesReadTheWholeAnswer: a name's history over the team commands'
+// 4 MiB read limit is read whole and printed by show, while a team
+// command's read of the same answer keeps its limit.
+func TestNamesReadTheWholeAnswer(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("AIMEM_STATE_DIR", root)
+	sock := filepath.Join(os.TempDir(), fmt.Sprintf("aimem-names-big-%d.sock", os.Getpid()))
+	os.Remove(sock)
+	t.Setenv("AIMEM_SOCKET", sock)
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []msgstore.Event
+	for size := 0; size <= operatorReadLimit; size += 160 {
+		events = append(events, msgstore.Event{At: "2026-12-03T08:00:00.000000Z", Actor: "arch", Action: "claim_refused",
+			Detail: "the key does not match " + strings.Repeat("x", 80)})
+	}
+	events[len(events)-1].Detail = "the last event"
+	big, _ := json.Marshal(map[string]any{"events": events})
+	if len(big) <= operatorReadLimit {
+		t.Fatalf("the answer is %d bytes, not over the limit", len(big))
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/names/arch", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(msgstore.Name{Name: "arch", Address: "local:arch", Registry: "local", State: "active", Client: "claude-code", Role: "the architect"})
+	})
+	mux.HandleFunc("GET /v1/names/arch/events", func(w http.ResponseWriter, r *http.Request) { w.Write(big) })
+	hs := &http.Server{Handler: mux}
+	go hs.Serve(ln)
+	t.Cleanup(func() { hs.Close(); os.Remove(sock) })
+
+	var out bytes.Buffer
+	if err := runNames([]string{"show", "arch"}, namesEnv{call: namesSocket, root: root, dir: t.TempDir(),
+		getenv: func(string) string { return "" }, out: &out}); err != nil {
+		t.Fatalf("show of a history over 4 MiB: %v", err)
+	}
+	if s := out.String(); !strings.Contains(s, "address:  local:arch") || !strings.HasSuffix(strings.TrimSpace(s), "the last event") {
+		t.Fatalf("show did not print the name and its whole history (%d bytes)", out.Len())
+	}
+	if _, data, err := socketRequest(http.MethodGet, "/v1/names/arch/events", nil); err != nil || len(data) != operatorReadLimit {
+		t.Fatalf("the team commands' read = %d bytes, %v; want its %d-byte limit", len(data), err, operatorReadLimit)
 	}
 }
