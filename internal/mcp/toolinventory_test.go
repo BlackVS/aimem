@@ -77,6 +77,11 @@ var inventoryConfigs = []inventoryConfig{
 // listed when the design measured it (97,069 bytes): the design's first test.
 const standaloneByteLimit = 48534
 
+// messageToolBudget is the messaging tools' own budget (the owner's decision
+// of 2026-12-04): a session with a resolved name lists the standalone set,
+// within standaloneByteLimit, plus send and find within this.
+const messageToolBudget = 3000
+
 // wantSets are the sets of docs/DESIGN-tool-sets.md §4 by name, built from
 // the groups and the named tools, so a tool added to a group joins its set.
 func wantSets() map[string]map[string]bool {
@@ -143,7 +148,7 @@ func TestToolInventory(t *testing.T) {
 	want := wantSets()
 	for _, c := range inventoryConfigs {
 		defs := listedTools(t, c.srv(t))
-		total := 0
+		total, messaging := 0, 0
 		got := map[string]bool{}
 		for _, raw := range defs {
 			var d struct {
@@ -167,6 +172,9 @@ func TestToolInventory(t *testing.T) {
 			}
 			tools[d.Name].configs = append(tools[d.Name].configs, listed)
 			total += len(raw)
+			if g == "messages" {
+				messaging += len(raw)
+			}
 			got[d.Name] = true
 		}
 		if w, ok := want[c.name]; ok && !maps.Equal(got, w) {
@@ -181,8 +189,14 @@ func TestToolInventory(t *testing.T) {
 				}
 			}
 		}
-		if strings.HasPrefix(c.name, "standalone") && total > standaloneByteLimit {
-			t.Errorf("standalone lists %d bytes, more than %d", total, standaloneByteLimit)
+		if strings.HasPrefix(c.name, "standalone") && total-messaging > standaloneByteLimit {
+			t.Errorf("%s lists %d bytes besides the messaging tools, more than %d", c.name, total-messaging, standaloneByteLimit)
+		}
+		if messaging > messageToolBudget {
+			t.Errorf("%s lists %d bytes of messaging tools, more than their budget of %d", c.name, messaging, messageToolBudget)
+		}
+		if c.name == "standalone, named" && messaging == 0 {
+			t.Errorf("%s lists no messaging tools", c.name)
 		}
 		summary = append(summary, fmt.Sprintf("| %s | %d | %d |", c.name, len(defs), total))
 	}

@@ -56,10 +56,28 @@ currently 27); a binary refuses a database newer than it understands.
     the full text to it, `replied`, or `undeliverable` with the reason.
   - One `find` answer is at most 32,000 characters as the tools print it:
     the asked message whole, the nearest of its thread whole while they
-    fit, then rows without text or statuses that set no status, and the
-    rest only counted. The answer's first line says what it leaves out
-    and how to read it: a row or a later reply by its address, and
-    messages further up with `thread` on the message the topmost one listed answers. Each text is shown with its line count and every
+    fit, then rows that set no status, and the rest only counted. A row
+    is one line: the address, sender, time, subject and what the message
+    answers, with no text and no statuses, and the local route answers
+    the same rows. The answer's first line says what it leaves out and
+    the call that reads it: a row by its address, the later replies by a
+    page of them, and messages further up with `thread` on the message
+    the topmost one listed answers.
+  - `find` with `thread` and `after` lists the replies after the given
+    one, oldest first: a page, with the asked message as a row. Each page
+    lists at least one reply while any is left and names the next page,
+    and the last page says nothing is left out, so every reply of a long
+    thread is read by following the notices. An `after` of another
+    conversation, one the session may not read, or one that is not a
+    reply to the asked message is refused with the reason.
+  - When the asked message alone passes the bound (sent to `all` in a
+    conversation of very many participants), its notice says so instead
+    of printing a bound the answer exceeds.
+  - The two tools have a budget of their own, 3,000 bytes (1,888 now): a
+    session without a name still lists at most 48,534 bytes, and a named
+    session lists that set plus `send` and `find`. `reply_to` and `seq`
+    are typed as integers.
+  - Each text is shown with its line count and every
     line after `| ` (a line ends at every control character but a tab, and
     at U+2028 and U+2029), so a quoted message never reads as the next
     one.

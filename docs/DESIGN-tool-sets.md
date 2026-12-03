@@ -20,6 +20,15 @@ The design's first test: **a standalone session's set is at most half of
 today's bytes**, that is at most 48,534 bytes. The set proposed in
 section 4 is 37 tools and 43,199 bytes (45%).
 
+The messaging tools `send` and `find` (docs/DESIGN-agent-messaging.md,
+section 8) have a budget of their own, by the owner's decision of
+2026-12-04: 48,534 bytes stays the limit for a session with no resolved
+name, and a session with a name lists that set plus the messaging tools,
+which together stay within 3,000 bytes. No other tool's description is
+shortened to make room for them. The inventory test asserts both limits.
+Measured when the budget was set: the standalone set 46,746 bytes, `send`
+1,229 and `find` 659 (1,888 together), so a named session lists 48,634.
+
 ## 2. The inventory
 
 ### 2.1 How the figures are made
