@@ -239,9 +239,11 @@ cursor; a text is read with `find` `message` on its row's address.
   decided about X.
 - A message sent to `all` is sent to each participant, so `to` with a
   participant's name finds it; `to` `all` is refused, since `all` is no
-  name. `since` and `until` are at most 64 bytes with at most nine digits
-  after the second, and are refused outside the years 1 to 9999 in UTC;
-  `status` is at most 16 bytes.
+  name. `since` and `until` are written as `2026-12-03T10:00:00Z`: the date,
+  `T`, the time, a point with one to nine digits if any, then `Z` or an
+  offset such as `+01:00` or `-00:00`. Another spelling, such as a comma for
+  the point or a lowercase `t`, is refused, as is a time outside the years
+  1 to 9999 in UTC. `status` is at most 16 bytes.
 - When more rows match, the answer names the next page's call: the same
   filters as the service read them, in canonical form (a name as
   `local:NAME`, a conversation as `local:cN`, a time in UTC with six
@@ -249,7 +251,8 @@ cursor; a text is read with `find` `message` on its row's address.
   position only: one the session may not read is refused as an unknown
   message.
 - A refusal that repeats a value given quotes at most its first 64
-  characters, then `…`.
+  characters, then `…`, the name of a field the call does not take
+  included. `send` and `find` print a refusal of at most 4,000 characters.
 
 One `find` answer is at most **32,000 characters** as the tools print it,
 every field counted: subjects, refs, statuses and the texts with their

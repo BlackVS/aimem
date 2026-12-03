@@ -342,13 +342,30 @@ func TestSearchGuardTimeSpelling(t *testing.T) {
 	for _, v := range []string{"2026-12-03T10:00:00.0000000001Z", "2026-12-03T10:00:00.0000000000Z", "2026-12-03T10:00:00." + strings.Repeat("0", 32001) + "Z"} {
 		for _, f := range []FindRequest{{Since: v}, {Until: v}} {
 			_, err := s.Find("worker", "s-worker", f)
-			if kind(err) != "invalid" || !(strings.Contains(err.Error(), "at most nine") || strings.Contains(err.Error(), "at most 64 bytes")) {
+			if kind(err) != "invalid" || !(strings.Contains(err.Error(), "is not a time") || strings.Contains(err.Error(), "at most 64 bytes")) {
 				t.Errorf("%d bytes: %v", len(v), err)
 			}
 		}
 	}
-	if _, err := s.Find("worker", "s-worker", FindRequest{Since: "2026-12-03T10:00:00.0000000001Z"}); err == nil || !strings.Contains(err.Error(), "10 digits after the second") {
-		t.Errorf("ten digits: %v", err)
+	// what Go's parser forgives is no time here: each form is read by its whole text first
+	for v, ok := range map[string]bool{
+		"2026-12-03T10:00:00Z": true, "2026-12-03T10:00:00.123456789Z": true, "2026-12-03T10:00:00.5+01:00": true,
+		"2026-12-03T10:00:00-00:00": true, // the same instant as Z: a filter's input, not a record of where it was written
+		"2026-12-03T23:59:59+23:59": true, "2026-12-03T00:00:00-23:59": true,
+		"2026-12-03T10:00:00,0000000001Z": false, "2026-12-03T10:00:00,5Z": false, "2026-12-03T10:00:00.0000000001Z": false,
+		"2026-12-03T10:00:00.12345678901234567890Z": false, "2026-12-03T10:00:00.Z": false,
+		"2026-12-03t10:00:00Z": false, "2026-12-03T10:00:00z": false, "2026-12-03 10:00:00Z": false,
+		"2026-12-03T10:00:00+0100": false, "2026-12-03T10:00:00+01": false, "2026-12-03T10:00:00+01:00:00": false,
+		"2026-12-03T1:00:00Z": false, "2026-12-03T10:00:00+24:00": false, "2026-12-03T10:00:00+01:60": false,
+		"2026-12-03T24:00:00Z": false, "2026-12-03T10:00:60Z": false, "2026-02-30T10:00:00Z": false,
+		"+2026-12-03T10:00:00Z": false, "2026-12-3T10:00:00Z": false, "2026-12-03T10:00Z": false,
+		" 2026-12-03T10:00:00Z": false, "2026-12-03T10:00:00Z ": false, "2026-12-03T10:00:00 Z": false,
+		"２026-12-03T10:00:00Z": false, "2026-12-03T10:00:00.١Z": false, "2026-12-03T10:00:00UTC": false,
+	} {
+		_, err := s.Find("worker", "s-worker", FindRequest{Since: v})
+		if ok != (err == nil) || !ok && (kind(err) != "invalid" || !strings.Contains(err.Error(), "is not a time")) {
+			t.Errorf("%q: %v, want accepted %v", v, err, ok)
+		}
 	}
 	if _, err := s.Find("worker", "s-worker", FindRequest{Status: strings.Repeat("u", 17)}); kind(err) != "invalid" || !strings.Contains(err.Error(), "at most 16 bytes") {
 		t.Errorf("a long status: %v", err)

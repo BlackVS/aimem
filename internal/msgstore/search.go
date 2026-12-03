@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -100,6 +101,15 @@ func wordRune(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.Is(unicode.Cn, r)
 }
 
+// timeText is what a time filter is, by its whole text: a date, T, a time,
+// a point with one to nine digits if any, then Z or an offset of hours and
+// minutes, in ASCII digits with the hours and minutes ranged. Go's parser
+// forgives more (a comma for the point, more than nine digits, which it
+// cuts, a one-digit hour, an offset of 24 hours or 60 minutes), so nothing
+// reaches it that it could read as another time. The calendar (a 30th of
+// February) is the parser's to refuse.
+var timeText = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
+
 // searchTime reads a time filter as RFC 3339 into the store's layout. The
 // store keeps microseconds, so a finer time is rounded up to the next one:
 // for a stored time, at >= since and at < until then hold exactly as they
@@ -108,10 +118,8 @@ func searchTime(field, v string) (string, error) {
 	if len(v) > timeBytes {
 		return "", refuse("invalid", "the %s is at most %d bytes", field, timeBytes)
 	}
-	if _, frac, ok := strings.Cut(v, "."); ok {
-		if n := len(frac) - len(strings.TrimLeft(frac, "0123456789")); n > 9 {
-			return "", refuse("invalid", "%s %s has %d digits after the second; a time has at most nine", field, quote(v), n)
-		}
+	if !timeText.MatchString(v) {
+		return "", refuse("invalid", "%s %s is not a time: give RFC 3339, such as 2026-12-03T10:00:00Z", field, quote(v))
 	}
 	t, err := time.Parse(time.RFC3339Nano, v)
 	if err != nil {

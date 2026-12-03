@@ -1,8 +1,12 @@
 package mcp
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"regexp"
 	"strings"
 	"testing"
@@ -288,4 +292,85 @@ func TestSearchAnswerBoundAgainstSpelling(t *testing.T) {
 		t.Fatalf("the next call is not canonical:\n%.2000s", answer)
 	}
 	t.Logf("the largest answer, longest spellings: %d characters of %d", len([]rune(answer)), msgstore.AnswerLimit)
+}
+
+// A request as long as the service takes, through the tool: each argument
+// of find and send, and a field's name, as long as the 256 KiB limit allows.
+// Every printed refusal stays well within the cap.
+func TestMessageToolLongestRequests(t *testing.T) {
+	m := newMessaging(t)
+	arch, worker := m.named("arch"), m.named("worker")
+	sendCall(t, arch, map[string]any{"to": []string{"worker"}, "subject": "plan", "text": "the plan", "idempotency_key": "k1"})
+	long := strings.Repeat("a", 256<<10-512)
+	var cases [][2]string
+	for _, f := range []string{"text", "from", "to", "since", "until", "status", "conversation", "message"} {
+		cases = append(cases, [2]string{"find", `{"` + f + `":"` + long + `"}`})
+	}
+	cases = append(cases,
+		[2]string{"find", `{"text":"plan","after":"` + long + `"}`},
+		[2]string{"find", `{"text":"plan","` + long + `":1}`},
+		[2]string{"send", `{"to":["worker"],"subject":"s","text":"t","idempotency_key":"k2","` + long + `":1}`},
+		[2]string{"send", `{"to":["` + long + `"],"subject":"s","text":"t","idempotency_key":"k3"}`},
+		[2]string{"send", `{"conversation":"` + long + `","to":["worker"],"subject":"s","text":"t","idempotency_key":"k4"}`},
+		[2]string{"send", `{"to":["worker"],"subject":"` + long + `","text":"t","idempotency_key":"k5"}`},
+		[2]string{"send", `{"to":["worker"],"subject":"s","text":"t","idempotency_key":"` + long + `"}`},
+	)
+	longest := 0
+	for _, c := range cases {
+		out, isErr := call(t, worker, c[0], json.RawMessage(c[1]))
+		if !isErr {
+			t.Errorf("%s %.80s…: not refused: %.200s", c[0], c[1], out)
+		}
+		n := len([]rune(out))
+		longest = max(longest, n)
+		if n > 1500 {
+			t.Errorf("%s %.80s…: %d characters: %.300s", c[0], c[1], n, out)
+		}
+	}
+	t.Logf("the longest printed refusal of a request at the limit: %d characters (cap %d)", longest, refusalCap)
+}
+
+// The cap cuts a refusal past it and leaves a shorter one, and its type, as
+// it is.
+func TestRefusalCap(t *testing.T) {
+	long := errors.New(strings.Repeat("é", refusalCap+1))
+	if got := []rune(capRefusal(long).Error()); len(got) != refusalCap+1 || got[refusalCap] != '…' {
+		t.Fatalf("cut to %d characters, ending %q", len(got), got[len(got)-1])
+	}
+	short := &apiError{msg: strings.Repeat("é", refusalCap), code: "invalid"}
+	if got := capRefusal(short); got != error(short) {
+		t.Fatalf("a refusal at the cap changed: %v", got)
+	}
+	if capRefusal(nil) != nil {
+		t.Fatal("nil")
+	}
+}
+
+// The cap holds where the message tools return: a refusal longer than any
+// the service writes today is cut there.
+func TestMessageToolCutsALongRefusal(t *testing.T) {
+	m := newMessaging(t)
+	worker := m.named("worker")
+	api := *worker.api
+	api.Transport = longRefusal{rt: worker.api.Transport}
+	worker.api = &api
+	out, isErr := call(t, worker, "find", map[string]any{"text": "plan"})
+	if !isErr || !strings.HasSuffix(out, "…") {
+		t.Fatalf("not a cut refusal: %.100s", out)
+	}
+	if n := len([]rune(out)); n > len("error: ")+refusalCap+1 {
+		t.Fatalf("%d characters printed", n)
+	}
+}
+
+// longRefusal answers find with a refusal three times the cap and passes
+// every other request to the service.
+type longRefusal struct{ rt http.RoundTripper }
+
+func (l longRefusal) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Path != "/v1/messages/find" {
+		return l.rt.RoundTrip(r)
+	}
+	body, _ := json.Marshal(map[string]string{"error": strings.Repeat("x", 3*refusalCap), "code": "invalid"})
+	return &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(body)), Request: r}, nil
 }

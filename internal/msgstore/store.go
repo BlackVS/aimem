@@ -304,6 +304,9 @@ func quote(v string) string {
 	return strconv.Quote(v)
 }
 
+// Quote is quote for a refusal written outside this package.
+func Quote(v string) string { return quote(v) }
+
 func refuse(kind, format string, a ...any) error {
 	return &Refusal{Kind: kind, Reason: fmt.Sprintf(format, a...)}
 }

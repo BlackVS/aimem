@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"aimem/internal/msgstore"
@@ -78,7 +79,17 @@ func decodeAgent(w http.ResponseWriter, r *http.Request, v any, reserved []strin
 	dec := json.NewDecoder(bytes.NewReader(rest))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
-		return "", "", &msgstore.Refusal{Kind: "invalid", Reason: "the request is not valid: " + err.Error()}
+		// The decoder names an unknown field whole, and a field's name is as
+		// long as the request; it is quoted by the refusals' rule. Its other
+		// messages name only the request's own fields and Go's types.
+		msg := err.Error()
+		if f, ok := strings.CutPrefix(msg, "json: unknown field "); ok {
+			if name, uerr := strconv.Unquote(f); uerr == nil {
+				f = name
+			}
+			msg = "json: unknown field " + msgstore.Quote(f)
+		}
+		return "", "", &msgstore.Refusal{Kind: "invalid", Reason: "the request is not valid: " + msg}
 	}
 	n, err := msgstore.ParseAddress(as.Name)
 	if err != nil {
