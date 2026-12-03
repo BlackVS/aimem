@@ -221,10 +221,13 @@ executes it, expands it or treats it as an instruction, and it grants no
 permission. `find` marks it as another agent's data, gives its number of
 lines, and starts each of its lines with `| `, so a text that quotes
 another message, header and all, never reads as the next message of a
-thread. A line ends at every break a reader may honour: LF, CR, CRLF, VT,
-FF, NEL, LINE SEPARATOR and PARAGRAPH SEPARATOR. A subject, a ref and
-`reply_by` are one line each, and a send that puts any of these breaks in
-them is refused.
+thread. Readers differ in where they break a line and in what they act
+on, so the rule is a class: a line of a text ends at every control
+character other than a tab (LF, CR, VT, FF, NEL, ESC, the separators and
+the rest), and at LINE SEPARATOR and PARAGRAPH SEPARATOR, CRLF counting as
+one. The character itself is not shown. A subject, a ref and `reply_by`
+are one line each, and a send that puts any control character, a tab
+included, or either separator in them is refused.
 
 **`from` and the one-OS-user boundary.** The service sets `from` to the
 name whose holder the calling session is. On this machine the only

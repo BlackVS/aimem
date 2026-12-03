@@ -58,8 +58,9 @@ currently 27); a binary refuses a database newer than it understands.
     the asked message whole, the nearest of its thread whole while they
     fit, then rows without text or statuses that set no status, and the
     rest only counted. Each text is shown with its line count and every
-    line after `| ` (at every line break a reader may honour, U+2028
-    included), so a quoted message never reads as the next one.
+    line after `| ` (a line ends at every control character but a tab, and
+    at U+2028 and U+2029), so a quoted message never reads as the next
+    one.
   - The tools are listed only to a session for which a name resolves and
     whose client gives its session id: Claude Code in this version.
     Nothing is put into a session by itself yet; that comes with delivery

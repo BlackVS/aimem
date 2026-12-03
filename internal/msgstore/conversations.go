@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"aimem/internal/uuidv7"
@@ -70,8 +71,6 @@ func rowSize(m Message) int { return rowAllowance + utf8.RuneCountInString(m.Sub
 // SubjectLimit is the bound on a subject, in characters.
 const SubjectLimit = 200
 
-// conversationNumber is N of a name or address "cN", or 0 when it is not
-// of that form.
 // conversationLike is the lexical form of a conversation's number, c and
 // one or more ASCII digits, whatever their value (c0 and a number past
 // int64 included): registration refuses every such name.
@@ -87,19 +86,17 @@ func conversationLike(s string) bool {
 	return true
 }
 
-// IsLineBreak reports a character that ends a line in some reader: LF, CR,
-// VT, FF, NEL, LINE SEPARATOR and PARAGRAPH SEPARATOR. A one-line field
-// refuses them, and find frames a text at each of them.
+// IsLineBreak reports a character at which find ends a line of a text: a
+// class, not a list, since readers differ in what they break at or act on.
+// It is every control character but the tab (LF, CR, VT, FF, NEL, the
+// separators U+001C to U+001F, ESC and the rest) and LINE SEPARATOR and
+// PARAGRAPH SEPARATOR. A one-line field refuses all of them, the tab too.
 func IsLineBreak(r rune) bool {
-	switch r {
-	case '\n', '\r', '\v', '\f', '\u0085', '\u2028', '\u2029':
-		return true
-	}
-	return false
+	return (unicode.IsControl(r) && r != '\t') || r == '\u2028' || r == '\u2029'
 }
 
-// SplitLines splits a text at every line break IsLineBreak names, CRLF
-// counting as one.
+// SplitLines splits a text at every character IsLineBreak names, CRLF
+// counting as one; the character itself is not kept.
 func SplitLines(s string) []string {
 	var lines []string
 	start := 0
@@ -116,6 +113,8 @@ func SplitLines(s string) []string {
 	return append(lines, s[start:])
 }
 
+// conversationNumber is N of a name or address "cN", or 0 when it is not
+// of that form.
 func conversationNumber(s string) int64 {
 	if len(s) < 2 || s[0] != 'c' {
 		return 0
