@@ -26,6 +26,7 @@ import (
 	"aimem/internal/introspect"
 	"aimem/internal/isolation"
 	"aimem/internal/llmrate"
+	"aimem/internal/msgstore"
 	"aimem/internal/schema"
 	"aimem/internal/skills"
 	"aimem/internal/store"
@@ -60,6 +61,11 @@ type Server struct {
 	accessMu     sync.Mutex
 	accessDB     *access.Store
 	accessClosed bool
+	// msgDB is the messages store (names.go), opened on first use by a
+	// local-only route.
+	msgMu        sync.Mutex
+	msgDB        *msgstore.Store
+	msgClosed    bool
 	muxOnce      sync.Once
 	mux          http.Handler // route-table handler for in-process task dispatch
 	ordOnce      sync.Once
@@ -604,7 +610,7 @@ func (s *Server) ListenAndServe(root string) (*http.Server, net.Listener, error)
 		ln.Close()
 		return nil, nil, err
 	}
-	srv := &http.Server{Handler: s.localTeamGate(s.Handler()), ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second}
+	srv := &http.Server{Handler: s.localTeamGate(s.LocalHandler()), ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second}
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			s.log.Error("serve", "err", err)

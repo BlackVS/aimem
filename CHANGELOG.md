@@ -13,6 +13,30 @@ currently 27); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Added
+
+- **A local registry of names for messages between agents** (the first
+  part of [DESIGN-agent-messaging](docs/DESIGN-agent-messaging.md); user
+  page [MESSAGES](docs/MESSAGES.md)). `aimem names register` registers a
+  name for an agent's place, with its client and a one-line role. It writes
+  the name's key into an owner-only file, by default under the state root.
+  No command prints a key, and the service stores only the key's digest.
+  - `list`, `show`, `disable`, `enable`, `reissue-key` and `revoke-key`
+    manage the registry, and `show` gives each name's recorded history.
+  - `bind` gives a checkout its default name, kept under the state root
+    and never in the checkout. `AIMEM_NAME` overrides it for one session.
+  - `claim` makes a client session the name's one live holder with the key.
+    A second claim is refused unless it takes the name over, which is
+    recorded. `status` says whether this session holds its name, and if
+    not, why.
+
+  The key guards against confusion between sessions of one OS user, not
+  against a hostile agent of that user. The registry is the local
+  service's own database, `<state root>/messages/messages.db`, served on
+  the local socket only and never by a hub's listener. No project schema
+  changes. Nothing is sent yet: conversations and the `send` and `find`
+  tools come with the next part.
+
 ## [0.13.1] — 2026-12-01
 
 A patch release with no schema change: the project schema stays at 27, and

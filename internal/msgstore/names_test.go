@@ -1,0 +1,306 @@
+package msgstore
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func open(t *testing.T) (*Store, string) {
+	t.Helper()
+	root := t.TempDir()
+	s, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s, root
+}
+
+func kind(err error) string {
+	var r *Refusal
+	if errors.As(err, &r) {
+		return r.Kind
+	}
+	return ""
+}
+
+func register(t *testing.T, s *Store, name, key string) {
+	t.Helper()
+	if _, err := s.Register(NewName{Name: name, Client: "claude-code", Role: "the architect", KeyDigest: Digest(key)}, "op", "box"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func actions(t *testing.T, s *Store, name string) string {
+	t.Helper()
+	ev, err := s.Events(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var a []string
+	for _, e := range ev {
+		a = append(a, e.Action)
+	}
+	return strings.Join(a, ",")
+}
+
+func TestValidNameAndAddress(t *testing.T) {
+	for _, ok := range []string{"a", "architect", "aimem.worker-2", strings.Repeat("x", 64)} {
+		if err := ValidName(ok); err != nil {
+			t.Errorf("ValidName(%q) = %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "all", "Arch", "-x", ".x", "a:b", "a b", "a/b", strings.Repeat("x", 65), "é"} {
+		if ValidName(bad) == nil {
+			t.Errorf("ValidName(%q) accepted", bad)
+		}
+	}
+	if got := Address("arch"); got != "local:arch" {
+		t.Errorf("Address = %q", got)
+	}
+	for in, want := range map[string]string{"arch": "arch", "local:arch": "arch"} {
+		if got, err := ParseAddress(in); err != nil || got != want {
+			t.Errorf("ParseAddress(%q) = %q, %v", in, got, err)
+		}
+	}
+	if _, err := ParseAddress("hub:arch"); kind(err) != "invalid" {
+		t.Errorf("a hub address is accepted in the local registry: %v", err)
+	}
+}
+
+func TestRegisterValidatesAndRefusesDuplicates(t *testing.T) {
+	s, _ := open(t)
+	register(t, s, "arch", "k1")
+	if _, err := s.Register(NewName{Name: "arch", Client: "codex", Role: "r", KeyDigest: Digest("k2")}, "op", "box"); kind(err) != "exists" {
+		t.Fatalf("a second registration of one name: %v", err)
+	}
+	cases := []NewName{
+		{Name: "x", Client: "vim", Role: "r", KeyDigest: Digest("k")},
+		{Name: "x", Client: "codex", Role: " ", KeyDigest: Digest("k")},
+		{Name: "x", Client: "codex", Role: "two\nlines", KeyDigest: Digest("k")},
+		{Name: "x", Client: "codex", Role: "r", KeyDigest: "k"},
+		{Name: "all", Client: "codex", Role: "r", KeyDigest: Digest("k")},
+	}
+	for _, c := range cases {
+		if _, err := s.Register(c, "op", "box"); kind(err) != "invalid" {
+			t.Errorf("Register(%+v) = %v, want invalid", c, err)
+		}
+	}
+	n, err := s.Get("arch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.Address != "local:arch" || n.Registry != "local" || n.State != "active" || !n.HasKey || n.KeyGeneration != 1 || n.Holder != "" || n.Owner != "op" || n.Host != "box" {
+		t.Fatalf("registered name = %+v", n)
+	}
+}
+
+func TestClaimTakeOverAndRefusals(t *testing.T) {
+	s, _ := open(t)
+	register(t, s, "arch", "k1")
+	if _, err := s.Claim("arch", "wrong", "s1", false); kind(err) != "key" {
+		t.Fatalf("claim without the key: %v", err)
+	}
+	n, err := s.Claim("arch", "k1", "s1", false)
+	if err != nil || n.Holder != "s1" || n.Claim != 1 {
+		t.Fatalf("claim = %+v, %v", n, err)
+	}
+	// The same session claiming again changes nothing.
+	if n, err = s.Claim("arch", "k1", "s1", false); err != nil || n.Claim != 1 {
+		t.Fatalf("repeated claim = %+v, %v", n, err)
+	}
+	if _, err := s.Claim("arch", "k1", "s2", false); kind(err) != "held" {
+		t.Fatalf("a second live claim: %v", err)
+	}
+	if n, err = s.Claim("arch", "k1", "s2", true); err != nil || n.Holder != "s2" || n.Claim != 2 {
+		t.Fatalf("take-over = %+v, %v", n, err)
+	}
+	if _, err := s.Claim("ghost", "k1", "s1", false); kind(err) != "not_found" {
+		t.Fatalf("claim of an unknown name: %v", err)
+	}
+	if _, err := s.Claim("arch", "k1", "bad id", false); kind(err) != "invalid" {
+		t.Fatalf("claim with a malformed session id: %v", err)
+	}
+	if got := actions(t, s, "arch"); got != "registered,claim_refused,claimed,claim_refused,taken_over,claim_refused" {
+		t.Fatalf("history = %s", got)
+	}
+	// The refused malformed session id is recorded with a fixed reason
+	// that echoes nothing of the input.
+	ev, _ := s.Events("arch")
+	if last := ev[len(ev)-1]; last.Detail != "the session id is not valid" || strings.Contains(last.Detail, "bad id") {
+		t.Fatalf("the malformed session's record = %+v", last)
+	}
+}
+
+func TestDisableReissueRevokeEndTheClaim(t *testing.T) {
+	s, _ := open(t)
+	register(t, s, "arch", "k1")
+	mustClaim := func(key, session string) {
+		t.Helper()
+		if _, err := s.Claim("arch", key, session, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustClaim("k1", "s1")
+	if n, err := s.SetState("arch", "disabled"); err != nil || n.Holder != "" || n.State != "disabled" {
+		t.Fatalf("disable = %+v, %v", n, err)
+	}
+	if _, err := s.Claim("arch", "k1", "s1", false); kind(err) != "disabled" {
+		t.Fatalf("claim of a disabled name: %v", err)
+	}
+	if _, err := s.SetState("arch", "active"); err != nil {
+		t.Fatal(err)
+	}
+	mustClaim("k1", "s1")
+	if n, err := s.SetKey("arch", Digest("k2")); err != nil || n.Holder != "" || n.KeyGeneration != 2 {
+		t.Fatalf("reissue = %+v, %v", n, err)
+	}
+	if _, err := s.Claim("arch", "k1", "s1", false); kind(err) != "key" {
+		t.Fatalf("claim with the old key: %v", err)
+	}
+	mustClaim("k2", "s1")
+	if n, err := s.SetKey("arch", ""); err != nil || n.HasKey || n.Holder != "" {
+		t.Fatalf("revoke = %+v, %v", n, err)
+	}
+	if _, err := s.Claim("arch", "k2", "s1", false); kind(err) != "key" {
+		t.Fatalf("claim after revocation: %v", err)
+	}
+	want := "registered,claimed,disabled,claim_refused,enabled,claimed,key_reissued,claim_refused,claimed,key_revoked,claim_refused"
+	if got := actions(t, s, "arch"); got != want {
+		t.Fatalf("history = %s\nwant      %s", got, want)
+	}
+	if _, err := s.SetState("ghost", "disabled"); kind(err) != "not_found" {
+		t.Fatalf("disable of an unknown name: %v", err)
+	}
+	if _, err := s.SetKey("ghost", ""); kind(err) != "not_found" {
+		t.Fatalf("revoke of an unknown name: %v", err)
+	}
+}
+
+func TestHoldsIsTheSessionLink(t *testing.T) {
+	s, _ := open(t)
+	register(t, s, "arch", "k1")
+	check := func(session string, want bool, reason string) {
+		t.Helper()
+		holds, why, err := s.Holds("arch", session)
+		if err != nil || holds != want || !strings.Contains(why, reason) {
+			t.Fatalf("Holds(%q) = %v %q %v, want %v containing %q", session, holds, why, err, want, reason)
+		}
+	}
+	check("s1", false, "is not claimed")
+	if _, err := s.Claim("arch", "k1", "s1", false); err != nil {
+		t.Fatal(err)
+	}
+	check("s1", true, "")
+	check("", false, "no session id")
+	check("s2", false, "held by another session")
+	// The hook claims again with a new session id: the MCP server that
+	// still presents the old one no longer holds the name.
+	if _, err := s.Claim("arch", "k1", "s2", true); err != nil {
+		t.Fatal(err)
+	}
+	check("s1", false, "held by another session")
+	check("s2", true, "")
+	if holds, why, err := s.Holds("ghost", "s1"); holds || err != nil || !strings.Contains(why, "no name ghost") {
+		t.Fatalf("Holds of an unknown name = %v %q %v", holds, why, err)
+	}
+}
+
+// A write that fails inside its transaction leaves the last complete state:
+// no half registration, no claim without its record, no key without its
+// record.
+func TestInterruptedWriteLeavesTheLastCompleteState(t *testing.T) {
+	s, _ := open(t)
+	register(t, s, "arch", "k1")
+	if _, err := s.Claim("arch", "k1", "s1", false); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := s.Get("arch")
+	beforeEvents := actions(t, s, "arch")
+	boom := errors.New("interrupted")
+	for _, step := range []string{"register", "claim", "state", "key"} {
+		s.fault = func(at string) error {
+			if at == step {
+				return boom
+			}
+			return nil
+		}
+		var err error
+		switch step {
+		case "register":
+			_, err = s.Register(NewName{Name: "half", Client: "codex", Role: "r", KeyDigest: Digest("k")}, "op", "box")
+		case "claim":
+			_, err = s.Claim("arch", "k1", "s2", true)
+		case "state":
+			_, err = s.SetState("arch", "disabled")
+		case "key":
+			_, err = s.SetKey("arch", Digest("k2"))
+		}
+		s.fault = nil
+		if !errors.Is(err, boom) {
+			t.Fatalf("%s: err = %v", step, err)
+		}
+	}
+	if _, err := s.Get("half"); kind(err) != "not_found" {
+		t.Fatalf("an interrupted registration left a name: %v", err)
+	}
+	after, _ := s.Get("arch")
+	if after != before || actions(t, s, "arch") != beforeEvents {
+		t.Fatalf("an interrupted write changed the state:\n%+v\n%+v", before, after)
+	}
+	if _, err := s.Claim("arch", "k1", "s1", false); err != nil {
+		t.Fatalf("the store does not work after the interrupted writes: %v", err)
+	}
+}
+
+// No key reaches the store: only its digest, and no refusal names a key.
+func TestNoKeyInTheStore(t *testing.T) {
+	s, root := open(t)
+	const key = "aimem-name-key-SECRETVALUE"
+	register(t, s, "arch", key)
+	s.Claim("arch", "wrong-"+key, "s1", false)
+	s.Claim("arch", key, "s1", false)
+	s.Claim("arch", key, "s2", false)
+	s.Close()
+	raw, err := os.ReadFile(filepath.Join(Dir(root), "messages.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "SECRETVALUE") {
+		t.Fatal("the messages database holds a key")
+	}
+	if !strings.Contains(string(raw), Digest(key)) {
+		t.Fatal("the database does not hold the key's digest; the test reads the wrong file")
+	}
+}
+
+func TestStoreFileIsPrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX modes")
+	}
+	_, root := open(t)
+	for path, want := range map[string]os.FileMode{Dir(root): 0o700, filepath.Join(Dir(root), "messages.db"): 0o600} {
+		fi, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != want {
+			t.Errorf("%s has mode %o, want %o", path, fi.Mode().Perm(), want)
+		}
+	}
+}
+
+func TestNewerSchemaIsRefused(t *testing.T) {
+	s, root := open(t)
+	if _, err := s.db.Exec("PRAGMA user_version = 99"); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if _, err := Open(root); err == nil || !strings.Contains(err.Error(), "newer") {
+		t.Fatalf("Open of a newer schema = %v", err)
+	}
+}

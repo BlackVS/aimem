@@ -124,6 +124,8 @@ func main() {
 		err = tasksCmd(args)
 	case "teams":
 		err = teamsCmd(args)
+	case "names":
+		err = namesCmd(args)
 	case "task-token":
 		err = taskTokenCmd(args)
 	case "process":
@@ -306,6 +308,9 @@ const mainUsage = `usage: aimem <command> [flags]
   tasks      on|off [-p]     enable or disable tasks for a project (admin; on the hub host)
   tasks      text-check [-p] [--since]  report task fields and comments the readability check
                              would refuse today; read-only (on the hub host)
+  names      register|list|show|disable|enable|reissue-key|revoke-key|bind|unbind|claim|status
+                             the local registry of names for messages between
+                             agents on this machine (aimem names help)
   teams      list|show|create|configure|events  team administration (on the hub host)
   teams      setup TEAM <worker|coordinator>  verified team onboarding from a checkout
                              (checks, join or reconcile, role entry; aimem teams setup for flags)

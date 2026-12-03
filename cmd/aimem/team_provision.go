@@ -56,6 +56,30 @@ from aimem teams setup instead.`
 type operatorCall func(method, path string, body any) (int, []byte, error)
 
 func socketOperator(method, path string, body any) (int, []byte, error) {
+	code, data, err := socketRequest(method, path, body)
+	if errors.Is(err, errSocketUnreachable) {
+		return 0, nil, fmt.Errorf("%w (run this on the hub host with its local aimem service running)", err)
+	}
+	return code, data, err
+}
+
+// errSocketUnreachable marks a request the local service never answered.
+var errSocketUnreachable = errors.New("the local aimem service is not reachable")
+
+// operatorReadLimit bounds the answer a team command reads from the local
+// service.
+const operatorReadLimit = 4 << 20
+
+// socketRequest performs one request against the local service's socket
+// and reads at most operatorReadLimit bytes of its answer.
+func socketRequest(method, path string, body any) (int, []byte, error) {
+	return socketRequestLimit(method, path, body, operatorReadLimit)
+}
+
+// socketRequestLimit performs one request against the local service's
+// socket and reads at most limit bytes of its answer, or all of it when
+// limit is 0.
+func socketRequestLimit(method, path string, body any, limit int64) (int, []byte, error) {
 	var raw []byte
 	if body != nil {
 		var err error
@@ -73,10 +97,14 @@ func socketOperator(method, path string, body any) (int, []byte, error) {
 	}
 	resp, err := client().Do(req)
 	if err != nil {
-		return 0, nil, fmt.Errorf("%w (run this on the hub host with its local aimem service running)", err)
+		return 0, nil, fmt.Errorf("%w: %v", errSocketUnreachable, err)
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	var r io.Reader = resp.Body
+	if limit > 0 {
+		r = io.LimitReader(resp.Body, limit)
+	}
+	data, err := io.ReadAll(r)
 	return resp.StatusCode, data, err
 }
 

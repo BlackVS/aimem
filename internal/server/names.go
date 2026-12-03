@@ -1,0 +1,271 @@
+package server
+
+// The local registry of names for messages between agents
+// (docs/DESIGN-agent-messaging.md, section 4.1). These routes are served on
+// the local socket only: they are not in Routes(), so the hub's TCP
+// listener, its OpenAPI document and its ordinary-token gate never see
+// them. The socket's caller is the machine's OS user, the operator of the
+// local registry.
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"os/user"
+
+	"aimem/internal/msgstore"
+)
+
+// localRoutes are the routes of the socket listener alone.
+func (s *Server) localRoutes() []Route {
+	return []Route{
+		{"GET", "/v1/names", s.listNames, false},
+		{"POST", "/v1/names", s.registerName, false},
+		{"GET", "/v1/names/{name}", s.getName, false},
+		{"PUT", "/v1/names/{name}/state", s.setNameState, false},
+		{"PUT", "/v1/names/{name}/key", s.reissueNameKey, false},
+		{"DELETE", "/v1/names/{name}/key", s.revokeNameKey, false},
+		{"POST", "/v1/names/{name}/claim", s.claimName, false},
+		{"GET", "/v1/names/{name}/holder", s.nameHolder, false},
+		{"GET", "/v1/names/{name}/events", s.nameEvents, false},
+	}
+}
+
+// LocalHandler is the socket listener's surface: the route table and the
+// local-only routes.
+func (s *Server) LocalHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("/", s.Handler())
+	for _, rt := range s.localRoutes() {
+		mux.HandleFunc(rt.Method+" "+rt.Pattern, rt.handler)
+	}
+	return mux
+}
+
+// messages opens the messages store once, on first use.
+func (s *Server) messages(w http.ResponseWriter) (*msgstore.Store, bool) {
+	s.msgMu.Lock()
+	defer s.msgMu.Unlock()
+	if s.msgClosed {
+		s.fail(w, http.StatusServiceUnavailable, errors.New("the service is stopping"))
+		return nil, false
+	}
+	if s.msgDB == nil {
+		db, err := msgstore.Open(s.reg.Root())
+		if err != nil {
+			s.log.Error("open messages store", "err", err)
+			s.fail(w, http.StatusInternalServerError, errors.New("the messages store is unavailable"))
+			return nil, false
+		}
+		s.msgDB = db
+	}
+	return s.msgDB, true
+}
+
+func (s *Server) closeMessages() error {
+	s.msgMu.Lock()
+	defer s.msgMu.Unlock()
+	s.msgClosed = true
+	if s.msgDB == nil {
+		return nil
+	}
+	return s.msgDB.Close()
+}
+
+// nameError answers a refusal with its status and reason, and anything else
+// as an internal error whose detail stays in the log.
+func (s *Server) nameError(w http.ResponseWriter, err error) {
+	var r *msgstore.Refusal
+	if !errors.As(err, &r) {
+		s.log.Error("names", "err", err)
+		s.fail(w, http.StatusInternalServerError, errors.New("the messages store failed"))
+		return
+	}
+	code := map[string]int{
+		"invalid": http.StatusBadRequest, "not_found": http.StatusNotFound, "exists": http.StatusConflict,
+		"key": http.StatusForbidden, "disabled": http.StatusForbidden, "held": http.StatusConflict,
+	}[r.Kind]
+	if code == 0 {
+		code = http.StatusBadRequest
+	}
+	s.failCode(w, code, r, r.Kind)
+}
+
+func decodeName(w http.ResponseWriter, r *http.Request, v any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return &msgstore.Refusal{Kind: "invalid", Reason: "the request body is not valid: " + err.Error()}
+	}
+	return nil
+}
+
+func (s *Server) listNames(w http.ResponseWriter, r *http.Request) {
+	db, ok := s.messages(w)
+	if !ok {
+		return
+	}
+	names, err := db.List()
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	s.ok(w, map[string]any{"names": names})
+}
+
+func (s *Server) getName(w http.ResponseWriter, r *http.Request) {
+	db, ok := s.messages(w)
+	if !ok {
+		return
+	}
+	n, err := db.Get(r.PathValue("name"))
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	s.ok(w, n)
+}
+
+// localOwner is the OS user the service runs as: the owner of every name in
+// the local registry.
+func localOwner() string {
+	if u, err := user.Current(); err == nil && u.Username != "" {
+		return u.Username
+	}
+	return "unknown"
+}
+
+func (s *Server) registerName(w http.ResponseWriter, r *http.Request) {
+	db, ok := s.messages(w)
+	if !ok {
+		return
+	}
+	var req msgstore.NewName
+	if err := decodeName(w, r, &req); err != nil {
+		s.nameError(w, err)
+		return
+	}
+	host, _ := os.Hostname()
+	n, err := db.Register(req, localOwner(), host)
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	s.log.Info("name registered", "name", n.Name, "client", n.Client)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	json.NewEncoder(w).Encode(n)
+}
+
+func (s *Server) setNameState(w http.ResponseWriter, r *http.Request) {
+	db, ok := s.messages(w)
+	if !ok {
+		return
+	}
+	var req struct {
+		State string `json:"state"`
+	}
+	if err := decodeName(w, r, &req); err != nil {
+		s.nameError(w, err)
+		return
+	}
+	n, err := db.SetState(r.PathValue("name"), req.State)
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	s.log.Info("name state", "name", n.Name, "state", n.State)
+	s.ok(w, n)
+}
+
+func (s *Server) reissueNameKey(w http.ResponseWriter, r *http.Request) {
+	db, ok := s.messages(w)
+	if !ok {
+		return
+	}
+	var req struct {
+		KeyDigest string `json:"key_digest"`
+	}
+	if err := decodeName(w, r, &req); err != nil {
+		s.nameError(w, err)
+		return
+	}
+	if req.KeyDigest == "" {
+		s.nameError(w, &msgstore.Refusal{Kind: "invalid", Reason: "a reissue needs the new key's digest; DELETE revokes the key"})
+		return
+	}
+	n, err := db.SetKey(r.PathValue("name"), req.KeyDigest)
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	s.log.Info("name key reissued", "name", n.Name, "key_generation", n.KeyGeneration)
+	s.ok(w, n)
+}
+
+func (s *Server) revokeNameKey(w http.ResponseWriter, r *http.Request) {
+	db, ok := s.messages(w)
+	if !ok {
+		return
+	}
+	n, err := db.SetKey(r.PathValue("name"), "")
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	s.log.Info("name key revoked", "name", n.Name)
+	s.ok(w, n)
+}
+
+func (s *Server) claimName(w http.ResponseWriter, r *http.Request) {
+	db, ok := s.messages(w)
+	if !ok {
+		return
+	}
+	var req struct {
+		Key      string `json:"key"`
+		Session  string `json:"session"`
+		TakeOver bool   `json:"take_over"`
+	}
+	if err := decodeName(w, r, &req); err != nil {
+		s.nameError(w, err)
+		return
+	}
+	n, err := db.Claim(r.PathValue("name"), req.Key, req.Session, req.TakeOver)
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	s.log.Info("name claimed", "name", n.Name, "claim_generation", n.Claim)
+	s.ok(w, n)
+}
+
+// nameHolder answers whether the session in the query holds the name: the
+// check a session's tools make before acting under it.
+func (s *Server) nameHolder(w http.ResponseWriter, r *http.Request) {
+	db, ok := s.messages(w)
+	if !ok {
+		return
+	}
+	name := r.PathValue("name")
+	holds, reason, err := db.Holds(name, r.URL.Query().Get("session"))
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	s.ok(w, map[string]any{"name": name, "address": msgstore.Address(name), "holds": holds, "reason": reason})
+}
+
+func (s *Server) nameEvents(w http.ResponseWriter, r *http.Request) {
+	db, ok := s.messages(w)
+	if !ok {
+		return
+	}
+	events, err := db.Events(r.PathValue("name"))
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	s.ok(w, map[string]any{"name": r.PathValue("name"), "events": events})
+}
