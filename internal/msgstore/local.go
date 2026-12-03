@@ -229,9 +229,9 @@ func Resolve(root, dir, name, keyFile string, getenv func(string) string) (Ident
 // sessionSources are the per-client sources of the client's session id.
 // Claude Code gives its stdio MCP servers CLAUDE_CODE_SESSION_ID, equal to
 // the session id of its hooks' payloads (lab probe, Claude Code 2.1.286,
-// 2026-12-03). Other clients give it elsewhere or not at all (OpenCode in
-// each tool call's _meta, Codex nowhere observed yet); their adapters add
-// their source here once decided.
+// 2026-12-03). OpenCode and Codex give it only in each tool call's _meta
+// (OpenCode under "ai.opencode/sessionID", Codex under "sessionId"); their
+// adapters add their source here once decided.
 var sessionSources = map[string]func(getenv func(string) string, meta map[string]any) string{
 	"claude-code": func(getenv func(string) string, _ map[string]any) string { return getenv("CLAUDE_CODE_SESSION_ID") },
 }

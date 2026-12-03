@@ -125,8 +125,14 @@ func TestClaimTakeOverAndRefusals(t *testing.T) {
 	if _, err := s.Claim("arch", "k1", "bad id", false); kind(err) != "invalid" {
 		t.Fatalf("claim with a malformed session id: %v", err)
 	}
-	if got := actions(t, s, "arch"); got != "registered,claim_refused,claimed,claim_refused,taken_over" {
+	if got := actions(t, s, "arch"); got != "registered,claim_refused,claimed,claim_refused,taken_over,claim_refused" {
 		t.Fatalf("history = %s", got)
+	}
+	// The refused malformed session id is recorded with a fixed reason
+	// that echoes nothing of the input.
+	ev, _ := s.Events("arch")
+	if last := ev[len(ev)-1]; last.Detail != "the session id is not valid" || strings.Contains(last.Detail, "bad id") {
+		t.Fatalf("the malformed session's record = %+v", last)
 	}
 }
 

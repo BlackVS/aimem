@@ -148,6 +148,7 @@ func (s *Store) Register(n NewName, owner, host string) (Name, error) {
 	if !validDigest(n.KeyDigest) {
 		return Name{}, refuse("invalid", "the key digest is 64 lowercase hex digits")
 	}
+	var out Name
 	err := s.write(func(tx *sql.Tx) error {
 		var one int
 		switch err := tx.QueryRow(`SELECT 1 FROM names WHERE name = ?`, n.Name).Scan(&one); {
@@ -167,12 +168,17 @@ VALUES(?,?,?,?,?,?,?,'active',?,1,?,?)`, n.Name, Registry, owner, n.Client, host
 		if _, err := tx.Exec(`INSERT INTO claims(name, holder, generation, claimed_at) VALUES(?, '', 0, '')`, n.Name); err != nil {
 			return err
 		}
-		return s.event(tx, n.Name, Operator, "registered", "client "+n.Client)
+		if err := s.event(tx, n.Name, Operator, "registered", "client "+n.Client); err != nil {
+			return err
+		}
+		var err error
+		out, err = get(tx, n.Name)
+		return err
 	})
 	if err != nil {
 		return Name{}, err
 	}
-	return s.Get(n.Name)
+	return out, nil
 }
 
 // write runs fn in one transaction: every write of the registry is whole
@@ -193,6 +199,12 @@ const nameColumns = `n.name, n.registry, n.owner, n.client, n.host, n.checkout, 
 
 type scanner interface{ Scan(dest ...any) error }
 
+// querier is the database or a transaction: a write's receipt is read
+// inside its own transaction, so it is the state that write left.
+type querier interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
 func scanName(r scanner) (Name, error) {
 	var n Name
 	if err := r.Scan(&n.Name, &n.Registry, &n.Owner, &n.Client, &n.Host, &n.Checkout, &n.Role, &n.State, &n.HasKey,
@@ -207,8 +219,10 @@ func scanName(r scanner) (Name, error) {
 }
 
 // Get reads one name.
-func (s *Store) Get(name string) (Name, error) {
-	n, err := scanName(s.db.QueryRow(`SELECT `+nameColumns+` FROM names n JOIN claims c USING(name) WHERE n.name = ?`, name))
+func (s *Store) Get(name string) (Name, error) { return get(s.db, name) }
+
+func get(q querier, name string) (Name, error) {
+	n, err := scanName(q.QueryRow(`SELECT `+nameColumns+` FROM names n JOIN claims c USING(name) WHERE n.name = ?`, name))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Name{}, refuse("not_found", "no name %s is registered", name)
 	}
@@ -267,6 +281,7 @@ func (s *Store) SetState(name, state string) (Name, error) {
 	if state != "active" && state != "disabled" {
 		return Name{}, refuse("invalid", "the state is active or disabled")
 	}
+	var out Name
 	err := s.write(func(tx *sql.Tx) error {
 		var cur string
 		if err := tx.QueryRow(`SELECT state FROM names WHERE name = ?`, name).Scan(&cur); errors.Is(err, sql.ErrNoRows) {
@@ -275,7 +290,9 @@ func (s *Store) SetState(name, state string) (Name, error) {
 			return err
 		}
 		if cur == state {
-			return nil
+			var err error
+			out, err = get(tx, name)
+			return err
 		}
 		if _, err := tx.Exec(`UPDATE names SET state = ?, updated_at = ? WHERE name = ?`, state, s.now(), name); err != nil {
 			return err
@@ -290,12 +307,17 @@ func (s *Store) SetState(name, state string) (Name, error) {
 				return err
 			}
 		}
-		return s.event(tx, name, Operator, action, "")
+		if err := s.event(tx, name, Operator, action, ""); err != nil {
+			return err
+		}
+		var err error
+		out, err = get(tx, name)
+		return err
 	})
 	if err != nil {
 		return Name{}, err
 	}
-	return s.Get(name)
+	return out, nil
 }
 
 // SetKey replaces a name's key by the digest of a new one (a reissue), or
@@ -305,6 +327,7 @@ func (s *Store) SetKey(name, digest string) (Name, error) {
 	if digest != "" && !validDigest(digest) {
 		return Name{}, refuse("invalid", "the key digest is 64 lowercase hex digits")
 	}
+	var out Name
 	err := s.write(func(tx *sql.Tx) error {
 		res, err := tx.Exec(`UPDATE names SET key_digest = ?, key_generation = key_generation + 1, updated_at = ? WHERE name = ?`, digest, s.now(), name)
 		if err != nil {
@@ -325,12 +348,16 @@ func (s *Store) SetKey(name, digest string) (Name, error) {
 		if digest == "" {
 			action = "key_revoked"
 		}
-		return s.event(tx, name, Operator, action, "")
+		if err := s.event(tx, name, Operator, action, ""); err != nil {
+			return err
+		}
+		out, err = get(tx, name)
+		return err
 	})
 	if err != nil {
 		return Name{}, err
 	}
-	return s.Get(name)
+	return out, nil
 }
 
 // Claim makes session the live holder of name, when key is the name's key.
@@ -343,9 +370,23 @@ func (s *Store) Claim(name, key, session string, takeOver bool) (Name, error) {
 		return Name{}, err
 	}
 	if err := ValidSession(session); err != nil {
+		// A registered name records the refused attempt, with a fixed
+		// reason that echoes nothing of what was sent.
+		if werr := s.write(func(tx *sql.Tx) error {
+			var one int
+			if err := tx.QueryRow(`SELECT 1 FROM names WHERE name = ?`, name).Scan(&one); errors.Is(err, sql.ErrNoRows) {
+				return nil
+			} else if err != nil {
+				return err
+			}
+			return s.event(tx, name, name, "claim_refused", "the session id is not valid")
+		}); werr != nil {
+			return Name{}, werr
+		}
 		return Name{}, err
 	}
 	var refusal error
+	var out Name
 	err := s.write(func(tx *sql.Tx) error {
 		var state, digest, holder string
 		var gen int64
@@ -364,7 +405,8 @@ func (s *Store) Claim(name, key, session string, takeOver bool) (Name, error) {
 		case subtle.ConstantTimeCompare([]byte(Digest(key)), []byte(digest)) != 1:
 			refusal = refuse("key", "the key does not match the name %s", name)
 		case holder == session:
-			return nil
+			out, err = get(tx, name)
+			return err
 		case holder != "" && !takeOver:
 			refusal = refuse("held", "the name %s is held by another session; claim it with --take-over to take it over", name)
 		}
@@ -377,10 +419,15 @@ func (s *Store) Claim(name, key, session string, takeOver bool) (Name, error) {
 		if err := s.step("claim"); err != nil {
 			return err
 		}
+		action, detail := "claimed", "session "+session
 		if holder != "" {
-			return s.event(tx, name, name, "taken_over", fmt.Sprintf("session %s replaces session %s", session, holder))
+			action, detail = "taken_over", fmt.Sprintf("session %s replaces session %s", session, holder)
 		}
-		return s.event(tx, name, name, "claimed", "session "+session)
+		if err := s.event(tx, name, name, action, detail); err != nil {
+			return err
+		}
+		out, err = get(tx, name)
+		return err
 	})
 	if err != nil {
 		return Name{}, err
@@ -388,7 +435,7 @@ func (s *Store) Claim(name, key, session string, takeOver bool) (Name, error) {
 	if refusal != nil {
 		return Name{}, refusal
 	}
-	return s.Get(name)
+	return out, nil
 }
 
 // Holds says whether session is the live holder of name, and when it is not,

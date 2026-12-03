@@ -11,7 +11,9 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"aimem/internal/msgstore"
 	"aimem/internal/server"
@@ -326,5 +328,76 @@ func TestNamesUnreachableService(t *testing.T) {
 	err := runNames([]string{"list"}, namesEnv{call: down, root: t.TempDir(), dir: t.TempDir(), getenv: func(string) string { return "" }, out: &out})
 	if err == nil || !strings.Contains(err.Error(), "is `aimem serve` running?") || strings.Contains(err.Error(), "hub host") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestNamesOverlappingReissues forces two reissues of one name to overlap:
+// the first is paused after the service accepted its key and before its
+// file is renamed into place. The key-file lock makes the second wait, so
+// the file ends with the key the service accepted last, and it claims.
+func TestNamesOverlappingReissues(t *testing.T) {
+	w := newNamesWorld(t)
+	w.ok("register", "arch", "--client", "claude-code", "--role", "the architect")
+
+	paused, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	beforeKeyRename = func() {
+		if calls.Add(1) == 1 {
+			close(paused)
+			<-release
+		}
+	}
+	t.Cleanup(func() { beforeKeyRename = func() {} })
+
+	reissue := func() <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			var out bytes.Buffer
+			done <- runNames([]string{"reissue-key", "arch"}, namesEnv{call: socketRequest, root: w.root, dir: w.checkout,
+				getenv: func(string) string { return "" }, out: &out})
+		}()
+		return done
+	}
+	first := reissue()
+	<-paused
+	second := reissue()
+	select {
+	case err := <-second:
+		t.Fatalf("the second reissue finished while the first held the key file (err %v)", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	if out := w.ok("claim", "arch", "--session", "s1"); !strings.Contains(out, "holds local:arch") {
+		t.Fatalf("the key in the file does not claim: %s", out)
+	}
+	if n := w.ok("show", "arch"); !strings.Contains(n, "gen 3") {
+		t.Fatalf("both reissues should be recorded:\n%s", n)
+	}
+}
+
+// TestNamesRelativeKeyFile: a relative --key-file is the file the operator
+// named from where the command runs, whichever checkout --dir binds.
+func TestNamesRelativeKeyFile(t *testing.T) {
+	w := newNamesWorld(t)
+	w.ok("register", "arch", "--client", "claude-code", "--role", "the architect", "--key-file", "keys/arch.key")
+	abs := filepath.Join(w.checkout, "keys", "arch.key")
+	if _, err := os.Stat(abs); err != nil {
+		t.Fatalf("the key file is not where the relative path names it: %v", err)
+	}
+	other := t.TempDir()
+	w.ok("bind", "arch", "--dir", other, "--key-file", "keys/arch.key")
+	b, err := msgstore.LoadBinding(w.root, other)
+	if err != nil || b == nil || b.KeyFile != abs {
+		t.Fatalf("binding = %+v, %v; want the key file %s", b, err, abs)
+	}
+	w.checkout = other // a claim from the other checkout reads the bound file
+	if out := w.ok("claim", "--session", "s1"); !strings.Contains(out, "holds local:arch") {
+		t.Fatalf("claim from the other checkout: %s", out)
 	}
 }

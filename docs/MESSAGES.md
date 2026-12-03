@@ -66,7 +66,8 @@ offered to an agent through MCP. Each speaks to the local service, so
 - `register` writes the key file and then registers the name with the key's
   digest. When the service refuses (the name is taken, a field is not
   valid), no key file is left behind. `--key-file PATH` puts the key
-  elsewhere. An existing file is never overwritten.
+  elsewhere; a relative path is taken from the directory the command runs
+  in. An existing file is never overwritten.
 - `list` is the directory: every name, its state, its client, its key's
   generation, whether a session holds it, and its role.
 - `show` is one name with its history: registration, every claim, refused
@@ -77,6 +78,10 @@ offered to an agent through MCP. Each speaks to the local service, so
 - `reissue-key` writes a new key into the key file and replaces the
   digest. The old key stops working and the claim ends. `revoke-key` removes the key
   altogether, and nobody can claim the name until a key is reissued.
+- Two commands that write one key file (`register` and `reissue-key`)
+  run one after the other: the second waits for the first, through a lock
+  file beside the key file, so the file always holds the key the service
+  accepted last.
 
 ## Which name a session acts under
 
@@ -91,7 +96,10 @@ can hold different names and no name is committed.
 The environment variable `AIMEM_NAME`, set where the person starts the
 client, overrides the binding for that session. Two sessions can work in
 one checkout under two names that way: an architect's and a worker's, for
-example. The client's hooks and its MCP server inherit the variable.
+example. Claude Code's and OpenCode's hooks and MCP servers inherit the
+variable. Codex starts its MCP servers with a fixed set of variables only, so
+`AIMEM_NAME` set where Codex was started does not reach them; how a Codex
+session names itself is decided with its delivery adapter.
 
 Order: a name given on the command line, then `AIMEM_NAME`, then the
 binding.
@@ -123,8 +131,8 @@ Where a session's id comes from depends on its client:
 | Client | Session id | Status |
 | --- | --- | --- |
 | Claude Code | `CLAUDE_CODE_SESSION_ID`, which Claude Code gives its MCP servers; it equals the session id its hooks see | In use |
-| OpenCode | Carried in each tool call | Decided with its delivery adapter |
-| Codex | None observed yet | Decided with its delivery adapter |
+| OpenCode | Carried in each tool call (`_meta`), not in the MCP server's environment | Decided with its delivery adapter |
+| Codex | Carried in each tool call (`_meta.sessionId`); its MCP server gets no session variable | Decided with its delivery adapter |
 
 `aimem names status` answers whether the session holds the name, and when
 it does not, why: no session id, another session's claim, a disabled name,

@@ -15,8 +15,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"text/tabwriter"
+	"time"
 
+	"aimem/internal/filelock"
 	"aimem/internal/msgstore"
 )
 
@@ -186,10 +189,15 @@ func namesRegister(args []string, env namesEnv) error {
 			return err
 		}
 	}
-	path := *keyFile
-	if path == "" {
-		path = msgstore.DefaultKeyFile(env.root, name)
+	path, err := keyFilePath(env, *keyFile, name)
+	if err != nil {
+		return err
 	}
+	unlock, err := lockKeyFile(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if _, err := os.Lstat(path); err == nil {
 		return fmt.Errorf("the key file %s already exists; give another --key-file, or remove it first", path)
 	}
@@ -222,11 +230,64 @@ func withNewKey(path string, send func(digest string) error) error {
 		os.Remove(tmp)
 		return err
 	}
+	beforeKeyRename()
 	if err := os.Rename(tmp, path); err != nil {
 		os.Remove(tmp)
 		return fmt.Errorf("the service accepted the new key but its file could not be put at %s (%v); the name has no usable key file now: run reissue-key again", path, err)
 	}
 	return nil
+}
+
+// beforeKeyRename runs between the service's acceptance of a new key and
+// the rename of its file; a test pauses there to force two commands to
+// overlap.
+var beforeKeyRename = func() {}
+
+// keyLockWait is how long a command waits for another one writing the same
+// key file.
+var keyLockWait = 30 * time.Second
+
+// keyFilePath is the key file a command writes: the given one, made
+// absolute so that a binding names the same file from any directory, or
+// the name's default.
+func keyFilePath(env namesEnv, keyFile, name string) (string, error) {
+	if keyFile == "" {
+		return msgstore.DefaultKeyFile(env.root, name), nil
+	}
+	if filepath.IsAbs(keyFile) {
+		return filepath.Clean(keyFile), nil
+	}
+	return filepath.Abs(filepath.Join(env.dir, keyFile))
+}
+
+// lockKeyFile takes the exclusive lock beside a key file and returns its
+// release. Register and reissue-key hold it from the existence check to
+// the rename, so two of them writing one file run one after the other:
+// the file always holds the key whose digest the service accepted last.
+func lockKeyFile(path string) (func(), error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("the key file's lock cannot be opened: %w", err)
+	}
+	deadline := time.Now().Add(keyLockWait)
+	for {
+		ok, err := filelock.TryLock(f)
+		if err != nil {
+			f.Close()
+			return nil, fmt.Errorf("the key file's lock cannot be taken: %w", err)
+		}
+		if ok {
+			return func() { filelock.Unlock(f); f.Close() }, nil
+		}
+		if time.Now().After(deadline) {
+			f.Close()
+			return nil, fmt.Errorf("another command is writing the key file %s; run this one again when it has finished", path)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 func namesList(args []string, env namesEnv) error {
@@ -349,10 +410,15 @@ func namesReissue(args []string, env namesEnv) error {
 	if err != nil {
 		return err
 	}
-	path := *keyFile
-	if path == "" {
-		path = msgstore.DefaultKeyFile(env.root, name)
+	path, err := keyFilePath(env, *keyFile, name)
+	if err != nil {
+		return err
 	}
+	unlock, err := lockKeyFile(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	var n msgstore.Name
 	if err := withNewKey(path, func(digest string) error {
 		return namesDo(env, http.MethodPut, namePath(name, "/key"), map[string]string{"key_digest": digest}, &n)
@@ -397,7 +463,13 @@ func namesBind(args []string, env namesEnv) error {
 	if *dir != "" {
 		d = *dir
 	}
-	b, path, err := msgstore.SaveBinding(env.root, d, name, *keyFile)
+	kf := *keyFile
+	if kf != "" {
+		if kf, err = keyFilePath(namesEnv{root: env.root, dir: env.dir}, kf, name); err != nil {
+			return err
+		}
+	}
+	b, path, err := msgstore.SaveBinding(env.root, d, name, kf)
 	if err != nil {
 		return err
 	}
