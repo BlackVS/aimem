@@ -34,7 +34,7 @@ func ValidName(name string) error {
 	if name == "all" {
 		return refuse("invalid", `"all" is not a name: it addresses every participant of a conversation`)
 	}
-	if conversationNumber(name) > 0 {
+	if conversationLike(name) {
 		return refuse("invalid", "the name %q is not valid: 'c' followed by digits only is a conversation's address (local:%s)", name, name)
 	}
 	return nil
@@ -80,7 +80,7 @@ func validLine(field, v string, max int, required bool) error {
 		return refuse("invalid", "the %s is at most %d bytes", field, max)
 	}
 	for _, r := range v {
-		if unicode.IsControl(r) || r == unicode.ReplacementChar {
+		if unicode.IsControl(r) || IsLineBreak(r) || r == unicode.ReplacementChar {
 			return refuse("invalid", "the %s is one line of text", field)
 		}
 	}

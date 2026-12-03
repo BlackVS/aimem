@@ -47,7 +47,7 @@ func find(t *testing.T, s *Store, name string, req FindRequest) []Message {
 	if err != nil {
 		t.Fatalf("find by %s: %v", name, err)
 	}
-	return ms
+	return ms.Messages
 }
 
 func count(t *testing.T, s *Store, table string) int {
@@ -77,7 +77,7 @@ func TestAddresses(t *testing.T) {
 		t.Fatalf("ParseMessage = %d %d %v", c, sq, err)
 	}
 	// A name of the form cN would read as a conversation's address.
-	for _, n := range []string{"c1", "c12"} {
+	for _, n := range []string{"c1", "c12", "c0", "c00", "c9223372036854775808"} {
 		if err := ValidName(n); kind(err) != "invalid" || !strings.Contains(err.Error(), "conversation") {
 			t.Errorf("ValidName(%q) = %v", n, err)
 		}
@@ -270,6 +270,16 @@ func TestRemovalAndLateJoiners(t *testing.T) {
 	}
 	if _, err := s.Admit(m.Conversation, "late", false); kind(err) != "exists" {
 		t.Fatalf("a second admission: %v", err)
+	} // Added again without history, the worker's retry of its old message
+	// reads it no more than find would.
+	if _, err := s.Admit(m.Conversation, "worker", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Find("worker", "s-worker", FindRequest{Message: m.Address}); kind(err) != "not_found" {
+		t.Fatalf("a name added again without history reads the past: %v", err)
+	}
+	if _, err := s.Send("worker", "s-worker", reply); kind(err) != "not_found" {
+		t.Fatalf("a name added again without history reads its old message by a retry: %v", err)
 	}
 }
 
@@ -373,22 +383,24 @@ DROP TABLE conversations; DELETE FROM sqlite_sequence WHERE name IN ('conversati
 	}
 }
 
-// A thread's texts stay within ThreadTextLimit: the asked message whole,
-// then the nearest that fit; the rest come without text, keep their
-// statuses, and the cursor does not pass them.
+// A thread stays within AnswerLimit: the asked message whole, then the
+// nearest that fit; the rest come without text, keep their statuses, and
+// the cursor does not pass them.
 func TestThreadTextBound(t *testing.T) {
 	s := world(t, "arch", "worker")
-	full := strings.Repeat("x", TextLimit)
+	// A text of line breaks renders each line after "| ": about 18,000
+	// characters for 6,000, so two of them do not fit one answer.
+	full, tall := strings.Repeat("x", TextLimit), "x"+strings.Repeat("y"+string(rune(10)), TextLimit/2-1)+"z"
 	send(t, s, "arch", SendRequest{To: []string{"worker"}, Subject: "one", Text: full})
-	send(t, s, "worker", SendRequest{Conversation: "local:c1", ReplyTo: 1, Subject: "two", Text: full})
-	send(t, s, "arch", SendRequest{Conversation: "local:c1", ReplyTo: 2, Subject: "three", Text: full})
+	send(t, s, "worker", SendRequest{Conversation: "local:c1", ReplyTo: 1, Subject: "two", Text: tall})
+	send(t, s, "arch", SendRequest{Conversation: "local:c1", ReplyTo: 2, Subject: "three", Text: tall})
 
 	th := find(t, s, "worker", FindRequest{Message: "local:c1#2", Thread: true})
 	if len(th) != 3 || th[0].Seq != 1 || th[1].Seq != 2 || th[2].Seq != 3 {
 		t.Fatalf("thread = %+v", th)
 	}
 	// #2 is asked; #1, the message it answers, is nearest and fits; #3 does not.
-	if th[1].Text != full || th[0].Text != full || th[0].TextWithheld || !th[2].TextWithheld || th[2].Text != "" {
+	if th[1].Text != tall || th[0].Text != full || th[0].TextWithheld || !th[2].TextWithheld || th[2].Text != "" {
 		t.Fatalf("which texts came whole: #1 %v/%d, #2 %d, #3 %v/%d", th[0].TextWithheld, len(th[0].Text), len(th[1].Text), th[2].TextWithheld, len(th[2].Text))
 	}
 	// worker is #1's and #3's recipient: #1 is read, #3 keeps accepted.
@@ -400,7 +412,7 @@ func TestThreadTextBound(t *testing.T) {
 		t.Fatalf("the cursor = %d, %v; want 2, not past the withheld #3", cursor, err)
 	}
 	// Asked directly, #3 comes whole and is read.
-	if got := find(t, s, "worker", FindRequest{Message: "local:c1#3"}); got[0].TextWithheld || got[0].Text != full || status(got[0], "worker") != "read" {
+	if got := find(t, s, "worker", FindRequest{Message: "local:c1#3"}); got[0].TextWithheld || got[0].Text != tall || status(got[0], "worker") != "read" {
 		t.Fatalf("#3 asked = withheld %v, status %s", got[0].TextWithheld, status(got[0], "worker"))
 	}
 }

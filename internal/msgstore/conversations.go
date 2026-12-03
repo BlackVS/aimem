@@ -27,18 +27,95 @@ import (
 // fits one hook output (design section 4.3).
 const TextLimit = 6000
 
-// ThreadTextLimit is the bound on the texts of one find answer, in
-// characters: two messages at TextLimit. The asked message always comes
-// whole; the others of a thread come whole nearest first (the message it
-// answers, its replies oldest first, then further up) while they fit, and
-// the rest as rows without text.
-const ThreadTextLimit = 2 * TextLimit
+// AnswerLimit is the bound on one find answer as the tools render it, in
+// characters. The asked message always comes whole; the others of a thread
+// come whole nearest first (the message it answers, its replies oldest
+// first, then further up) while they fit, then as rows without text while
+// those fit, and the rest are only counted. The one exception is the asked
+// message itself, which is never cut: sent to "all" in a conversation of
+// very many participants, its statuses alone can pass the bound.
+const AnswerLimit = 32000
+
+// The fixed parts of a rendered answer, in characters, beside the fields
+// fullSize and rowSize count: a full message's header line (an address of
+// two 19-digit numbers, a 64-character name, the time, the reply), its
+// labels and the line that frames its text; a row's line; the notice.
+// TestLargestThreadAnswer renders the largest thread the store accepts and
+// holds these to what the tools print.
+const (
+	messageAllowance = 600
+	rowAllowance     = 300
+	noticeAllowance  = 300
+)
+
+// fullSize is a message's size as find renders it whole: its fields, each
+// recipient's status, each line of its text after "| ", and the allowance.
+func fullSize(m Message) int {
+	n := messageAllowance + utf8.RuneCountInString(m.Subject) + utf8.RuneCountInString(m.ReplyBy)
+	for _, r := range m.Refs {
+		n += utf8.RuneCountInString(r) + 2
+	}
+	for _, r := range m.Recipients {
+		n += len("local: , ") + utf8.RuneCountInString(r.Name) + len(r.Status)
+	}
+	for _, l := range SplitLines(m.Text) {
+		n += utf8.RuneCountInString(l) + len("| \n")
+	}
+	return n
+}
+
+// rowSize is a message's size as a row: its subject and the allowance.
+func rowSize(m Message) int { return rowAllowance + utf8.RuneCountInString(m.Subject) }
 
 // SubjectLimit is the bound on a subject, in characters.
 const SubjectLimit = 200
 
 // conversationNumber is N of a name or address "cN", or 0 when it is not
 // of that form.
+// conversationLike is the lexical form of a conversation's number, c and
+// one or more ASCII digits, whatever their value (c0 and a number past
+// int64 included): registration refuses every such name.
+func conversationLike(s string) bool {
+	if len(s) < 2 || s[0] != 'c' {
+		return false
+	}
+	for _, r := range s[1:] {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// IsLineBreak reports a character that ends a line in some reader: LF, CR,
+// VT, FF, NEL, LINE SEPARATOR and PARAGRAPH SEPARATOR. A one-line field
+// refuses them, and find frames a text at each of them.
+func IsLineBreak(r rune) bool {
+	switch r {
+	case '\n', '\r', '\v', '\f', '\u0085', '\u2028', '\u2029':
+		return true
+	}
+	return false
+}
+
+// SplitLines splits a text at every line break IsLineBreak names, CRLF
+// counting as one.
+func SplitLines(s string) []string {
+	var lines []string
+	start := 0
+	for i, r := range s {
+		if i < start || !IsLineBreak(r) {
+			continue
+		}
+		lines = append(lines, s[start:i])
+		start = i + utf8.RuneLen(r)
+		if r == '\r' && start < len(s) && s[start] == '\n' {
+			start++
+		}
+	}
+	return append(lines, s[start:])
+}
+
 func conversationNumber(s string) int64 {
 	if len(s) < 2 || s[0] != 'c' {
 		return 0
@@ -141,8 +218,8 @@ type Message struct {
 	// message instead of storing another.
 	Repeated bool `json:"repeated,omitempty"`
 	// TextWithheld is set on a message of a thread that find returned as a
-	// row, its text past ThreadTextLimit: it set no status and moved no
-	// cursor.
+	// row, past what AnswerLimit leaves for whole messages: it set no
+	// status and moved no cursor.
 	TextWithheld bool `json:"text_withheld,omitempty"`
 }
 
@@ -195,6 +272,9 @@ func (r *SendRequest) validate() error {
 		return refuse("invalid", "a reply names its conversation: reply_to is a seq inside it")
 	}
 	if r.ReplyBy != "" {
+		if err := validLine("reply_by", r.ReplyBy, 64, false); err != nil {
+			return err
+		}
 		if !r.ReplyRequired {
 			return refuse("invalid", "reply_by is a deadline for reply_required")
 		}
@@ -344,11 +424,14 @@ func (s *Store) Send(from, session string, req SendRequest) (Message, error) {
 			if stored != digest {
 				return refuse("exists", "the idempotency_key %q was used for another message by %s; a retry sends the same content, a new message takes a new key", req.IdempotencyKey, Address(from))
 			}
-			// A retry reads the stored message: a name removed since is refused it, as any read.
+			// A retry reads the stored message: a name removed since is refused it,
+			// and a name added again reads only from its new admission, as any read.
 			if a, err := admissionOf(tx, conv, from); err != nil {
 				return err
 			} else if !a.admitted {
 				return refuse("not_admitted", "%s is not a participant of %s; the operator adds a name with `aimem conversations add`", Address(from), ConversationAddress(conv))
+			} else if seq < a.fromSeq {
+				return refuse("not_found", "no message %s for %s", MessageAddress(conv, seq), Address(from))
 			}
 			m, err := message(tx, conv, seq, true)
 			if err != nil {
@@ -550,26 +633,27 @@ type FindRequest struct {
 
 // Find returns a message's full text with its statuses to a session that
 // holds name, and with Thread the messages it answered (oldest first) and
-// its replies. Only a conversation the name is admitted to is read, and
-// only from the seq its admission gives. Each full text returned to a
-// recipient sets its status to read, and moves the name's cursor.
-func (s *Store) Find(name, session string, req FindRequest) ([]Message, error) {
+// its replies, within AnswerLimit (bound). Only a conversation the name is
+// admitted to is read, and only from the seq its admission gives. Each full
+// text returned to a recipient sets its status to read, and moves the
+// name's cursor; a row sets nothing.
+func (s *Store) Find(name, session string, req FindRequest) (Thread, error) {
 	conv, seq := int64(0), req.Seq
 	addr := req.Conversation
 	if req.Message != "" {
 		if req.Conversation != "" || req.Seq != 0 {
-			return nil, refuse("invalid", "give message, or conversation with seq, not both")
+			return Thread{}, refuse("invalid", "give message, or conversation with seq, not both")
 		}
 		c, sq, err := ParseMessage(req.Message)
 		if err != nil {
-			return nil, err
+			return Thread{}, err
 		}
 		conv, seq, addr = c, sq, ConversationAddress(c)
 	}
 	if addr == "" || seq <= 0 {
-		return nil, refuse("invalid", "find names a message: message local:cN#SEQ, or conversation with seq")
+		return Thread{}, refuse("invalid", "find names a message: message local:cN#SEQ, or conversation with seq")
 	}
-	var out []Message
+	var out Thread
 	err := s.write(func(tx *sql.Tx) error {
 		if err := actAs(tx, name, session); err != nil {
 			return err
@@ -588,17 +672,27 @@ func (s *Store) Find(name, session string, req FindRequest) ([]Message, error) {
 			return err
 		}
 		var thread []Message
-		asked := 0
+		asked, beyond := 0, 0 // beyond: messages of the thread past the 50 up and the 50 replies read
 		if req.Thread {
-			for up := m.ReplyTo; up > 0 && visible(up) && len(thread) < 50; {
+			up := m.ReplyTo
+			for ; up > 0 && visible(up) && len(thread) < 50; up = thread[0].ReplyTo {
 				p, err := message(tx, conv, up, true)
 				if err != nil {
 					return err
 				}
 				thread = append([]Message{p}, thread...)
-				up = p.ReplyTo
+			}
+			for ; up > 0 && visible(up); beyond++ {
+				if err := tx.QueryRow(`SELECT reply_to FROM messages WHERE conv = ? AND seq = ?`, conv, up).Scan(&up); err != nil {
+					return err
+				}
 			}
 			asked = len(thread)
+			var replies int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM messages WHERE conv = ? AND reply_to = ? AND seq >= ?`, conv, seq, a.fromSeq).Scan(&replies); err != nil {
+				return err
+			}
+			beyond += max(replies-50, 0)
 		}
 		thread = append(thread, m)
 		if req.Thread {
@@ -624,7 +718,7 @@ func (s *Store) Find(name, session string, req FindRequest) ([]Message, error) {
 				thread = append(thread, p)
 			}
 		}
-		withhold(thread, asked)
+		thread, left := bound(thread, asked)
 		now := s.now()
 		var last int64
 		for i, t := range thread {
@@ -647,19 +741,28 @@ func (s *Store) Find(name, session string, req FindRequest) ([]Message, error) {
 		if _, err := tx.Exec(`INSERT INTO cursors(conv, name, seq) VALUES(?,?,?) ON CONFLICT(conv, name) DO UPDATE SET seq = MAX(seq, excluded.seq)`, conv, name, last); err != nil {
 			return err
 		}
-		out = thread
+		out = Thread{Messages: thread, NotListed: left + beyond}
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return Thread{}, err
 	}
 	return out, nil
 }
 
-// withhold keeps the texts of thread within ThreadTextLimit: the asked
-// message (at index asked) whole, then the others nearest first while they
-// fit; from the first that does not, the rest lose their text.
-func withhold(thread []Message, asked int) {
+// Thread is find's answer: the messages it lists, and how many more of the
+// thread it does not (past AnswerLimit, or past the 50 messages up and the
+// 50 replies it reads).
+type Thread struct {
+	Messages  []Message `json:"messages"`
+	NotListed int       `json:"not_listed"`
+}
+
+// bound keeps thread within AnswerLimit: the asked message (at index asked)
+// whole, then the others nearest first whole while they fit, then as rows
+// without text while those fit. It returns the messages kept, in thread
+// order, and how many it left out.
+func bound(thread []Message, asked int) ([]Message, int) {
 	order := []int{}
 	if asked > 0 {
 		order = append(order, asked-1)
@@ -670,17 +773,31 @@ func withhold(thread []Message, asked int) {
 	for i := asked - 2; i >= 0; i-- {
 		order = append(order, i)
 	}
-	used := utf8.RuneCountInString(thread[asked].Text)
-	full := true
-	for _, i := range order {
-		n := utf8.RuneCountInString(thread[i].Text)
-		if full && used+n <= ThreadTextLimit {
-			used += n
+	keep := make([]bool, len(thread))
+	keep[asked] = true
+	used := noticeAllowance + fullSize(thread[asked])
+	full, left := true, 0
+	for k, i := range order {
+		if n := fullSize(thread[i]); full && used+n <= AnswerLimit {
+			used, keep[i] = used+n, true
 			continue
 		}
 		full = false
+		n := rowSize(thread[i])
+		if used+n > AnswerLimit {
+			left = len(order) - k
+			break
+		}
+		used, keep[i] = used+n, true
 		thread[i].Text, thread[i].TextWithheld = "", true
 	}
+	var out []Message
+	for i, m := range thread {
+		if keep[i] {
+			out = append(out, m)
+		}
+	}
+	return out, left
 }
 
 // Admission is one record of a conversation's admitted names.

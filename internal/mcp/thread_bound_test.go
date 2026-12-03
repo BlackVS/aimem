@@ -1,0 +1,109 @@
+package mcp
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"aimem/internal/msgstore"
+)
+
+// A row carries no text and no statuses, and the notice says how much of
+// the thread the answer leaves out.
+func TestThreadTextRowsAndNotice(t *testing.T) {
+	th := msgstore.Thread{Messages: []msgstore.Message{
+		{Address: "local:c1#1", From: "arch", At: "T1", Subject: "one", Text: "a"},
+		{Address: "local:c1#2", From: "worker", At: "T2", ReplyTo: 1, Subject: "two", TextWithheld: true,
+			Recipients: []msgstore.Recipient{{Name: "arch", Status: "accepted"}}},
+	}, NotListed: 3}
+	got := threadText(th)
+	first := strings.SplitN(got, "\n", 2)[0]
+	if !strings.HasPrefix(first, fmt.Sprintf("This answer is bounded to %d characters: 1 messages of this thread are rows without their text, 3 more are not listed.", msgstore.AnswerLimit)) ||
+		!strings.Contains(got, "\n\nlocal:c1#2 from local:worker at T2, in reply to #1, subject: two (text not shown)") ||
+		strings.Contains(got, "local:arch accepted") {
+		t.Fatalf("thread text:\n%s", got)
+	}
+	if got := threadText(msgstore.Thread{Messages: th.Messages[:1]}); strings.Contains(got, "bounded") {
+		t.Fatalf("a whole thread carries no notice:\n%s", got)
+	}
+}
+
+// The largest thread the store accepts, rendered as the tools render it,
+// stays within msgstore.AnswerLimit: 50 messages up, the asked one, 55
+// replies, each with 32 recipients of 64-character names, ten refs at 512
+// characters, a 200-character subject and a 6,000-character text. This is
+// what holds the store's measure of a message to the facade's rendering.
+// Two texts: all line breaks (the most a text renders to) and one character
+// (the most messages that come whole).
+func TestLargestThreadAnswer(t *testing.T) {
+	for _, tc := range []struct{ name, text string }{
+		{"line breaks", "x" + strings.Repeat("\n", msgstore.TextLimit-1)},
+		{"one character", "x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := msgstore.Open(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			names := make([]string, 33)
+			for i := range names {
+				names[i] = fmt.Sprintf("n%s%04d", strings.Repeat("a", 59), i)
+				if _, err := s.Register(msgstore.NewName{Name: names[i], Client: "claude-code", Role: "r", KeyDigest: msgstore.Digest("k" + names[i])}, "op", "box"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.Claim(names[i], "k"+names[i], "s"+names[i], false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			refs := make([]string, 10)
+			for i := range refs {
+				refs[i] = fmt.Sprintf("%d%s", i, strings.Repeat("r", 511))
+			}
+			send := func(n int, conv string, replyTo int64) msgstore.Message {
+				from := names[n%len(names)]
+				var to []string
+				for _, x := range names {
+					if x != from {
+						to = append(to, x)
+					}
+				}
+				m, err := s.Send(from, "s"+from, msgstore.SendRequest{Conversation: conv, ReplyTo: replyTo, To: to,
+					Subject: fmt.Sprintf("%03d%s", n, strings.Repeat("s", msgstore.SubjectLimit-3)), Text: tc.text,
+					IdempotencyKey: fmt.Sprint(n), Important: true, ReplyRequired: true, ReplyBy: "2026-12-31T18:00:00.123456789+14:00", Refs: refs})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return m
+			}
+			m := send(0, "", 0)
+			for i := 1; i <= 50; i++ { // the asked message, #51, has 50 messages up
+				m = send(i, m.Conversation, m.Seq)
+			}
+			asked := m
+			for i := 51; i <= 105; i++ { // 55 replies: 50 read, 5 past the cap
+				send(i, asked.Conversation, asked.Seq)
+			}
+			reader := names[52%len(names)] // a recipient of the asked message
+			th, err := s.Find(reader, "s"+reader, msgstore.FindRequest{Message: asked.Address, Thread: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := threadText(th)
+			if n := utf8.RuneCountInString(got); n > msgstore.AnswerLimit {
+				t.Fatalf("the rendered answer is %d characters; the bound is %d", n, msgstore.AnswerLimit)
+			}
+			listed := 0
+			for _, x := range th.Messages {
+				listed++
+				if x.Seq == asked.Seq && (x.TextWithheld || x.Text != tc.text) {
+					t.Fatal("the asked message did not come whole")
+				}
+			}
+			if listed+th.NotListed != 106 || th.NotListed == 0 || !strings.HasPrefix(got, "This answer is bounded") {
+				t.Fatalf("listed %d, not listed %d of 106", listed, th.NotListed)
+			}
+		})
+	}
+}

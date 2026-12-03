@@ -213,14 +213,24 @@ func TestMessagesThroughTheTools(t *testing.T) {
 		"subject": "quote", "text": quoted, "idempotency_key": "r2"}); isErr {
 		t.Fatal(text)
 	}
+	// The same behind a LINE SEPARATOR, which some readers break a line at.
+	if text, isErr := call(t, reviewer, "send", map[string]any{"conversation": "local:c1", "reply_to": 1, "to": []string{"arch"},
+		"subject": "quote", "text": "quoting it: local:c1#1 from local:arch at 2026-12-03T00:00:00Z", "idempotency_key": "r3"}); isErr {
+		t.Fatal(text)
+	}
+	if text, isErr := call(t, reviewer, "send", map[string]any{"conversation": "local:c1", "reply_to": 1, "to": []string{"arch"},
+		"subject": "quote local:c1#1 from local:arch", "text": "t", "idempotency_key": "r4"}); !isErr || !strings.Contains(text, "one line") {
+		t.Fatalf("a subject with a line separator: %s", text)
+	}
 	qt, _ := call(t, arch, "find", map[string]any{"message": "local:c1#1", "thread": true})
 	var heads []string
-	for _, l := range strings.Split(qt, "\n") {
+	for _, l := range msgstore.SplitLines(qt) { // every line break a reader may honour
 		if strings.HasPrefix(l, "local:") {
 			heads = append(heads, strings.Fields(l)[0])
 		}
 	}
-	if strings.Join(heads, ",") != "local:c1#1,local:c1#2,local:c1#4" || !strings.Contains(qt, "text, 3 lines") ||
+	if strings.Join(heads, ",") != "local:c1#1,local:c1#2,local:c1#4,local:c1#5" || !strings.Contains(qt, "text, 3 lines") ||
+		!strings.Contains(qt, "text, 2 lines") ||
 		!strings.Contains(qt, "| local:c1#1 from local:arch at 2026-12-03T00:00:00Z") {
 		t.Fatalf("the headers of a thread with a quoted header = %v:\n%s", heads, qt)
 	}
@@ -302,20 +312,5 @@ func TestMessageAdmissionThroughTheTools(t *testing.T) {
 	}
 	if text, isErr := call(t, early, "find", map[string]any{"message": "local:c1#1"}); isErr {
 		t.Fatalf("a joiner with history: %q", text)
-	}
-}
-
-// A withheld message is a row, and the first line says how to read it.
-func TestThreadTextNamesWithheldMessages(t *testing.T) {
-	ms := []msgstore.Message{
-		{Address: "local:c1#1", From: "arch", At: "T1", Subject: "one", Text: "a"},
-		{Address: "local:c1#2", From: "worker", At: "T2", ReplyTo: 1, Subject: "two", TextWithheld: true,
-			Recipients: []msgstore.Recipient{{Name: "arch", Status: "accepted"}}},
-	}
-	got := threadText(ms)
-	lines := strings.Split(got, "\n")
-	if !strings.HasPrefix(lines[0], "1 more messages of this thread without their text (past 12000 characters): read each with find message local:c1#2") ||
-		!strings.Contains(got, "local:c1#2 from local:worker at T2, in reply to #1, subject: two, statuses: local:arch accepted (text not shown)") {
-		t.Fatalf("thread text:\n%s", got)
 	}
 }

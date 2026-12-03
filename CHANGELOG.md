@@ -54,11 +54,12 @@ currently 27); a binary refuses a database newer than it understands.
     first in the result, with the reason.
   - Each recipient has a status: `accepted`, `read` when `find` returns
     the full text to it, `replied`, or `undeliverable` with the reason.
-  - One `find` answer carries at most 12,000 characters of text: the asked
-    message whole, the nearest of its thread while they fit, and the rest
-    as rows without text that set no status. Each text is shown with its
-    line count and every line after `| `, so a quoted message never reads
-    as the next one.
+  - One `find` answer is at most 32,000 characters as the tools print it:
+    the asked message whole, the nearest of its thread whole while they
+    fit, then rows without text or statuses that set no status, and the
+    rest only counted. Each text is shown with its line count and every
+    line after `| ` (at every line break a reader may honour, U+2028
+    included), so a quoted message never reads as the next one.
   - The tools are listed only to a session for which a name resolves and
     whose client gives its session id: Claude Code in this version.
     Nothing is put into a session by itself yet; that comes with delivery

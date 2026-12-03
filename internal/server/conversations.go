@@ -181,10 +181,13 @@ func (s *Server) findMessages(w http.ResponseWriter, r *http.Request) {
 		s.nameError(w, err)
 		return
 	}
-	ms, err := db.Find(name, session, req)
+	th, err := db.Find(name, session, req)
 	if err != nil {
 		s.nameError(w, err)
 		return
 	}
-	s.ok(w, map[string]any{"messages": ms})
+	if th.Messages == nil {
+		th.Messages = []msgstore.Message{}
+	}
+	s.ok(w, th)
 }

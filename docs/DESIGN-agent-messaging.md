@@ -337,12 +337,14 @@ listing.)
    is refused. The agent supplies it, since only the agent's retry carries the same key. (Added in part
    1b-1.)
 2. **`find`**: by `seq` (full text with its statuses), with `thread` (the message, what it answered and
-   its replies), or by the filters of section 7 (short rows). One answer's texts total at most 12,000
-   characters: the asked message always whole, the others of its thread whole nearest first (the message
-   it answers, its replies oldest first, then further up) while they fit, and the rest as rows without
-   text that set no status and move no cursor, named in the answer's first line. A client cuts a tool
-   result past its limit, so a `read` set on a text the model never received would be false. (Added in
-   part 1b-1.)
+   its replies), or by the filters of section 7 (short rows). One answer is at most 32,000 characters as
+   the tools print it, every field counted: the asked message always whole, the others of its thread whole
+   nearest first (the message it answers, its replies oldest first, then further up) while they fit, then
+   as rows without text or statuses that set no status and move no cursor, and the rest only counted in
+   the answer's first line. The one exception is the asked message: sent to `all` in a conversation of
+   very many participants, its statuses alone can pass the bound, and it is never cut. A client cuts a
+   tool result past its limit, so a `read` set on a text the model never received would be false. (Added
+   in part 1b-1.)
 
 Not tools at all: receiving (the hooks do it); registering and claiming a name (a setup command and
 the session-start hook); releasing a held conversation, registering a name and reissuing its key, adding or removing a participant, changing bounds, closing another's

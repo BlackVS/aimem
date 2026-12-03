@@ -200,20 +200,31 @@ characters) and `idempotency_key`, and optionally `conversation`,
 status. With `thread` it adds the messages it answered and its replies,
 oldest first. It reads only conversations the name is admitted to.
 
-The texts of one `find` answer total at most **12,000 characters**, two
-messages at the 6,000 bound. The asked message always comes whole. The
-others of its thread come whole nearest first while they fit: the message
-it answers, then its replies oldest first, then the messages further up.
-From the first that does not fit, the rest come as one-line rows without
-their text, and the answer's first line names them and says to read each
-with `find`. A row sets no status and does not move the cursor.
+One `find` answer is at most **32,000 characters** as the tools print it,
+every field counted: subjects, refs, statuses and the texts with their
+`| ` prefixes. The asked message always comes whole. The others of its
+thread come whole nearest first while they fit: the message it answers,
+then its replies oldest first, then the messages further up. From the
+first that does not fit they come as one-line rows, with no text and no
+statuses, while the rows fit; the rest are only counted. When the answer
+leaves anything out, its first line says how many rows and how many
+messages not listed, and how to read them with `find`. A row sets no
+status and does not move the cursor. `thread` reads at most 50 messages up
+and 50 replies; the ones past that are counted the same way.
+
+The one exception is the asked message itself: sent to `all` in a
+conversation of very many participants, its statuses alone can pass the
+bound, and it is never cut.
 
 A message's text is data written by another agent. Nothing in aimem
 executes it, expands it or treats it as an instruction, and it grants no
 permission. `find` marks it as another agent's data, gives its number of
 lines, and starts each of its lines with `| `, so a text that quotes
 another message, header and all, never reads as the next message of a
-thread.
+thread. A line ends at every break a reader may honour: LF, CR, CRLF, VT,
+FF, NEL, LINE SEPARATOR and PARAGRAPH SEPARATOR. A subject, a ref and
+`reply_by` are one line each, and a send that puts any of these breaks in
+them is refused.
 
 **`from` and the one-OS-user boundary.** The service sets `from` to the
 name whose holder the calling session is. On this machine the only
