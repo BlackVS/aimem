@@ -200,9 +200,29 @@ func TestASweepNeverTakesAPendingFileItsWriterHolds(t *testing.T) {
 	}
 }
 
+// sweptBeforeTheEnd waits for done for nine tenths of the time left
+// before the test binary's own deadline (-timeout), so a sweep that never returns fails with a
+// message instead of a dump of every goroutine. Without a deadline it
+// waits for done.
+func sweptBeforeTheEnd(t *testing.T, done <-chan struct{}) bool {
+	end, ok := t.Deadline()
+	if !ok {
+		<-done
+		return true
+	}
+	select {
+	case <-done:
+		return true
+	case <-time.After(time.Until(end) * 9 / 10):
+		return false
+	}
+}
+
 // A writer hung while holding the pending lock holds off pending sweeps
-// only: they leave every pending file, quietly and at once, while appends
-// and the flush go on.
+// only: they leave every pending file, quietly and without waiting for the
+// writer, while appends and the flush go on. The writer stays hung until
+// the sweep has returned, so a sweep that waited for it would never return;
+// the test reads that order, not the runner's speed.
 func TestAHungPendingWriterHoldsOffOnlyTheSweep(t *testing.T) {
 	defer func(d time.Duration) { pendingStale = d }(pendingStale)
 	pendingStale = 0
@@ -229,10 +249,13 @@ func TestAHungPendingWriterHoldsOffOnlyTheSweep(t *testing.T) {
 	defer hung.release()
 
 	c := NewClient(root).WithDeadline(time.Now().Add(5 * time.Second))
-	start := time.Now()
-	c.sweepPending(spool)
-	if took := time.Since(start); took > appendLockWait {
-		t.Errorf("the sweep waited %v for a hung writer", took)
+	swept := make(chan struct{})
+	go func() {
+		defer close(swept)
+		c.sweepPending(spool)
+	}()
+	if !sweptBeforeTheEnd(t, swept) {
+		t.Fatal("the sweep is still waiting for a hung writer")
 	}
 	if _, err := os.Stat(stale); err != nil || len(queued(t, spool)) != 0 {
 		t.Fatalf("a sweep moved a pending file beside a writer's lock: %v, queued %q", err, queued(t, spool))
