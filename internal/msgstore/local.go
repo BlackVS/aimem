@@ -46,6 +46,17 @@ func NewKey() (string, error) {
 // KeyPrefix opens every name key, so a file can be told to hold one.
 const KeyPrefix = "aimem-name-key-"
 
+// ValidKey reports whether key has the form NewKey makes: the prefix and
+// 32 bytes in unpadded base64url.
+func ValidKey(key string) bool {
+	rest, ok := strings.CutPrefix(key, KeyPrefix)
+	if !ok || len(rest) != base64.RawURLEncoding.EncodedLen(32) {
+		return false
+	}
+	_, err := base64.RawURLEncoding.Strict().DecodeString(rest)
+	return err == nil
+}
+
 // WriteKeyTemp writes key into a new owner-only file beside path and
 // returns that file's path: the caller renames it onto path once the
 // service has accepted the key's digest, or removes it. The key file is
@@ -56,8 +67,10 @@ func WriteKeyTemp(path, key string) (string, error) {
 		return "", err
 	}
 	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
-	os.Remove(tmp)
 	f, err := privatefile.Create(tmp)
+	if errors.Is(err, os.ErrExist) {
+		return "", fmt.Errorf("a file is in the way at %s, where the new key is written first; nothing was changed: look at what it holds, then remove it", tmp)
+	}
 	if err != nil {
 		return "", err
 	}

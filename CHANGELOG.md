@@ -29,6 +29,12 @@ currently 27); a binary refuses a database newer than it understands.
   - A plain `reissue-key NAME`, run in a checkout bound to NAME with a key
     file of its own, writes that file, which the checkout's sessions claim
     with, and says so.
+  - The names commands refuse a key file inside `<state root>/names/bindings/`
+    or `<state root>/messages/`, where aimem writes and removes files of its
+    own. A file already at the path where the new key is written first
+    (`KEYFILE.PID.tmp`) is refused as in the way, where 0.14.0 removed it.
+    A plain `reissue-key` in a checkout whose binding cannot be read is
+    refused, where 0.14.0 wrote the default file.
   - A `reissue-key` of this version against an older local service is
     refused with nothing changed; restart the service with this version.
   - docs/MESSAGES.md says how a missing, wrong or revoked key file is

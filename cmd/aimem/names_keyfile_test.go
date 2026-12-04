@@ -3,13 +3,13 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"aimem/internal/msgstore"
 )
@@ -164,6 +164,10 @@ func TestReissueRefusesWhatIsNotANameKey(t *testing.T) {
 	ob := writePrivateFile(t, other, "some-other-programs-secret")
 	w.refused("holds no name key", "reissue-key", "b", "--key-file", other)
 	unchanged(t, other, ob)
+	prefixOnly := filepath.Join(w.checkout, "prefix.key") // only the form NewKey makes is a key
+	pb := writePrivateFile(t, prefixOnly, msgstore.KeyPrefix)
+	w.refused("holds no name key", "reissue-key", "b", "--key-file", prefixOnly)
+	unchanged(t, prefixOnly, pb)
 	empty := filepath.Join(w.checkout, "empty.key")
 	writePrivateFile(t, empty, "")
 	w.refused("does not hold one name key", "reissue-key", "b", "--key-file", empty)
@@ -257,7 +261,7 @@ func TestReissueInABoundCheckoutWritesTheBindingsFile(t *testing.T) {
 	w.ok("bind", "b", "--key-file", own)
 	out := w.ok("reissue-key", "b")
 	for _, want := range []string{"key file: " + own, "This checkout is bound to local:b with that key file, so the reissue wrote it.",
-		"The default key file " + def + " still holds an earlier key, which no longer works."} {
+		"The default key file " + def + " was left as it is; this checkout claims with the binding's file."} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q:\n%s", want, out)
 		}
@@ -290,9 +294,13 @@ func TestReissueAfterARegistrationIntoTheSamePath(t *testing.T) {
 		regDone <- err
 	}()
 	<-paused // the registration holds the lock; the file is still absent
+	waiting := make(chan struct{})
+	var waitOnce sync.Once
+	keyLockBusy = func() { waitOnce.Do(func() { close(waiting) }) }
+	t.Cleanup(func() { keyLockBusy = func() {} })
 	reDone := make(chan error, 1)
 	go func() { _, err := w.run("reissue-key", "b", "--key-file", path); reDone <- err }()
-	time.Sleep(200 * time.Millisecond) // the reissue waits on the lock
+	<-waiting // the reissue has reached the lock and waits on it
 	close(resume)
 	if err := <-regDone; err != nil {
 		t.Fatal(err)
@@ -437,4 +445,90 @@ func TestASpellingK2DoesNotRecogniseIsCaughtByK1(t *testing.T) {
 	w.refused("the key file holds the current key of local:a", "reissue-key", "b")
 	w.intact(a)
 	w.claims("b", filepath.Join(w.checkout, "b-own.key"))
+}
+
+// Row 10e with a relative state directory: K2 compares absolute paths, so
+// another name's default file is refused however the root is spelled.
+func TestK2WithARelativeStateDirectory(t *testing.T) {
+	w := newNamesWorld(t)
+	t.Chdir(filepath.Dir(w.root))
+	rel := filepath.Base(w.root)
+	run := func(args ...string) error {
+		var out bytes.Buffer
+		return runNames(args, namesEnv{call: namesSocket, root: rel, dir: w.checkout, getenv: func(string) string { return "" }, out: &out})
+	}
+	bDefault := msgstore.DefaultKeyFile(w.root, "b")
+	for _, args := range [][]string{
+		{"register", "a", "--client", "claude-code", "--role", "a", "--key-file", bDefault},
+		{"bind", "a", "--key-file", bDefault},
+	} {
+		if err := run(args...); err == nil || !strings.Contains(err.Error(), "is the default key file of the name b") {
+			t.Fatalf("%v with a relative state directory: %v", args, err)
+		}
+	}
+	if fileExists(bDefault) {
+		t.Fatal("the refused registration wrote b's default file")
+	}
+}
+
+// Row 12: a plain reissue in a checkout whose binding cannot be read is
+// refused before a key is made; the bound file and the name's key stay.
+func TestReissueWithAnUnreadableBinding(t *testing.T) {
+	w := newNamesWorld(t)
+	own := filepath.Join(w.checkout, "b-own.key")
+	b := w.protect("b", own)
+	w.ok("bind", "b", "--key-file", own)
+	c, err := msgstore.Canonical(w.checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(msgstore.BindingPath(w.root, c), []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.refused("this checkout's name binding cannot be read", "reissue-key", "b")
+	if fileExists(msgstore.DefaultKeyFile(w.root, "b")) {
+		t.Fatal("the refused reissue wrote the default file")
+	}
+	w.intact(b)
+}
+
+// Row 13: a key file inside the bindings directory or the messages
+// database's directory, where aimem writes and removes files without
+// reading them, is refused by register, reissue-key and bind.
+func TestKeyFileWhereAimemKeepsItsOwnFiles(t *testing.T) {
+	w := newNamesWorld(t)
+	a := w.protect("a", filepath.Join(w.checkout, "a.key"))
+	w.ok("bind", "a", "--key-file", a.path)
+	gone, err := msgstore.RemoveBinding(w.root, w.checkout) // a binding path that is now absent
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{gone, filepath.Join(msgstore.KeysDir(w.root), "bindings", "x.key"), filepath.Join(msgstore.Dir(w.root), "messages.db-journal")} {
+		w.refused("where aimem keeps files of its own", "register", "c", "--client", "claude-code", "--role", "c", "--key-file", p)
+		w.refused("where aimem keeps files of its own", "reissue-key", "a", "--key-file", p)
+		w.refused("where aimem keeps files of its own", "bind", "a", "--key-file", p)
+		if p != gone && fileExists(p) {
+			t.Fatalf("a refused command wrote %s", p)
+		}
+	}
+	w.intact(a)
+}
+
+// Row 14: a file at the path where the new key is written first (the key
+// file's name with this process's id and .tmp) is in the way: register and
+// reissue-key are refused, nothing is changed and that file stays.
+func TestATempFileInTheWay(t *testing.T) {
+	w := newNamesWorld(t)
+	path := filepath.Join(w.checkout, "x.key")
+	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
+	b := w.protect("b", tmp) // another name's working key at the temp path
+	w.refused("a file is in the way at "+tmp, "register", "a", "--client", "claude-code", "--role", "a", "--key-file", path)
+	w.refused("a file is in the way at "+tmp, "reissue-key", "b", "--key-file", path)
+	if fileExists(path) {
+		t.Fatal("a refused command wrote the key file")
+	}
+	if out := w.ok("list"); strings.Contains(out, "local:a") {
+		t.Fatalf("the refused registration registered a: %s", out)
+	}
+	w.intact(b)
 }

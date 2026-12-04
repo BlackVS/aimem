@@ -96,6 +96,9 @@ No command leaves another name without its working key:
 - `register`, `reissue-key` and `bind` refuse another name's default key
   file, `<state root>/names/OTHER.key`, whether that name is registered
   or not (on Windows in any case of its letters).
+- `register`, `reissue-key` and `bind` refuse a key file inside
+  `<state root>/names/bindings/` or `<state root>/messages/`, where aimem
+  writes and removes files of its own without reading them.
 - `register` writes only a path where no file exists.
 - `reissue-key` replaces a file only when it holds a name key that is no
   other name's current key: the name's own key, or a revoked or earlier
@@ -106,6 +109,12 @@ No command leaves another name without its working key:
 - `bind` writes no key file and reads none. A binding to a file that holds
   another name's key is accepted; the claims from that checkout are then
   refused as a wrong key, and nothing is lost.
+- A plain `reissue-key` in a checkout whose binding cannot be read is
+  refused with nothing changed; give the key file with `--key-file`.
+- `register` and `reissue-key` write the new key first into
+  `KEYFILE.PID.tmp` beside the key file (PID is the command's process id).
+  A file already there is in the way: the command is refused with nothing
+  changed, and that file stays.
 - A `reissue-key` of this version against a local service older than it
   is refused with nothing changed: restart the service with this version.
 
@@ -118,6 +127,10 @@ key, holds a wrong key, or the name's key was revoked, issue a new key:
 
 - With the default file, that is all: the next session start claims the
   name.
+- When the reissue is refused because the file holds no name key (it is
+  empty, for example), look at what the file holds. If it is nothing you
+  need, remove it and run the reissue again; otherwise give the name a file
+  of its own, as for another name's key below.
 - In a checkout bound to the name with a key file of its own, run it in
   that checkout: it writes the binding's file. From anywhere else, name the
   file: `aimem names reissue-key arch --key-file PATH`.
@@ -130,7 +143,9 @@ key, holds a wrong key, or the name's key was revoked, issue a new key:
 - A reissue stopped after the service accepted the new key and before its
   file was put in place leaves the new key in `KEYFILE.PID.tmp` beside the
   key file, and the name's claims are refused as a wrong key until a
-  reissue runs again.
+  reissue runs again. Remove the left temp file by hand: until it is
+  removed, a later `register` or `reissue-key` of the same key file by a
+  process with the same id is refused as a file in the way.
 
 ## Which name a session acts under
 

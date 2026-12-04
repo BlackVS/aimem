@@ -258,6 +258,10 @@ func withNewKey(path string, send func(digest string) error) error {
 // overlap.
 var beforeKeyRename = func() {}
 
+// keyLockBusy runs each time the key file's lock is found held; a test
+// waits on it to know a command has reached the lock.
+var keyLockBusy = func() {}
+
 // keyLockWait is how long a command waits for another one writing the same
 // key file.
 var keyLockWait = 30 * time.Second
@@ -301,6 +305,7 @@ func lockKeyFile(path string) (func(), error) {
 			f.Close()
 			return nil, fmt.Errorf("another command is writing the key file %s; run this one again when it has finished", path)
 		}
+		keyLockBusy()
 		time.Sleep(50 * time.Millisecond)
 	}
 }
@@ -433,7 +438,11 @@ func namesReissue(args []string, env namesEnv) error {
 	// that file, so a plain reissue run there writes it.
 	bound := false
 	if *keyFile == "" {
-		if b, err := msgstore.LoadBinding(env.root, env.dir); err == nil && b != nil && b.Name == name && b.KeyFile != "" && !samePath(b.KeyFile, path) {
+		b, err := msgstore.LoadBinding(env.root, env.dir)
+		if err != nil {
+			return errors.New("this checkout's name binding cannot be read, so the key file a plain reissue should write is not known; nothing was changed: give the key file with --key-file")
+		}
+		if b != nil && b.Name == name && b.KeyFile != "" && !samePath(b.KeyFile, path) {
 			path, bound = b.KeyFile, true
 		}
 	}
@@ -465,7 +474,7 @@ func namesReissue(args []string, env namesEnv) error {
 	if bound {
 		fmt.Fprintf(env.out, "This checkout is bound to %s with that key file, so the reissue wrote it.\n", n.Address)
 		if def := msgstore.DefaultKeyFile(env.root, name); fileExists(def) {
-			fmt.Fprintf(env.out, "The default key file %s still holds an earlier key, which no longer works.\n", def)
+			fmt.Fprintf(env.out, "The default key file %s was left as it is; this checkout claims with the binding's file.\n", def)
 		}
 	}
 	fmt.Fprintf(env.out, "The old key no longer works and the name's claim ended; the session claims it again.\n")
@@ -476,10 +485,25 @@ func fileExists(path string) bool { _, err := os.Lstat(path); return err == nil 
 
 // notAnotherDefault refuses a key file that is another name's default key
 // file, whether that name is registered or not: the default path belongs
-// to its name.
+// to its name. It also refuses a key file where aimem writes or removes
+// files without reading them: the checkouts' bindings and the messages
+// database's directory.
 func notAnotherDefault(env namesEnv, name, path string) error {
-	dir, base := filepath.Split(filepath.Clean(path))
-	if !samePath(dir, msgstore.KeysDir(env.root)) || !strings.HasSuffix(strings.ToLower(base), ".key") {
+	root, err := filepath.Abs(env.root)
+	if err != nil {
+		return err
+	}
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	for _, d := range []string{filepath.Join(msgstore.KeysDir(root), "bindings"), msgstore.Dir(root)} {
+		if inside(d, path) {
+			return fmt.Errorf("%s is inside %s, where aimem keeps files of its own; give %s a key file elsewhere", path, d, msgstore.Address(name))
+		}
+	}
+	dir, base := filepath.Split(path)
+	if !samePath(dir, msgstore.KeysDir(root)) || !strings.HasSuffix(strings.ToLower(base), ".key") {
 		return nil
 	}
 	stem := base[:len(base)-len(".key")]
@@ -490,6 +514,16 @@ func notAnotherDefault(env namesEnv, name, path string) error {
 		return nil
 	}
 	return fmt.Errorf("%s is the default key file of the name %s; give %s a key file of its own", path, stem, msgstore.Address(name))
+}
+
+// inside reports whether path is dir or below it, as the filesystem
+// compares names.
+func inside(dir, path string) bool {
+	if runtime.GOOS == "windows" {
+		dir, path = strings.ToLower(dir), strings.ToLower(path)
+	}
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // samePath compares two paths as the filesystem does: cleaned, and
@@ -528,7 +562,7 @@ func destination(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%v; nothing was changed: whose key it holds cannot be told, so remove the file or give another --key-file", err)
 	}
-	if !strings.HasPrefix(key, msgstore.KeyPrefix) {
+	if !msgstore.ValidKey(key) {
 		return "", fmt.Errorf("the file %s holds no name key; nothing was changed: remove it, or give another --key-file", path)
 	}
 	return msgstore.Digest(key), nil
