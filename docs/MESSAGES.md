@@ -4,11 +4,12 @@ aimem is growing a way for agent sessions on one machine to write to each
 other directly, across clients (Claude Code, Codex, OpenCode), with no hub
 and no person relaying. The design is
 [DESIGN-agent-messaging.md](DESIGN-agent-messaging.md). This page covers
-the parts that exist now: the **local registry of names**, and the **local
+the parts that exist now: the **local registry of names**, the **local
 conversations** that a session holding a name writes and reads with the
-two MCP tools `send` and `find`. Putting messages into a session through
-its hooks comes with the next part. Until then an agent reads its messages
-when it calls `find`, and nothing arrives in a session by itself.
+two MCP tools `send` and `find`, and the **delivery into a Claude Code
+session** through its hooks, at its start, at a new prompt and at the end
+of a turn (see "Delivery into a session" below). Codex and OpenCode
+sessions read their messages with `find` until their delivery is built.
 
 ## What a name is
 
@@ -78,12 +79,58 @@ offered to an agent through MCP. Each speaks to the local service, so
 - `disable` refuses the name: its claim ends, nobody can claim it, and its
   history stays. `enable` accepts it again, and a session claims it anew.
 - `reissue-key` writes a new key into the key file and replaces the
-  digest. The old key stops working and the claim ends. `revoke-key` removes the key
-  altogether, and nobody can claim the name until a key is reissued.
+  digest. The old key stops working and the claim ends. Without
+  `--key-file` it writes the name's default file, except in a checkout
+  bound to the name with a key file of its own: there it writes the
+  binding's file and says so. `revoke-key` removes the key altogether, and
+  nobody can claim the name until a key is reissued.
 - Two commands that write one key file (`register` and `reissue-key`)
   run one after the other: the second waits for the first, through a lock
   file beside the key file, so the file always holds the key the service
   accepted last.
+
+### What a key file may be
+
+No command leaves another name without its working key:
+
+- `register`, `reissue-key` and `bind` refuse another name's default key
+  file, `<state root>/names/OTHER.key`, whether that name is registered
+  or not (on Windows in any case of its letters).
+- `register` writes only a path where no file exists.
+- `reissue-key` replaces a file only when it holds a name key that is no
+  other name's current key: the name's own key, or a revoked or earlier
+  key. The service checks this in the same step that accepts the new key,
+  and a refusal names the other name. A path that holds anything else (no
+  name key, a directory, a symbolic link, a file other accounts can read)
+  is refused before a key is made, and the file stays as it is.
+- `bind` writes no key file and reads none. A binding to a file that holds
+  another name's key is accepted; the claims from that checkout are then
+  refused as a wrong key, and nothing is lost.
+- A `reissue-key` of this version against a local service older than it
+  is refused with nothing changed: restart the service with this version.
+
+### Recovering a key file
+
+When a claim is refused because the key file is missing, holds no usable
+key, holds a wrong key, or the name's key was revoked, issue a new key:
+
+    aimem names reissue-key arch
+
+- With the default file, that is all: the next session start claims the
+  name.
+- In a checkout bound to the name with a key file of its own, run it in
+  that checkout: it writes the binding's file. From anywhere else, name the
+  file: `aimem names reissue-key arch --key-file PATH`.
+- When the file holds another name's key, the reissue is refused. Give the
+  name a file of its own and bind the checkout to it:
+
+      aimem names reissue-key arch --key-file PATH
+      aimem names bind arch --key-file PATH
+
+- A reissue stopped after the service accepted the new key and before its
+  file was put in place leaves the new key in `KEYFILE.PID.tmp` beside the
+  key file, and the name's claims are refused as a wrong key until a
+  reissue runs again.
 
 ## Which name a session acts under
 

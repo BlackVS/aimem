@@ -40,8 +40,11 @@ func NewKey() (string, error) {
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}
-	return "aimem-name-key-" + base64.RawURLEncoding.EncodeToString(b), nil
+	return KeyPrefix + base64.RawURLEncoding.EncodeToString(b), nil
 }
+
+// KeyPrefix opens every name key, so a file can be told to hold one.
+const KeyPrefix = "aimem-name-key-"
 
 // WriteKeyTemp writes key into a new owner-only file beside path and
 // returns that file's path: the caller renames it onto path once the

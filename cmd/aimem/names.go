@@ -16,6 +16,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -43,7 +45,9 @@ read the key file (docs/MESSAGES.md).
   enable NAME             accept the name again; a session claims it anew
   reissue-key NAME [--key-file PATH]
                           replace the key; the old key stops working and the
-                          claim ends
+                          claim ends. Without --key-file: the binding's own
+                          key file in a checkout bound to NAME, else the
+                          default. Never a file that holds another name's key
   revoke-key NAME         remove the key; nobody can claim the name until a
                           new key is issued
   bind NAME [--key-file PATH] [--dir DIR]
@@ -199,6 +203,9 @@ func namesRegister(args []string, env namesEnv) error {
 	}
 	path, err := keyFilePath(env, *keyFile, name)
 	if err != nil {
+		return err
+	}
+	if err := notAnotherDefault(env, name, path); err != nil {
 		return err
 	}
 	unlock, err := lockKeyFile(path)
@@ -422,19 +429,109 @@ func namesReissue(args []string, env namesEnv) error {
 	if err != nil {
 		return err
 	}
+	// A checkout bound to the name with a key file of its own claims with
+	// that file, so a plain reissue run there writes it.
+	bound := false
+	if *keyFile == "" {
+		if b, err := msgstore.LoadBinding(env.root, env.dir); err == nil && b != nil && b.Name == name && b.KeyFile != "" && !samePath(b.KeyFile, path) {
+			path, bound = b.KeyFile, true
+		}
+	}
+	if err := notAnotherDefault(env, name, path); err != nil {
+		return err
+	}
 	unlock, err := lockKeyFile(path)
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	// Under the lock no other aimem command writes the file, so what it
+	// holds now is what the service checks and what the rename replaces.
+	replaces, err := destination(path)
+	if err != nil {
+		return err
+	}
 	var n msgstore.Name
 	if err := withNewKey(path, func(digest string) error {
-		return namesDo(env, http.MethodPut, namePath(name, "/key"), map[string]string{"key_digest": digest}, &n)
+		err := namesDo(env, http.MethodPut, namePath(name, "/key"), map[string]any{"key_digest": digest, "replaces": replaces}, &n)
+		if err != nil && strings.Contains(err.Error(), `unknown field "replaces"`) {
+			return errors.New("the local service is older than this aimem and cannot check whose key the file holds, so nothing was changed: restart the service with this version, then run this again")
+		}
+		return err
 	}); err != nil {
 		return err
 	}
-	fmt.Fprintf(env.out, "issued a new key for %s (generation %d)\nkey file: %s\nThe old key no longer works and the name's claim ended; the session claims it again.\n", n.Address, n.KeyGeneration, path)
+	fmt.Fprintf(env.out, "issued a new key for %s (generation %d)\nkey file: %s\n", n.Address, n.KeyGeneration, path)
+	if bound {
+		fmt.Fprintf(env.out, "This checkout is bound to %s with that key file, so the reissue wrote it.\n", n.Address)
+		if def := msgstore.DefaultKeyFile(env.root, name); fileExists(def) {
+			fmt.Fprintf(env.out, "The default key file %s still holds an earlier key, which no longer works.\n", def)
+		}
+	}
+	fmt.Fprintf(env.out, "The old key no longer works and the name's claim ended; the session claims it again.\n")
 	return nil
+}
+
+func fileExists(path string) bool { _, err := os.Lstat(path); return err == nil }
+
+// notAnotherDefault refuses a key file that is another name's default key
+// file, whether that name is registered or not: the default path belongs
+// to its name.
+func notAnotherDefault(env namesEnv, name, path string) error {
+	dir, base := filepath.Split(filepath.Clean(path))
+	if !samePath(dir, msgstore.KeysDir(env.root)) || !strings.HasSuffix(strings.ToLower(base), ".key") {
+		return nil
+	}
+	stem := base[:len(base)-len(".key")]
+	if runtime.GOOS == "windows" {
+		stem = strings.ToLower(stem)
+	}
+	if msgstore.ValidName(stem) != nil || stem == name {
+		return nil
+	}
+	return fmt.Errorf("%s is the default key file of the name %s; give %s a key file of its own", path, stem, msgstore.Address(name))
+}
+
+// samePath compares two paths as the filesystem does: cleaned, and
+// without regard to case on Windows.
+func samePath(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+// destination is what a reissue's destination holds now, as the service
+// checks it: "" for no file, else the digest of the name key it holds.
+// Anything else at the path is refused before a new key is made, since
+// replacing it could lose a file that is not aimem's: a symbolic link, a
+// directory, a file other accounts can read or that cannot be read, or a
+// file that holds no name key.
+func destination(path string) (string, error) {
+	fi, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("the key file %s cannot be looked at (%v); nothing was changed", path, err)
+	}
+	switch {
+	case fi.Mode()&os.ModeSymlink != 0:
+		return "", fmt.Errorf("%s is a symbolic link; nothing was changed: give the file it points to with --key-file, or remove the link", path)
+	case fi.IsDir():
+		return "", fmt.Errorf("%s is a directory; nothing was changed: give another --key-file", path)
+	case !fi.Mode().IsRegular():
+		return "", fmt.Errorf("%s is not a regular file; nothing was changed: give another --key-file", path)
+	}
+	key, err := msgstore.ReadKey(path)
+	if err != nil {
+		return "", fmt.Errorf("%v; nothing was changed: whose key it holds cannot be told, so remove the file or give another --key-file", err)
+	}
+	if !strings.HasPrefix(key, msgstore.KeyPrefix) {
+		return "", fmt.Errorf("the file %s holds no name key; nothing was changed: remove it, or give another --key-file", path)
+	}
+	return msgstore.Digest(key), nil
 }
 
 func namesRevoke(args []string, env namesEnv) error {
@@ -474,6 +571,9 @@ func namesBind(args []string, env namesEnv) error {
 	kf := *keyFile
 	if kf != "" {
 		if kf, err = keyFilePath(namesEnv{root: env.root, dir: env.dir}, kf, name); err != nil {
+			return err
+		}
+		if err := notAnotherDefault(env, name, kf); err != nil {
 			return err
 		}
 	}

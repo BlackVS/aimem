@@ -299,7 +299,7 @@ INSERT INTO messages_text(subject, body, conv, seq) SELECT subject, body, conv, 
 // Refusal is a request the registry refuses, with the reason a person or
 // an agent reads. Kind tells the caller which HTTP status it is.
 type Refusal struct {
-	Kind   string // "invalid", "not_found", "exists", "key", "disabled", "held"
+	Kind   string // "invalid", "not_found", "exists", "key", "disabled", "held", "other_key"
 	Reason string
 }
 

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -310,5 +311,35 @@ func TestNewerSchemaIsRefused(t *testing.T) {
 	s.Close()
 	if _, err := Open(root); err == nil || !strings.Contains(err.Error(), "newer") {
 		t.Fatalf("Open of a newer schema = %v", err)
+	}
+}
+
+// ReissueKey refuses, in its write, a destination that holds another
+// name's current key, and accepts the name's own key, nobody's key, no
+// file, and a request that does not say (an older client).
+func TestReissueKeyChecksTheReplacedKey(t *testing.T) {
+	s, _ := open(t)
+	register(t, s, "arch", "ka")
+	register(t, s, "work", "kw")
+	ptr := func(v string) *string { return &v }
+	if _, err := s.ReissueKey("arch", Digest("ka2"), ptr(Digest("kw"))); kind(err) != "other_key" || !strings.Contains(err.Error(), "local:work") {
+		t.Fatalf("over another name's key: %v", err)
+	}
+	if n, _ := s.Claim("arch", "ka", "s1", false); n.KeyGeneration != 1 {
+		t.Fatalf("a refused reissue changed the key: %+v", n)
+	}
+	if _, err := s.ReissueKey("arch", Digest("ka2"), ptr("XY")); kind(err) != "invalid" {
+		t.Fatalf("a malformed replaced digest: %v", err)
+	}
+	for i, replaces := range []*string{ptr(Digest("ka")), ptr(Digest("ka")), ptr(""), nil} {
+		if i == 1 {
+			replaces = ptr(Digest("stale")) // nobody's key
+		}
+		if _, err := s.ReissueKey("arch", Digest("n"+strconv.Itoa(i)), replaces); err != nil {
+			t.Fatalf("case %d: %v", i, err)
+		}
+	}
+	if _, err := s.Claim("work", "kw", "s2", false); err != nil {
+		t.Fatal(err)
 	}
 }
