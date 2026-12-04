@@ -124,6 +124,7 @@ func sequence(conv string, from, to int) []string {
 // the page after the last reply listed, and following them reads every
 // reply once, in order, to a last page that says nothing is left out.
 func TestThreadRepliesByPages(t *testing.T) {
+	t.Cleanup(msgstore.LiftBoundsForTests()) // it sends faster than the flood control allows
 	m := newMessaging(t)
 	arch := m.named("arch")
 	worker := m.named("worker")
@@ -236,6 +237,7 @@ func wideConversation(t *testing.T) (m *messaging, arch, worker *srv, names, ref
 // the one documented exception, with the same notice. Across the range,
 // no answer states the bound and passes it.
 func TestThreadNearTheBound(t *testing.T) {
+	t.Cleanup(msgstore.LiftBoundsForTests()) // it sends faster than the flood control allows
 	_, _, worker, _, refs := wideConversation(t)
 	short := "This answer leaves out 1 messages further up (find thread on local:c1#1)."
 	read := func(seq int, breaks int) (thread, alone string) {

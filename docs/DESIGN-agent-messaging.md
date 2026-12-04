@@ -276,8 +276,8 @@ client; launcher-run team members are already woken by their launcher.
 All of it is in the service; an agent in a loop does not see its own loop.
 
 1. **Rate.** Per sender, per conversation and per sender-recipient pair, by minute and by hour.
-2. **Chain depth.** Each reply carries the count of replies in its chain since a person or a new
-   outside event last entered it. Past the bound the next reply is refused. This stops a ping-pong
+2. **Chain depth.** Each reply carries the count of replies in its chain since the conversation's
+   last release by a person. Past the bound the next reply is refused. This stops a ping-pong
    whatever the texts say.
 3. **Repeats.** The service keeps a digest of each text; the same or nearly the same text
    repeated in one conversation is a loop even at a low rate (start value: held at the third time).
@@ -285,9 +285,11 @@ All of it is in the service; an agent in a loop does not see its own loop.
    bound per recipient per hour. A wide `all` has a bound on its recipient count.
 
 At a bound: the conversation is **held**; new messages to it are refused with the bound that was hit
-and who may release it; the participants and the owner get **one** notice, not a stream; a person (or
-a holder of that right, such as a team's coordinator) releases it, never the agent that hit it;
-everything is recorded. The bounds are checked by the sender's local service and again by the hub.
+and who may release it; the participants get **one** notice in the conversation, not a stream, and
+the owner reads the held conversations in the operator's list; a person (or a holder of that right,
+such as a team's coordinator) releases it, never the agent that hit it; each hold and each release
+is recorded once, the hold with the number of sends refused since and the last one's time, not a
+record per refused send. The bounds are checked by the sender's local service and again by the hub.
 An exhausted quota always has an owner-side release (the lesson of aimem audit finding A-6).
 
 What the service cannot do is tell a useful long talk from a slow loop of different texts. The tool
@@ -296,6 +298,16 @@ acknowledgements, do not reply without new content. That reduces noise; the boun
 
 Numbers are not fixed here. Start cautious, read a week of real use between the architect and the
 workers, then set them.
+
+As built (part 3): the local service bounds rate and chain depth; repeats, forced turns and the hub's
+second check come later. The start values are a depth of 20, and per minute and per hour 6 and 60 for
+a sender, 10 and 120 for a conversation, 4 and 40 for a pair. The conversation the refused send names
+is held, at any bound. A new conversation refused at a sender's or a pair's bound is refused without
+a hold, since there is none to hold; a hold of a sender's name is left to a later part. The notice's
+sender is `_service`, outside the name grammar. A release frees the bound that held: the depth counts
+from it, and so do the minute and hour counts of the key that held, while other counts are untouched,
+so a loop that goes on can be held again by another bound. Schema version 4 stores each message's
+depth; the upgrade gives the existing messages depth 0, as if just released.
 
 ## 7. Search and retention
 

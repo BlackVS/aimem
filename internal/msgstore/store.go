@@ -32,7 +32,7 @@ import (
 const timeLayout = "2006-01-02T15:04:05.000000Z"
 
 // schemaVersion is the version of messages.db this binary writes.
-const schemaVersion = 3
+const schemaVersion = 4
 
 // Dir is the directory of the store under the state root.
 func Dir(root string) string { return filepath.Join(root, "messages") }
@@ -45,6 +45,9 @@ type Store struct {
 	// step inside its transaction, to prove that the write leaves the last
 	// complete state.
 	fault func(step string) error
+	// unbounded, set only by tests that are not about the flood control,
+	// lifts the bounds of bounds.go; their own tests keep them.
+	unbounded bool
 }
 
 // Open opens (creating and migrating when needed) the store under root:
@@ -87,7 +90,7 @@ func Open(root string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	s := &Store{db: db}
+	s := &Store{db: db, unbounded: liftBounds.Load()}
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, err
@@ -99,11 +102,14 @@ func Open(root string) (*Store, error) {
 func (s *Store) Close() error { return s.db.Close() }
 
 func (s *Store) now() string {
-	t := time.Now()
+	return s.clockNow().UTC().Format(timeLayout)
+}
+
+func (s *Store) clockNow() time.Time {
 	if s.clock != nil {
-		t = s.clock()
+		return s.clock()
 	}
-	return t.UTC().Format(timeLayout)
+	return time.Now()
 }
 
 func (s *Store) step(name string) error {
@@ -141,6 +147,11 @@ func (s *Store) migrate() error {
 	}
 	if v < 3 {
 		if err := migrate3(tx); err != nil {
+			return err
+		}
+	}
+	if v < 4 {
+		if err := migrate4(tx); err != nil {
 			return err
 		}
 	}

@@ -1,0 +1,337 @@
+package msgstore
+
+// The flood control of the local service (docs/DESIGN-agent-messaging.md,
+// section 6): bounds on the rate of accepted messages and on the depth of a
+// chain of replies, a conversation held when a send would pass one, and the
+// operator's release. An agent in a loop does not see its own loop, so the
+// bounds are the service's, and no tool an agent has releases a hold.
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"strconv"
+	"sync/atomic"
+	"time"
+
+	"aimem/internal/uuidv7"
+)
+
+// ServiceSender is the sender of the service's notice of a hold. '_' is
+// outside the name grammar, so no agent can register, claim or address it.
+const ServiceSender = "_service"
+
+// liftBounds is set only through LiftBoundsForTests.
+var liftBounds atomic.Bool
+
+// LiftBoundsForTests makes the stores opened from now on run without the
+// bounds, until the returned function is called. Only tests call it: tests
+// of other packages that send faster than an agent can, to test something
+// else. No command, route or tool reaches it.
+func LiftBoundsForTests() (restore func()) {
+	liftBounds.Store(true)
+	return func() { liftBounds.Store(false) }
+}
+
+// Bound is one bound of the flood control: what it counts (Kind: chain,
+// sender, pair or conversation), over which window, and its number.
+type Bound struct {
+	Name   string        `json:"name"`
+	Kind   string        `json:"kind"`
+	Window time.Duration `json:"-"`
+	Limit  int           `json:"limit"`
+	Per    string        `json:"per,omitempty"`
+}
+
+// Bounds are the start values, cautious as the design asks; tuning them
+// from real use comes later. A reply whose depth would pass the chain's
+// bound is refused, and so is the message that would make a count pass
+// its number within the window: the message that makes it equal passes.
+var Bounds = []Bound{
+	{Name: "chain depth", Kind: "chain", Limit: 20},
+	{Name: "sender per minute", Kind: "sender", Window: time.Minute, Limit: 6, Per: "minute"},
+	{Name: "sender per hour", Kind: "sender", Window: time.Hour, Limit: 60, Per: "hour"},
+	{Name: "conversation per minute", Kind: "conversation", Window: time.Minute, Limit: 10, Per: "minute"},
+	{Name: "conversation per hour", Kind: "conversation", Window: time.Hour, Limit: 120, Per: "hour"},
+	{Name: "pair per minute", Kind: "pair", Window: time.Minute, Limit: 4, Per: "minute"},
+	{Name: "pair per hour", Kind: "pair", Window: time.Hour, Limit: 40, Per: "hour"},
+}
+
+// Hold is a conversation held at a bound, as the operator's list shows it.
+type Hold struct {
+	Conversation string `json:"conversation"`
+	Bound        string `json:"bound"`
+	Limit        int    `json:"limit"`
+	By           string `json:"by"`
+	HeldAt       string `json:"held_at"`
+	Refused      int64  `json:"refused"`
+	LastRefused  string `json:"last_refused,omitempty"`
+	ReleasedAt   string `json:"released_at,omitempty"`
+}
+
+func holdReason(conv int64, bound string, limit int) string {
+	return fmt.Sprintf("%s is held: the bound %s (%d) was reached; the operator releases it with `aimem conversations release %s`",
+		ConversationAddress(conv), bound, limit, ConversationAddress(conv))
+}
+
+// openHold is the conversation's hold that is not released, if any.
+func openHold(q querier, conv int64) (id int64, bound string, limit int, err error) {
+	err = q.QueryRow(`SELECT id, bound, lim FROM holds WHERE conv = ? AND released_at = ''`, conv).Scan(&id, &bound, &limit)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", 0, nil
+	}
+	return id, bound, limit, err
+}
+
+// releasedSeq is the last seq of the conversation at its last release: a
+// reply counts its depth from the messages after it.
+func releasedSeq(q querier, conv int64) (int64, error) {
+	var seq sql.NullInt64
+	err := q.QueryRow(`SELECT MAX(released_seq) FROM holds WHERE conv = ? AND released_at != ''`, conv).Scan(&seq)
+	return seq.Int64, err
+}
+
+// replyDepth is the depth a reply to parent gets: the parent's own depth
+// plus one when the parent came after the last release, else one. It reads
+// the parent's stored depth and never walks the chain.
+func replyDepth(q querier, conv, parent int64) (int, error) {
+	if parent == 0 {
+		return 0, nil
+	}
+	var depth int
+	if err := q.QueryRow(`SELECT depth FROM messages WHERE conv = ? AND seq = ?`, conv, parent).Scan(&depth); err != nil {
+		return 0, err
+	}
+	rel, err := releasedSeq(q, conv)
+	if err != nil {
+		return 0, err
+	}
+	if parent <= rel {
+		depth = 0
+	}
+	return depth + 1, nil
+}
+
+// countFrom is where a count of a key starts: the window's start, or the
+// release that freed the key, whichever is later.
+func countFrom(q querier, now time.Time, kind, key string, window time.Duration) (string, error) {
+	from := now.Add(-window).UTC().Format(timeLayout)
+	var released string
+	err := q.QueryRow(`SELECT at FROM count_starts WHERE kind = ? AND key = ?`, kind, key).Scan(&released)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	return max(from, released), nil
+}
+
+// passed is the first bound the send would pass, with the key it counts;
+// "" when it passes none. conv is 0 for a new conversation, recipients the
+// names the message reaches, now the send's one reading of the clock.
+func (s *Store) passed(q querier, now string, from string, conv int64, depth int, recipients []string) (b Bound, key string, err error) {
+	if s.unbounded {
+		return Bound{}, "", nil
+	}
+	at, err := time.Parse(timeLayout, now)
+	if err != nil {
+		return Bound{}, "", err
+	}
+	for _, b := range Bounds {
+		var keys []string
+		switch b.Kind {
+		case "chain":
+			if depth > b.Limit {
+				return b, strconv.FormatInt(conv, 10), nil
+			}
+			continue
+		case "sender":
+			keys = []string{from}
+		case "conversation":
+			if conv == 0 {
+				continue
+			}
+			keys = []string{strconv.FormatInt(conv, 10)}
+		case "pair":
+			for _, r := range recipients {
+				keys = append(keys, from+">"+r)
+			}
+		}
+		for _, key := range keys {
+			start, err := countFrom(q, at, b.Kind, key, b.Window)
+			if err != nil {
+				return Bound{}, "", err
+			}
+			var n int
+			switch b.Kind {
+			case "sender":
+				err = q.QueryRow(`SELECT COUNT(*) FROM messages WHERE sender = ? AND at > ?`, from, start).Scan(&n)
+			case "conversation":
+				err = q.QueryRow(`SELECT COUNT(*) FROM messages WHERE conv = ? AND sender != ? AND at > ?`, conv, ServiceSender, start).Scan(&n)
+			case "pair":
+				err = q.QueryRow(`SELECT COUNT(*) FROM messages m JOIN recipients r ON r.conv = m.conv AND r.seq = m.seq
+WHERE m.sender = ? AND m.at > ? AND r.name = ? AND r.status != 'undeliverable'`, from, start, key[len(from)+1:]).Scan(&n)
+			}
+			if err != nil {
+				return Bound{}, "", err
+			}
+			if n >= b.Limit {
+				return b, key, nil
+			}
+		}
+	}
+	return Bound{}, "", nil
+}
+
+// hold puts conv on hold at bound b, hit by from, and writes the one
+// notice to its participants: both in the caller's transaction.
+func (s *Store) hold(tx *sql.Tx, now string, conv int64, b Bound, key, from string) error {
+	res, err := tx.Exec(`INSERT INTO holds(conv, bound, kind, key, lim, by_name, held_at, refused, last_refused, released_at, released_by, released_seq)
+VALUES(?,?,?,?,?,?,?,1,?,'','',0)`, conv, b.Name, b.Kind, key, b.Limit, from, now, now)
+	if err != nil {
+		return err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return err
+	}
+	if err := s.step("hold"); err != nil {
+		return err
+	}
+	var seq int64
+	if err := tx.QueryRow(`SELECT next_seq FROM conversations WHERE num = ?`, conv).Scan(&seq); err != nil {
+		return err
+	}
+	text := fmt.Sprintf("This conversation is held: %s reached the bound %s (%d). Every send to it is refused until the operator releases it with `aimem conversations release %s`. Reading is not held. Do not answer this notice.",
+		Address(from), b.Name, b.Limit, ConversationAddress(conv))
+	if _, err := tx.Exec(`INSERT INTO messages(conv, seq, id, sender, to_all, subject, body, reply_to, important, reply_required, reply_by, refs, retry_key, content_digest, at, depth)
+VALUES(?,?,?,?,1,?,?,0,1,0,'','[]',?,'',?,0)`, conv, seq, uuidv7.New(), ServiceSender, "conversation held", text, "hold-"+strconv.FormatInt(id, 10), now); err != nil {
+		return err
+	}
+	names, err := participants(tx, conv)
+	if err != nil {
+		return err
+	}
+	for _, n := range names {
+		if _, err := tx.Exec(`INSERT INTO recipients(conv, seq, name, status, reason, updated_at) VALUES(?,?,?,'accepted','',?)`, conv, seq, n, now); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(`UPDATE conversations SET next_seq = next_seq + 1 WHERE num = ?`, conv)
+	return err
+}
+
+// refuseHeld records one more send refused by conv's hold and returns
+// the refusal; the caller commits before returning it.
+func (s *Store) refuseHeld(tx *sql.Tx, conv, id int64, bound string, limit int) error {
+	if _, err := tx.Exec(`UPDATE holds SET refused = refused + 1, last_refused = ? WHERE id = ?`, s.now(), id); err != nil {
+		return err
+	}
+	return refuse("on_hold", "%s", holdReason(conv, bound, limit))
+}
+
+// Release ends a conversation's hold. It is the operator's: no tool an
+// agent has calls it. The depth of the next reply counts from here, and
+// when the hold came from a rate bound, the minute and the hour counts of
+// the key that held start from here too; no other count is touched.
+func (s *Store) Release(addr, actor string) (Hold, error) {
+	num, err := ParseConversation(addr)
+	if err != nil {
+		return Hold{}, err
+	}
+	var out Hold
+	err = s.write(func(tx *sql.Tx) error {
+		if _, err := s.conversation(tx, num, false); err != nil {
+			return err
+		}
+		id, _, _, err := openHold(tx, num)
+		if err != nil {
+			return err
+		}
+		if id == 0 {
+			return refuse("not_found", "%s is not held", ConversationAddress(num))
+		}
+		var kind, key string
+		if err := tx.QueryRow(`SELECT kind, key FROM holds WHERE id = ?`, id).Scan(&kind, &key); err != nil {
+			return err
+		}
+		now := s.now()
+		if _, err := tx.Exec(`UPDATE holds SET released_at = ?, released_by = ?, released_seq = (SELECT next_seq - 1 FROM conversations WHERE num = ?) WHERE id = ?`, now, actor, num, id); err != nil {
+			return err
+		}
+		if kind != "chain" {
+			if _, err := tx.Exec(`INSERT INTO count_starts(kind, key, at) VALUES(?,?,?) ON CONFLICT(kind, key) DO UPDATE SET at = excluded.at`, kind, key, now); err != nil {
+				return err
+			}
+		}
+		out, err = scanHold(tx.QueryRow(`SELECT `+holdColumns+` FROM holds WHERE id = ?`, id))
+		return err
+	})
+	return out, err
+}
+
+// Held is every conversation on hold now, the oldest hold first.
+func (s *Store) Held() ([]Hold, error) {
+	out := []Hold{}
+	err := s.read(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT ` + holdColumns + ` FROM holds WHERE released_at = '' ORDER BY id`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			h, err := scanHold(rows)
+			if err != nil {
+				return err
+			}
+			out = append(out, h)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+const holdColumns = `conv, bound, lim, by_name, held_at, refused, last_refused, released_at`
+
+func scanHold(r scanner) (Hold, error) {
+	var h Hold
+	var conv int64
+	if err := r.Scan(&conv, &h.Bound, &h.Limit, &h.By, &h.HeldAt, &h.Refused, &h.LastRefused, &h.ReleasedAt); err != nil {
+		return Hold{}, err
+	}
+	h.Conversation = ConversationAddress(conv)
+	h.By = Address(h.By)
+	return h, nil
+}
+
+// migrate4 adds version 4: the depth of each message's chain, the holds
+// and where a count starts after a release. A message stored before has
+// depth 0: the upgrade counts as a release, so a long chain from before
+// the bounds is not held at its first reply after the upgrade.
+func migrate4(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+ALTER TABLE messages ADD COLUMN depth INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX messages_by_sender_at ON messages(sender, at);
+CREATE INDEX messages_by_conv_at ON messages(conv, at);
+CREATE TABLE holds(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ conv INTEGER NOT NULL REFERENCES conversations(num),
+ bound TEXT NOT NULL,
+ kind TEXT NOT NULL CHECK(kind IN ('chain','sender','conversation','pair')),
+ key TEXT NOT NULL,
+ lim INTEGER NOT NULL,
+ by_name TEXT NOT NULL,
+ held_at TEXT NOT NULL,
+ refused INTEGER NOT NULL,
+ last_refused TEXT NOT NULL,
+ released_at TEXT NOT NULL,
+ released_by TEXT NOT NULL,
+ released_seq INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX holds_open ON holds(conv) WHERE released_at = '';
+CREATE TABLE count_starts(
+ kind TEXT NOT NULL,
+ key TEXT NOT NULL,
+ at TEXT NOT NULL,
+ PRIMARY KEY(kind, key)
+);`)
+	return err
+}

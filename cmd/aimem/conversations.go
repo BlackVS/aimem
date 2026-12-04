@@ -35,6 +35,14 @@ operator's. They never print a message's text.
                           message, or from the first with --with-history
   remove CONV NAME        take a name out; it is refused both the send and
                           the read at its next call
+  bounds                  the flood control's bounds: the depth of a chain
+                          of replies, and the messages per minute and per
+                          hour of a sender, a conversation and a pair
+  held                    the conversations on hold, with the bound that
+                          held each and the sends refused since
+  release CONV            end a conversation's hold; the count that held
+                          it starts again from now. A loop that goes on can
+                          be held again, at the same or another bound
 `
 
 func conversationsCmd(args []string) error {
@@ -59,6 +67,12 @@ func runConversations(args []string, env namesEnv) error {
 		return conversationsAdd(rest, env)
 	case "remove":
 		return conversationsRemove(rest, env)
+	case "bounds":
+		return conversationsBounds(rest, env)
+	case "held":
+		return conversationsHeld(rest, env)
+	case "release":
+		return conversationsRelease(rest, env)
 	}
 	return fmt.Errorf("unknown conversations command %q (aimem conversations help)", cmd)
 }
@@ -209,5 +223,76 @@ func conversationsRemove(args []string, env namesEnv) error {
 		return err
 	}
 	fmt.Fprintf(env.out, "removed %s from %s; its next send or read there is refused\n", msgstore.Address(name), c.Address)
+	return nil
+}
+
+func noArguments(name string, args []string) error {
+	pos, err := parseNames(flag.NewFlagSet(name, flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 0 {
+		return fmt.Errorf("%s takes no arguments", name)
+	}
+	return nil
+}
+
+func conversationsBounds(args []string, env namesEnv) error {
+	if err := noArguments("bounds", args); err != nil {
+		return err
+	}
+	var out []msgstore.Bound
+	if err := namesDo(env, http.MethodGet, "/v1/bounds", nil, &out); err != nil {
+		return err
+	}
+	tw := tabwriter.NewWriter(env.out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "BOUND\tLIMIT")
+	for _, b := range out {
+		limit := fmt.Sprintf("%d replies deep", b.Limit)
+		if b.Per != "" {
+			limit = fmt.Sprintf("%d messages per %s", b.Limit, b.Per)
+		}
+		fmt.Fprintf(tw, "%s\t%s\n", b.Name, limit)
+	}
+	return tw.Flush()
+}
+
+func conversationsHeld(args []string, env namesEnv) error {
+	if err := noArguments("held", args); err != nil {
+		return err
+	}
+	var out []msgstore.Hold
+	if err := namesDo(env, http.MethodGet, "/v1/holds", nil, &out); err != nil {
+		return err
+	}
+	if len(out) == 0 {
+		fmt.Fprintln(env.out, "no conversation is held")
+		return nil
+	}
+	tw := tabwriter.NewWriter(env.out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "CONVERSATION\tBOUND\tREACHED BY\tHELD AT\tREFUSED\tLAST REFUSED")
+	for _, h := range out {
+		fmt.Fprintf(tw, "%s\t%s (%d)\t%s\t%s\t%d\t%s\n", h.Conversation, h.Bound, h.Limit, h.By, h.HeldAt, h.Refused, h.LastRefused)
+	}
+	return tw.Flush()
+}
+
+func conversationsRelease(args []string, env namesEnv) error {
+	pos, err := parseNames(flag.NewFlagSet("release", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return errors.New("give a conversation, such as local:c1")
+	}
+	path, err := conversationPath(pos[0], "/release")
+	if err != nil {
+		return err
+	}
+	var h msgstore.Hold
+	if err := namesDo(env, http.MethodPost, path, nil, &h); err != nil {
+		return err
+	}
+	fmt.Fprintf(env.out, "released %s, held at the bound %s (%d) since %s; sends refused while held: %d\n", h.Conversation, h.Bound, h.Limit, h.HeldAt, h.Refused)
 	return nil
 }

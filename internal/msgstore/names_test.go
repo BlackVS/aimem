@@ -17,8 +17,16 @@ func open(t *testing.T) (*Store, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
+	// The flood control has its own tests (bounds_test.go); the others
+	// send faster than an agent can and so run without its bounds.
+	s.unbounded = true
 	return s, root
 }
+
+// rollBack4 takes out what version 4 added, so a test can roll a file
+// back to an older version.
+const rollBack4 = `DROP TABLE holds; DROP TABLE count_starts; DROP INDEX messages_by_sender_at; DROP INDEX messages_by_conv_at;
+ALTER TABLE messages DROP COLUMN depth; DELETE FROM sqlite_sequence WHERE name = 'holds'; `
 
 func kind(err error) string {
 	var r *Refusal

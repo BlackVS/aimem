@@ -95,3 +95,59 @@ func TestConversationsScenarios(t *testing.T) {
 		}
 	}
 }
+
+// TestConversationsHoldScenario: a conversation held at a bound, the
+// operator's list and release, through the real local service.
+func TestConversationsHoldScenario(t *testing.T) {
+	w := newNamesWorld(t)
+	w.agent("arch")
+	w.agent("worker")
+	out, err := w.conv("bounds")
+	if err != nil || !strings.Contains(out, "chain depth") || !strings.Contains(out, "20 replies deep") || !strings.Contains(out, "4 messages per minute") {
+		t.Fatalf("bounds:\n%s %v", out, err)
+	}
+	if out, err = w.conv("held"); err != nil || !strings.Contains(out, "no conversation is held") {
+		t.Fatalf("held, none: %q %v", out, err)
+	}
+	for i := range 4 {
+		req := map[string]any{"to": []string{"worker"}, "subject": "ping", "text": "t", "idempotency_key": fmt.Sprintf("p%d", i)}
+		if i > 0 {
+			req["conversation"] = "local:c1"
+		}
+		if code, body := w.send("arch", req); code != 200 {
+			t.Fatalf("send %d: %d %s", i, code, body)
+		}
+	}
+	code, body := w.send("arch", map[string]any{"conversation": "local:c1", "to": []string{"worker"}, "subject": "ping", "text": "t", "idempotency_key": "p4"})
+	if code != 409 || !strings.Contains(body, "local:c1 is held: the bound pair per minute (4) was reached") {
+		t.Fatalf("the send past the bound: %d %s", code, body)
+	}
+	// no field of the agent's send releases: an unknown field is refused
+	for _, f := range []string{"release", "released", "unhold", "override", "force"} {
+		code, body := w.send("worker", map[string]any{"conversation": "local:c1", "to": []string{"arch"}, "subject": "x", "text": "t", "idempotency_key": "f-" + f, f: true})
+		if code != 400 {
+			t.Fatalf("a send with %q: %d %s", f, code, body)
+		}
+	}
+	out, err = w.conv("held")
+	if err != nil || !strings.Contains(out, "local:c1") || !strings.Contains(out, "pair per minute (4)") || !strings.Contains(out, "local:arch") {
+		t.Fatalf("held:\n%s %v", out, err)
+	}
+	if out, err = w.conv("release", "c1"); err != nil || !strings.Contains(out, "released local:c1, held at the bound pair per minute (4)") || !strings.Contains(out, "sends refused while held: 1") {
+		t.Fatalf("release: %q %v", out, err)
+	}
+	if code, body := w.send("arch", map[string]any{"conversation": "local:c1", "to": []string{"worker"}, "subject": "ping", "text": "t", "idempotency_key": "p5"}); code != 200 {
+		t.Fatalf("the send after the release: %d %s", code, body)
+	}
+	if out, err = w.conv("held"); err != nil || !strings.Contains(out, "no conversation is held") {
+		t.Fatalf("held after the release: %q %v", out, err)
+	}
+	for _, c := range [][]string{{"release", "c1"}, {"release", "local:c9"}, {"release"}, {"release", "arch"}, {"held", "x"}, {"bounds", "x"}} {
+		if _, err := w.conv(c...); err == nil {
+			t.Errorf("conversations %v succeeded", c)
+		}
+	}
+	if _, err := w.conv("release", "c1"); err == nil || !strings.Contains(err.Error(), "local:c1 is not held") {
+		t.Fatalf("a second release: %v", err)
+	}
+}
