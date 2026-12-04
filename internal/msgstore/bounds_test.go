@@ -80,6 +80,12 @@ func TestBoundsEachRateHoldsAtItsNumber(t *testing.T) {
 			return n[i%5], n[(i+1)%5]
 		}},
 		{"pair per hour", 20 * time.Second, func(int) (string, string) { return "a", "b" }},
+		// every minute and every other key stays below its bound
+		{"sender per hour", 20 * time.Second, func(i int) (string, string) { return "a", []string{"b", "c", "d", "e"}[i%4] }},
+		{"conversation per hour", 20 * time.Second, func(i int) (string, string) {
+			n := []string{"a", "b", "c", "d", "e"}
+			return n[i%5], n[(i+1)%5]
+		}},
 	}
 	for _, c := range cases {
 		t.Run(c.bound, func(t *testing.T) {
@@ -292,6 +298,8 @@ func TestReleaseInsideTheWindow(t *testing.T) {
 			if h := held(t, s); h[0].Bound != name {
 				t.Fatalf("held by %q, want %q", h[0].Bound, name)
 			}
+			// The release counts what is stored at its own microsecond or later,
+			// so it comes a second after the sends that made the hold.
 			*now = now.Add(time.Second)
 			if _, err := s.Release("local:c1", "operator"); err != nil {
 				t.Fatal(err)
@@ -312,7 +320,7 @@ func TestReleaseInsideTheWindow(t *testing.T) {
 // A conversation at two bounds of different kinds: the release frees the
 // one that held, and the next send can be held again by the other.
 func TestReleaseThenHeldByAnotherKind(t *testing.T) {
-	s, _ := bounded(t, "a", "b")
+	s, now := bounded(t, "a", "b")
 	send(t, s, "a", SendRequest{To: []string{"b"}, Subject: "open", Text: "t"})
 	// a sends 3 more to b: the pair stands at 4, the sender at 4
 	for i := range 3 {
@@ -320,6 +328,9 @@ func TestReleaseThenHeldByAnotherKind(t *testing.T) {
 	}
 	_, err := trySend(s, "a", SendRequest{Conversation: "local:c1", To: []string{"b"}, Subject: "fifth", Text: "t"})
 	mustRefuse(t, err, "on_hold") // pair per minute
+	// The release counts what is stored at its own microsecond or later, so
+	// it comes a second after the sends that made the hold, as it would.
+	*now = now.Add(time.Second)
 	s.Release("local:c1", "operator")
 	// the pair starts again; the sender's count (4) does not
 	send(t, s, "a", SendRequest{Conversation: "local:c1", To: []string{"b"}, Subject: "fifth", Text: "t"})
@@ -544,4 +555,78 @@ func TestInterruptedRefusedCount(t *testing.T) {
 	if h := held(t, s); h[0].Refused != 2 {
 		t.Fatalf("refused = %d", h[0].Refused)
 	}
+}
+
+// A send stored in the same microsecond as the release counts: after the
+// release, the bound's number of sends pass, the first at the release's own
+// instant, and the next is held by the same bound. For each kind.
+func TestSendAtTheReleaseInstantCounts(t *testing.T) {
+	n := []string{"a", "b", "c", "d", "e"}
+	cases := map[string]func(int) (string, string){
+		"pair per minute":         func(int) (string, string) { return "a", "b" },
+		"sender per minute":       func(i int) (string, string) { return "a", n[1+i%4] },
+		"conversation per minute": func(i int) (string, string) { return n[i%5], n[(i+1)%5] },
+	}
+	for name, next := range cases {
+		t.Run(name, func(t *testing.T) {
+			s, now := bounded(t, n...)
+			send(t, s, "a", SendRequest{To: []string{"b", "c", "d", "e"}, Subject: "open", Text: "t"})
+			*now = now.Add(61 * time.Second)
+			var err error
+			for i := 0; err == nil; i++ {
+				from, to := next(i)
+				_, err = trySend(s, from, SendRequest{Conversation: "local:c1", To: []string{to}, Subject: "h" + string(rune('A'+i/26)) + string(rune('a'+i%26)), Text: "t"})
+			}
+			if h := held(t, s); len(h) != 1 || h[0].Bound != name {
+				t.Fatalf("held = %+v", h)
+			}
+			// The hold stays until the sends that made it leave the minute,
+			// so only the sends after the release are in any minute's count.
+			*now = now.Add(61 * time.Second)
+			if _, err := s.Release("local:c1", "operator"); err != nil {
+				t.Fatal(err)
+			}
+			limit := boundNamed(name).Limit
+			for i := range limit { // the first at the release's own instant
+				from, to := next(i)
+				if _, err := trySend(s, from, SendRequest{Conversation: "local:c1", To: []string{to}, Subject: "r" + string(rune('A'+i/26)) + string(rune('a'+i%26)), Text: "t"}); err != nil {
+					t.Fatalf("send %d after the release: %v", i+1, err)
+				}
+				*now = now.Add(time.Second)
+			}
+			from, to := next(limit)
+			_, err = trySend(s, from, SendRequest{Conversation: "local:c1", To: []string{to}, Subject: "over", Text: "t"})
+			mustRefuse(t, err, "on_hold")
+			if h := held(t, s); h[0].Bound != name {
+				t.Fatalf("held again by %q, want %q", h[0].Bound, name)
+			}
+		})
+	}
+}
+
+// A count at its number survives a restart: the next send after it is
+// held.
+func TestCountAtItsNumberSurvivesRestart(t *testing.T) {
+	s, root := open(t)
+	for _, n := range []string{"a", "b"} {
+		register(t, s, n, "k-"+n)
+		s.Claim(n, "k-"+n, "s-"+n, false)
+	}
+	for i := range 4 {
+		s.unbounded = false
+		if _, err := trySend(s, "a", SendRequest{To: []string{"b"}, Subject: "m" + string(rune('a'+i)), Text: "t", Conversation: map[bool]string{true: "", false: "local:c1"}[i == 0]}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(held(t, s)) != 0 {
+		t.Fatal("held before the restart")
+	}
+	s.Close()
+	s, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	_, err = trySend(s, "a", SendRequest{Conversation: "local:c1", To: []string{"b"}, Subject: "after restart", Text: "t"})
+	mustRefuse(t, err, "on_hold")
 }

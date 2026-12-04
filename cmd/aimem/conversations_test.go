@@ -126,11 +126,14 @@ func TestConversationsHoldScenario(t *testing.T) {
 	if code != 409 || !strings.Contains(body, "local:c1 is held: the bound pair per minute (4) was reached") {
 		t.Fatalf("the send past the bound: %d %s", code, body)
 	}
-	// no field of the agent's send releases: an unknown field is refused
-	for _, f := range []string{"release", "released", "unhold", "override", "force"} {
-		code, body := w.send("worker", map[string]any{"conversation": "local:c1", "to": []string{"arch"}, "subject": "x", "text": "t", "idempotency_key": "f-" + f, f: true})
-		if code != 400 {
-			t.Fatalf("a send with %q: %d %s", f, code, body)
+	// no field of the agent's send releases: an unknown field is refused,
+	// from the sender that hit the bound and from the other participant
+	for _, p := range [][2]string{{"arch", "worker"}, {"worker", "arch"}} {
+		for _, f := range []string{"release", "released", "unhold", "override", "force"} {
+			code, body := w.send(p[0], map[string]any{"conversation": "local:c1", "to": []string{p[1]}, "subject": "x", "text": "t", "idempotency_key": "f-" + p[0] + f, f: true})
+			if code != 400 {
+				t.Fatalf("a send by %s with %q: %d %s", p[0], f, code, body)
+			}
 		}
 	}
 	out, err = w.conv("held")

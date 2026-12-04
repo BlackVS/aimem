@@ -124,16 +124,22 @@ func replyDepth(q querier, conv, parent int64) (int, error) {
 	return depth + 1, nil
 }
 
-// countFrom is where a count of a key starts: the window's start, or the
-// release that freed the key, whichever is later.
-func countFrom(q querier, now time.Time, kind, key string, window time.Duration) (string, error) {
-	from := now.Add(-window).UTC().Format(timeLayout)
-	var released string
-	err := q.QueryRow(`SELECT at FROM count_starts WHERE kind = ? AND key = ?`, kind, key).Scan(&released)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return "", err
+// countFrom gives the two ends a count of a key reads from: the window's
+// start, and the time of the release that freed the key, if any.
+//
+// The two ends compare differently: a message counts when it is younger
+// than the window (at > start) and not older than the release (at >=
+// released). A send stored in the same microsecond as the release came
+// after it, so it counts; a message stored before the release in that same
+// microsecond counts too, which can only hold early. released is "" when
+// no release freed the key, and every message is at >= "".
+func countFrom(q querier, now time.Time, kind, key string, window time.Duration) (start, released string, err error) {
+	start = now.Add(-window).UTC().Format(timeLayout)
+	err = q.QueryRow(`SELECT at FROM count_starts WHERE kind = ? AND key = ?`, kind, key).Scan(&released)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
 	}
-	return max(from, released), nil
+	return start, released, err
 }
 
 // passed is the first bound the send would pass, with the key it counts;
@@ -168,19 +174,19 @@ func (s *Store) passed(q querier, now string, from string, conv int64, depth int
 			}
 		}
 		for _, key := range keys {
-			start, err := countFrom(q, at, b.Kind, key, b.Window)
+			start, released, err := countFrom(q, at, b.Kind, key, b.Window)
 			if err != nil {
 				return Bound{}, "", err
 			}
 			var n int
 			switch b.Kind {
 			case "sender":
-				err = q.QueryRow(`SELECT COUNT(*) FROM messages WHERE sender = ? AND at > ?`, from, start).Scan(&n)
+				err = q.QueryRow(`SELECT COUNT(*) FROM messages WHERE sender = ? AND at > ? AND at >= ?`, from, start, released).Scan(&n)
 			case "conversation":
-				err = q.QueryRow(`SELECT COUNT(*) FROM messages WHERE conv = ? AND sender != ? AND at > ?`, conv, ServiceSender, start).Scan(&n)
+				err = q.QueryRow(`SELECT COUNT(*) FROM messages WHERE conv = ? AND sender != ? AND at > ? AND at >= ?`, conv, ServiceSender, start, released).Scan(&n)
 			case "pair":
 				err = q.QueryRow(`SELECT COUNT(*) FROM messages m JOIN recipients r ON r.conv = m.conv AND r.seq = m.seq
-WHERE m.sender = ? AND m.at > ? AND r.name = ? AND r.status != 'undeliverable'`, from, start, key[len(from)+1:]).Scan(&n)
+WHERE m.sender = ? AND m.at > ? AND m.at >= ? AND r.name = ? AND r.status != 'undeliverable'`, from, start, released, key[len(from)+1:]).Scan(&n)
 			}
 			if err != nil {
 				return Bound{}, "", err
@@ -340,6 +346,7 @@ CREATE TABLE holds(
  released_seq INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX holds_open ON holds(conv) WHERE released_at = '';
+CREATE INDEX holds_by_conv ON holds(conv, released_seq);
 CREATE TABLE count_starts(
  kind TEXT NOT NULL,
  key TEXT NOT NULL,
