@@ -2,6 +2,7 @@ package msgstore
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -341,5 +342,62 @@ func TestReissueKeyChecksTheReplacedKey(t *testing.T) {
 	}
 	if _, err := s.Claim("work", "kw", "s2", false); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// notAKeyAt, for bind (SaveBinding) and unbind (RemoveBinding): a read
+// that fails after the file opened is refused with nothing changed; a key
+// with white space around it, as ReadKey reads it, is a key; a short file
+// that is no key is replaced and removed as before.
+func TestBindingWritersKeepWhatTheyCannotRead(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	c, err := Canonical(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bp := BindingPath(root, c)
+	if err := os.MkdirAll(filepath.Dir(bp), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	key, _ := NewKey()
+	put := func(text string) []byte {
+		t.Helper()
+		if err := os.WriteFile(bp, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return []byte(text)
+	}
+	same := func(want []byte) {
+		t.Helper()
+		if b, err := os.ReadFile(bp); err != nil || string(b) != string(want) {
+			t.Fatalf("the file at the binding path changed: %q %v", b, err)
+		}
+	}
+	want := put(key + "\n")
+	readBindingFile = func(io.Reader) ([]byte, error) { return nil, errors.New("injected read failure") }
+	if _, _, err := SaveBinding(root, dir, "arch", ""); err == nil || !strings.Contains(err.Error(), "cannot be read") {
+		t.Fatalf("bind over an unreadable file: %v", err)
+	}
+	if _, err := RemoveBinding(root, dir); err == nil || !strings.Contains(err.Error(), "cannot be read") {
+		t.Fatalf("unbind of an unreadable file: %v", err)
+	}
+	readBindingFile = func(r io.Reader) ([]byte, error) { return io.ReadAll(io.LimitReader(r, 64<<10)) }
+	same(want)
+	want = put("  \t" + key + " \r\n\n")
+	for _, err := range []error{func() error { _, _, err := SaveBinding(root, dir, "arch", ""); return err }(), func() error { _, err := RemoveBinding(root, dir); return err }()} {
+		if err == nil || !strings.Contains(err.Error(), "holds a name key") {
+			t.Fatalf("a key with white space around it: %v", err)
+		}
+	}
+	same(want)
+	put("x")
+	if _, _, err := SaveBinding(root, dir, "arch", ""); err != nil {
+		t.Fatalf("bind over a short file that is no key: %v", err)
+	}
+	if _, err := RemoveBinding(root, dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(bp); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unbind left the binding: %v", err)
 	}
 }

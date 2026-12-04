@@ -625,3 +625,18 @@ func TestBoundToItsOwnDefaultWithARelativeRoot(t *testing.T) {
 	}
 	w.claims("b", def)
 }
+
+// Row 15 at bind's own temp file beside the binding: a key that 0.14.0
+// let be registered at that path is not truncated by bind.
+func TestBindKeepsAKeyAtItsTempPath(t *testing.T) {
+	w := newNamesWorld(t)
+	c, err := msgstore.Canonical(w.checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := fmt.Sprintf("%s.%d.tmp", msgstore.BindingPath(w.root, c), os.Getpid())
+	a := w.placeAsOlderAimemDid("a", tmp)
+	w.ok("register", "b", "--client", "claude-code", "--role", "b")
+	w.refused("holds a name key", "bind", "b")
+	w.intact(a)
+}
