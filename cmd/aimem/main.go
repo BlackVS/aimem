@@ -114,6 +114,8 @@ func main() {
 		err = wireCmd(args, os.Stdout)
 	case "session-start":
 		err = sessionStartCmd(args)
+	case "deliver":
+		err = deliverCmd(args)
 	case "handoff":
 		err = handoffCmd(args)
 	case "state-root":
@@ -275,6 +277,10 @@ const mainUsage = `usage: aimem <command> [flags]
                              (docs/SESSION-STATE.md, at most its first
                              8 KiB) as hook JSON; portable (no jq/bash),
                              silent if file missing
+  deliver                    message delivery hook (Claude Code: SessionStart,
+                             UserPromptSubmit, Stop): puts the waiting
+                             messages of the session's name into its
+                             context; silent where no name is configured
   handoff compact [--summarize] [--dry-run]
                              keep the current state in docs/SESSION-STATE.md
                              (above the line <!-- aimem: history below -->,

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -47,7 +48,7 @@ func TestEmptyCheckoutIsWiredAndIdempotent(t *testing.T) {
 			repaired++
 		}
 	}
-	if repaired != 6 { // handoff, two hooks, .mcp.json, two opencode entries
+	if repaired != 7 { // handoff, two handoff hooks, the delivery hooks, .mcp.json, two opencode entries
 		t.Fatalf("repaired %d: %+v", repaired, r.Findings)
 	}
 	// The written files have the installers' shapes, no BOM, a trailing newline.
@@ -113,7 +114,7 @@ func TestInstallerShapesAndForeignKeysSurvive(t *testing.T) {
 		t.Fatalf("%+v", r.Findings)
 	}
 	by := findingsByFile(r)
-	if f := by[".claude/settings.json"]; len(f) != 1 || f[0].Level != "ok" || f[0].Repaired {
+	if f := by[".claude/settings.json"]; len(f) != 2 || f[0].Level != "ok" || f[0].Repaired || f[1].Level != "ok" || !f[1].Repaired {
 		t.Fatalf("claude settings: %+v", f)
 	}
 	s := read(t, filepath.Join(dir, ".claude", "settings.json"))
@@ -159,7 +160,12 @@ func TestInvalidJSONIsNeverOverwritten(t *testing.T) {
 	r := Check(dir, Options{Repair: true})
 	by := findingsByFile(r)
 	for _, f := range []string{".mcp.json", ".claude/settings.json", "opencode.json"} {
-		if fs := by[f]; len(fs) != 1 || fs[0].Level != "fail" {
+		fs := by[f]
+		want := 1
+		if f == ".claude/settings.json" {
+			want = 2 // the handoff hook and the delivery hooks
+		}
+		if len(fs) != want || slices.ContainsFunc(fs, func(f Finding) bool { return f.Level != "fail" }) {
 			t.Fatalf("%s: %+v", f, fs)
 		}
 	}
@@ -279,9 +285,14 @@ func TestBothHookSpellingsSatisfy(t *testing.T) {
 		for _, f := range []string{".claude/settings.json", ".codex/hooks.json"} {
 			dir := t.TempDir()
 			hooks := `{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": ` + jsonString(cmd) + `}]}]}}`
+			if f == ".claude/settings.json" {
+				// with the delivery hooks, so that only the handoff hook is in question
+				hooks = `{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": ` + jsonString(cmd) + `}]}, {"hooks": [{"type": "command", "command": ` + jsonString(guardedDeliverCommand) + `}]}],` +
+					` "UserPromptSubmit": [{"hooks": [{"type": "command", "command": ` + jsonString(guardedDeliverCommand) + `}]}], "Stop": [{"hooks": [{"type": "command", "command": ` + jsonString(guardedDeliverCommand) + `}]}]}}`
+			}
 			write(t, filepath.Join(dir, f), hooks)
 			r := Check(dir, Options{Repair: true})
-			if got := findingsByFile(r)[f]; len(got) != 1 || got[0].Level != "ok" || got[0].Repaired {
+			if got := findingsByFile(r)[f]; len(got) != 1+b2i(f == ".claude/settings.json") || slices.ContainsFunc(got, func(f Finding) bool { return f.Level != "ok" || f.Repaired }) {
 				t.Fatalf("%s %q: %+v", f, cmd, got)
 			}
 			if after := read(t, filepath.Join(dir, f)); after != hooks {
@@ -304,4 +315,105 @@ func TestHandoffHookCommandPerClient(t *testing.T) {
 func jsonString(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
+}
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// The message delivery hook (docs/DESIGN-agent-messaging.md, section 5):
+// a repairing run adds it at its three points once, a second run changes
+// nothing, a check-only run reports it missing, and its Stop entry is not
+// a journaling hook, while a journaling Stop hook beside it still is.
+func TestDeliverHooks(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".claude", "settings.json")
+	write(t, path, `{"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "echo mine"}]}]}}`)
+	if f := checkDeliverHooks(dir, path, false); f.Level != "warn" || f.Repaired || !strings.Contains(f.Detail, "SessionStart, UserPromptSubmit, Stop") {
+		t.Fatalf("check only: %+v", f)
+	}
+	if strings.Contains(read(t, path), "aimem deliver") {
+		t.Fatal("a check-only run wrote")
+	}
+	if f := checkDeliverHooks(dir, path, true); f.Level != "ok" || !f.Repaired {
+		t.Fatalf("repair: %+v", f)
+	}
+	first := read(t, path)
+	if strings.Count(first, guardedDeliverCommand) != 3 || !strings.Contains(first, "echo mine") {
+		t.Fatalf("written:\n%s", first)
+	}
+	if f := checkDeliverHooks(dir, path, true); f.Level != "ok" || f.Repaired {
+		t.Fatalf("second run: %+v", f)
+	}
+	if read(t, path) != first {
+		t.Fatal("a second run rewrote the file")
+	}
+	r := Check(dir, Options{Repair: false})
+	for _, f := range findingsByFile(r)[".claude/settings.json"] {
+		if strings.Contains(f.Detail, "journal every turn twice") {
+			t.Fatalf("the delivery's Stop entry counted as a journaling hook: %+v", f)
+		}
+	}
+	write(t, path, strings.Replace(first, `"Stop": [`, `"Stop": [{"hooks": [{"type": "command", "command": "aimem submit-claude"}]}, `, 1))
+	r = Check(dir, Options{Repair: false})
+	found := false
+	for _, f := range findingsByFile(r)[".claude/settings.json"] {
+		found = found || (f.Level == "fail" && strings.Contains(f.Detail, "Stop hook(s) would journal every turn twice"))
+	}
+	if !found {
+		t.Fatalf("a journaling Stop hook beside the delivery's was not refused: %+v", r.Findings)
+	}
+}
+
+// The exemption from the project-level journaling-hook check holds only
+// for what the wiring itself writes, and only under Stop.
+func TestDeliverExemptionIsExact(t *testing.T) {
+	g := guardedDeliverCommand
+	hook := func(typ, cmd string) string {
+		return `{"type": ` + jsonString(typ) + `, "command": ` + jsonString(cmd) + `}`
+	}
+	for _, c := range []struct {
+		name    string
+		event   string
+		entry   string
+		refused bool
+	}{
+		{"the command the wiring writes", "Stop", `{"hooks": [` + hook("command", g) + `]}`, false},
+		{"the bare command", "Stop", `{"hooks": [` + hook("command", "aimem deliver") + `]}`, true},
+		{"other arguments", "Stop", `{"hooks": [` + hook("command", strings.Replace(g, "aimem deliver", "aimem deliver --x", 1)) + `]}`, true},
+		{"a path-prefixed binary", "Stop", `{"hooks": [` + hook("command", "/usr/local/bin/aimem deliver") + `]}`, true},
+		{"a quoted binary", "Stop", `{"hooks": [` + hook("command", `"aimem" deliver`) + `]}`, true},
+		{"chained with ;", "Stop", `{"hooks": [` + hook("command", g+"; aimem submit-claude") + `]}`, true},
+		{"chained with &&", "Stop", `{"hooks": [` + hook("command", g+" && aimem submit-claude") + `]}`, true},
+		{"piped", "Stop", `{"hooks": [` + hook("command", g+" | aimem submit-claude") + `]}`, true},
+		{"a newline", "Stop", `{"hooks": [` + hook("command", g+"\naimem submit-claude") + `]}`, true},
+		{"a second hook in the entry", "Stop", `{"hooks": [` + hook("command", g) + `, ` + hook("command", "aimem submit-claude") + `]}`, true},
+		{"another type", "Stop", `{"hooks": [` + hook("prompt", g) + `]}`, true},
+		{"under StopFailure", "StopFailure", `{"hooks": [` + hook("command", g) + `]}`, true},
+		{"under PreCompact", "PreCompact", `{"hooks": [` + hook("command", g) + `]}`, true},
+	} {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, ".claude", "settings.json"), `{"hooks": {"`+c.event+`": [`+c.entry+`]}}`)
+		r := Check(dir, Options{Repair: false})
+		refused := false
+		for _, f := range findingsByFile(r)[".claude/settings.json"] {
+			refused = refused || (f.Level == "fail" && strings.Contains(f.Detail, "would journal every turn twice"))
+		}
+		if refused != c.refused {
+			t.Errorf("%s: refused = %v, want %v", c.name, refused, c.refused)
+		}
+	}
+	// The check looks only at Stop, StopFailure and PreCompact: the
+	// delivery's entries under SessionStart and UserPromptSubmit are never
+	// journaling hooks, in any spelling.
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, ".claude", "settings.json"), `{"hooks": {"SessionStart": [{"hooks": [`+hook("command", "aimem deliver; x")+`]}], "UserPromptSubmit": [{"hooks": [`+hook("command", "x")+`]}]}}`)
+	for _, f := range findingsByFile(Check(dir, Options{Repair: false}))[".claude/settings.json"] {
+		if strings.Contains(f.Detail, "journal every turn twice") {
+			t.Fatalf("%+v", f)
+		}
+	}
 }

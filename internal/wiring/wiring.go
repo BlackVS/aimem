@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -101,8 +102,17 @@ func handoffHookCommand(client string) string {
 }
 
 // stopHooks at project level journal every turn twice (they belong to the
-// user-level install).
+// user-level install). The message delivery's own Stop entry journals
+// nothing and is not one of them.
 var stopHooks = []string{"Stop", "StopFailure", "PreCompact"}
+
+// guardedDeliverCommand is the delivery hook as Claude Code gets it,
+// guarded like the handoff hook.
+const guardedDeliverCommand = "command -v aimem >/dev/null 2>&1 && aimem deliver || true"
+
+// deliverEvents are the points of delivery (docs/DESIGN-agent-messaging.md,
+// section 5): a session's start, a new prompt and the end of a turn.
+var deliverEvents = []string{"SessionStart", "UserPromptSubmit", "Stop"}
 
 const handoffTemplate = `# Session State
 
@@ -126,6 +136,7 @@ func Check(dir string, o Options) Report {
 	var r Report
 	r.Findings = append(r.Findings, checkHandoff(dir, o.Repair))
 	r.Findings = append(r.Findings, checkHooks(dir, filepath.Join(dir, ".claude", "settings.json"), "Claude Code", o)...)
+	r.Findings = append(r.Findings, checkDeliverHooks(dir, filepath.Join(dir, ".claude", "settings.json"), o.Repair))
 	r.Findings = append(r.Findings, checkHooks(dir, filepath.Join(dir, ".codex", "hooks.json"), "Codex", o)...)
 	r.Findings = append(r.Findings, checkMCPJSON(dir, filepath.Join(dir, ".mcp.json"), o.Repair))
 	r.Findings = append(r.Findings, checkOpenCode(dir, filepath.Join(dir, "opencode.json"), o.Repair)...)
@@ -235,9 +246,12 @@ func writeAtomic(root, path string, data []byte, mode os.FileMode) error {
 
 // hookEntry is the shape both clients use inside hooks.<Event>.
 type hookEntry struct {
-	Hooks []struct {
-		Command string `json:"command"`
-	} `json:"hooks"`
+	Hooks []hookCommand `json:"hooks"`
+}
+
+type hookCommand struct {
+	Type    string `json:"type"`
+	Command string `json:"command"`
 }
 
 // checkHooks verifies the SessionStart handoff hook in a Claude Code
@@ -265,9 +279,9 @@ func checkHooks(root, path, client string, o Options) []Finding {
 			continue
 		}
 		// Decoded, not text-matched: `[ ]`, a multi-line empty array and
-		// null hold no hook.
-		var list []json.RawMessage
-		if json.Unmarshal(raw, &list) != nil || len(list) > 0 {
+		// null hold no hook. The delivery's entry journals nothing.
+		var list []hookEntry
+		if json.Unmarshal(raw, &list) != nil || slices.ContainsFunc(list, func(e hookEntry) bool { return ev != "Stop" || !isDeliverEntry(e) }) {
 			present = append(present, ev)
 		}
 	}
@@ -316,6 +330,64 @@ func hasHandoffHook(entries []hookEntry) bool {
 		}
 	}
 	return false
+}
+
+// isDeliverEntry reports an entry that is exactly what the wiring writes
+// for the delivery: one hook, of type command, with the guarded command.
+// Any other spelling, argument, chained command or second hook is not.
+func isDeliverEntry(e hookEntry) bool {
+	return len(e.Hooks) == 1 && isDeliverHook(e.Hooks[0])
+}
+
+func isDeliverHook(h hookCommand) bool {
+	return h.Type == "command" && h.Command == guardedDeliverCommand
+}
+
+// checkDeliverHooks verifies the message delivery hook in Claude Code's
+// settings.json at its three points and adds what is missing. The hook
+// prints nothing in a checkout that configures no name.
+func checkDeliverHooks(root, path string, repair bool) Finding {
+	rel := relName(path)
+	obj, mode, _, err := readObject(root, path)
+	if err != nil {
+		return Finding{File: rel, Level: "fail", Detail: "unreadable: " + err.Error(), Fix: "repair the file by hand; nothing was written"}
+	}
+	hooks := object{}
+	if raw, ok := obj["hooks"]; ok {
+		if json.Unmarshal(raw, &hooks) != nil || hooks == nil {
+			return Finding{File: rel, Level: "fail", Detail: "hooks is not a JSON object", Fix: "repair the file by hand; nothing was written"}
+		}
+	}
+	var missing []string
+	for _, ev := range deliverEvents {
+		var entries []hookEntry
+		if raw, ok := hooks[ev]; ok && json.Unmarshal(raw, &entries) != nil {
+			return Finding{File: rel, Level: "fail", Detail: "hooks." + ev + " is not an array", Fix: "repair the file by hand; nothing was written"}
+		}
+		if !slices.ContainsFunc(entries, isDeliverEntry) {
+			missing = append(missing, ev)
+		}
+	}
+	if len(missing) == 0 {
+		return Finding{File: rel, Level: "ok", Detail: "Claude Code message delivery hooks present"}
+	}
+	if !repair {
+		return Finding{File: rel, Level: "warn", Detail: "Claude Code message delivery hook missing at " + strings.Join(missing, ", "), Fix: "run without --no-repair to add it"}
+	}
+	for _, ev := range missing {
+		var list []json.RawMessage
+		if raw, ok := hooks[ev]; ok {
+			json.Unmarshal(raw, &list)
+		}
+		entry, _ := marshalPlain(map[string]any{"hooks": []map[string]any{{"type": "command", "command": guardedDeliverCommand, "timeout": 10}}}, "")
+		list = append(list, entry)
+		hooks[ev] = rawPlain(list)
+	}
+	obj["hooks"] = rawPlain(hooks)
+	if err := writeObject(root, path, obj, mode); err != nil {
+		return Finding{File: rel, Level: "fail", Detail: "cannot write: " + err.Error()}
+	}
+	return Finding{File: rel, Level: "ok", Detail: "Claude Code message delivery hook added at " + strings.Join(missing, ", "), Repaired: true}
 }
 
 // checkMCPJSON verifies mcpServers.aimem in Claude Code's .mcp.json.

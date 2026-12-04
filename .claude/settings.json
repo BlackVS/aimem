@@ -1,16 +1,47 @@
 {
-    "hooks":  {
-                  "SessionStart":  [
-                                       {
-                                           "hooks":  [
-                                                         {
-                                                             "type":  "command",
-                                                             "command":  "aimem session-start",
-                                                             "timeout":  10,
-                                                             "statusMessage":  "Loading session handoff"
-                                                         }
-                                                     ]
-                                       }
-                                   ]
-              }
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "aimem session-start",
+            "timeout": 10,
+            "statusMessage": "Loading session handoff"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v aimem >/dev/null 2>&1 && aimem deliver || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v aimem >/dev/null 2>&1 && aimem deliver || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v aimem >/dev/null 2>&1 && aimem deliver || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
 }

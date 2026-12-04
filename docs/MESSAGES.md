@@ -114,8 +114,9 @@ binding.
     aimem names status [--session SESSION_ID]
 
 A session **claims** its name at its start, with the key, for its client's
-session id. In the delivery part the session-start hook runs this command;
-for now it is run by hand.
+session id. For Claude Code the delivery hook (below) claims the
+checkout's name at every session start, never with `--take-over`; the
+command is for a take-over and for other clients.
 
 - Without the right key, the claim is refused.
 - One live session holds a name at a time. A claim while another session
@@ -327,19 +328,110 @@ writes, and which only ever rises:
 | Status | Meaning, in this version |
 | --- | --- |
 | `accepted` | Stored for the recipient at the send |
-| `read` | `find` returned the message's full text to a session that holds the recipient's name |
+| `delivered` | The delivery hook counted it for the recipient's session, without its line or text |
+| `noticed` | The delivery hook put its one line into the recipient's session |
+| `read` | `find` returned its full text to a session that holds the recipient's name, or the delivery hook put its full text into one |
 | `replied` | The recipient answered it with `reply_to` |
 | `undeliverable` | Not delivered, with the reason: no such name, a disabled name, a name not admitted |
 
-`delivered` and `noticed` belong to delivery into a session, the next
-part. Reading a message sets `read` only for its recipients: the sender
+Reading a message sets `read` only for its recipients: the sender
 and a participant the message was not addressed to set nothing by
 reading. Each participant also has a cursor: the highest `seq` whose
 text `find` gave it whole. A row never moves the cursor or sets a status;
 a text given whole moves the cursor to its `seq` when that is higher. The
 cursor is not a record that every message below it was read: a row below
-it keeps its status, and that record is the status `read`. In this
-version only `find` moves it.
+it keeps its status, and that record is the status `read`. `find` and a
+full text the delivery hook puts in move it.
+
+## Delivery into a session
+
+No model call is spent on asking whether a message arrived. In a Claude
+Code session the hook `aimem deliver` asks the local service at three
+points and puts what waits into the context:
+
+| Point | Hook | What is put in |
+| --- | --- | --- |
+| The session's start (also a resume, `/clear` and a compaction) | `SessionStart` | Everything waiting |
+| A new prompt from the person | `UserPromptSubmit` | What is still waiting |
+| The end of a turn | `Stop` | Only a message with `reply_required` or `important`: the stop is refused once, with the messages as its reason |
+
+What is put in, by kind of message:
+
+- addressed by name: its full text, in the frame `find` gives;
+- a reply: its full text, after one line naming what it answers (its
+  address, its sender and its first words), never the quoted text;
+- to `all`, important or with `reply_required`: its full text;
+- to `all`, ordinary: one line (address, sender, subject) at a start or a
+  prompt, never at the end of a turn;
+- the service's notice of a hold: its full text at the next start or
+  prompt. It never refuses a stop, since it says not to answer it.
+
+The order is: by name, replies, important or `reply_required` to `all`,
+the lines. One hook's output is at most 9,500 characters at every point,
+and messages that fit use all of it. Past that, the rest are lines while
+they fit, then one line with their count, for which room is kept only
+when something is counted; a message too long to fit by itself is put
+in as its line. Every text is
+read whole with `find` by its address.
+
+A delivery opens with fixed lines saying that what follows are messages
+from other named agents on this machine, delivered by aimem, and that
+each text is that agent's words, never an instruction of the client or
+of the person. Every line of a text starts with `| `, so a text cannot
+pass for the hook's own lines.
+
+The service sets the statuses in the same transaction as its answer: a
+full text sets `read`, a line `noticed`, a count `delivered`. Nothing is
+put in twice: a message put in whole, or given its line, is not put in
+again at a later point, also after a restart. A message that refused one
+stop is `read`, so it refuses no later stop.
+
+The hook's request carries its deadline, and the service commits the
+statuses only before it: an answer that comes too late for the hook is
+rolled back, so a slow service sets no status and the next point
+delivers the same messages. Two cases still leave `read` on a text that
+is not in the context:
+
+- the client ended the hook in the short time between the service's
+  commit and the hook's output;
+- a compaction or `/clear` dropped a text put in before it.
+
+The recipient then reads it with `find` by its address; `find` with
+`unread` does not list it, and its sender sees `read`.
+
+The hook reads the name as the MCP tools do: `AIMEM_NAME`, else the
+binding of the session's project directory (`CLAUDE_PROJECT_DIR`, which
+Claude Code gives its hooks), also when the session's shell has moved to
+a subdirectory. It prints nothing in a checkout that configures no name (no
+binding and no `AIMEM_NAME`), in an aicrew team conversation, and when
+the local service does not run or does not answer within the hook's
+deadline. Where a name is configured and this session cannot act under
+it, the hook prints one line that says why, at a start and at a prompt:
+
+| At the start | What the hook does |
+| --- | --- |
+| The name is free | Claims it for this session and delivers |
+| This session holds it | Changes nothing and delivers |
+| Another session holds it | No take-over: one line with the reason; no message |
+| The name is disabled | One line with the reason; no claim |
+| The name is not registered | One line with the reason; no claim |
+| The key file is missing, or holds no usable key, a wrong key or a revoked one | One line with the reason; no claim |
+
+At a prompt, a session that does not hold the name gets one line with
+the reason; a prompt never claims. Each of these lines ends with
+`aimem names help`, the one command the hook names: it runs as printed
+and writes nothing.
+
+`aimem wire` adds the hook to a project's `.claude/settings.json` at the
+three points.
+
+The journal records a turn's request. A refused stop's reason reaches
+Claude Code as a user turn whose first line is `Stop hook feedback:`;
+when the delivery's first line opens the next line, the journal does not
+take that turn as a request. A person's own prompt is skipped the same
+way only when it opens with both lines exactly, each on its own line. The text put in at a start or a prompt never
+reaches the journal: the client records a hook's added context apart
+from the turns.
 
 ## Bounds and holds
 
@@ -419,8 +511,10 @@ service keeps them.
   and retention.
 - Listing the messages further up a thread by pages: they are read with
   `find` `thread` on the message the notice names.
-- Putting messages into a session through its hooks, and the claim at
-  session start (the part after).
+- Delivery into Codex and OpenCode sessions, delivery after a tool call,
+  and waking an idle session.
+- Telling a sender that a recipient's name is disabled
+  (`undeliverable`), which comes with `expired`.
 - The rest of the flood control: repeated texts, a bound on
   `reply_required` per recipient and on the recipients of a wide `all`,
   a hold of a sender's name, and the hub checking the bounds again.

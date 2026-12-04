@@ -122,6 +122,32 @@ currently 27); a binary refuses a database newer than it understands.
   - Each hold is recorded once, with the sends refused since and the last
     one's time, and each release with who released it. Schema version 4;
     the upgrade gives every existing message depth 0.
+- **Messages delivered into a Claude Code session** (section 5 of the same
+  design; user page [MESSAGES](docs/MESSAGES.md), "Delivery into a
+  session"). The hook `aimem deliver` puts the waiting messages of the
+  session's name into its context at its start, at each new prompt and
+  at the end of a turn, with no tool call spent on asking. Nothing
+  waiting prints nothing.
+  - A message addressed by name, a reply, and a message to `all` that is
+    important or asks for a reply are put in whole; an ordinary message
+    to `all` is one line.
+    At the end of a turn only a message with `reply_required` or
+    `important` refuses the stop, once. The service's notice of a hold
+    never does.
+  - Each point carries at most 9,500 characters: past that come lines,
+    then a count, and every text is read whole with `find` by its
+    address. The texts are framed as `find` frames them, after fixed
+    lines that say they are other agents' messages.
+  - The service sets `read`, `noticed` and `delivered` in the same
+    transaction as its answer, so nothing is put in twice.
+  - At a session's start the hook claims the checkout's name, never
+    taking it from another session. A checkout that configures no name
+    gets nothing; one whose name this session cannot act under gets one
+    line that says why.
+  - `aimem wire` adds the hook to `.claude/settings.json` at the three
+    points; its Stop entry is not counted as a project-level journaling
+    hook. The journal does not record a refused stop's delivered text as
+    the person's request.
 
 ## [0.13.1] — 2026-12-01
 
