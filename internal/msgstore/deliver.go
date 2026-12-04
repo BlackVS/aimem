@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -65,8 +66,11 @@ type waiting struct {
 }
 
 // whole reports whether a message is put in as its full text: everything
-// but an ordinary message to all, which is one line.
-func (w waiting) whole() bool { return w.m.ReplyTo > 0 || !w.m.ToAll || w.m.Important }
+// but an ordinary message to all, which is one line. A message to all that
+// asks for a reply is not ordinary: its question is put in whole.
+func (w waiting) whole() bool {
+	return w.m.ReplyTo > 0 || !w.m.ToAll || w.m.Important || w.m.ReplyRequired
+}
 
 // stops reports whether a message refuses the end of a turn: a required
 // reply or an important message, never the service's own notice of a hold,
@@ -76,14 +80,15 @@ func (w waiting) stops() bool {
 }
 
 // order is the place of a message's kind in a delivery: addressed by name,
-// replies, important to all, then the lines of ordinary messages to all.
+// replies, important to all or asking for a reply, then the lines of
+// ordinary messages to all.
 func (w waiting) order() int {
 	switch {
 	case w.m.ReplyTo == 0 && !w.m.ToAll:
 		return 0
 	case w.m.ReplyTo > 0:
 		return 1
-	case w.m.Important:
+	case w.m.Important || w.m.ReplyRequired:
 		return 2
 	}
 	return 3
@@ -185,16 +190,35 @@ func (s *Store) compose(tx *sql.Tx, name, point string, ws []waiting) (Delivery,
 		picked = append(picked, w)
 	}
 	// stable by kind, oldest first within a kind
-	for i := 1; i < len(picked); i++ {
-		for j := i; j > 0 && picked[j].order() < picked[j-1].order(); j-- {
-			picked[j], picked[j-1] = picked[j-1], picked[j]
+	sort.SliceStable(picked, func(i, j int) bool { return picked[i].order() < picked[j].order() })
+	// Without a count line the whole budget is the messages'. Only when
+	// something is counted is room kept for that line, at its largest.
+	plan, err := planned(tx, name, point, picked, 0)
+	if err != nil {
+		return Delivery{}, err
+	}
+	if len(plan.set["delivered"]) > 0 {
+		reserve := 2 + utf8.RuneCountInString(countLine(len(picked), name))
+		if plan, err = planned(tx, name, point, picked, reserve); err != nil {
+			return Delivery{}, err
 		}
 	}
-	head := deliveryHead(name, point)
+	return s.apply(tx, name, point, plan)
+}
+
+// deliveryPlan is what one delivery puts in and the status each message
+// gets for it.
+type deliveryPlan struct {
+	parts []string
+	set   map[string][]waiting
+}
+
+// planned fits the picked messages into DeliveryLimit less reserve, in
+// their order: each whole where its text fits, else as its line, else
+// counted.
+func planned(tx *sql.Tx, name, point string, picked []waiting, reserve int) (deliveryPlan, error) {
 	var parts []string
-	used := utf8.RuneCountInString(head)
-	// Room is kept for the count line at its largest: every message counted.
-	reserve := 2 + utf8.RuneCountInString(countLine(len(picked), name))
+	used := utf8.RuneCountInString(deliveryHead(name, point))
 	room := func(text string) bool {
 		return used+2+utf8.RuneCountInString(text) <= DeliveryLimit-reserve
 	}
@@ -202,13 +226,12 @@ func (s *Store) compose(tx *sql.Tx, name, point string, ws []waiting) (Delivery,
 		parts = append(parts, text)
 		used += 2 + utf8.RuneCountInString(text)
 	}
-	var out Delivery
 	set := map[string][]waiting{}
 	for _, w := range picked {
 		if w.whole() {
 			text, err := wholeText(tx, w)
 			if err != nil {
-				return Delivery{}, err
+				return deliveryPlan{}, err
 			}
 			if room(text) {
 				add(text)
@@ -230,9 +253,16 @@ func (s *Store) compose(tx *sql.Tx, name, point string, ws []waiting) (Delivery,
 	if n := len(set["delivered"]); n > 0 {
 		add(countLine(n, name))
 	}
-	if len(parts) == 0 {
+	return deliveryPlan{parts: parts, set: set}, nil
+}
+
+// apply sets the statuses of a plan and gives its text.
+func (s *Store) apply(tx *sql.Tx, name, point string, p deliveryPlan) (Delivery, error) {
+	if len(p.parts) == 0 {
 		return Delivery{}, nil
 	}
+	var out Delivery
+	set := p.set
 	now := s.now()
 	for _, st := range []string{"read", "noticed", "delivered"} {
 		for _, w := range set[st] {
@@ -255,7 +285,7 @@ func (s *Store) compose(tx *sql.Tx, name, point string, ws []waiting) (Delivery,
 	if err := s.step("deliver"); err != nil {
 		return Delivery{}, err
 	}
-	out.Text = head + "\n\n" + strings.Join(parts, "\n\n")
+	out.Text = deliveryHead(name, point) + "\n\n" + strings.Join(p.parts, "\n\n")
 	out.Refuse = point == PointStop
 	return out, nil
 }

@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"aimem/internal/adapter"
@@ -180,7 +181,11 @@ func deliverAsk(env deliverEnv, session, point string) (string, bool) {
 func claimAtStart(env deliverEnv, id msgstore.Identity, session string) (string, bool) {
 	key, err := msgstore.ReadKey(id.KeyFile)
 	if err != nil {
-		return noMessages(msgstore.PointStart, fmt.Sprintf("the name %s cannot be claimed: %v", msgstore.Address(id.Name), err)), false
+		why := fmt.Sprintf("the name %s cannot be claimed: %v", msgstore.Address(id.Name), err)
+		if _, serr := os.Stat(id.KeyFile); errors.Is(serr, os.ErrNotExist) {
+			why += ". " + reissueLine(env, id)
+		}
+		return noMessages(msgstore.PointStart, why), false
 	}
 	code, data, err := env.call(http.MethodPost, namePath(id.Name, "/claim"), map[string]any{
 		"key": key, "session": session, "take_over": false,
@@ -203,7 +208,25 @@ func claimAtStart(env deliverEnv, id msgstore.Identity, session string) (string,
 			"the name %s is held by another session. To move it to this session, run `aimem names claim %s --session %s --take-over`",
 			msgstore.Address(id.Name), id.Name, session)), false
 	}
+	if e.Code == "key" {
+		// The service's reason may name reissue-key for the default key
+		// file; the line names the one command for this checkout's file.
+		why, _, _ := strings.Cut(e.Error, "; the operator")
+		return noMessages(msgstore.PointStart, fmt.Sprintf("the name %s cannot be claimed: %s. %s",
+			msgstore.Address(id.Name), why, reissueLine(env, id))), false
+	}
 	return noMessages(msgstore.PointStart, e.Error), false
+}
+
+// reissueLine names the command that gives this checkout a key the name
+// accepts: reissue-key writes the default key file unless told another,
+// so a binding's own key file is named.
+func reissueLine(env deliverEnv, id msgstore.Identity) string {
+	cmd := "aimem names reissue-key " + id.Name
+	if id.KeyFile != msgstore.DefaultKeyFile(env.root, id.Name) {
+		cmd += ` --key-file "` + id.KeyFile + `"`
+	}
+	return "The operator issues a new key into this checkout's key file with `" + cmd + "`; the next session start claims the name"
 }
 
 // noMessages is the one line for a session that gets no messages although

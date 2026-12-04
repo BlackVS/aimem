@@ -12,7 +12,6 @@ import (
 	"os"
 	"strings"
 	"time"
-	"unicode"
 
 	"aimem/internal/ident"
 	"aimem/internal/msgstore"
@@ -249,15 +248,20 @@ func promptText(raw json.RawMessage) (string, bool) {
 const stopFeedback = "Stop hook feedback:"
 
 // isDelivery reports a user turn that carries the message delivery's
-// refused stop: the client's stop-feedback line, then the delivery's fixed
-// first line. Its text is another agent's message, never the person's
-// request, so it does not start a turn. A person's own prompt that opens
-// with both lines exactly is skipped too. The text a delivery puts in at a
-// session's start or a new prompt never reaches here: the client records a
-// hook's added context as an attachment, not a user turn.
+// refused stop: the client's stop-feedback line, a line break, and the
+// delivery's fixed first line opening the next line. Its text is another
+// agent's message, never the person's request, so it does not start a
+// turn. A person's own prompt is skipped only when it opens with both
+// lines exactly. The text a delivery puts in at a session's start or a new
+// prompt never reaches here: the client records a hook's added context as
+// an attachment, not a user turn.
 func isDelivery(text string) bool {
-	rest, ok := strings.CutPrefix(text, stopFeedback)
-	return ok && strings.HasPrefix(strings.TrimLeftFunc(rest, unicode.IsSpace), msgstore.DeliveryOpening)
+	for _, br := range []string{"\n", "\r\n"} {
+		if strings.HasPrefix(text, stopFeedback+br+msgstore.DeliveryOpening) {
+			return true
+		}
+	}
+	return false
 }
 
 // transcriptTurnStart returns where parseTranscript starts reading: the

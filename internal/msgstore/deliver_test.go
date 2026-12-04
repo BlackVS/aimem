@@ -350,11 +350,16 @@ func TestDeliverReplyLineIsOneLine(t *testing.T) {
 // and in a ref, so a notice line's subject is one line from the start.
 func TestSendRefusesLineBreaksInOneLineFields(t *testing.T) {
 	s := world(t, "a", "b")
-	for _, br := range []string{"\n", "\r", " ", " ", "\u0085", "\t"} {
-		if _, err := s.Send("a", "s-a", SendRequest{To: []string{"b"}, Subject: "x" + br + "y", Text: "t", IdempotencyKey: "s" + br}); kind(err) != "invalid" {
+	// The control: the same request with one-line fields is accepted, so
+	// each refusal below is its field's.
+	if _, err := s.Send("a", "s-a", SendRequest{To: []string{"b"}, Subject: "x y", Text: "t", Refs: []string{"r f"}, IdempotencyKey: "ok"}); err != nil {
+		t.Fatalf("one-line fields: %v", err)
+	}
+	for i, br := range []string{"\n", "\r", "\u2028", "\u2029", "\u0085", "\t"} {
+		if _, err := s.Send("a", "s-a", SendRequest{To: []string{"b"}, Subject: "x" + br + "y", Text: "t", IdempotencyKey: fmt.Sprintf("s%d", i)}); kind(err) != "invalid" || !strings.Contains(err.Error(), "subject") {
 			t.Fatalf("subject with %q: %v", br, err)
 		}
-		if _, err := s.Send("a", "s-a", SendRequest{To: []string{"b"}, Subject: "x", Text: "t", Refs: []string{"r" + br + "f"}, IdempotencyKey: "r" + br}); kind(err) != "invalid" {
+		if _, err := s.Send("a", "s-a", SendRequest{To: []string{"b"}, Subject: "x", Text: "t", Refs: []string{"r" + br + "f"}, IdempotencyKey: fmt.Sprintf("r%d", i)}); kind(err) != "invalid" || !strings.Contains(err.Error(), "ref") {
 			t.Fatalf("ref with %q: %v", br, err)
 		}
 	}
@@ -376,5 +381,70 @@ func TestDeliverCountLineFitsWithTheLongestName(t *testing.T) {
 	d := deliver(t, s, long, PointStart)
 	if n := utf8.RuneCountInString(d.Text); n > DeliveryLimit || len(d.Counted) == 0 {
 		t.Fatalf("%d characters, %d counted", n, len(d.Counted))
+	}
+}
+
+// A message to all that asks for a reply is put in whole at a prompt, with
+// the important ones, and refuses the end of a turn once.
+func TestDeliverBroadcastAskingForAReply(t *testing.T) {
+	for _, point := range []string{PointPrompt, PointStop} {
+		s := world(t, "a", "b", "c")
+		send(t, s, "a", SendRequest{To: []string{"b", "c"}, Subject: "start", Text: "t"})
+		deliver(t, s, "b", PointStart) // the opening message, by name
+		note := send(t, s, "a", SendRequest{Conversation: "local:c1", To: []string{"all"}, Subject: "note", Text: "an ordinary note"})
+		ask := send(t, s, "a", SendRequest{Conversation: "local:c1", To: []string{"all"}, Subject: "asks", Text: "which port do you use?", ReplyRequired: true})
+		d := deliver(t, s, "b", point)
+		if point == PointStop && !d.Refuse {
+			t.Fatalf("stop not refused: %+v", d)
+		}
+		if !strings.Contains(d.Text, "| which port do you use?") || statusOf(t, s, ask, "b") != "read" {
+			t.Fatalf("%s:\n%s", point, d.Text)
+		}
+		// The ordinary note stays a line at a prompt, after the question;
+		// at a stop it is not put in.
+		if point == PointPrompt && (statusOf(t, s, note, "b") != "noticed" || strings.Index(d.Text, "which port") > strings.Index(d.Text, note.Address)) {
+			t.Fatalf("prompt order or note:\n%s", d.Text)
+		}
+		if point == PointStop && statusOf(t, s, note, "b") != "accepted" {
+			t.Fatalf("stop put the note in:\n%s", d.Text)
+		}
+		if again := deliver(t, s, "b", PointStop); again.Refuse {
+			t.Fatalf("%s: refused again:\n%s", point, again.Text)
+		}
+	}
+}
+
+// A sole message whose output is exactly DeliveryLimit is put in whole:
+// room for a count line is kept only when something is counted.
+func TestDeliverExactlyAtTheLimit(t *testing.T) {
+	size := func(n, k int) int {
+		s := world(t, "a", "b")
+		send(t, s, "a", SendRequest{To: []string{"b"}, Subject: "full", Text: strings.Repeat("\n", n) + strings.Repeat("e", k)})
+		d := deliver(t, s, "b", PointPrompt)
+		if len(d.Read) == 0 {
+			return DeliveryLimit + 1 // not whole: it did not fit
+		}
+		return utf8.RuneCountInString(d.Text)
+	}
+	// The largest count of line breaks that still fits, then letters to
+	// fill the rest: the frame's own counts make the size not quite linear.
+	lo, hi := 0, 3200
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if size(mid, 1) <= DeliveryLimit {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	n, k := lo, 1+DeliveryLimit-size(lo, 1)
+	s := world(t, "a", "b")
+	m := send(t, s, "a", SendRequest{To: []string{"b"}, Subject: "full", Text: strings.Repeat("\n", n) + strings.Repeat("e", k)})
+	d := deliver(t, s, "b", PointPrompt)
+	if got := utf8.RuneCountInString(d.Text); got != DeliveryLimit {
+		t.Fatalf("output %d characters, want exactly %d (n %d, k %d)", got, DeliveryLimit, n, k)
+	}
+	if !strings.Contains(d.Text, strings.Repeat("e", k)) || statusOf(t, s, m, "b") != "read" || len(d.Counted) != 0 {
+		t.Fatalf("not whole: read %v noticed %v counted %v", d.Read, d.Noticed, d.Counted)
 	}
 }

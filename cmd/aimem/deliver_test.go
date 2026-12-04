@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -256,4 +257,91 @@ func TestDeliverHookSendsItsDeadline(t *testing.T) {
 	if got["deadline"] != deadline.Add(-deliverMargin).Format(time.RFC3339Nano) || got["point"] != "prompt" {
 		t.Fatalf("request: %v", got)
 	}
+}
+
+// The line for a key that is missing or not the name's names the command
+// that fixes it, and that command, run as printed, lets the next session
+// start claim the name: with the default key file and with a binding's own.
+func TestDeliverHookClaimLineFixes(t *testing.T) {
+	for _, own := range []bool{false, true} {
+		for _, state := range []string{"missing", "wrong", "revoked"} {
+			t.Run(fmt.Sprintf("own key file %v, %s", own, state), func(t *testing.T) {
+				w := newNamesWorld(t)
+				w.agent("a")
+				keyFile := msgstore.DefaultKeyFile(w.root, "b")
+				if own {
+					keyFile = filepath.Join(w.checkout, "b-own.key")
+					w.ok("register", "b", "--client", "claude-code", "--role", "test b", "--key-file", keyFile)
+					w.ok("bind", "b", "--key-file", keyFile)
+				} else {
+					w.ok("register", "b", "--client", "claude-code", "--role", "test b")
+					w.ok("bind", "b")
+				}
+				switch state {
+				case "missing":
+					os.Remove(keyFile)
+				case "wrong":
+					writeKey(t, keyFile, w.key("a"))
+				case "revoked":
+					w.ok("revoke-key", "b")
+				}
+				ctx := hookContext(t, w.hook("SessionStart", "S1", map[string]any{"source": "startup"}), "SessionStart")
+				i, j := strings.Index(ctx, "`aimem names "), strings.LastIndex(ctx, "`")
+				if i < 0 || j <= i || strings.Count(ctx, "reissue-key") != 1 {
+					t.Fatalf("no command:\n%s", ctx)
+				}
+				args := shellWords(ctx[i+len("`aimem names ") : j])
+				want := []string{"reissue-key", "b"}
+				if own {
+					want = append(want, "--key-file", keyFile)
+				}
+				if fmt.Sprint(args) != fmt.Sprint(want) {
+					t.Fatalf("command %q, want %q\n%s", args, want, ctx)
+				}
+				w.ok(args...)
+				if out := w.hook("SessionStart", "S2", map[string]any{"source": "startup"}); out != "" {
+					t.Fatalf("start after the fix: %q", out)
+				}
+				w.send("a", map[string]any{"to": []string{"b"}, "subject": "hi", "text": "after the fix", "idempotency_key": "k1"})
+				if ctx := hookContext(t, w.hook("UserPromptSubmit", "S2", nil), "UserPromptSubmit"); !strings.Contains(ctx, "| after the fix") {
+					t.Fatalf("prompt after the fix:\n%s", ctx)
+				}
+			})
+		}
+	}
+}
+
+// A name that is configured but not registered: one line at a start and at
+// a prompt, nothing at a stop.
+func TestDeliverHookUnregisteredName(t *testing.T) {
+	w := newNamesWorld(t)
+	w.agent("a")
+	w.env[msgstore.NameEnv] = "ghost"
+	if ctx := hookContext(t, w.hook("SessionStart", "S1", map[string]any{"source": "startup"}), "SessionStart"); !strings.Contains(ctx, "local:ghost cannot be claimed") {
+		t.Fatalf("start:\n%s", ctx)
+	}
+	if ctx := hookContext(t, w.hook("UserPromptSubmit", "S1", nil), "UserPromptSubmit"); !strings.Contains(ctx, "no name ghost is registered") {
+		t.Fatalf("prompt:\n%s", ctx)
+	}
+	if out := w.hook("Stop", "S1", nil); out != "" {
+		t.Fatalf("stop: %q", out)
+	}
+}
+
+// shellWords splits a command line at spaces, keeping a double-quoted word.
+func shellWords(s string) []string {
+	var out []string
+	for s = strings.TrimSpace(s); s != ""; s = strings.TrimSpace(s) {
+		if s[0] == '"' {
+			k := strings.IndexByte(s[1:], '"')
+			out, s = append(out, s[1:1+k]), s[2+k:]
+			continue
+		}
+		k := strings.IndexByte(s, ' ')
+		if k < 0 {
+			k = len(s)
+		}
+		out, s = append(out, s[:k]), s[k:]
+	}
+	return out
 }

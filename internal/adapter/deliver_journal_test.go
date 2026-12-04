@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,6 +54,21 @@ func TestDeliveredTextIsNotAPrompt(t *testing.T) {
 			name:     "person's prompt with both lines",
 			lines:    []string{user("first", false), assistant("a1", "one"), user(delivery, false), assistant("a2", "two")},
 			wantUser: "first", wantReply: "two",
+		},
+		{
+			// The same reason with the client's line ended by CRLF.
+			name: "refused stop, CRLF",
+			lines: []string{user("fix the build", false), assistant("a1", "done"),
+				user(strings.Replace(delivery, "\n", "\r\n", 1), true), assistant("a2", "answered the message")},
+			wantUser: "fix the build", wantReply: "answered the message",
+		},
+		{
+			// A person's one-line prompt that names both texts is not the
+			// client's shape: it is the turn's request.
+			name: "person's one-line prompt",
+			lines: []string{user("first", false), assistant("a1", "one"),
+				user(stopFeedback+" "+msgstore.DeliveryOpening+" Explain that message.", false), assistant("a2", "two")},
+			wantUser: stopFeedback + " " + msgstore.DeliveryOpening + " Explain that message.", wantReply: "two",
 		},
 		{
 			// Another hook's stop feedback is the turn's request as before,

@@ -360,16 +360,18 @@ What is put in, by kind of message:
 - addressed by name: its full text, in the frame `find` gives;
 - a reply: its full text, after one line naming what it answers (its
   address, its sender and its first words), never the quoted text;
-- to `all`, important: its full text;
+- to `all`, important or with `reply_required`: its full text;
 - to `all`, ordinary: one line (address, sender, subject) at a start or a
   prompt, never at the end of a turn;
 - the service's notice of a hold: its full text at the next start or
   prompt. It never refuses a stop, since it says not to answer it.
 
-The order is: by name, replies, important to `all`, the lines. One
-hook's output is at most 9,500 characters at every point. Past that,
-the rest are lines while they fit, then one line with their count; a
-message too long to fit by itself is put in as its line. Every text is
+The order is: by name, replies, important or `reply_required` to `all`,
+the lines. One hook's output is at most 9,500 characters at every point,
+and messages that fit use all of it. Past that, the rest are lines while
+they fit, then one line with their count, for which room is kept only
+when something is counted; a message too long to fit by itself is put
+in as its line. Every text is
 read whole with `find` by its address.
 
 A delivery opens with fixed lines saying that what follows are messages
@@ -412,16 +414,16 @@ it, the hook prints one line that says why, at a start and at a prompt:
 | This session holds it | Changes nothing and delivers |
 | Another session holds it | No take-over: one line with the command that takes it over |
 | The name is disabled | One line; no claim |
-| No key file, or a key that is not the name's | One line with the reason; no claim |
+| No key file, or a key that is not the name's | One line with the reason and the command that fixes it: `aimem names reissue-key NAME`, with `--key-file` and the path when the checkout's binding names its own key file; no claim |
 
 `aimem wire` adds the hook to a project's `.claude/settings.json` at the
 three points.
 
 The journal records a turn's request. A refused stop's reason reaches
-Claude Code as a user turn that opens with `Stop hook feedback:`; when
-the delivery's first line follows, the journal does not take that turn
-as a request. A person's own prompt that opens with both lines exactly is
-skipped the same way. The text put in at a start or a prompt never
+Claude Code as a user turn whose first line is `Stop hook feedback:`;
+when the delivery's first line opens the next line, the journal does not
+take that turn as a request. A person's own prompt is skipped the same
+way only when it opens with both lines exactly, each on its own line. The text put in at a start or a prompt never
 reaches the journal: the client records a hook's added context apart
 from the turns.
 

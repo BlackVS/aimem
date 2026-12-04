@@ -128,8 +128,9 @@ currently 27); a binary refuses a database newer than it understands.
   session's name into its context at its start, at each new prompt and
   at the end of a turn, with no tool call spent on asking. Nothing
   waiting prints nothing.
-  - A message addressed by name, a reply and an important message to
-    `all` are put in whole; an ordinary message to `all` is one line.
+  - A message addressed by name, a reply, and a message to `all` that is
+    important or asks for a reply are put in whole; an ordinary message
+    to `all` is one line.
     At the end of a turn only a message with `reply_required` or
     `important` refuses the stop, once. The service's notice of a hold
     never does.
