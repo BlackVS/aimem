@@ -417,3 +417,24 @@ func TestKeyFileNotANameInTheKeysDirectory(t *testing.T) {
 	w.ok("register", "b", "--client", "claude-code", "--role", "b", "--key-file", p)
 	w.claims("b", p)
 }
+
+// Row 10e: a spelling K2 does not recognise (here a symbolic link to the
+// keys directory; on a case-insensitive macOS volume, another case) lets a
+// registration write another name's unused default file. K1 still guards
+// it: that name's later plain reissue finds another name's current key in
+// its default file and is refused, naming it, and nothing is lost.
+func TestASpellingK2DoesNotRecogniseIsCaughtByK1(t *testing.T) {
+	w := newNamesWorld(t)
+	w.ok("register", "b", "--client", "claude-code", "--role", "b", "--key-file", filepath.Join(w.checkout, "b-own.key"))
+	link := filepath.Join(t.TempDir(), "keys")
+	if err := os.MkdirAll(msgstore.KeysDir(w.root), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(msgstore.KeysDir(w.root), link); err != nil {
+		t.Skipf("no symbolic link here (%v)", err)
+	}
+	a := w.protect("a", filepath.Join(link, "b.key")) // K2 sees another directory
+	w.refused("the key file holds the current key of local:a", "reissue-key", "b")
+	w.intact(a)
+	w.claims("b", filepath.Join(w.checkout, "b-own.key"))
+}
