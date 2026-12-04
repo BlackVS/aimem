@@ -373,7 +373,10 @@ refusal and is never told of a hold.
 
 **A new conversation** refused at a sender's or a pair's bound is refused
 without a hold, as there is no conversation to hold yet: the reason says
-so, and the count frees as its window moves on.
+so, and the count frees as its window moves on. This is a known limit of
+this version: a participant told that a conversation is held can open a
+new conversation with the same names and go on at the pair's and the
+sender's rate, which hold nothing there until a later part holds a name.
 
 **The release** is the operator's: no MCP tool releases a hold. It frees
 the bound that held: the next reply's depth counts from the release, and

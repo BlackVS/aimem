@@ -516,3 +516,32 @@ func TestUndeliverableAddsNoPairCount(t *testing.T) {
 		t.Fatalf("the first message that reaches x: %v", err)
 	}
 }
+
+// A failure while counting a refused send rolls back: the caller gets the
+// failure, never the refusal, and the count is unchanged.
+func TestInterruptedRefusedCount(t *testing.T) {
+	s, _ := bounded(t, "a", "b")
+	for i := range 5 {
+		trySend(s, "a", SendRequest{To: []string{"b"}, Subject: "m" + string(rune('a'+i)), Text: "t", Conversation: map[bool]string{true: "", false: "local:c1"}[i == 0]})
+	}
+	boom := errors.New("injected")
+	s.fault = func(at string) error {
+		if at == "refused" {
+			return boom
+		}
+		return nil
+	}
+	_, err := trySend(s, "b", SendRequest{Conversation: "local:c1", To: []string{"a"}, Subject: "while held", Text: "t"})
+	if !errors.Is(err, boom) {
+		t.Fatalf("send = %v, want the failure", err)
+	}
+	if h := held(t, s); h[0].Refused != 1 {
+		t.Fatalf("refused = %d after a failed count", h[0].Refused)
+	}
+	s.fault = nil
+	_, err = trySend(s, "b", SendRequest{Conversation: "local:c1", To: []string{"a"}, Subject: "while held", Text: "t"})
+	mustRefuse(t, err, "on_hold")
+	if h := held(t, s); h[0].Refused != 2 {
+		t.Fatalf("refused = %d", h[0].Refused)
+	}
+}

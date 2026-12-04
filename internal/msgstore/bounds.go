@@ -231,13 +231,14 @@ VALUES(?,?,?,?,1,?,?,0,1,0,'','[]',?,'',?,0)`, conv, seq, uuidv7.New(), ServiceS
 	return err
 }
 
-// refuseHeld records one more send refused by conv's hold and returns
-// the refusal; the caller commits before returning it.
-func (s *Store) refuseHeld(tx *sql.Tx, conv, id int64, bound string, limit int) error {
+// countRefused records one more send refused by the hold id. Its error is
+// the write's, which rolls the transaction back; the refusal itself is the
+// caller's to return after the commit.
+func (s *Store) countRefused(tx *sql.Tx, id int64) error {
 	if _, err := tx.Exec(`UPDATE holds SET refused = refused + 1, last_refused = ? WHERE id = ?`, s.now(), id); err != nil {
 		return err
 	}
-	return refuse("on_hold", "%s", holdReason(conv, bound, limit))
+	return s.step("refused") // after the write, so a failure here proves the rollback
 }
 
 // Release ends a conversation's hold. It is the operator's: no tool an

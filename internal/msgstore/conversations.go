@@ -475,7 +475,10 @@ func (s *Store) Send(from, session string, req SendRequest) (Message, error) {
 			if id, bound, limit, err := openHold(tx, conv); err != nil {
 				return err
 			} else if id != 0 {
-				pending = s.refuseHeld(tx, conv, id, bound, limit)
+				if err := s.countRefused(tx, id); err != nil {
+					return err
+				}
+				pending = refuse("on_hold", "%s", holdReason(conv, bound, limit))
 				return nil
 			}
 			if current, err = participants(tx, conv); err != nil {
