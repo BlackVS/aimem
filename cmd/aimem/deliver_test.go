@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -87,7 +88,7 @@ func TestDeliverHookScenario(t *testing.T) {
 	// that takes over, and no message.
 	w.send("a", map[string]any{"conversation": "local:c1", "to": []string{"b"}, "subject": "third", "text": "third message", "idempotency_key": "k3"})
 	ctx = hookContext(t, w.hook("SessionStart", "S2", map[string]any{"source": "startup"}), "SessionStart")
-	if !strings.Contains(ctx, "held by another session") || !strings.Contains(ctx, "aimem names claim b --session S2 --take-over") || strings.Contains(ctx, "third message") {
+	if !strings.Contains(ctx, "held by another session") || !strings.Contains(ctx, "aimem names claim b --session S2 --key-file ") || !strings.Contains(ctx, " --take-over`") || strings.Contains(ctx, "third message") {
 		t.Fatalf("held by another:\n%s", ctx)
 	}
 	if !strings.Contains(w.ok("status", "b", "--session", "S1"), "holds local:b") {
@@ -133,7 +134,7 @@ func TestDeliverHookScenario(t *testing.T) {
 	// A wrong key: one line.
 	writeKey(t, msgstore.DefaultKeyFile(w.root, "b"), w.key("a"))
 	ctx = hookContext(t, w.hook("SessionStart", "S1", map[string]any{"source": "startup"}), "SessionStart")
-	if !strings.Contains(ctx, "does not match") {
+	if !strings.Contains(ctx, "is not the name's") {
 		t.Fatalf("wrong key:\n%s", ctx)
 	}
 	if strings.Contains(w.transcript.String()+ctx, w.key("a")) {
@@ -259,24 +260,131 @@ func TestDeliverHookSendsItsDeadline(t *testing.T) {
 	}
 }
 
-// The line for a key that is missing or not the name's names the command
-// that fixes it, and that command, run as printed, lets the next session
-// start claim the name: with the default key file and with a binding's own.
-func TestDeliverHookClaimLineFixes(t *testing.T) {
+// Every line the hook prints that names a command, in the state that
+// prints it: the command is taken from the line, parsed by the rules the
+// line was quoted for (and by a real POSIX shell where one is present),
+// run, and the next start or prompt shows the result.
+
+// commandIn is the aimem command a printed line names, between the
+// backquotes that open with "`aimem ".
+func commandIn(t *testing.T, ctx string) string {
+	t.Helper()
+	i := strings.Index(ctx, "`aimem ")
+	if i < 0 {
+		t.Fatalf("no command in:\n%s", ctx)
+	}
+	j := strings.Index(ctx[i+1:], "`")
+	if j < 0 || strings.Count(ctx, "`aimem ") != 1 {
+		t.Fatalf("not one command in:\n%s", ctx)
+	}
+	return ctx[i+1 : i+1+j]
+}
+
+// splitCommand undoes shellArg: bare words, and single-quoted words with
+// POSIX's '\” or PowerShell's ” for an embedded quote.
+func splitCommand(t *testing.T, line string, powershell bool) []string {
+	t.Helper()
+	var out []string
+	for line = strings.TrimLeft(line, " "); line != ""; line = strings.TrimLeft(line, " ") {
+		if line[0] != '\'' {
+			k := strings.IndexByte(line, ' ')
+			if k < 0 {
+				k = len(line)
+			}
+			out, line = append(out, line[:k]), line[k:]
+			continue
+		}
+		var b strings.Builder
+		line = line[1:]
+		for {
+			k := strings.IndexByte(line, '\'')
+			if k < 0 {
+				t.Fatalf("unclosed quote in %q", line)
+			}
+			b.WriteString(line[:k])
+			line = line[k+1:]
+			switch {
+			case powershell && strings.HasPrefix(line, "'"):
+				b.WriteByte('\'')
+				line = line[1:]
+				continue
+			case !powershell && strings.HasPrefix(line, `\''`):
+				b.WriteByte('\'')
+				line = line[3:]
+				continue
+			}
+			break
+		}
+		out = append(out, b.String())
+	}
+	return out
+}
+
+// follow runs the command a line names, as the operator would, and gives
+// its arguments. With a POSIX shell present, the shell's own parse of the
+// line must give the same arguments.
+func (w *namesWorld) follow(ctx string) []string {
+	t := w.t
+	t.Helper()
+	line := commandIn(t, ctx)
+	args := splitCommand(t, line, false)
+	if sh, err := exec.LookPath("sh"); err == nil {
+		out, err := exec.Command(sh, "-c", `printf '%s\n'`+strings.TrimPrefix(line, "aimem")).Output()
+		if err != nil {
+			t.Fatalf("sh: %v", err)
+		}
+		if got := strings.Split(strings.TrimSuffix(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n"), "\n"); fmt.Sprint(got) != fmt.Sprint(args[1:]) {
+			t.Fatalf("sh parsed %q, the formatter's rules %q", got, args[1:])
+		}
+	}
+	if args[0] != "aimem" || args[1] != "names" {
+		t.Fatalf("not a names command: %q", args)
+	}
+	w.ok(args[2:]...)
+	return args
+}
+
+func (w *namesWorld) start(session string) string {
+	w.t.Helper()
+	return hookContext(w.t, w.hook("SessionStart", session, map[string]any{"source": "startup"}), "SessionStart")
+}
+
+func (w *namesWorld) prompt(session string) string {
+	w.t.Helper()
+	return hookContext(w.t, w.hook("UserPromptSubmit", session, nil), "UserPromptSubmit")
+}
+
+// delivers checks that a message sent now reaches the session at a prompt.
+func (w *namesWorld) delivers(session, key string) {
+	w.t.Helper()
+	w.send("a", map[string]any{"to": []string{"b"}, "subject": "hi", "text": "reached " + key, "idempotency_key": key})
+	if ctx := w.prompt(session); !strings.Contains(ctx, "| reached "+key) {
+		w.t.Fatalf("not delivered after the fix:\n%s", ctx)
+	}
+}
+
+// keyWorld registers a and b, with b's key in its default file or in its
+// own file (a name with a literal $ in it), and binds the checkout to b.
+func keyWorld(t *testing.T, own bool) (*namesWorld, string) {
+	w := newNamesWorld(t)
+	w.agent("a")
+	keyFile := msgstore.DefaultKeyFile(w.root, "b")
+	if own {
+		keyFile = filepath.Join(w.checkout, "b-$HOME_X.key")
+		w.ok("register", "b", "--client", "claude-code", "--role", "test b", "--key-file", keyFile)
+		w.ok("bind", "b", "--key-file", keyFile)
+	} else {
+		w.ok("register", "b", "--client", "claude-code", "--role", "test b")
+		w.ok("bind", "b")
+	}
+	return w, keyFile
+}
+
+func TestDeliverHookKeyLines(t *testing.T) {
 	for _, own := range []bool{false, true} {
-		for _, state := range []string{"missing", "wrong", "revoked"} {
+		for _, state := range []string{"missing", "wrong", "revoked", "unusable"} {
 			t.Run(fmt.Sprintf("own key file %v, %s", own, state), func(t *testing.T) {
-				w := newNamesWorld(t)
-				w.agent("a")
-				keyFile := msgstore.DefaultKeyFile(w.root, "b")
-				if own {
-					keyFile = filepath.Join(w.checkout, "b-own.key")
-					w.ok("register", "b", "--client", "claude-code", "--role", "test b", "--key-file", keyFile)
-					w.ok("bind", "b", "--key-file", keyFile)
-				} else {
-					w.ok("register", "b", "--client", "claude-code", "--role", "test b")
-					w.ok("bind", "b")
-				}
+				w, keyFile := keyWorld(t, own)
 				switch state {
 				case "missing":
 					os.Remove(keyFile)
@@ -284,64 +392,171 @@ func TestDeliverHookClaimLineFixes(t *testing.T) {
 					writeKey(t, keyFile, w.key("a"))
 				case "revoked":
 					w.ok("revoke-key", "b")
+				case "unusable":
+					writeKey(t, keyFile, "two words")
 				}
-				ctx := hookContext(t, w.hook("SessionStart", "S1", map[string]any{"source": "startup"}), "SessionStart")
-				i, j := strings.Index(ctx, "`aimem names "), strings.LastIndex(ctx, "`")
-				if i < 0 || j <= i || strings.Count(ctx, "reissue-key") != 1 {
-					t.Fatalf("no command:\n%s", ctx)
+				ctx := w.start("S1")
+				args := w.follow(ctx)
+				switch {
+				case !own:
+					if fmt.Sprint(args) != fmt.Sprint([]string{"aimem", "names", "reissue-key", "b"}) {
+						t.Fatalf("default file: %q", args)
+					}
+				case state == "missing":
+					if fmt.Sprint(args) != fmt.Sprint([]string{"aimem", "names", "reissue-key", "b", "--key-file", keyFile}) {
+						t.Fatalf("own missing file: %q", args)
+					}
+				default:
+					// an existing own file is never written: the checkout is
+					// bound to the default file, and the next start says what
+					// that file needs
+					if fmt.Sprint(args) != fmt.Sprint([]string{"aimem", "names", "bind", "b", "--dir", w.checkout}) {
+						t.Fatalf("own existing file: %q", args)
+					}
+					ctx = w.start("S1")
+					if args := w.follow(ctx); fmt.Sprint(args) != fmt.Sprint([]string{"aimem", "names", "reissue-key", "b"}) {
+						t.Fatalf("after the bind: %q\n%s", args, ctx)
+					}
 				}
-				args := shellWords(ctx[i+len("`aimem names ") : j])
-				want := []string{"reissue-key", "b"}
-				if own {
-					want = append(want, "--key-file", keyFile)
-				}
-				if fmt.Sprint(args) != fmt.Sprint(want) {
-					t.Fatalf("command %q, want %q\n%s", args, want, ctx)
-				}
-				w.ok(args...)
-				if out := w.hook("SessionStart", "S2", map[string]any{"source": "startup"}); out != "" {
+				if out := w.start("S1"); out != "" {
 					t.Fatalf("start after the fix: %q", out)
 				}
-				w.send("a", map[string]any{"to": []string{"b"}, "subject": "hi", "text": "after the fix", "idempotency_key": "k1"})
-				if ctx := hookContext(t, w.hook("UserPromptSubmit", "S2", nil), "UserPromptSubmit"); !strings.Contains(ctx, "| after the fix") {
-					t.Fatalf("prompt after the fix:\n%s", ctx)
-				}
+				w.delivers("S1", "k1")
 			})
 		}
 	}
 }
 
-// A name that is configured but not registered: one line at a start and at
-// a prompt, nothing at a stop.
-func TestDeliverHookUnregisteredName(t *testing.T) {
+// The review's case: b's checkout bound by mistake to a's working key file.
+// Following the lines gives b a claim and leaves a's key as it was.
+func TestDeliverHookBindingToAnotherNamesKeyFile(t *testing.T) {
 	w := newNamesWorld(t)
 	w.agent("a")
-	w.env[msgstore.NameEnv] = "ghost"
-	if ctx := hookContext(t, w.hook("SessionStart", "S1", map[string]any{"source": "startup"}), "SessionStart"); !strings.Contains(ctx, "local:ghost cannot be claimed") {
-		t.Fatalf("start:\n%s", ctx)
+	w.ok("register", "b", "--client", "claude-code", "--role", "test b")
+	aKey := w.key("a")
+	w.ok("bind", "b", "--key-file", msgstore.DefaultKeyFile(w.root, "a"))
+	for range 3 {
+		ctx := w.start("S1")
+		if ctx == "" {
+			break
+		}
+		w.follow(ctx)
 	}
-	if ctx := hookContext(t, w.hook("UserPromptSubmit", "S1", nil), "UserPromptSubmit"); !strings.Contains(ctx, "no name ghost is registered") {
-		t.Fatalf("prompt:\n%s", ctx)
+	if out := w.start("S1"); out != "" {
+		t.Fatalf("b still cannot claim: %q", out)
 	}
-	if out := w.hook("Stop", "S1", nil); out != "" {
-		t.Fatalf("stop: %q", out)
+	if w.key("a") != aKey {
+		t.Fatal("a's key file was written")
 	}
+	// the claim checks the key before the holder, so this proves a's key works
+	w.ok("claim", "a", "--session", "s-a")
+	w.delivers("S1", "k1")
 }
 
-// shellWords splits a command line at spaces, keeping a double-quoted word.
-func shellWords(s string) []string {
-	var out []string
-	for s = strings.TrimSpace(s); s != ""; s = strings.TrimSpace(s) {
-		if s[0] == '"' {
-			k := strings.IndexByte(s[1:], '"')
-			out, s = append(out, s[1:1+k]), s[2+k:]
-			continue
+// The other lines that name a command: take-over, disabled, not claimed,
+// not registered and an unreadable binding.
+func TestDeliverHookOtherCommandLines(t *testing.T) {
+	t.Run("held by another session", func(t *testing.T) {
+		w, _ := keyWorld(t, true)
+		if out := w.start("S1"); out != "" {
+			t.Fatalf("first start: %q", out)
 		}
-		k := strings.IndexByte(s, ' ')
-		if k < 0 {
-			k = len(s)
+		args := w.follow(w.start("S2"))
+		if args[3] != "b" || args[len(args)-1] != "--take-over" {
+			t.Fatalf("take-over: %q", args)
 		}
-		out, s = append(out, s[:k]), s[k:]
+		if out := w.start("S2"); out != "" {
+			t.Fatalf("start after the take-over: %q", out)
+		}
+		w.delivers("S2", "k1")
+		if ctx := w.prompt("S1"); !strings.Contains(ctx, "held by another session") || strings.Contains(ctx, "`") {
+			t.Fatalf("the old holder:\n%s", ctx)
+		}
+	})
+	t.Run("disabled", func(t *testing.T) {
+		w, _ := keyWorld(t, false)
+		w.ok("disable", "b")
+		if args := w.follow(w.start("S1")); fmt.Sprint(args) != fmt.Sprint([]string{"aimem", "names", "enable", "b"}) {
+			t.Fatalf("disabled: %q", args)
+		}
+		if out := w.start("S1"); out != "" {
+			t.Fatalf("start after enable: %q", out)
+		}
+		w.delivers("S1", "k1")
+	})
+	t.Run("disabled at a prompt", func(t *testing.T) {
+		w, _ := keyWorld(t, false)
+		w.start("S1")
+		w.ok("disable", "b")
+		w.follow(w.prompt("S1"))
+		if out := w.start("S1"); out != "" {
+			t.Fatalf("start after enable: %q", out)
+		}
+		w.delivers("S1", "k1")
+	})
+	t.Run("revoked at a prompt", func(t *testing.T) {
+		w, _ := keyWorld(t, false)
+		w.start("S1")
+		w.ok("revoke-key", "b")
+		if args := w.follow(w.prompt("S1")); args[2] != "reissue-key" {
+			t.Fatalf("revoked at a prompt: %q", args)
+		}
+		if out := w.start("S1"); out != "" {
+			t.Fatalf("start after reissue: %q", out)
+		}
+		w.delivers("S1", "k1")
+	})
+	t.Run("not claimed at a prompt", func(t *testing.T) {
+		// the service did not answer at the start, so nothing claimed
+		w, keyFile := keyWorld(t, true)
+		args := w.follow(w.prompt("S1"))
+		if fmt.Sprint(args) != fmt.Sprint([]string{"aimem", "names", "claim", "b", "--session", "S1", "--key-file", keyFile}) {
+			t.Fatalf("not claimed: %q", args)
+		}
+		w.delivers("S1", "k1")
+	})
+	t.Run("not registered", func(t *testing.T) {
+		w := newNamesWorld(t)
+		w.agent("a")
+		w.env[msgstore.NameEnv] = "ghost"
+		for _, ctx := range []string{w.start("S1"), w.prompt("S1")} {
+			if !strings.Contains(ctx, "no name local:ghost is registered") {
+				t.Fatalf("not registered:\n%s", ctx)
+			}
+			if args := w.follow(ctx); fmt.Sprint(args) != fmt.Sprint([]string{"aimem", "names", "help"}) {
+				t.Fatalf("not registered: %q", args)
+			}
+		}
+		if out := w.hook("Stop", "S1", nil); out != "" {
+			t.Fatalf("stop: %q", out)
+		}
+	})
+	t.Run("an unreadable binding", func(t *testing.T) {
+		w, _ := keyWorld(t, false)
+		c, err := msgstore.Canonical(w.checkout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(msgstore.BindingPath(w.root, c), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx := w.start("S1")
+		if strings.Contains(ctx, w.checkout) || strings.Contains(ctx, c) {
+			t.Fatalf("a path in the line:\n%s", ctx)
+		}
+		if args := w.follow(ctx); fmt.Sprint(args) != fmt.Sprint([]string{"aimem", "names", "help"}) {
+			t.Fatalf("unreadable binding: %q", args)
+		}
+	})
+}
+
+// The PowerShell form of a command parses to the same arguments.
+func TestDeliverCommandQuoting(t *testing.T) {
+	path := `C:\Users\o'neil\$HOME_X dir\b.key`
+	for _, ps := range []bool{false, true} {
+		line := deliverEnv{powershell: ps}.command("names", "reissue-key", "b", "--key-file", path)
+		if got := splitCommand(t, line, ps); fmt.Sprint(got) != fmt.Sprint([]string{"aimem", "names", "reissue-key", "b", "--key-file", path}) {
+			t.Fatalf("powershell %v: %s -> %q", ps, line, got)
+		}
 	}
-	return out
 }

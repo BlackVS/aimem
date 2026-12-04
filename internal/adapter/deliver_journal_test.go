@@ -71,6 +71,20 @@ func TestDeliveredTextIsNotAPrompt(t *testing.T) {
 			wantUser: stopFeedback + " " + msgstore.DeliveryOpening + " Explain that message.", wantReply: "two",
 		},
 		{
+			// A person's two-line prompt whose second line goes on past the
+			// fixed line is not the client's shape either.
+			name: "person's prompt continuing the second line",
+			lines: []string{user("first", false), assistant("a1", "one"),
+				user(stopFeedback+"\n"+msgstore.DeliveryOpening+" What does that mean?", false), assistant("a2", "two")},
+			wantUser: stopFeedback + "\n" + msgstore.DeliveryOpening + " What does that mean?", wantReply: "two",
+		},
+		{
+			// The two lines alone, with nothing after them, are skipped.
+			name:     "both lines and nothing more",
+			lines:    []string{user("first", false), assistant("a1", "one"), user(stopFeedback+"\r\n"+msgstore.DeliveryOpening, false), assistant("a2", "two")},
+			wantUser: "first", wantReply: "two",
+		},
+		{
 			// Another hook's stop feedback is the turn's request as before,
 			// also when a line of it holds the delivery's opening: only the
 			// opening right after the client's line counts.

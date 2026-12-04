@@ -412,9 +412,29 @@ it, the hook prints one line that says why, at a start and at a prompt:
 | --- | --- |
 | The name is free | Claims it for this session and delivers |
 | This session holds it | Changes nothing and delivers |
-| Another session holds it | No take-over: one line with the command that takes it over |
-| The name is disabled | One line; no claim |
-| No key file, or a key that is not the name's | One line with the reason and the command that fixes it: `aimem names reissue-key NAME`, with `--key-file` and the path when the checkout's binding names its own key file; no claim |
+| Another session holds it | No take-over: one line with the command that moves the name to this session |
+| The name is disabled | One line with `aimem names enable NAME`; no claim |
+| The name is not registered | One line with `aimem names help`; no claim |
+| The key file is missing, or holds no usable key, a wrong key or a revoked one | One line with the one command that fixes it, below; no claim |
+
+The command for a key never writes into an existing file other than the
+name's default key file (`<state root>/names/NAME.key`), since such a
+file may hold another name's key:
+
+- the default key file: `aimem names reissue-key NAME`;
+- the binding's own key file, missing: `aimem names reissue-key NAME
+  --key-file PATH`, which creates it;
+- the binding's own key file, existing: `aimem names bind NAME --dir
+  CHECKOUT`, which binds the checkout to the default key file; the next
+  start then claims the name, or says what that file needs.
+
+At a prompt, a session that does not hold the name gets the same line for
+a disabled, unregistered or revoked name; a name nobody claimed (the
+service was not running at the start) gets `aimem names claim NAME
+--session ID --key-file PATH`; a name another session holds gets one line
+without a command. Every printed command is quoted for the operator's
+shell (PowerShell on Windows, a POSIX shell elsewhere) and runs as it
+stands.
 
 `aimem wire` adds the hook to a project's `.claude/settings.json` at the
 three points.
