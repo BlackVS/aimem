@@ -53,7 +53,8 @@ read the key file (docs/MESSAGES.md).
   claim [NAME] --session ID [--key-file PATH] [--take-over]
                           claim the name for the client session ID; the name
                           is NAME, else $AIMEM_NAME, else the checkout's
-                          binding. The session-start hook runs this
+                          binding. Claude Code's delivery hook runs this
+                          at a session's start, never with --take-over
   status [NAME] [--session ID]
                           whether this session holds the name, and if not,
                           why; the session id is --session, else the one the

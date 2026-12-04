@@ -193,6 +193,10 @@ type Identity struct {
 // Resolve finds the session's name: an explicit name first, then
 // AIMEM_NAME, then the checkout's binding. The key file is the explicit
 // one, else the binding's when it binds the same name, else the default.
+// ErrNoName is Resolve's answer where no name is given, set or bound: the
+// checkout configures none.
+var ErrNoName = errors.New("no name")
+
 func Resolve(root, dir, name, keyFile string, getenv func(string) string) (Identity, error) {
 	b, berr := LoadBinding(root, dir)
 	id := Identity{Name: name, Source: "argument"}
@@ -206,7 +210,7 @@ func Resolve(root, dir, name, keyFile string, getenv func(string) string) (Ident
 			return Identity{}, berr
 		}
 		if b == nil {
-			return Identity{}, fmt.Errorf("no name: give one, set %s, or bind this checkout with `aimem names bind NAME`", NameEnv)
+			return Identity{}, fmt.Errorf("%w: give one, set %s, or bind this checkout with `aimem names bind NAME`", ErrNoName, NameEnv)
 		}
 		id.Name, id.Source = b.Name, "binding"
 	}

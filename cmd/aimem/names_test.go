@@ -292,7 +292,7 @@ func TestNamesRoutesAreLocalOnly(t *testing.T) {
 		{"GET", "/v1/names"}, {"POST", "/v1/names"}, {"GET", "/v1/names/arch"},
 		{"POST", "/v1/names/arch/claim"}, {"GET", "/v1/names/arch/holder"}, {"PUT", "/v1/names/arch/key"},
 		{"GET", "/v1/conversations"}, {"GET", "/v1/conversations/c1"}, {"POST", "/v1/conversations/c1/participants"},
-		{"DELETE", "/v1/conversations/c1/participants/arch"}, {"POST", "/v1/messages"}, {"POST", "/v1/messages/find"},
+		{"DELETE", "/v1/conversations/c1/participants/arch"}, {"POST", "/v1/messages"}, {"POST", "/v1/messages/find"}, {"POST", "/v1/messages/deliver"},
 	} {
 		req, _ := http.NewRequest(r.method, hub.URL+r.path, strings.NewReader("{}"))
 		req.Header.Set("Authorization", "Bearer "+token)

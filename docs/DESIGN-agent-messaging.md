@@ -268,6 +268,19 @@ What is put in, by kind:
 If the unread set exceeds one hook output, the hook gives notice lines and the count, and the agent
 reads what it needs by `seq`.
 
+The service's notice of a hold (section 6) never refuses a stop: it is put in whole at the next start
+or prompt, through the same renderer and frame as every other message.
+
+**As built (part 2, Claude Code).** One command, `aimem deliver`, is the hook at the three points and
+reads the point from the hook's input. Each point has its own budget of 9,500 characters: Claude Code's
+10,000-character limit holds per hook (measured), so the session-start hook's text is not shared, and a
+refused stop's reason, which the client takes longer (30,000 characters arrived whole), keeps the same
+rule. The hook claims the checkout's name at a session's start without take-over. A refused stop's
+reason reaches the client as a user turn that opens with `Stop hook feedback:`, so the journal's adapter
+skips a turn whose next line is the delivery's fixed first line; a hook's added context at a start or
+a prompt is recorded as an attachment, which the journal never reads. A session without a configured
+name gets nothing, not a line (operator decision on the part's table).
+
 **An idle session** gets its messages at its next turn. Waking it is later work (section 11) and differs per
 client; launcher-run team members are already woken by their launcher.
 

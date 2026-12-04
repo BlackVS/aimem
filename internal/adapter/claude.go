@@ -10,9 +10,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
+	"unicode"
 
 	"aimem/internal/ident"
+	"aimem/internal/msgstore"
 	"aimem/internal/schema"
 )
 
@@ -220,7 +223,7 @@ func parseTranscript(path string, deadline time.Time) (userReq, reply string, to
 func promptText(raw json.RawMessage) (string, bool) {
 	var s string
 	if json.Unmarshal(raw, &s) == nil {
-		return s, s != ""
+		return s, s != "" && !isDelivery(s)
 	}
 	var items []contentItem
 	if json.Unmarshal(raw, &items) != nil {
@@ -238,7 +241,23 @@ func promptText(raw json.RawMessage) (string, bool) {
 			text += it.Text
 		}
 	}
-	return text, text != ""
+	return text, text != "" && !isDelivery(text)
+}
+
+// stopFeedback is how Claude Code opens the user turn that carries a
+// refused stop's reason (lab probe, 2.1.286).
+const stopFeedback = "Stop hook feedback:"
+
+// isDelivery reports a user turn that carries the message delivery's
+// refused stop: the client's stop-feedback line, then the delivery's fixed
+// first line. Its text is another agent's message, never the person's
+// request, so it does not start a turn. A person's own prompt that opens
+// with both lines exactly is skipped too. The text a delivery puts in at a
+// session's start or a new prompt never reaches here: the client records a
+// hook's added context as an attachment, not a user turn.
+func isDelivery(text string) bool {
+	rest, ok := strings.CutPrefix(text, stopFeedback)
+	return ok && strings.HasPrefix(strings.TrimLeftFunc(rest, unicode.IsSpace), msgstore.DeliveryOpening)
 }
 
 // transcriptTurnStart returns where parseTranscript starts reading: the

@@ -30,6 +30,9 @@ func (s *Server) conversationRoutes() []Route {
 		{"DELETE", "/v1/conversations/{conv}/participants/{name}", s.removeParticipant, false},
 		{"POST", "/v1/messages", s.sendMessage, false},
 		{"POST", "/v1/messages/find", s.findMessages, false},
+		// The delivery hook's: what is put into a session's context at its
+		// start, at a new prompt and at the end of a turn.
+		{"POST", "/v1/messages/deliver", s.deliverMessages, false},
 		// The flood control's: the operator's commands, which no tool of
 		// the MCP facade calls.
 		{"GET", "/v1/bounds", s.listBounds, false},
@@ -230,6 +233,25 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) {
 		s.log.Info("message sent", "message", m.Address, "from", m.From, "recipients", len(m.Recipients), "undeliverable", len(m.Undeliverable()))
 	}
 	s.ok(w, m)
+}
+
+func (s *Server) deliverMessages(w http.ResponseWriter, r *http.Request) {
+	db, ok := s.messages(w)
+	if !ok {
+		return
+	}
+	var req msgstore.DeliverRequest
+	name, session, err := decodeAgent(w, r, &req, nil)
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	d, err := db.Deliver(name, session, req)
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	s.ok(w, d)
 }
 
 func (s *Server) findMessages(w http.ResponseWriter, r *http.Request) {

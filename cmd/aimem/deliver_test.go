@@ -1,0 +1,197 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"aimem/internal/msgstore"
+)
+
+// hook runs the delivery hook as Claude Code would, with the hook's input,
+// and returns what it printed.
+func (w *namesWorld) hook(event, session string, extra map[string]any) string {
+	w.t.Helper()
+	in := map[string]any{"hook_event_name": event, "session_id": session}
+	for k, v := range extra {
+		in[k] = v
+	}
+	raw, _ := json.Marshal(in)
+	var out bytes.Buffer
+	err := runDeliver(deliverEnv{call: namesSocket, root: w.root, dir: w.checkout, getenv: func(k string) string { return w.env[k] },
+		in: bytes.NewReader(raw), out: &out, deadline: time.Now().Add(time.Minute)})
+	if err != nil {
+		w.t.Fatalf("deliver: %v", err)
+	}
+	return out.String()
+}
+
+// context is the text a start or prompt hook put in, or "".
+func hookContext(t *testing.T, out, event string) string {
+	t.Helper()
+	if out == "" {
+		return ""
+	}
+	var v struct {
+		Specific struct {
+			Event   string `json:"hookEventName"`
+			Context string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal([]byte(out), &v); err != nil || v.Specific.Event != event {
+		t.Fatalf("hook output %q: %v", out, err)
+	}
+	return v.Specific.Context
+}
+
+// TestDeliverHookScenario runs the hook's table against a real local
+// service: the claim at start and every answer a session can get.
+func TestDeliverHookScenario(t *testing.T) {
+	w := newNamesWorld(t)
+	// A checkout that configures no name prints nothing at any point.
+	for _, ev := range []string{"SessionStart", "UserPromptSubmit", "Stop"} {
+		if out := w.hook(ev, "S1", nil); out != "" {
+			t.Fatalf("no name, %s: %q", ev, out)
+		}
+	}
+	w.agent("a")
+	w.ok("register", "b", "--client", "claude-code", "--role", "test b")
+	w.env[msgstore.NameEnv] = "b"
+
+	// The name free: the start claims it for this session; nothing waits.
+	if out := w.hook("SessionStart", "S1", map[string]any{"source": "startup"}); out != "" {
+		t.Fatalf("start with nothing waiting: %q", out)
+	}
+	if !strings.Contains(w.ok("status", "b", "--session", "S1"), "holds local:b") {
+		t.Fatal("the start did not claim the name")
+	}
+	if code, body := w.send("a", map[string]any{"to": []string{"b"}, "subject": "hello", "text": "first message", "idempotency_key": "k1"}); code != 200 {
+		t.Fatalf("send: %d %s", code, body)
+	}
+	ctx := hookContext(t, w.hook("UserPromptSubmit", "S1", nil), "UserPromptSubmit")
+	if !strings.HasPrefix(ctx, msgstore.DeliveryOpening) || !strings.Contains(ctx, "| first message") {
+		t.Fatalf("prompt:\n%s", ctx)
+	}
+	// Held by this session (a resume): nothing changes, and it delivers.
+	w.send("a", map[string]any{"conversation": "local:c1", "to": []string{"b"}, "subject": "second", "text": "second message", "idempotency_key": "k2"})
+	ctx = hookContext(t, w.hook("SessionStart", "S1", map[string]any{"source": "resume"}), "SessionStart")
+	if !strings.Contains(ctx, "| second message") || strings.Contains(ctx, "first message") {
+		t.Fatalf("resume:\n%s", ctx)
+	}
+	// Held by another session: no take-over, one line with the command
+	// that takes over, and no message.
+	w.send("a", map[string]any{"conversation": "local:c1", "to": []string{"b"}, "subject": "third", "text": "third message", "idempotency_key": "k3"})
+	ctx = hookContext(t, w.hook("SessionStart", "S2", map[string]any{"source": "startup"}), "SessionStart")
+	if !strings.Contains(ctx, "held by another session") || !strings.Contains(ctx, "aimem names claim b --session S2 --take-over") || strings.Contains(ctx, "third message") {
+		t.Fatalf("held by another:\n%s", ctx)
+	}
+	if !strings.Contains(w.ok("status", "b", "--session", "S1"), "holds local:b") {
+		t.Fatal("a start took the name over")
+	}
+	ctx = hookContext(t, w.hook("UserPromptSubmit", "S2", nil), "UserPromptSubmit")
+	if !strings.HasPrefix(ctx, "aimem: this session gets no messages from other agents: ") || strings.Count(ctx, "\n") != 0 || strings.Contains(ctx, "third message") {
+		t.Fatalf("prompt of another session:\n%s", ctx)
+	}
+	if out := w.hook("Stop", "S2", nil); out != "" {
+		t.Fatalf("stop of another session: %q", out)
+	}
+	// The end of a turn: a required reply refuses the stop once.
+	w.send("a", map[string]any{"conversation": "local:c1", "to": []string{"b"}, "subject": "asks", "text": "please answer", "reply_required": true, "idempotency_key": "k4"})
+	out := w.hook("Stop", "S1", map[string]any{"stop_hook_active": true})
+	if out != "" {
+		t.Fatalf("a stop already refused: %q", out)
+	}
+	var stop struct {
+		Decision string `json:"decision"`
+		Reason   string `json:"reason"`
+	}
+	if err := json.Unmarshal([]byte(w.hook("Stop", "S1", map[string]any{"stop_hook_active": false})), &stop); err != nil || stop.Decision != "block" ||
+		!strings.HasPrefix(stop.Reason, msgstore.DeliveryOpening) || !strings.Contains(stop.Reason, "| please answer") || strings.Contains(stop.Reason, "third message") {
+		t.Fatalf("stop: %+v %v", stop, err)
+	}
+	if out := w.hook("Stop", "S1", nil); out != "" {
+		t.Fatalf("refused twice: %q", out)
+	}
+	// The name disabled: one line, no claim, no message.
+	w.ok("disable", "b")
+	ctx = hookContext(t, w.hook("SessionStart", "S1", map[string]any{"source": "startup"}), "SessionStart")
+	if !strings.Contains(ctx, "disabled") || strings.Contains(ctx, "third message") {
+		t.Fatalf("disabled:\n%s", ctx)
+	}
+	w.ok("enable", "b")
+	// No key in the checkout's surroundings: one line.
+	os.Remove(msgstore.DefaultKeyFile(w.root, "b"))
+	ctx = hookContext(t, w.hook("SessionStart", "S1", map[string]any{"source": "startup"}), "SessionStart")
+	if !strings.Contains(ctx, "cannot be claimed") {
+		t.Fatalf("no key:\n%s", ctx)
+	}
+	// A wrong key: one line.
+	writeKey(t, msgstore.DefaultKeyFile(w.root, "b"), w.key("a"))
+	ctx = hookContext(t, w.hook("SessionStart", "S1", map[string]any{"source": "startup"}), "SessionStart")
+	if !strings.Contains(ctx, "does not match") {
+		t.Fatalf("wrong key:\n%s", ctx)
+	}
+	if strings.Contains(w.transcript.String()+ctx, w.key("a")) {
+		t.Fatal("a key reached the output")
+	}
+}
+
+// The hook never holds a session up: a service that is not running, an
+// answer after the deadline and an unreadable input print nothing.
+func TestDeliverHookFailsOpen(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	getenv := func(k string) string {
+		if k == msgstore.NameEnv {
+			return "b"
+		}
+		return ""
+	}
+	down := func(string, string, any) (int, []byte, error) {
+		return 0, nil, fmt.Errorf("%w: dial unix: no such file", errSocketUnreachable)
+	}
+	slow := func(string, string, any) (int, []byte, error) {
+		time.Sleep(2 * time.Second)
+		return 200, []byte(`{"text":"late"}`), nil
+	}
+	writeKey(t, msgstore.DefaultKeyFile(root, "b"), "k")
+	for _, c := range []struct {
+		name     string
+		call     operatorCall
+		input    string
+		deadline time.Duration
+	}{
+		{"service down at start", down, `{"hook_event_name":"SessionStart","session_id":"S"}`, time.Minute},
+		{"service down at a prompt", down, `{"hook_event_name":"UserPromptSubmit","session_id":"S"}`, time.Minute},
+		{"answer after the deadline", slow, `{"hook_event_name":"UserPromptSubmit","session_id":"S"}`, 100 * time.Millisecond},
+		{"not JSON", down, `not json`, time.Minute},
+		{"no session id", down, `{"hook_event_name":"SessionStart"}`, time.Minute},
+		{"another event", down, `{"hook_event_name":"PreCompact","session_id":"S"}`, time.Minute},
+	} {
+		var out bytes.Buffer
+		start := time.Now()
+		err := runDeliver(deliverEnv{call: c.call, root: root, dir: dir, getenv: getenv, in: strings.NewReader(c.input), out: &out, deadline: start.Add(c.deadline)})
+		if err != nil || out.Len() != 0 {
+			t.Fatalf("%s: %v %q", c.name, err, out.String())
+		}
+		if time.Since(start) > time.Second {
+			t.Fatalf("%s: the hook waited past its deadline", c.name)
+		}
+	}
+}
+
+// writeKey writes an owner-only key file, as the names commands do.
+func writeKey(t *testing.T, path, key string) {
+	t.Helper()
+	tmp, err := msgstore.WriteKeyTemp(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(path)
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+}
