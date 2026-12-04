@@ -82,7 +82,12 @@ func runDeliver(env deliverEnv) error {
 		// refused at most once.
 		return nil
 	}
-	if in.Cwd != "" {
+	// The checkout whose name the session uses: the project directory the
+	// client gives its hooks, as the MCP server's working directory is.
+	// The input's cwd follows the session's shell, so it is the fallback.
+	if pd := env.getenv("CLAUDE_PROJECT_DIR"); pd != "" {
+		env.dir = pd
+	} else if in.Cwd != "" {
 		env.dir = in.Cwd
 	}
 	text, refuse := deliverText(env, in.Session, point)

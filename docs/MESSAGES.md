@@ -392,7 +392,10 @@ text that is not in the context:
 The recipient then reads it with `find` by its address; `find` with
 `unread` does not list it, and its sender sees `read`.
 
-The hook prints nothing in a checkout that configures no name (no
+The hook reads the name as the MCP tools do: `AIMEM_NAME`, else the
+binding of the session's project directory (`CLAUDE_PROJECT_DIR`, which
+Claude Code gives its hooks), also when the session's shell has moved to
+a subdirectory. It prints nothing in a checkout that configures no name (no
 binding and no `AIMEM_NAME`), in an aicrew team conversation, and when
 the local service does not run or does not answer within the hook's
 deadline. Where a name is configured and this session cannot act under

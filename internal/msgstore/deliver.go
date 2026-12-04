@@ -234,7 +234,7 @@ func (s *Store) compose(tx *sql.Tx, name, point string, ws []waiting) (Delivery,
 // countReserve keeps room for the count line, whatever the number.
 const countReserve = 200
 
-// statusRank orders the statuses a delivery may raise.
+// statusBelow is, for each status a delivery sets, the statuses it rises from.
 var statusBelow = map[string]string{
 	"delivered": "'accepted'",
 	"noticed":   "'accepted','delivered'",

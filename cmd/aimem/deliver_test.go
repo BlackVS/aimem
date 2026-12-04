@@ -195,3 +195,36 @@ func writeKey(t *testing.T, path, key string) {
 		t.Fatal(err)
 	}
 }
+
+// A checkout configured by a binding: the hook finds the name from the
+// client's project directory, also when the session's shell has moved to a
+// subdirectory and the input's cwd follows it.
+func TestDeliverHookBindingFromTheProjectDir(t *testing.T) {
+	w := newNamesWorld(t)
+	w.agent("a")
+	w.ok("register", "b", "--client", "claude-code", "--role", "test b")
+	w.ok("bind", "b")
+	sub := w.checkout + string(os.PathSeparator) + "sub"
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	w.env["CLAUDE_PROJECT_DIR"] = w.checkout
+	if out := w.hook("SessionStart", "S1", map[string]any{"source": "startup", "cwd": sub}); out != "" {
+		t.Fatalf("start: %q", out)
+	}
+	w.send("a", map[string]any{"to": []string{"b"}, "subject": "hi", "text": "found from the project", "idempotency_key": "k1"})
+	ctx := hookContext(t, w.hook("UserPromptSubmit", "S1", map[string]any{"cwd": sub}), "UserPromptSubmit")
+	if !strings.Contains(ctx, "| found from the project") {
+		t.Fatalf("prompt from a subdirectory:\n%s", ctx)
+	}
+	// Without the project directory the input's cwd is used, and a
+	// subdirectory has no binding of its own: nothing, never another name.
+	delete(w.env, "CLAUDE_PROJECT_DIR")
+	w.send("a", map[string]any{"conversation": "local:c1", "to": []string{"b"}, "subject": "again", "text": "second", "idempotency_key": "k2"})
+	if out := w.hook("UserPromptSubmit", "S1", map[string]any{"cwd": sub}); out != "" {
+		t.Fatalf("no project dir, a subdirectory: %q", out)
+	}
+	if ctx := hookContext(t, w.hook("UserPromptSubmit", "S1", map[string]any{"cwd": w.checkout}), "UserPromptSubmit"); !strings.Contains(ctx, "| second") {
+		t.Fatalf("cwd at the checkout:\n%s", ctx)
+	}
+}
