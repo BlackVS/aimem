@@ -123,6 +123,7 @@ func TestReadyQuestionsThroughTheTools(t *testing.T) {
 // Following only the call each notice names reads every match once, newest
 // first, a page at a time.
 func TestSearchPagesThroughTheTools(t *testing.T) {
+	t.Cleanup(msgstore.LiftBoundsForTests()) // it sends faster than the flood control allows
 	m := newMessaging(t)
 	arch, worker := m.named("arch"), m.named("worker")
 	for i := 1; i <= 23; i++ {
@@ -248,6 +249,7 @@ func largestWorld(t *testing.T) (worker *srv, text string) {
 }
 
 func TestSearchLargestAnswerWithinBound(t *testing.T) {
+	t.Cleanup(msgstore.LiftBoundsForTests()) // it sends faster than the flood control allows
 	worker, text := largestWorld(t)
 	args := map[string]any{"text": text, "from": "local:arch", "to": "local:worker", "status": "unread", "conversation": "local:c1",
 		"since": "2000-01-01T00:00:00.123456789+05:30", "until": "9998-12-31T00:00:00.123456789-05:30"}
@@ -270,6 +272,7 @@ func TestSearchLargestAnswerWithinBound(t *testing.T) {
 // and an offset) gives the same next call as the shortest spelling, in
 // canonical form.
 func TestSearchAnswerBoundAgainstSpelling(t *testing.T) {
+	t.Cleanup(msgstore.LiftBoundsForTests()) // it sends faster than the flood control allows
 	worker, text := largestWorld(t)
 	escaped := func(v string) string {
 		var b strings.Builder

@@ -41,6 +41,7 @@ func TestThreadTextRowsAndNotice(t *testing.T) {
 // Two texts: all line breaks (the most a text renders to) and one character
 // (the most messages that come whole).
 func TestLargestThreadAnswer(t *testing.T) {
+	t.Cleanup(msgstore.LiftBoundsForTests()) // it sends faster than the flood control allows
 	for _, tc := range []struct{ name, text string }{
 		{"line breaks", "x" + strings.Repeat("\n", msgstore.TextLimit-1)},
 		{"one character", "x"},

@@ -87,6 +87,7 @@ func (s *Server) nameError(w http.ResponseWriter, err error) {
 		"invalid": http.StatusBadRequest, "not_found": http.StatusNotFound, "exists": http.StatusConflict,
 		"key": http.StatusForbidden, "disabled": http.StatusForbidden, "held": http.StatusConflict,
 		"not_holder": http.StatusForbidden, "not_admitted": http.StatusForbidden, "undeliverable": http.StatusUnprocessableEntity,
+		"on_hold": http.StatusConflict, "bound": http.StatusTooManyRequests,
 	}[r.Kind]
 	if code == 0 {
 		code = http.StatusBadRequest

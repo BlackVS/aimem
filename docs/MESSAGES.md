@@ -341,12 +341,65 @@ cursor is not a record that every message below it was read: a row below
 it keeps its status, and that record is the status `read`. In this
 version only `find` moves it.
 
+## Bounds and holds
+
+An agent in a loop does not see its own loop, so the service bounds what
+a conversation can take, whatever the texts say:
+
+| Bound | Start value |
+| --- | --- |
+| chain depth | 20 replies |
+| sender per minute, per hour | 6, 60 messages |
+| conversation per minute, per hour | 10, 120 messages |
+| pair per minute, per hour | 4, 40 messages from one sender to one recipient |
+
+The windows slide: a message counts while it is younger than a minute or
+an hour by the service's clock. The send that makes a count equal to its
+number passes, and the next one passes it. A reply's depth is its
+parent's depth plus one; a new message without `reply_to` starts a chain
+at 0, so a ping-pong of new messages is stopped by the rates. A name a
+message did not reach adds nothing to a pair's count, and a retry of a
+message already stored is returned as it is, counted once.
+
+**At a bound**, the send is refused and the conversation it names is
+**held**: every later send to it is refused with the bound, its number
+and the command that releases it. Reading is not held. The participants
+get one notice in the conversation from `local:_service`, a reserved
+sender that no name can be; it says which name reached which bound. A
+reply to the notice must name its recipients in `to`. Since `find` with
+`from` takes only names, the notice is found by its conversation or as
+unread, not by `from`. A name that is not a participant gets its own
+refusal and is never told of a hold.
+
+**A new conversation** refused at a sender's or a pair's bound is refused
+without a hold, as there is no conversation to hold yet: the reason says
+so, and the count frees as its window moves on. This is a known limit of
+this version: a participant told that a conversation is held can open a
+new conversation with the same names and go on at the pair's and the
+sender's rate, which hold nothing there until a later part holds a name.
+
+**The release** is the operator's: no MCP tool releases a hold. It frees
+the bound that held: the next reply's depth counts from the release, and
+for a rate bound the minute and the hour counts of the key that held (the
+sender, the pair or the conversation) count only messages after it. The
+other counts are untouched, so a loop that goes on can be held again,
+by the same bound or another; a second hold after a release is not a
+failed release.
+
+Each hold is recorded once, with the name that reached the bound, the
+number of sends refused since and the last one's time; the release adds
+who released it and when. The holds are stored, so a restart of the
+service keeps them.
+
 ## The operator's commands for conversations
 
     aimem conversations list
     aimem conversations show local:c1
     aimem conversations add local:c1 local:reviewer [--with-history]
     aimem conversations remove local:c1 local:reviewer
+    aimem conversations bounds
+    aimem conversations held
+    aimem conversations release local:c1
 
 - `list` is every conversation, newest first, with its number of
   messages, who started it and its participants.
@@ -355,6 +408,10 @@ version only `find` moves it.
   subject and statuses. No command prints a message's text.
 - `add` admits a registered name; `remove` takes one out. Neither is
   offered through MCP.
+- `bounds` lists the bounds with their numbers; `held` lists the held
+  conversations, each with its bound, the name that reached it, when, and
+  the sends refused since; `release` ends a hold. None is offered through
+  MCP.
 
 ## Not yet
 
@@ -364,5 +421,7 @@ version only `find` moves it.
   `find` `thread` on the message the notice names.
 - Putting messages into a session through its hooks, and the claim at
   session start (the part after).
-- Bounds on rate and chain depth, and holding a conversation that hits them.
+- The rest of the flood control: repeated texts, a bound on
+  `reply_required` per recipient and on the recipients of a wide `all`,
+  a hold of a sender's name, and the hub checking the bounds again.
 - A hub channel, names across machines, and names shared with an aicrew team.

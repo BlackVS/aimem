@@ -100,6 +100,29 @@ currently 27); a binary refuses a database newer than it understands.
     migrated in place: version 3 adds the full-text index of the messages
     and indexes those already stored. The project schema does not change.
 
+- **Flood control for local conversations** (section 6 of the same
+  design; user page [MESSAGES](docs/MESSAGES.md), "Bounds and holds"). The
+  service bounds the depth of a chain of replies (20) and the messages per
+  minute and per hour of a sender (6, 60), a conversation (10, 120) and a
+  sender-recipient pair (4, 40). The send that would pass a bound is
+  refused and holds its conversation: every later send to it is refused
+  with the bound, its number and the release command, while reading goes
+  on.
+  - The participants get one notice in the conversation, from the
+    reserved sender `local:_service`; a reply to it names its recipients
+    in `to`.
+  - `aimem conversations bounds|held|release` are the operator's: no MCP
+    tool releases a hold. A release frees the bound that held: the depth
+    counts again from it, and so do the minute and hour counts of the key
+    that held. A loop that goes on can be held again, by the same or
+    another bound.
+  - A new conversation refused at a sender's or a pair's bound is refused
+    without a hold, as there is no conversation to hold yet; the window
+    frees it.
+  - Each hold is recorded once, with the sends refused since and the last
+    one's time, and each release with who released it. Schema version 4;
+    the upgrade gives every existing message depth 0.
+
 ## [0.13.1] — 2026-12-01
 
 A patch release with no schema change: the project schema stays at 27, and

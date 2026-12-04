@@ -429,6 +429,9 @@ func (s *Store) Send(from, session string, req SendRequest) (Message, error) {
 	}
 	digest := req.digest()
 	var out Message
+	// A refusal at a bound, or by a hold, is returned after its record
+	// commits: the hold, its notice and the count of refused sends.
+	var pending error
 	err := s.write(func(tx *sql.Tx) error {
 		if err := actAs(tx, from, session); err != nil {
 			return err
@@ -467,6 +470,17 @@ func (s *Store) Send(from, session string, req SendRequest) (Message, error) {
 				return err
 			}
 			conv = num
+			// The hold comes after the admission check, so a name that is
+			// not a participant learns nothing of it.
+			if id, bound, limit, err := openHold(tx, conv); err != nil {
+				return err
+			} else if id != 0 {
+				if err := s.countRefused(tx, id); err != nil {
+					return err
+				}
+				pending = refuse("on_hold", "%s", holdReason(conv, bound, limit))
+				return nil
+			}
 			if current, err = participants(tx, conv); err != nil {
 				return err
 			}
@@ -490,6 +504,9 @@ func (s *Store) Send(from, session string, req SendRequest) (Message, error) {
 			}
 			if author == from {
 				return refuse("invalid", "a reply to %s's own message names its recipients in to", Address(from))
+			}
+			if author == ServiceSender {
+				return refuse("invalid", "a reply to the service's notice names its recipients in to")
 			}
 			to = []string{author}
 		}
@@ -554,7 +571,31 @@ func (s *Store) Send(from, session string, req SendRequest) (Message, error) {
 			return refuse("undeliverable", "no recipient can be reached, so nothing was stored: %s", strings.Join(why, "; "))
 		}
 
+		// The bounds, last: the pair counts need the names the message reaches.
+		depth, err := replyDepth(tx, conv, req.ReplyTo)
+		if err != nil {
+			return err
+		}
+		var reachedNames []string
+		for _, r := range rcpts {
+			if r.status != "undeliverable" {
+				reachedNames = append(reachedNames, r.name)
+			}
+		}
 		now := s.now()
+		if b, key, err := s.passed(tx, now, from, conv, depth, reachedNames); err != nil {
+			return err
+		} else if b.Name != "" {
+			if req.Conversation == "" {
+				return refuse("bound", "%s reached the bound %s (%d); nothing was stored, and the count frees as its window moves on", Address(from), b.Name, b.Limit)
+			}
+			if err := s.hold(tx, now, conv, b, key, from); err != nil {
+				return err
+			}
+			pending = refuse("on_hold", "%s", holdReason(conv, b.Name, b.Limit))
+			return nil
+		}
+
 		if req.Conversation == "" {
 			res, err := tx.Exec(`INSERT INTO conversations(id, creator, created_at, next_seq) VALUES(?,?,?,1)`, uuidv7.New(), from, now)
 			if err != nil {
@@ -573,8 +614,8 @@ func (s *Store) Send(from, session string, req SendRequest) (Message, error) {
 			return err
 		}
 		refs, _ := json.Marshal(req.Refs)
-		if _, err := tx.Exec(`INSERT INTO messages(conv, seq, id, sender, to_all, subject, body, reply_to, important, reply_required, reply_by, refs, retry_key, content_digest, at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, conv, seq, uuidv7.New(), from, toAll, req.Subject, req.Text, req.ReplyTo, req.Important, req.ReplyRequired, req.ReplyBy, string(refs), req.IdempotencyKey, digest, now); err != nil {
+		if _, err := tx.Exec(`INSERT INTO messages(conv, seq, id, sender, to_all, subject, body, reply_to, important, reply_required, reply_by, refs, retry_key, content_digest, at, depth)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, conv, seq, uuidv7.New(), from, toAll, req.Subject, req.Text, req.ReplyTo, req.Important, req.ReplyRequired, req.ReplyBy, string(refs), req.IdempotencyKey, digest, now, depth); err != nil {
 			return err
 		}
 		if err := s.step("send"); err != nil {
@@ -600,6 +641,9 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, conv, seq, uuidv7.New(), from, toAll, re
 	})
 	if err != nil {
 		return Message{}, err
+	}
+	if pending != nil {
+		return Message{}, pending
 	}
 	return out, nil
 }

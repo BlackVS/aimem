@@ -30,7 +30,43 @@ func (s *Server) conversationRoutes() []Route {
 		{"DELETE", "/v1/conversations/{conv}/participants/{name}", s.removeParticipant, false},
 		{"POST", "/v1/messages", s.sendMessage, false},
 		{"POST", "/v1/messages/find", s.findMessages, false},
+		// The flood control's: the operator's commands, which no tool of
+		// the MCP facade calls.
+		{"GET", "/v1/bounds", s.listBounds, false},
+		{"GET", "/v1/holds", s.listHolds, false},
+		{"POST", "/v1/conversations/{conv}/release", s.releaseConversation, false},
 	}
+}
+
+func (s *Server) listBounds(w http.ResponseWriter, r *http.Request) {
+	s.ok(w, msgstore.Bounds)
+}
+
+func (s *Server) listHolds(w http.ResponseWriter, r *http.Request) {
+	db, ok := s.messages(w)
+	if !ok {
+		return
+	}
+	h, err := db.Held()
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	s.ok(w, h)
+}
+
+func (s *Server) releaseConversation(w http.ResponseWriter, r *http.Request) {
+	db, ok := s.messages(w)
+	if !ok {
+		return
+	}
+	h, err := db.Release(r.PathValue("conv"), localOwner())
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	s.log.Info("conversation released", "conversation", h.Conversation, "bound", h.Bound, "refused", h.Refused)
+	s.ok(w, h)
 }
 
 // ServiceSetFields are the fields of a message the service sets and a

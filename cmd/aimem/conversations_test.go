@@ -5,7 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"aimem/internal/msgstore"
 )
 
 // conv runs one conversations command in the world's surroundings.
@@ -94,4 +98,124 @@ func TestConversationsScenarios(t *testing.T) {
 			t.Fatalf("%q in the output or the log", secret[:8])
 		}
 	}
+}
+
+// TestConversationsHoldScenario: a conversation held at a bound, the
+// operator's list and release, through the real local service.
+func TestConversationsHoldScenario(t *testing.T) {
+	w := newNamesWorld(t)
+	w.agent("arch")
+	w.agent("worker")
+	out, err := w.conv("bounds")
+	if err != nil || !strings.Contains(out, "chain depth") || !strings.Contains(out, "20 replies deep") || !strings.Contains(out, "4 messages per minute") {
+		t.Fatalf("bounds:\n%s %v", out, err)
+	}
+	if out, err = w.conv("held"); err != nil || !strings.Contains(out, "no conversation is held") {
+		t.Fatalf("held, none: %q %v", out, err)
+	}
+	for i := range 4 {
+		req := map[string]any{"to": []string{"worker"}, "subject": "ping", "text": "t", "idempotency_key": fmt.Sprintf("p%d", i)}
+		if i > 0 {
+			req["conversation"] = "local:c1"
+		}
+		if code, body := w.send("arch", req); code != 200 {
+			t.Fatalf("send %d: %d %s", i, code, body)
+		}
+	}
+	code, body := w.send("arch", map[string]any{"conversation": "local:c1", "to": []string{"worker"}, "subject": "ping", "text": "t", "idempotency_key": "p4"})
+	if code != 409 || !strings.Contains(body, "local:c1 is held: the bound pair per minute (4) was reached") {
+		t.Fatalf("the send past the bound: %d %s", code, body)
+	}
+	// no field of the agent's send releases: an unknown field is refused,
+	// from the sender that hit the bound and from the other participant
+	for _, p := range [][2]string{{"arch", "worker"}, {"worker", "arch"}} {
+		for _, f := range []string{"release", "released", "unhold", "override", "force"} {
+			code, body := w.send(p[0], map[string]any{"conversation": "local:c1", "to": []string{p[1]}, "subject": "x", "text": "t", "idempotency_key": "f-" + p[0] + f, f: true})
+			if code != 400 {
+				t.Fatalf("a send by %s with %q: %d %s", p[0], f, code, body)
+			}
+		}
+	}
+	out, err = w.conv("held")
+	if err != nil || !strings.Contains(out, "local:c1") || !strings.Contains(out, "pair per minute (4)") || !strings.Contains(out, "local:arch") {
+		t.Fatalf("held:\n%s %v", out, err)
+	}
+	if out, err = w.conv("release", "c1"); err != nil || !strings.Contains(out, "released local:c1, held at the bound pair per minute (4)") || !strings.Contains(out, "sends refused while held: 1") {
+		t.Fatalf("release: %q %v", out, err)
+	}
+	if code, body := w.send("arch", map[string]any{"conversation": "local:c1", "to": []string{"worker"}, "subject": "ping", "text": "t", "idempotency_key": "p5"}); code != 200 {
+		t.Fatalf("the send after the release: %d %s", code, body)
+	}
+	if out, err = w.conv("held"); err != nil || !strings.Contains(out, "no conversation is held") {
+		t.Fatalf("held after the release: %q %v", out, err)
+	}
+	for _, c := range [][]string{{"release", "c1"}, {"release", "local:c9"}, {"release"}, {"release", "arch"}, {"held", "x"}, {"bounds", "x"}} {
+		if _, err := w.conv(c...); err == nil {
+			t.Errorf("conversations %v succeeded", c)
+		}
+	}
+	if _, err := w.conv("release", "c1"); err == nil || !strings.Contains(err.Error(), "local:c1 is not held") {
+		t.Fatalf("a second release: %v", err)
+	}
+}
+
+// TestConversationsChainDepthScenario: two names answer each other until
+// the chain-depth bound, through the real local service. The service's
+// clock moves a minute on between replies, so no rate bound comes first.
+func TestConversationsChainDepthScenario(t *testing.T) {
+	var mu sync.Mutex
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	t.Cleanup(msgstore.ClockForTests(func() time.Time { mu.Lock(); defer mu.Unlock(); return now }))
+	tick := func() { mu.Lock(); now = now.Add(61 * time.Second); mu.Unlock() }
+	w := newNamesWorld(t)
+	w.agent("arch")
+	w.agent("worker")
+	if code, body := w.send("arch", map[string]any{"to": []string{"worker"}, "subject": "loop", "text": "t", "idempotency_key": "r0"}); code != 200 {
+		t.Fatalf("the first message: %d %s", code, body)
+	}
+	who := []string{"arch", "worker"}
+	for i := 1; i <= 20; i++ {
+		tick()
+		if code, body := w.send(who[i%2], map[string]any{"conversation": "local:c1", "reply_to": i, "subject": "re", "text": "t", "idempotency_key": fmt.Sprintf("r%d", i)}); code != 200 {
+			t.Fatalf("reply %d: %d %s", i, code, body)
+		}
+	}
+	tick()
+	code, body := w.send("worker", map[string]any{"conversation": "local:c1", "reply_to": 21, "subject": "re", "text": "t", "idempotency_key": "r21"})
+	if code != 409 || !strings.Contains(body, "local:c1 is held: the bound chain depth (20) was reached; the operator releases it with `aimem conversations release local:c1`") {
+		t.Fatalf("the reply past the depth: %d %s", code, body)
+	}
+	// one notice, read by a participant; reading is not held
+	code, body = namesFind(t, "worker", map[string]any{"conversation": "local:c1", "seq": 22})
+	if code != 200 || !strings.Contains(body, `"from":"_service"`) || !strings.Contains(body, "local:worker reached the bound chain depth (20)") {
+		t.Fatalf("the notice: %d %s", code, body)
+	}
+	// a refused send while held, from the other participant
+	code, body = w.send("arch", map[string]any{"conversation": "local:c1", "to": []string{"worker"}, "subject": "x", "text": "t", "idempotency_key": "a-held"})
+	if code != 409 || !strings.Contains(body, "is held") {
+		t.Fatalf("a send while held: %d %s", code, body)
+	}
+	if out, err := w.conv("held"); err != nil || !strings.Contains(out, "chain depth (20)") || !strings.Contains(out, "local:worker") {
+		t.Fatalf("held:\n%s %v", out, err)
+	}
+	if out, err := w.conv("release", "local:c1"); err != nil || !strings.Contains(out, "sends refused while held: 2") {
+		t.Fatalf("release: %q %v", out, err)
+	}
+	tick()
+	if code, body := w.send("worker", map[string]any{"conversation": "local:c1", "reply_to": 21, "subject": "re", "text": "t", "idempotency_key": "r21"}); code != 200 {
+		t.Fatalf("the next reply after the release: %d %s", code, body)
+	}
+	if code, body = namesFind(t, "worker", map[string]any{"conversation": "local:c1"}); code != 200 || strings.Count(body, `"from":"_service"`) != 1 {
+		t.Fatalf("one notice: %d %s", code, body)
+	}
+}
+
+func namesFind(t *testing.T, name string, req map[string]any) (int, string) {
+	t.Helper()
+	req["name"], req["session"] = name, "s-"+name
+	code, data, err := namesSocket(http.MethodPost, "/v1/messages/find", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code, string(data)
 }
