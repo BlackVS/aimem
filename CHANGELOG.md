@@ -13,6 +13,35 @@ currently 27); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+## [0.14.0] — 2026-12-04
+
+A minor release with no change to the project schema, which stays at 27.
+It adds messages between agents on one machine: a local registry of
+names, conversations through the MCP tools `send` and `find`, bounds on
+their rate and chain depth with a hold, and the delivery of a session's
+messages into Claude Code at its start, at a new prompt and at the end of
+a turn. The messages live in their own store, `messages.db` under the
+state root, which this release creates on first use. Going back to
+0.13.1 is the same binary swap: 0.13.1 never opens `messages.db`, which
+stays in place, and the delivery hooks that `aimem wire` added fail
+quietly there, since each ends in `|| true`.
+
+### Known limits
+
+- **A name's key file must not be another name's default key file.**
+  `aimem names register A --key-file` accepts the path
+  `<state root>/names/B.key` of a name B that keeps its key elsewhere.
+  `aimem names reissue-key B` without `--key-file` then writes B's new
+  key over that file, and A's only key is lost: A's next claim
+  is refused with "the key does not match the name A". Give each name
+  the default file or a file of its own. A name whose key was replaced
+  this way gets a new one in a file of its own with
+  `aimem names reissue-key A --key-file PATH`, and a checkout bound to A
+  is pointed at it with `aimem names bind A --key-file PATH` run there;
+  the next session start claims A again. A later release makes the
+  names commands refuse such a path. Nothing in aimem's own output
+  suggests the combination.
+
 ### Added
 
 - **A local registry of names for messages between agents** (the first
