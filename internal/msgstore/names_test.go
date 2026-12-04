@@ -374,6 +374,8 @@ func TestBindingWritersKeepWhatTheyCannotRead(t *testing.T) {
 		}
 	}
 	want := put(key + "\n")
+	real := readBindingFile
+	t.Cleanup(func() { readBindingFile = real })
 	readBindingFile = func(io.Reader) ([]byte, error) { return nil, errors.New("injected read failure") }
 	if _, _, err := SaveBinding(root, dir, "arch", ""); err == nil || !strings.Contains(err.Error(), "cannot be read") {
 		t.Fatalf("bind over an unreadable file: %v", err)
@@ -381,7 +383,7 @@ func TestBindingWritersKeepWhatTheyCannotRead(t *testing.T) {
 	if _, err := RemoveBinding(root, dir); err == nil || !strings.Contains(err.Error(), "cannot be read") {
 		t.Fatalf("unbind of an unreadable file: %v", err)
 	}
-	readBindingFile = func(r io.Reader) ([]byte, error) { return io.ReadAll(io.LimitReader(r, 64<<10)) }
+	readBindingFile = real
 	same(want)
 	want = put("  \t" + key + " \r\n\n")
 	for _, err := range []error{func() error { _, _, err := SaveBinding(root, dir, "arch", ""); return err }(), func() error { _, err := RemoveBinding(root, dir); return err }()} {
