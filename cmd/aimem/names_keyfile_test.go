@@ -116,6 +116,10 @@ func TestRegisterOntoAnotherNamesDefaultPath(t *testing.T) {
 	c := w.protect("c", msgstore.DefaultKeyFile(w.root, "c"))
 	w.refused("is the default key file of the name c", "register", "a", "--client", "claude-code", "--role", "a", "--key-file", c.path)
 	w.refused("is the default key file of the name c", "reissue-key", "b", "--key-file", c.path)
+	w.refused("is the default key file of the name b", "reissue-key", "c", "--key-file", bDefault) // row 6 for a reissue
+	if fileExists(bDefault) {
+		t.Fatal("the refused reissue wrote b's unused default file")
+	}
 	w.intact(b)
 	w.intact(c)
 	// a name's own default stays its own
@@ -230,6 +234,9 @@ func TestBindRefusesOnlyAnotherNamesDefaultPath(t *testing.T) {
 	a := w.protect("a", filepath.Join(w.checkout, "a-own.key"))
 	w.ok("register", "b", "--client", "claude-code", "--role", "b")
 	w.refused("is the default key file of the name c", "bind", "b", "--key-file", msgstore.DefaultKeyFile(w.root, "c"))
+	d := w.protect("d", msgstore.DefaultKeyFile(w.root, "d")) // row 5: used
+	w.refused("is the default key file of the name d", "bind", "b", "--key-file", d.path)
+	w.intact(d)
 	w.ok("bind", "b", "--key-file", a.path) // row 4: accepted
 	w.refused("the key does not match", "claim", "--session", "s-x")
 	w.refused("the key file holds the current key of local:a", "reissue-key", "b")
