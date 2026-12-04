@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -84,11 +83,10 @@ func TestDeliverHookScenario(t *testing.T) {
 	if !strings.Contains(ctx, "| second message") || strings.Contains(ctx, "first message") {
 		t.Fatalf("resume:\n%s", ctx)
 	}
-	// Held by another session: no take-over, one line with the command
-	// that takes over, and no message.
+	// Held by another session: no take-over, one line, and no message.
 	w.send("a", map[string]any{"conversation": "local:c1", "to": []string{"b"}, "subject": "third", "text": "third message", "idempotency_key": "k3"})
 	ctx = hookContext(t, w.hook("SessionStart", "S2", map[string]any{"source": "startup"}), "SessionStart")
-	if !strings.Contains(ctx, "held by another session") || !strings.Contains(ctx, "aimem names claim b --session S2 --key-file ") || !strings.Contains(ctx, " --take-over`") || strings.Contains(ctx, "third message") {
+	if !strings.Contains(ctx, "held by another session") || !strings.Contains(ctx, "`aimem names help`") || strings.Contains(ctx, "take-over") || strings.Contains(ctx, "third message") {
 		t.Fatalf("held by another:\n%s", ctx)
 	}
 	if !strings.Contains(w.ok("status", "b", "--session", "S1"), "holds local:b") {
@@ -260,89 +258,10 @@ func TestDeliverHookSendsItsDeadline(t *testing.T) {
 	}
 }
 
-// Every line the hook prints that names a command, in the state that
-// prints it: the command is taken from the line, parsed by the rules the
-// line was quoted for (and by a real POSIX shell where one is present),
-// run, and the next start or prompt shows the result.
-
-// commandIn is the aimem command a printed line names, between the
-// backquotes that open with "`aimem ".
-func commandIn(t *testing.T, ctx string) string {
-	t.Helper()
-	i := strings.Index(ctx, "`aimem ")
-	if i < 0 {
-		t.Fatalf("no command in:\n%s", ctx)
-	}
-	j := strings.Index(ctx[i+1:], "`")
-	if j < 0 || strings.Count(ctx, "`aimem ") != 1 {
-		t.Fatalf("not one command in:\n%s", ctx)
-	}
-	return ctx[i+1 : i+1+j]
-}
-
-// splitCommand undoes shellArg: bare words, and single-quoted words with
-// POSIX's '\” or PowerShell's ” for an embedded quote.
-func splitCommand(t *testing.T, line string, powershell bool) []string {
-	t.Helper()
-	var out []string
-	for line = strings.TrimLeft(line, " "); line != ""; line = strings.TrimLeft(line, " ") {
-		if line[0] != '\'' {
-			k := strings.IndexByte(line, ' ')
-			if k < 0 {
-				k = len(line)
-			}
-			out, line = append(out, line[:k]), line[k:]
-			continue
-		}
-		var b strings.Builder
-		line = line[1:]
-		for {
-			k := strings.IndexByte(line, '\'')
-			if k < 0 {
-				t.Fatalf("unclosed quote in %q", line)
-			}
-			b.WriteString(line[:k])
-			line = line[k+1:]
-			switch {
-			case powershell && strings.HasPrefix(line, "'"):
-				b.WriteByte('\'')
-				line = line[1:]
-				continue
-			case !powershell && strings.HasPrefix(line, `\''`):
-				b.WriteByte('\'')
-				line = line[3:]
-				continue
-			}
-			break
-		}
-		out = append(out, b.String())
-	}
-	return out
-}
-
-// follow runs the command a line names, as the operator would, and gives
-// its arguments. With a POSIX shell present, the shell's own parse of the
-// line must give the same arguments.
-func (w *namesWorld) follow(ctx string) []string {
-	t := w.t
-	t.Helper()
-	line := commandIn(t, ctx)
-	args := splitCommand(t, line, false)
-	if sh, err := exec.LookPath("sh"); err == nil {
-		out, err := exec.Command(sh, "-c", `printf '%s\n'`+strings.TrimPrefix(line, "aimem")).Output()
-		if err != nil {
-			t.Fatalf("sh: %v", err)
-		}
-		if got := strings.Split(strings.TrimSuffix(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n"), "\n"); fmt.Sprint(got) != fmt.Sprint(args[1:]) {
-			t.Fatalf("sh parsed %q, the formatter's rules %q", got, args[1:])
-		}
-	}
-	if args[0] != "aimem" || args[1] != "names" {
-		t.Fatalf("not a names command: %q", args)
-	}
-	w.ok(args[2:]...)
-	return args
-}
+// Every line the hook prints for a session that cannot use its name:
+// its reason, built from the name's record, and the one command the hook
+// names, `aimem names help`, which runs as printed and writes nothing. No
+// line carries a path, the session's id, or another command.
 
 func (w *namesWorld) start(session string) string {
 	w.t.Helper()
@@ -354,23 +273,14 @@ func (w *namesWorld) prompt(session string) string {
 	return hookContext(w.t, w.hook("UserPromptSubmit", session, nil), "UserPromptSubmit")
 }
 
-// delivers checks that a message sent now reaches the session at a prompt.
-func (w *namesWorld) delivers(session, key string) {
-	w.t.Helper()
-	w.send("a", map[string]any{"to": []string{"b"}, "subject": "hi", "text": "reached " + key, "idempotency_key": key})
-	if ctx := w.prompt(session); !strings.Contains(ctx, "| reached "+key) {
-		w.t.Fatalf("not delivered after the fix:\n%s", ctx)
-	}
-}
-
 // keyWorld registers a and b, with b's key in its default file or in its
-// own file (a name with a literal $ in it), and binds the checkout to b.
+// own file, and binds the checkout to b.
 func keyWorld(t *testing.T, own bool) (*namesWorld, string) {
 	w := newNamesWorld(t)
 	w.agent("a")
 	keyFile := msgstore.DefaultKeyFile(w.root, "b")
 	if own {
-		keyFile = filepath.Join(w.checkout, "b-$HOME_X.key")
+		keyFile = filepath.Join(w.checkout, "b-own.key")
 		w.ok("register", "b", "--client", "claude-code", "--role", "test b", "--key-file", keyFile)
 		w.ok("bind", "b", "--key-file", keyFile)
 	} else {
@@ -380,12 +290,36 @@ func keyWorld(t *testing.T, own bool) (*namesWorld, string) {
 	return w, keyFile
 }
 
-func TestDeliverHookKeyLines(t *testing.T) {
+// helpOnly checks one printed line: its reason, the help command as its
+// only command, and nothing from outside the service.
+func (w *namesWorld) helpOnly(ctx, why string, values ...string) {
+	w.t.Helper()
+	if !strings.HasPrefix(ctx, "aimem: this session gets no messages from other agents: ") || strings.Contains(ctx, "\n") || !strings.Contains(ctx, why) {
+		w.t.Fatalf("want one line with %q:\n%s", why, ctx)
+	}
+	if strings.Count(ctx, "`") != 2 || !strings.HasSuffix(ctx, helpLine) {
+		w.t.Fatalf("a command other than the help one:\n%s", ctx)
+	}
+	for _, v := range append(values, w.root, w.checkout) {
+		if v != "" && strings.Contains(ctx, v) {
+			w.t.Fatalf("%q in the line:\n%s", v, ctx)
+		}
+	}
+}
+
+const sid1, sid2 = "sess-7f3a91", "sess-2c8d40"
+
+func TestDeliverHookLines(t *testing.T) {
 	for _, own := range []bool{false, true} {
-		for _, state := range []string{"missing", "wrong", "revoked", "unusable"} {
-			t.Run(fmt.Sprintf("own key file %v, %s", own, state), func(t *testing.T) {
+		for _, c := range []struct{ state, why string }{
+			{"missing", "this checkout's key file does not exist"},
+			{"unusable", "this checkout's key file holds no key that aimem can use"},
+			{"wrong", "the key in this checkout's key file is not the name's"},
+			{"revoked", "the name's key was revoked"},
+		} {
+			t.Run(fmt.Sprintf("start, own key file %v, %s", own, c.state), func(t *testing.T) {
 				w, keyFile := keyWorld(t, own)
-				switch state {
+				switch c.state {
 				case "missing":
 					os.Remove(keyFile)
 				case "wrong":
@@ -395,139 +329,56 @@ func TestDeliverHookKeyLines(t *testing.T) {
 				case "unusable":
 					writeKey(t, keyFile, "two words")
 				}
-				ctx := w.start("S1")
-				args := w.follow(ctx)
-				switch {
-				case !own:
-					if fmt.Sprint(args) != fmt.Sprint([]string{"aimem", "names", "reissue-key", "b"}) {
-						t.Fatalf("default file: %q", args)
-					}
-				case state == "missing":
-					if fmt.Sprint(args) != fmt.Sprint([]string{"aimem", "names", "reissue-key", "b", "--key-file", keyFile}) {
-						t.Fatalf("own missing file: %q", args)
-					}
-				default:
-					// an existing own file is never written: the checkout is
-					// bound to the default file, and the next start says what
-					// that file needs
-					if fmt.Sprint(args) != fmt.Sprint([]string{"aimem", "names", "bind", "b", "--dir", w.checkout}) {
-						t.Fatalf("own existing file: %q", args)
-					}
-					ctx = w.start("S1")
-					if args := w.follow(ctx); fmt.Sprint(args) != fmt.Sprint([]string{"aimem", "names", "reissue-key", "b"}) {
-						t.Fatalf("after the bind: %q\n%s", args, ctx)
-					}
+				w.helpOnly(w.start(sid1), "the name local:b cannot be claimed: "+c.why, keyFile, sid1)
+				// a prompt never claims: the name stays unclaimed
+				if c.state != "revoked" {
+					w.helpOnly(w.prompt(sid1), "the name local:b is not claimed by this session; a session start claims it or says why", keyFile, sid1)
+				} else {
+					w.helpOnly(w.prompt(sid1), "the name's key was revoked", keyFile, sid1)
 				}
-				if out := w.start("S1"); out != "" {
-					t.Fatalf("start after the fix: %q", out)
+				if out, err := w.run("status", "b", "--session", sid1); err == nil {
+					t.Fatalf("claimed: %s", out)
 				}
-				w.delivers("S1", "k1")
 			})
 		}
 	}
-}
-
-// The review's case: b's checkout bound by mistake to a's working key file.
-// Following the lines gives b a claim and leaves a's key as it was.
-func TestDeliverHookBindingToAnotherNamesKeyFile(t *testing.T) {
-	w := newNamesWorld(t)
-	w.agent("a")
-	w.ok("register", "b", "--client", "claude-code", "--role", "test b")
-	aKey := w.key("a")
-	w.ok("bind", "b", "--key-file", msgstore.DefaultKeyFile(w.root, "a"))
-	for range 3 {
-		ctx := w.start("S1")
-		if ctx == "" {
-			break
-		}
-		w.follow(ctx)
-	}
-	if out := w.start("S1"); out != "" {
-		t.Fatalf("b still cannot claim: %q", out)
-	}
-	if w.key("a") != aKey {
-		t.Fatal("a's key file was written")
-	}
-	// the claim checks the key before the holder, so this proves a's key works
-	w.ok("claim", "a", "--session", "s-a")
-	w.delivers("S1", "k1")
-}
-
-// The other lines that name a command: take-over, disabled, not claimed,
-// not registered and an unreadable binding.
-func TestDeliverHookOtherCommandLines(t *testing.T) {
 	t.Run("held by another session", func(t *testing.T) {
-		w, _ := keyWorld(t, true)
-		if out := w.start("S1"); out != "" {
-			t.Fatalf("first start: %q", out)
-		}
-		args := w.follow(w.start("S2"))
-		if args[3] != "b" || args[len(args)-1] != "--take-over" {
-			t.Fatalf("take-over: %q", args)
-		}
-		if out := w.start("S2"); out != "" {
-			t.Fatalf("start after the take-over: %q", out)
-		}
-		w.delivers("S2", "k1")
-		if ctx := w.prompt("S1"); !strings.Contains(ctx, "held by another session") || strings.Contains(ctx, "`") {
-			t.Fatalf("the old holder:\n%s", ctx)
-		}
+		w, keyFile := keyWorld(t, true)
+		w.start(sid1)
+		w.helpOnly(w.start(sid2), "the name local:b is held by another session", keyFile, sid1, sid2)
+		w.helpOnly(w.prompt(sid2), "the name local:b is held by another session", keyFile, sid1, sid2)
 	})
 	t.Run("disabled", func(t *testing.T) {
-		w, _ := keyWorld(t, false)
+		w, keyFile := keyWorld(t, false)
 		w.ok("disable", "b")
-		if args := w.follow(w.start("S1")); fmt.Sprint(args) != fmt.Sprint([]string{"aimem", "names", "enable", "b"}) {
-			t.Fatalf("disabled: %q", args)
-		}
-		if out := w.start("S1"); out != "" {
-			t.Fatalf("start after enable: %q", out)
-		}
-		w.delivers("S1", "k1")
-	})
-	t.Run("disabled at a prompt", func(t *testing.T) {
-		w, _ := keyWorld(t, false)
-		w.start("S1")
-		w.ok("disable", "b")
-		w.follow(w.prompt("S1"))
-		if out := w.start("S1"); out != "" {
-			t.Fatalf("start after enable: %q", out)
-		}
-		w.delivers("S1", "k1")
+		w.helpOnly(w.start(sid1), "the name local:b is disabled", keyFile, sid1)
+		w.helpOnly(w.prompt(sid1), "the name local:b is disabled", keyFile, sid1)
+		os.Remove(keyFile)
+		w.helpOnly(w.start(sid1), "the name local:b is disabled", keyFile, sid1)
 	})
 	t.Run("revoked at a prompt", func(t *testing.T) {
-		w, _ := keyWorld(t, false)
-		w.start("S1")
+		w, keyFile := keyWorld(t, false)
+		w.start(sid1)
 		w.ok("revoke-key", "b")
-		if args := w.follow(w.prompt("S1")); args[2] != "reissue-key" {
-			t.Fatalf("revoked at a prompt: %q", args)
-		}
-		if out := w.start("S1"); out != "" {
-			t.Fatalf("start after reissue: %q", out)
-		}
-		w.delivers("S1", "k1")
+		w.helpOnly(w.prompt(sid1), "the name local:b cannot be claimed: the name's key was revoked", keyFile, sid1)
 	})
 	t.Run("not claimed at a prompt", func(t *testing.T) {
-		// the service did not answer at the start, so nothing claimed
 		w, keyFile := keyWorld(t, true)
-		args := w.follow(w.prompt("S1"))
-		if fmt.Sprint(args) != fmt.Sprint([]string{"aimem", "names", "claim", "b", "--session", "S1", "--key-file", keyFile}) {
-			t.Fatalf("not claimed: %q", args)
+		w.helpOnly(w.prompt(sid1), "the name local:b is not claimed by this session; a session start claims it or says why", keyFile, sid1)
+		if out, err := w.run("status", "b", "--session", sid1); err == nil {
+			t.Fatalf("a prompt claimed: %s", out)
 		}
-		w.delivers("S1", "k1")
 	})
 	t.Run("not registered", func(t *testing.T) {
 		w := newNamesWorld(t)
 		w.agent("a")
 		w.env[msgstore.NameEnv] = "ghost"
-		for _, ctx := range []string{w.start("S1"), w.prompt("S1")} {
-			if !strings.Contains(ctx, "no name local:ghost is registered") {
-				t.Fatalf("not registered:\n%s", ctx)
-			}
-			if args := w.follow(ctx); fmt.Sprint(args) != fmt.Sprint([]string{"aimem", "names", "help"}) {
-				t.Fatalf("not registered: %q", args)
-			}
-		}
-		if out := w.hook("Stop", "S1", nil); out != "" {
+		w.helpOnly(w.start(sid1), "no name local:ghost is registered on this machine", sid1)
+		w.helpOnly(w.prompt(sid1), "no name local:ghost is registered on this machine", sid1)
+		// with a key file in place, the claim's own refusal
+		writeKey(t, msgstore.DefaultKeyFile(w.root, "ghost"), "k")
+		w.helpOnly(w.start(sid1), "no name local:ghost is registered on this machine", sid1)
+		if out := w.hook("Stop", sid1, nil); out != "" {
 			t.Fatalf("stop: %q", out)
 		}
 	})
@@ -540,23 +391,27 @@ func TestDeliverHookOtherCommandLines(t *testing.T) {
 		if err := os.WriteFile(msgstore.BindingPath(w.root, c), []byte("{"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		ctx := w.start("S1")
-		if strings.Contains(ctx, w.checkout) || strings.Contains(ctx, c) {
-			t.Fatalf("a path in the line:\n%s", ctx)
-		}
-		if args := w.follow(ctx); fmt.Sprint(args) != fmt.Sprint([]string{"aimem", "names", "help"}) {
-			t.Fatalf("unreadable binding: %q", args)
+		w.helpOnly(w.start(sid1), "this checkout's name (AIMEM_NAME or its name binding) cannot be read", c, sid1)
+	})
+	t.Run("a session id aimem does not accept", func(t *testing.T) {
+		w, _ := keyWorld(t, false)
+		bad := "bad id`$(x)"
+		ctx := hookContext(t, w.hook("SessionStart", bad, map[string]any{"source": "startup"}), "SessionStart")
+		if ctx != "aimem: this session gets no messages from other agents: the client gave this session an id that aimem does not accept, so it cannot hold a name" {
+			t.Fatalf("bad session id:\n%s", ctx)
 		}
 	})
 }
 
-// The PowerShell form of a command parses to the same arguments.
-func TestDeliverCommandQuoting(t *testing.T) {
-	path := `C:\Users\o'neil\$HOME_X dir\b.key`
-	for _, ps := range []bool{false, true} {
-		line := deliverEnv{powershell: ps}.command("names", "reissue-key", "b", "--key-file", path)
-		if got := splitCommand(t, line, ps); fmt.Sprint(got) != fmt.Sprint([]string{"aimem", "names", "reissue-key", "b", "--key-file", path}) {
-			t.Fatalf("powershell %v: %s -> %q", ps, line, got)
+// A refusal the hook has no advice for prints its code only when the code
+// is one of the service's identifiers.
+func TestDeliverRefusedLine(t *testing.T) {
+	if got := refusedLine("on_hold"); got != "the local service refused this session's request (on_hold). "+helpLine {
+		t.Fatalf("%q", got)
+	}
+	for _, code := range []string{"", "Bad", "a`b", strings.Repeat("a", 33)} {
+		if got := refusedLine(code); got != "the local service refused this session's request. "+helpLine {
+			t.Fatalf("%q: %q", code, got)
 		}
 	}
 }

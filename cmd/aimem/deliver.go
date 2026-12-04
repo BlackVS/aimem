@@ -14,7 +14,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"runtime"
 	"time"
 
 	"aimem/internal/adapter"
@@ -40,9 +39,6 @@ type deliverEnv struct {
 	in       io.Reader
 	out      io.Writer
 	deadline time.Time
-	// powershell quotes printed commands for PowerShell, the operator's
-	// shell on Windows; otherwise for a POSIX shell.
-	powershell bool
 }
 
 func deliverCmd(args []string) error {
@@ -59,7 +55,6 @@ func deliverCmd(args []string) error {
 	return runDeliver(deliverEnv{
 		call: namesSocket, root: stateRoot(), dir: dir, getenv: os.Getenv,
 		in: os.Stdin, out: os.Stdout, deadline: adapter.HookDeadline(),
-		powershell: runtime.GOOS == "windows",
 	})
 }
 
@@ -175,7 +170,7 @@ func deliverAsk(env deliverEnv, session, point string) (string, bool) {
 			return "", false // an older service without delivery
 		}
 		if e.Code == "not_holder" {
-			return advise(env, id, session, point), false
+			return advise(env, id, point), false
 		}
 		return noMessages(point, refusedLine(e.Code)), false
 	}
@@ -210,13 +205,15 @@ func refusedLine(code string) string {
 		}
 	}
 	if code == "" || len(code) > 32 {
-		return "the local service refused this session's request"
+		return "the local service refused this session's request. " + helpLine
 	}
-	return "the local service refused this session's request (" + code + ")"
+	return "the local service refused this session's request (" + code + "). " + helpLine
 }
 
-// helpLine names the command that lists the names commands: it runs as
-// printed and writes nothing.
+// helpLine ends every line for a session that cannot use its name. It is
+// the one command the hook names: it runs as printed and writes nothing.
+// The hook names no command that writes, replaces or claims: which one is
+// safe depends on whose key a file holds, which the hook cannot know.
 const helpLine = "`aimem names help` lists the commands that register, bind and claim a name"
 
 // claimAtStart claims the checkout's name for this session, never taking
@@ -233,10 +230,10 @@ func claimAtStart(env deliverEnv, id msgstore.Identity, session string) (string,
 			return notRegistered(id, msgstore.PointStart), false
 		case n.State != "active":
 			// as the claim decides: the state before the key
-			return noMessages(msgstore.PointStart, disabledLine(env, id)), false
+			return noMessages(msgstore.PointStart, disabledLine(id)), false
 		}
 		return noMessages(msgstore.PointStart, fmt.Sprintf("the name %s cannot be claimed: %s. %s",
-			msgstore.Address(id.Name), keyFileState(id), keyAdvice(env, id))), false
+			msgstore.Address(id.Name), keyFileState(id), helpLine)), false
 	}
 	code, data, err := env.call(http.MethodPost, namePath(id.Name, "/claim"), map[string]any{
 		"key": key, "session": session, "take_over": false,
@@ -253,9 +250,8 @@ func claimAtStart(env deliverEnv, id msgstore.Identity, session string) (string,
 	}
 	switch e.Code {
 	case "held":
-		return noMessages(msgstore.PointStart, fmt.Sprintf(
-			"the name %s is held by another session. To move it to this session, which ends the other session's claim, run `%s`",
-			msgstore.Address(id.Name), env.command("names", "claim", id.Name, "--session", session, "--key-file", id.KeyFile, "--take-over"))), false
+		return noMessages(msgstore.PointStart, fmt.Sprintf("the name %s is held by another session. %s",
+			msgstore.Address(id.Name), helpLine)), false
 	case "key":
 		n, found, ok := nameRecord(env, id.Name)
 		why := "the key in this checkout's key file is not the name's"
@@ -263,18 +259,19 @@ func claimAtStart(env deliverEnv, id msgstore.Identity, session string) (string,
 			why = "the name's key was revoked"
 		}
 		return noMessages(msgstore.PointStart, fmt.Sprintf("the name %s cannot be claimed: %s. %s",
-			msgstore.Address(id.Name), why, keyAdvice(env, id))), false
+			msgstore.Address(id.Name), why, helpLine)), false
 	case "not_found":
 		return notRegistered(id, msgstore.PointStart), false
 	case "disabled":
-		return noMessages(msgstore.PointStart, disabledLine(env, id)), false
+		return noMessages(msgstore.PointStart, disabledLine(id)), false
 	}
 	return noMessages(msgstore.PointStart, refusedLine(e.Code)), false
 }
 
 // advise is the line for a session the service says does not act as the
-// name, from the name's record: the hook never repeats the service's text.
-func advise(env deliverEnv, id msgstore.Identity, session, point string) string {
+// name, from the name's record: the hook never repeats the service's text,
+// and a prompt never claims.
+func advise(env deliverEnv, id msgstore.Identity, point string) string {
 	n, found, ok := nameRecord(env, id.Name)
 	switch {
 	case !ok:
@@ -282,19 +279,15 @@ func advise(env deliverEnv, id msgstore.Identity, session, point string) string 
 	case !found:
 		return notRegistered(id, point)
 	case n.State != "active":
-		return noMessages(point, disabledLine(env, id))
+		return noMessages(point, disabledLine(id))
 	case !n.HasKey:
 		return noMessages(point, fmt.Sprintf("the name %s cannot be claimed: the name's key was revoked. %s",
-			msgstore.Address(id.Name), keyAdvice(env, id)))
+			msgstore.Address(id.Name), helpLine))
 	case n.Holder == "":
-		if _, err := msgstore.ReadKey(id.KeyFile); err != nil {
-			return noMessages(point, fmt.Sprintf("the name %s is not claimed and cannot be: %s. %s",
-				msgstore.Address(id.Name), keyFileState(id), keyAdvice(env, id)))
-		}
-		return noMessages(point, fmt.Sprintf("the name %s is not claimed by any session. The next session start claims it; to claim it for this session now, run `%s`",
-			msgstore.Address(id.Name), env.command("names", "claim", id.Name, "--session", session, "--key-file", id.KeyFile)))
+		return noMessages(point, fmt.Sprintf("the name %s is not claimed by this session; a session start claims it or says why. %s",
+			msgstore.Address(id.Name), helpLine))
 	}
-	return noMessages(point, fmt.Sprintf("the name %s is held by another session", msgstore.Address(id.Name)))
+	return noMessages(point, fmt.Sprintf("the name %s is held by another session. %s", msgstore.Address(id.Name), helpLine))
 }
 
 // nameRecord reads the name's record from the local service: found is
@@ -319,9 +312,8 @@ func notRegistered(id msgstore.Identity, point string) string {
 	return noMessages(point, fmt.Sprintf("no name %s is registered on this machine. %s", msgstore.Address(id.Name), helpLine))
 }
 
-func disabledLine(env deliverEnv, id msgstore.Identity) string {
-	return fmt.Sprintf("the name %s is disabled. The operator enables it with `%s`; the next session start claims it",
-		msgstore.Address(id.Name), env.command("names", "enable", id.Name))
+func disabledLine(id msgstore.Identity) string {
+	return fmt.Sprintf("the name %s is disabled. %s", msgstore.Address(id.Name), helpLine)
 }
 
 // keyFileState says what is wrong with this checkout's key file, without
@@ -331,28 +323,6 @@ func keyFileState(id msgstore.Identity) string {
 		return "this checkout's key file does not exist"
 	}
 	return "this checkout's key file holds no key that aimem can use"
-}
-
-// keyAdvice names the one command that gives this checkout a key the name
-// accepts, and never one that writes into an existing file other than the
-// name's default key file: such a file may be another name's.
-func keyAdvice(env deliverEnv, id msgstore.Identity) string {
-	if id.KeyFile == msgstore.DefaultKeyFile(env.root, id.Name) {
-		return fmt.Sprintf("The operator issues a new key into the name's default key file with `%s`; the next session start claims the name",
-			env.command("names", "reissue-key", id.Name))
-	}
-	if _, err := os.Stat(id.KeyFile); errors.Is(err, os.ErrNotExist) {
-		return fmt.Sprintf("The operator issues a new key into this checkout's key file, which the binding names, with `%s`; the next session start claims the name",
-			env.command("names", "reissue-key", id.Name, "--key-file", id.KeyFile))
-	}
-	return fmt.Sprintf("This checkout's binding names its own key file, which aimem does not overwrite: the operator binds the checkout to the name's default key file with `%s`, and the next session start claims the name or says what that file needs",
-		env.command("names", "bind", id.Name, "--dir", env.dir))
-}
-
-// command is an aimem command line as the operator's shell takes it:
-// every argument quoted so that the shell passes it through literally.
-func (env deliverEnv) command(args ...string) string {
-	return shellCommand(env.powershell, append([]string{"aimem"}, args...))
 }
 
 // noMessages is the one line for a session that gets no messages although
