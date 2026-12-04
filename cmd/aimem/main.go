@@ -313,7 +313,7 @@ const mainUsage = `usage: aimem <command> [flags]
   names      register|list|show|disable|enable|reissue-key|revoke-key|bind|unbind|claim|status
                              the local registry of names for messages between
                              agents on this machine (aimem names help)
-  conversations list|show|add|remove
+  conversations list|show|add|remove|bounds|held|release
                              the local conversations between named agents
                              (aimem conversations help)
   teams      list|show|create|configure|events  team administration (on the hub host)

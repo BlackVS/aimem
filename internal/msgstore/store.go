@@ -91,6 +91,9 @@ func Open(root string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	s := &Store{db: db, unbounded: liftBounds.Load()}
+	if c := testClock.Load(); c != nil {
+		s.clock = *c
+	}
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, err

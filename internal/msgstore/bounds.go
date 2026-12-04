@@ -33,6 +33,18 @@ func LiftBoundsForTests() (restore func()) {
 	return func() { liftBounds.Store(false) }
 }
 
+// testClock is set only through ClockForTests.
+var testClock atomic.Pointer[func() time.Time]
+
+// ClockForTests makes the stores opened from now on read clock instead of
+// the system's, until the returned function is called. Only tests call it:
+// a scenario through the real service that must move the windows on. No
+// command, route or tool reaches it.
+func ClockForTests(clock func() time.Time) (restore func()) {
+	testClock.Store(&clock)
+	return func() { testClock.Store(nil) }
+}
+
 // Bound is one bound of the flood control: what it counts (Kind: chain,
 // sender, pair or conversation), over which window, and its number.
 type Bound struct {
