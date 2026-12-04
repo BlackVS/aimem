@@ -99,6 +99,15 @@ No command leaves another name without its working key:
 - `register`, `reissue-key` and `bind` refuse a key file inside
   `<state root>/names/bindings/` or `<state root>/messages/`, where aimem
   writes and removes files of its own without reading them.
+- `register`, `reissue-key` and `bind` refuse a key file named like
+  aimem's own temp files, `NAME.DIGITS.tmp`.
+- `bind` and `unbind` do not replace or remove a file at the checkout's
+  binding path that holds a name key; they are refused with nothing
+  changed. An older aimem let a key file be registered there.
+- An older aimem let a key file be registered inside
+  `<state root>/messages/` too. The local service writes there itself, so
+  no names command can guard such a file: move it elsewhere and give its
+  name that path with `--key-file`.
 - `register` writes only a path where no file exists.
 - `reissue-key` replaces a file only when it holds a name key that is no
   other name's current key: the name's own key, or a revoked or earlier

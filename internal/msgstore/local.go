@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -171,10 +172,16 @@ func SaveBinding(root, dir, name, keyFile string) (*Binding, string, error) {
 		return nil, "", err
 	}
 	path := BindingPath(root, c)
+	if err := notAKeyAt(path); err != nil {
+		return nil, "", err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, "", err
 	}
 	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
+	if err := notAKeyAt(tmp); err != nil {
+		return nil, "", err
+	}
 	if err := os.WriteFile(tmp, append(raw, '\n'), 0o600); err != nil {
 		return nil, "", err
 	}
@@ -185,6 +192,25 @@ func SaveBinding(root, dir, name, keyFile string) (*Binding, string, error) {
 	return b, path, nil
 }
 
+// notAKeyAt refuses to replace or remove the file at a binding's path
+// when it holds a name key: an older aimem let a key file be registered
+// there. Any other content, an unparsable binding included, is not
+// refused, and a file that cannot be read is left to the write or the
+// removal to succeed or fail by itself.
+func notAKeyAt(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	buf := make([]byte, 256)
+	n, _ := io.ReadFull(f, buf)
+	if ValidKey(strings.TrimRight(string(buf[:n]), "\r\n")) {
+		return fmt.Errorf("the file %s, which aimem replaces or removes for this checkout's binding, holds a name key; nothing was changed: move that key file elsewhere, then run this again", path)
+	}
+	return nil
+}
+
 // RemoveBinding removes the checkout's binding; none is not an error.
 func RemoveBinding(root, dir string) (string, error) {
 	c, err := Canonical(dir)
@@ -192,6 +218,9 @@ func RemoveBinding(root, dir string) (string, error) {
 		return "", err
 	}
 	path := BindingPath(root, c)
+	if err := notAKeyAt(path); err != nil {
+		return "", err
+	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}

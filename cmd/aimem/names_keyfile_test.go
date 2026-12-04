@@ -521,7 +521,7 @@ func TestATempFileInTheWay(t *testing.T) {
 	w := newNamesWorld(t)
 	path := filepath.Join(w.checkout, "x.key")
 	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
-	b := w.protect("b", tmp) // another name's working key at the temp path
+	b := w.placeAsOlderAimemDid("b", tmp) // (as 0.14.0 could) another name's working key at the temp path
 	w.refused("a file is in the way at "+tmp, "register", "a", "--client", "claude-code", "--role", "a", "--key-file", path)
 	w.refused("a file is in the way at "+tmp, "reissue-key", "b", "--key-file", path)
 	if fileExists(path) {
@@ -531,4 +531,97 @@ func TestATempFileInTheWay(t *testing.T) {
 		t.Fatalf("the refused registration registered a: %s", out)
 	}
 	w.intact(b)
+}
+
+// placeAsOlderAimemDid puts name's working key file at path, a path this
+// version refuses as a destination, as 0.14.0 could have: the key is
+// registered elsewhere and the file is then moved there.
+func (w *namesWorld) placeAsOlderAimemDid(name, path string) guarded {
+	w.t.Helper()
+	g := w.protect(name, filepath.Join(w.checkout, name+"-staging.key"))
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := os.Rename(g.path, path); err != nil {
+		w.t.Fatal(err)
+	}
+	g.path = path
+	return g
+}
+
+// Row 15: a key that 0.14.0 let be registered at a checkout's binding
+// path is neither replaced by bind nor removed by unbind; any other
+// content there, an unparsable binding included, is replaced and removed
+// as before.
+func TestBindAndUnbindKeepAKeyAtTheBindingPath(t *testing.T) {
+	w := newNamesWorld(t)
+	c, err := msgstore.Canonical(w.checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bp := msgstore.BindingPath(w.root, c)
+	a := w.placeAsOlderAimemDid("a", bp)
+	w.ok("register", "b", "--client", "claude-code", "--role", "b")
+	w.refused("holds a name key", "bind", "b")
+	w.refused("holds a name key", "unbind")
+	w.intact(a)
+
+	other := newNamesWorld(t) // an unparsable binding is replaced, then removed
+	oc, _ := msgstore.Canonical(other.checkout)
+	obp := msgstore.BindingPath(other.root, oc)
+	os.MkdirAll(filepath.Dir(obp), 0o700)
+	if err := os.WriteFile(obp, []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	other.ok("register", "b", "--client", "claude-code", "--role", "b")
+	other.ok("bind", "b")
+	other.ok("claim", "--session", "s-b")
+	if err := os.WriteFile(obp, []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	other.ok("unbind")
+	if fileExists(obp) {
+		t.Fatal("unbind left the unparsable binding")
+	}
+}
+
+// Row 16: a key file named like aimem's own temp files (NAME.DIGITS.tmp)
+// is refused by register, reissue-key and bind, so no command writes where
+// another command stages its key. A name whose key file 0.14.0 let have
+// such a name keeps claiming with it; its reissue there is refused with
+// the way out.
+func TestKeyFileNamedLikeATempFile(t *testing.T) {
+	w := newNamesWorld(t)
+	tmpLike := filepath.Join(w.checkout, "x.key.4242.tmp")
+	w.refused("has the form of aimem's own temp files", "register", "c", "--client", "claude-code", "--role", "c", "--key-file", tmpLike)
+	if fileExists(tmpLike) {
+		t.Fatal("the refused registration wrote the file")
+	}
+	a := w.placeAsOlderAimemDid("a", tmpLike)
+	w.refused("give local:a a key file with another name", "reissue-key", "a", "--key-file", tmpLike)
+	w.refused("has the form of aimem's own temp files", "bind", "a", "--key-file", tmpLike)
+	w.intact(a)
+	w.ok("reissue-key", "a", "--key-file", filepath.Join(w.checkout, "a.key")) // the way out
+	w.claims("a", filepath.Join(w.checkout, "a.key"))
+	for _, ok := range []string{"x.tmp", "x.12a.tmp", "x.12.tmpl"} {
+		p := filepath.Join(w.checkout, ok)
+		w.ok("register", strings.ReplaceAll(strings.ReplaceAll(ok, ".", "-"), "x-", "n"), "--client", "claude-code", "--role", "n", "--key-file", p)
+	}
+}
+
+// Row 11 with a relative state directory: a binding that names the name's
+// own default file explicitly is the default file, so a plain reissue
+// writes it with no binding lines.
+func TestBoundToItsOwnDefaultWithARelativeRoot(t *testing.T) {
+	w := newNamesWorld(t)
+	w.ok("register", "b", "--client", "claude-code", "--role", "b")
+	def := msgstore.DefaultKeyFile(w.root, "b")
+	w.ok("bind", "b", "--key-file", def)
+	t.Chdir(filepath.Dir(w.root))
+	var out bytes.Buffer
+	err := runNames([]string{"reissue-key", "b"}, namesEnv{call: namesSocket, root: filepath.Base(w.root), dir: w.checkout, getenv: func(string) string { return "" }, out: &out})
+	if err != nil || strings.Contains(out.String(), "bound") || strings.Contains(out.String(), "left as it is") {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	w.claims("b", def)
 }

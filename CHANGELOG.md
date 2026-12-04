@@ -35,6 +35,11 @@ currently 27); a binary refuses a database newer than it understands.
     (`KEYFILE.PID.tmp`) is refused as in the way, where 0.14.0 removed it.
     A plain `reissue-key` in a checkout whose binding cannot be read is
     refused, where 0.14.0 wrote the default file.
+  - The names commands refuse a key file named like aimem's own temp files
+    (`NAME.DIGITS.tmp`), and `bind` and `unbind` no longer replace or
+    remove a name key that 0.14.0 let be registered at a binding's path.
+    A key file that 0.14.0 let be registered inside
+    `<state root>/messages/` should be moved elsewhere (docs/MESSAGES.md).
   - A `reissue-key` of this version against an older local service is
     refused with nothing changed; restart the service with this version.
   - docs/MESSAGES.md says how a missing, wrong or revoked key file is

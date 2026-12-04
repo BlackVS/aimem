@@ -503,6 +503,9 @@ func notAnotherDefault(env namesEnv, name, path string) error {
 		}
 	}
 	dir, base := filepath.Split(path)
+	if tempName(base) {
+		return fmt.Errorf("%s has the form of aimem's own temp files (NAME.DIGITS.tmp), which a key command writes and renames; give %s a key file with another name", path, msgstore.Address(name))
+	}
 	if !samePath(dir, msgstore.KeysDir(root)) || !strings.HasSuffix(strings.ToLower(base), ".key") {
 		return nil
 	}
@@ -514,6 +517,21 @@ func notAnotherDefault(env namesEnv, name, path string) error {
 		return nil
 	}
 	return fmt.Errorf("%s is the default key file of the name %s; give %s a key file of its own", path, stem, msgstore.Address(name))
+}
+
+// tempName reports whether base has the form of the temp files the key
+// and binding writers make: anything, a dot, digits, ".tmp".
+func tempName(base string) bool {
+	rest, ok := strings.CutSuffix(strings.ToLower(base), ".tmp")
+	if !ok {
+		return false
+	}
+	i := strings.LastIndexByte(rest, '.')
+	digits := rest[i+1:]
+	if i < 0 || digits == "" {
+		return false
+	}
+	return strings.Trim(digits, "0123456789") == ""
 }
 
 // inside reports whether path is dir or below it, as the filesystem
@@ -529,7 +547,12 @@ func inside(dir, path string) bool {
 // samePath compares two paths as the filesystem does: cleaned, and
 // without regard to case on Windows.
 func samePath(a, b string) bool {
-	a, b = filepath.Clean(a), filepath.Clean(b)
+	if aa, err := filepath.Abs(a); err == nil {
+		a = aa
+	}
+	if bb, err := filepath.Abs(b); err == nil {
+		b = bb
+	}
 	if runtime.GOOS == "windows" {
 		return strings.EqualFold(a, b)
 	}
