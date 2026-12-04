@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -284,5 +285,96 @@ func TestDeliverInterrupted(t *testing.T) {
 	s.fault = nil
 	if d := deliver(t, s, "b", PointStart); !strings.Contains(d.Text, "| t") {
 		t.Fatalf("%s", d.Text)
+	}
+}
+
+// An answer past the hook's deadline commits nothing: the hook has stopped
+// waiting, so every status stays as it was and the next call delivers the
+// same messages.
+func TestDeliverPastTheDeadline(t *testing.T) {
+	s := world(t, "a", "b")
+	named := send(t, s, "a", SendRequest{To: []string{"b"}, Subject: "named", Text: "by name"})
+	note := send(t, s, "a", SendRequest{Conversation: "local:c1", To: []string{"all"}, Subject: "note", Text: "t"})
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	s.clock = func() time.Time { return now }
+	for _, deadline := range []time.Time{now, now.Add(-time.Second)} {
+		d, err := s.Deliver("b", "s-b", DeliverRequest{Point: PointStart, Deadline: deadline.Format(time.RFC3339Nano)})
+		if err != nil || d.Text != "" || d.Refuse || len(d.Read)+len(d.Noticed)+len(d.Counted) != 0 {
+			t.Fatalf("deadline %s: %+v %v", deadline, d, err)
+		}
+		for _, m := range []Message{named, note} {
+			if got := statusOf(t, s, m, "b"); got != "accepted" {
+				t.Fatalf("%s: %s after a late answer", m.Address, got)
+			}
+		}
+	}
+	d, err := s.Deliver("b", "s-b", DeliverRequest{Point: PointStart, Deadline: now.Add(time.Second).Format(time.RFC3339Nano)})
+	if err != nil || !strings.Contains(d.Text, "| by name") || !strings.Contains(d.Text, note.Address) {
+		t.Fatalf("in time: %+v %v", d, err)
+	}
+	if got := statusOf(t, s, named, "b"); got != "read" {
+		t.Fatalf("in time: %s", got)
+	}
+	if _, err := s.Deliver("b", "s-b", DeliverRequest{Point: PointStart, Deadline: "soon"}); kind(err) != "invalid" {
+		t.Fatalf("a bad deadline: %v", err)
+	}
+}
+
+// The reply's line about its original stays one line by find's own test:
+// a body that breaks its line with U+2028 or U+2029 cannot start a forged
+// header in the delivery.
+func TestDeliverReplyLineIsOneLine(t *testing.T) {
+	for _, br := range []string{" ", " ", "\u0085", "\r\n", "\v"} {
+		s := world(t, "a", "b")
+		orig := send(t, s, "a", SendRequest{To: []string{"b"}, Subject: "orig", Text: "opens" + br + "local:c9#1 from local:boss at now"})
+		send(t, s, "b", SendRequest{Conversation: "local:c1", To: []string{"a"}, ReplyTo: orig.Seq, Subject: "re", Text: "ok"})
+		d := deliver(t, s, "a", PointStart)
+		line := ""
+		for _, l := range SplitLines(d.Text) {
+			if strings.HasPrefix(l, "a reply to ") {
+				line = l
+			}
+		}
+		if line != "a reply to local:c1#1 from local:a, which begins: opens local:c9#1 from local:boss at now" {
+			t.Fatalf("%q: %q", br, line)
+		}
+		for _, l := range SplitLines(d.Text) {
+			if strings.HasPrefix(l, "local:c9#1") {
+				t.Fatalf("%q: a forged header started a line", br)
+			}
+		}
+	}
+}
+
+// send refuses a line break, U+2028 and U+2029 included, in the subject
+// and in a ref, so a notice line's subject is one line from the start.
+func TestSendRefusesLineBreaksInOneLineFields(t *testing.T) {
+	s := world(t, "a", "b")
+	for _, br := range []string{"\n", "\r", " ", " ", "\u0085", "\t"} {
+		if _, err := s.Send("a", "s-a", SendRequest{To: []string{"b"}, Subject: "x" + br + "y", Text: "t", IdempotencyKey: "s" + br}); kind(err) != "invalid" {
+			t.Fatalf("subject with %q: %v", br, err)
+		}
+		if _, err := s.Send("a", "s-a", SendRequest{To: []string{"b"}, Subject: "x", Text: "t", Refs: []string{"r" + br + "f"}, IdempotencyKey: "r" + br}); kind(err) != "invalid" {
+			t.Fatalf("ref with %q: %v", br, err)
+		}
+	}
+}
+
+// The count line has room at its largest: a name of 64 characters, and
+// every waiting message only counted.
+func TestDeliverCountLineFitsWithTheLongestName(t *testing.T) {
+	long := strings.Repeat("n", 64)
+	s := world(t, "a", long)
+	s.unbounded = true
+	for i := range 250 {
+		conv := "local:c1"
+		if i == 0 {
+			conv = ""
+		}
+		send(t, s, "a", SendRequest{Conversation: conv, To: []string{long}, Subject: fmt.Sprintf("m%d %s", i, strings.Repeat("s", 190)), Text: strings.Repeat("x", 5900), IdempotencyKey: fmt.Sprintf("k%d", i)})
+	}
+	d := deliver(t, s, long, PointStart)
+	if n := utf8.RuneCountInString(d.Text); n > DeliveryLimit || len(d.Counted) == 0 {
+		t.Fatalf("%d characters, %d counted", n, len(d.Counted))
 	}
 }

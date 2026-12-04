@@ -8,8 +8,10 @@ package msgstore
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -32,10 +34,17 @@ const (
 // request.
 const DeliveryOpening = "aimem: messages from other agents on this machine."
 
-// DeliverRequest is a hook's request: the point it runs at.
+// DeliverRequest is a hook's request: the point it runs at, and the time
+// by which its answer must be committed (RFC 3339). An answer that would
+// commit later is rolled back: the hook has stopped waiting, so nothing it
+// would have put in may be marked as put in.
 type DeliverRequest struct {
-	Point string `json:"point"`
+	Point    string `json:"point"`
+	Deadline string `json:"deadline,omitempty"`
 }
+
+// errLate rolls back a delivery whose hook has stopped waiting.
+var errLate = errors.New("the hook's deadline passed")
 
 // Delivery is what the hook puts in: the text, or "" when nothing waits.
 // At the end of a turn Refuse says to refuse the stop with the text as
@@ -90,6 +99,14 @@ func (s *Store) Deliver(name, session string, req DeliverRequest) (Delivery, err
 	default:
 		return Delivery{}, refuse("invalid", "point is start, prompt or stop")
 	}
+	var deadline time.Time
+	if req.Deadline != "" {
+		t, err := time.Parse(time.RFC3339Nano, req.Deadline)
+		if err != nil {
+			return Delivery{}, refuse("invalid", "deadline is a time such as 2026-12-31T18:00:00.5Z")
+		}
+		deadline = t
+	}
 	var out Delivery
 	err := s.write(func(tx *sql.Tx) error {
 		if err := actAs(tx, name, session); err != nil {
@@ -99,9 +116,19 @@ func (s *Store) Deliver(name, session string, req DeliverRequest) (Delivery, err
 		if err != nil {
 			return err
 		}
-		out, err = s.compose(tx, name, req.Point, ws)
-		return err
+		if out, err = s.compose(tx, name, req.Point, ws); err != nil {
+			return err
+		}
+		// Checked after the statuses are set and before they commit: past
+		// the deadline the hook prints nothing, so none of them stands.
+		if !deadline.IsZero() && !s.clockNow().Before(deadline) {
+			return errLate
+		}
+		return nil
 	})
+	if errors.Is(err, errLate) {
+		return Delivery{}, nil
+	}
 	if err != nil {
 		return Delivery{}, err
 	}
@@ -166,8 +193,10 @@ func (s *Store) compose(tx *sql.Tx, name, point string, ws []waiting) (Delivery,
 	head := deliveryHead(name, point)
 	var parts []string
 	used := utf8.RuneCountInString(head)
+	// Room is kept for the count line at its largest: every message counted.
+	reserve := 2 + utf8.RuneCountInString(countLine(len(picked), name))
 	room := func(text string) bool {
-		return used+2+utf8.RuneCountInString(text) <= DeliveryLimit-countReserve
+		return used+2+utf8.RuneCountInString(text) <= DeliveryLimit-reserve
 	}
 	add := func(text string) {
 		parts = append(parts, text)
@@ -199,7 +228,7 @@ func (s *Store) compose(tx *sql.Tx, name, point string, ws []waiting) (Delivery,
 		set["delivered"] = append(set["delivered"], w)
 	}
 	if n := len(set["delivered"]); n > 0 {
-		add(fmt.Sprintf("%d more messages wait for %s and are not shown here; find with status unread lists them, and find with message reads one by its address.", n, Address(name)))
+		add(countLine(n, name))
 	}
 	if len(parts) == 0 {
 		return Delivery{}, nil
@@ -231,8 +260,10 @@ func (s *Store) compose(tx *sql.Tx, name, point string, ws []waiting) (Delivery,
 	return out, nil
 }
 
-// countReserve keeps room for the count line, whatever the number.
-const countReserve = 200
+// countLine is the line for the messages a delivery only counted.
+func countLine(n int, name string) string {
+	return fmt.Sprintf("%d more messages wait for %s and are not shown here; find with status unread lists them, and find with message reads one by its address.", n, Address(name))
+}
 
 // statusBelow is, for each status a delivery sets, the statuses it rises from.
 var statusBelow = map[string]string{
@@ -298,10 +329,12 @@ func noticeLine(w waiting) string {
 		w.m.Address, Address(w.m.From), kind, firstWords(w.m.Subject, 120))
 }
 
-// firstWords is the opening of a text on one line: control characters as
-// spaces, cut to at most n characters on a word, with "…" when cut.
+// firstWords is the opening of a text on one line: every character at
+// which find ends a line (IsLineBreak), every other space and control
+// character becomes one space; cut to at most n characters on a word, with
+// "…" when cut.
 func firstWords(text string, n int) string {
-	text = strings.Join(strings.FieldsFunc(text, func(r rune) bool { return unicode.IsControl(r) || r == ' ' }), " ")
+	text = strings.Join(strings.FieldsFunc(text, func(r rune) bool { return IsLineBreak(r) || unicode.IsSpace(r) || unicode.IsControl(r) }), " ")
 	if utf8.RuneCountInString(text) <= n {
 		return text
 	}

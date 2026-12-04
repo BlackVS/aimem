@@ -58,6 +58,10 @@ func deliverCmd(args []string) error {
 	})
 }
 
+// deliverMargin is the time the hook keeps after the service's commit to
+// read the answer and print it.
+const deliverMargin = 500 * time.Millisecond
+
 // hookPoints maps the client's hook events to the points of delivery.
 var hookPoints = map[string]string{
 	"SessionStart":     msgstore.PointStart,
@@ -145,8 +149,11 @@ func deliverAsk(env deliverEnv, session, point string) (string, bool) {
 			return line, false
 		}
 	}
+	// The service commits only before this time, so an answer the hook
+	// would no longer wait for sets no status.
+	commitBy := env.deadline.Add(-deliverMargin).UTC().Format(time.RFC3339Nano)
 	code, data, err := env.call(http.MethodPost, "/v1/messages/deliver", map[string]any{
-		"name": id.Name, "session": session, "point": point,
+		"name": id.Name, "session": session, "point": point, "deadline": commitBy,
 	})
 	if err != nil {
 		return "", false // the service is not running: fail open

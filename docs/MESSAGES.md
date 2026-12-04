@@ -382,11 +382,16 @@ The service sets the statuses in the same transaction as its answer: a
 full text sets `read`, a line `noticed`, a count `delivered`. Nothing is
 put in twice: a message put in whole, or given its line, is not put in
 again at a later point, also after a restart. A message that refused one
-stop is `read`, so it refuses no later stop. Two cases leave `read` on a
-text that is not in the context:
+stop is `read`, so it refuses no later stop.
 
-- the hook was stopped after the service answered and before the client
-  took its output (its deadline passed, or the client ended it);
+The hook's request carries its deadline, and the service commits the
+statuses only before it: an answer that comes too late for the hook is
+rolled back, so a slow service sets no status and the next point
+delivers the same messages. Two cases still leave `read` on a text that
+is not in the context:
+
+- the client ended the hook in the short time between the service's
+  commit and the hook's output;
 - a compaction or `/clear` dropped a text put in before it.
 
 The recipient then reads it with `find` by its address; `find` with

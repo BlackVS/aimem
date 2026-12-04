@@ -228,3 +228,32 @@ func TestDeliverHookBindingFromTheProjectDir(t *testing.T) {
 		t.Fatalf("cwd at the checkout:\n%s", ctx)
 	}
 }
+
+// The hook's request carries the time by which the service must commit:
+// the hook's deadline less the margin it keeps to read and print.
+func TestDeliverHookSendsItsDeadline(t *testing.T) {
+	root := t.TempDir()
+	writeKey(t, msgstore.DefaultKeyFile(root, "b"), "k")
+	deadline := time.Date(2026, 12, 4, 10, 0, 7, 0, time.UTC)
+	var got map[string]any
+	call := func(method, path string, body any) (int, []byte, error) {
+		if path == "/v1/messages/deliver" {
+			raw, _ := json.Marshal(body)
+			json.Unmarshal(raw, &got)
+		}
+		return 200, []byte(`{"text":""}`), nil
+	}
+	getenv := func(k string) string {
+		if k == msgstore.NameEnv {
+			return "b"
+		}
+		return ""
+	}
+	env := deliverEnv{call: call, root: root, dir: t.TempDir(), getenv: getenv,
+		in: strings.NewReader(`{"hook_event_name":"UserPromptSubmit","session_id":"S"}`), out: &bytes.Buffer{}, deadline: time.Now().Add(time.Minute)}
+	env.deadline = deadline
+	deliverAsk(env, "S", msgstore.PointPrompt)
+	if got["deadline"] != deadline.Add(-deliverMargin).Format(time.RFC3339Nano) || got["point"] != "prompt" {
+		t.Fatalf("request: %v", got)
+	}
+}
