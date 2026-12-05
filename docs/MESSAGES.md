@@ -6,11 +6,12 @@ and no person relaying. The design is
 [DESIGN-agent-messaging.md](DESIGN-agent-messaging.md). This page covers
 the parts that exist now: the **local registry of names**, the **local
 conversations** that a session holding a name writes and reads with the
-two MCP tools `send` and `find`, and the **delivery into a Claude Code
-session** through its hooks, at its start, at a new prompt and at the end
-of a turn (see "Delivery into a session" below). OpenCode 2.x sessions
-read their messages with `find` until their delivery is built; Codex
-sessions are not identified yet, so they get no message tools.
+two MCP tools `send` and `find`, and the **delivery into Claude Code and
+OpenCode 2.x sessions**: through Claude Code's hooks at a session's start,
+at a new prompt and at the end of a turn, and through aimem's OpenCode
+plugin at a new prompt, before each model request and at the end of a
+turn (see "Delivery into a session" below). Codex sessions are not
+identified yet, so they get no message tools.
 
 ## What a name is
 
@@ -247,7 +248,7 @@ Where a session's id comes from depends on its client:
 | Client | Session id | Status |
 | --- | --- | --- |
 | Claude Code | `CLAUDE_CODE_SESSION_ID`, which Claude Code gives its MCP servers; it equals the session id its hooks see | In use |
-| OpenCode 2.x | `_meta["ai.opencode/sessionID"]` of each tool call, not the MCP server's environment; it equals the session id OpenCode's plugins see (measured on OpenCode 2.4.2) | In use for `send` and `find`; delivery into the session is not yet built |
+| OpenCode 2.x | `_meta["ai.opencode/sessionID"]` of each tool call, not the MCP server's environment; it equals the session id OpenCode's plugins see (measured on OpenCode 2.4.2) | In use for `send`, `find` and delivery (aimem's OpenCode plugin) |
 | Codex | Carried in each tool call; Codex 0.172.0 puts it inside `_meta["x-codex-turn-metadata"]`, and its MCP server gets no session variable | Not identified yet: a Codex session gets no message tools |
 
 The id is read from the source of the client the name is registered for,
@@ -511,11 +512,13 @@ delivers the same messages. Two cases still leave `read` on a text that
 is not in the context:
 
 - the client ended the hook in the short time between the service's
-  commit and the hook's output;
+  commit and the hook's output, or, in OpenCode, the plugin's call that
+  puts the text in failed after the service's answer;
 - a compaction or `/clear` dropped a text put in before it.
 
-The recipient then reads it with `find` by its address; `find` with
-`unread` does not list it, and its sender sees `read`.
+In either client the recipient then reads it with `find`: a search lists
+it, and `find` on its address gives its text. `find` with `unread` does
+not list it, and its sender sees `read`.
 
 The hook reads the name as the MCP tools do: `AIMEM_NAME`, else the
 nearest binding up to the checkout's top from the first of these
@@ -553,6 +556,68 @@ take that turn as a request. A person's own prompt is skipped the same
 way only when it opens with both lines exactly, each on its own line. The text put in at a start or a prompt never
 reaches the journal: the client records a hook's added context apart
 from the turns.
+
+### Delivery into an OpenCode session
+
+In an OpenCode 2.x session, aimem's OpenCode plugin asks the same
+`aimem deliver`, with the input Claude Code's hooks give it, so what is
+put in, its frame, its bounds and its statuses are the same as above.
+The plugin puts the text in through OpenCode's own channels, which keep
+it in the conversation (measured on OpenCode 2.4.2):
+
+| Point | Plugin | Asked as | How the text goes in |
+| --- | --- | --- | --- |
+| A new prompt from the person | `prompt` hook | `UserPromptSubmit` | an inbox item that starts no turn (`ctx.session.synthetic` with `resume: false`), placed before the prompt |
+| Before each model request of a turn, also after a tool's result | `context` hook | `UserPromptSubmit` | the same; it reaches the request after the one being prepared, so the model can answer a tool's result before it sees the message, and where that request would have been the turn's last, the turn runs one more |
+| The end of a successful turn | `session.execution.succeeded` | `Stop` | only when the stop would be refused (a message with `reply_required` or `important`): the messages as a steered prompt that resumes the session (`ctx.session.prompt` with `resume: true`); with OpenCode's background server a new turn runs with them, and in a headless run on a private server (`opencode run --standalone`) no new turn runs, see the known limits |
+
+- **The claim.** The first ask of a session that the plugin makes in its
+  process is asked as `SessionStart`, so it claims the name for the
+  session as Claude Code's start does, with the same lines. When a later
+  prompt gets the line saying the session does not act as its name
+  instead of a delivery, the next prompt is asked as `SessionStart`
+  again, so a claim missed while the service was down is made at the
+  next prompt but one. A claim never takes the name over from another
+  session, and a claim by the session that holds the name changes
+  nothing.
+- **A session that does not hold the name** gets one line saying why
+  with each new prompt, as in Claude Code: the reason the claim was
+  refused, or that the session does not hold the name, in turn. Before a
+  model request only a delivery is put in, never that line.
+- **No loop.** A turn the plugin started ends with another ask, and only
+  a new message that asks for a reply, or an important one, starts a
+  further turn; the bounds and holds below stop an exchange that goes on.
+- **Never in the way.** A failed or timed-out ask (the command's own
+  limit is 7 seconds, the plugin's 10) puts nothing in, and the turn goes
+  on. After one, the plugin asks nothing more before a model request in
+  that turn; the next prompt and the end of the turn ask again.
+- **Only where it can put the text in.** On an OpenCode 2.x that lacks
+  either channel the plugin never asks, so no message is marked read.
+- **The journal.** A text the plugin put in is never journaled as the
+  person's request.
+- The plugin is installed and removed with aimem's client install
+  (docs/INSTALL-CLIENT.md): the one-line install and `install.sh user`
+  (`install.ps1` on Windows) put it at
+  `~/.config/opencode/plugins/aimem.ts`, for every OpenCode session of
+  the account, and `uninstall-user` (`-UninstallUser`) removes it.
+
+Known limits of this version:
+
+- The delivery's second line says the messages came "with the person's
+  new prompt" also when they come before a model request after a tool's
+  result, and "at the start of this session" at the first ask after a
+  restart of OpenCode. The words are the same for every client until a
+  wording fits every point.
+- A turn that fails or is interrupted asks nothing at its end: the
+  messages still waiting come with the next prompt.
+- In a headless run on a private server (`opencode run --standalone`)
+  the steered prompt at the end of a turn starts no new turn: the run
+  exits, the messages are recorded `read`, and they come with the
+  session's next turn, where they wait queued (measured on the lab with
+  OpenCode 2.x; with the background server a new turn runs).
+- What OpenCode does with an item put in before a model request when the
+  turn then fails or is interrupted before its next step was not
+  measured; nothing is promised about it.
 
 ## Bounds and holds
 
@@ -633,8 +698,8 @@ service keeps them.
 - Listing the messages further up a thread by pages: they are read with
   `find` `thread` on the message the notice names.
 - Identifying a Codex session, so that it gets the message tools.
-- Delivery into Codex and OpenCode sessions, delivery after a tool call,
-  and waking an idle session.
+- Delivery into Codex sessions, delivery after a tool call in Claude
+  Code, and waking an idle session.
 - Telling a sender that a recipient's name is disabled
   (`undeliverable`), which comes with `expired`.
 - The rest of the flood control: repeated texts, a bound on

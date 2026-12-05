@@ -224,6 +224,94 @@ const FAILURE_RECALL_TIMEOUT_MS = 5000
 // command redacts the whole text first and caps it after.
 const FAILURE_TEXT_MAX = 512 * 1024
 
+// DELIVER_TIMEOUT_MS bounds one `aimem deliver` run: the 10 s the
+// installers register for Claude Code's hooks. The command stops waiting
+// for the service on its own after 7 s (adapter.HookBudget).
+const DELIVER_TIMEOUT_MS = 10_000
+// DELIVER_GAVE_UP_MS: `aimem deliver` prints nothing once its 7 s budget,
+// less the 500 ms it keeps for the service's commit, is spent. A run that
+// printed nothing after this long gave up; it did not find an empty inbox.
+const DELIVER_GAVE_UP_MS = 6_500
+// DELIVERY_OPENING is the first line of every delivery
+// (msgstore.DeliveryOpening).
+const DELIVERY_OPENING = "aimem: messages from other agents on this machine."
+
+type DeliverAnswer = { ok: boolean; text: string; refuse: boolean }
+
+// isDelivery reports a text that carries messages, as opposed to the one
+// line saying why a session gets none.
+function isDelivery(text: string): boolean {
+  return text === DELIVERY_OPENING || text.startsWith(DELIVERY_OPENING + "\n")
+}
+
+// askDeliver runs `aimem deliver`, the Claude Code hook, with that hook's
+// input for one event of one session, and returns what it would put in.
+// The frame, the bounds and the delivery record are the command's and the
+// service's; the plugin only carries the text. ok is false when the run
+// failed or timed out, which never fails the session.
+function askDeliver(directory: string, event: string, sessionID: string): Promise<DeliverAnswer> {
+  const failed: DeliverAnswer = { ok: false, text: "", refuse: false }
+  const input = JSON.stringify({ hook_event_name: event, session_id: sessionID, cwd: directory })
+  return new Promise((resolve) => {
+    // Bytes, decoded once at the end: a character split between two reads
+    // stays whole.
+    const chunks: Buffer[] = []
+    let size = 0
+    let done = false
+    const started = Date.now()
+    const finish = (a: DeliverAnswer) => {
+      if (!done) {
+        done = true
+        resolve(a)
+      }
+    }
+    try {
+      // CLAUDE_PROJECT_DIR is Claude Code's own; inherited from a shell
+      // that Claude Code started, it would name another checkout.
+      const env: NodeJS.ProcessEnv = { ...process.env }
+      delete env.CLAUDE_PROJECT_DIR
+      const child = spawn(aimemBin(directory), ["deliver"], {
+        stdio: ["pipe", "pipe", "ignore"],
+        windowsHide: true,
+        cwd: directory,
+        env,
+      })
+      const timer = setTimeout(() => {
+        child.kill()
+        finish(failed)
+      }, DELIVER_TIMEOUT_MS)
+      child.on("error", () => {
+        clearTimeout(timer)
+        finish(failed)
+      })
+      child.stdout.on("data", (c: Buffer) => {
+        if (size < 64 * 1024) {
+          chunks.push(c)
+          size += c.length
+        }
+      })
+      child.on("close", (code: number | null) => {
+        clearTimeout(timer)
+        if (code !== 0) return finish(failed)
+        const text = Buffer.concat(chunks).toString("utf8").trim()
+        if (!text) return finish({ ok: Date.now() - started < DELIVER_GAVE_UP_MS, text: "", refuse: false })
+        try {
+          const j = JSON.parse(text)
+          if (j?.decision === "block" && typeof j?.reason === "string") return finish({ ok: true, text: j.reason, refuse: true })
+          const c = j?.hookSpecificOutput?.additionalContext
+          finish({ ok: true, text: typeof c === "string" ? c : "", refuse: false })
+        } catch {
+          finish(failed)
+        }
+      })
+      child.stdin.on("error", () => {})
+      child.stdin.end(input)
+    } catch {
+      finish(failed)
+    }
+  })
+}
+
 // recallFailure runs `aimem failure-recall`, the Claude Code hook (#219),
 // with the failure as that hook's payload, and returns the context it
 // prints, or "" when it prints nothing, fails or times out. The query,
@@ -661,6 +749,11 @@ const ACTIVITY = new Set(["session.text.ended", "session.tool.input.started", "s
 //   context warning  V2 has no toast API: past the warn fraction the
 //                    context hook tells the MODEL instead, escalating
 //                    by 5% step
+//   messages         `aimem deliver` asked at a new prompt (prompt hook),
+//                    before each model request (context hook) and after
+//                    a successful turn; the text goes in as an inbox item
+//                    without a new turn, or as a steered prompt that
+//                    resumes the session, both kept in the conversation
 // AIMEM_AUTO_COMPACT has no V2 equivalent — the plugin API cannot request
 // compaction — so it is logged once and left to OpenCode's own
 // `compaction` settings.
@@ -702,6 +795,91 @@ async function setupV2(ctx: any) {
   const ctxWarnedStep = new Map<string, number>() // sessionID -> last logged 5%-step
   const toolNames = new Map<string, string>() // sessionID + call id -> tool name (call ids repeat across sessions)
   const recalls = new Map<string, Promise<string>[]>() // sessionID -> failure recalls not yet injected
+
+  // Messages from other agents (docs/MESSAGES.md). The two channels that
+  // keep a text in the conversation are required (lab probe, OpenCode
+  // 2.4.2): without them nothing is asked, since the service records what
+  // it answers as put in.
+  const canDeliver = typeof ctx.session.synthetic === "function" && typeof ctx.session.prompt === "function"
+  const claimed = new Set<string>() // sessions whose first ask (a start) completed in this process
+  const reclaim = new Set<string>() // sessions whose next prompt asks as the start again
+  const quiet = new Set<string>() // sessions whose ask failed in the running turn: no more asks before a request
+  // Per session, the texts this plugin put in and not yet seen enqueued,
+  // with their counts: each is used up by its first matching item, so a
+  // later item with the same text is the person's.
+  const putTexts = new Map<string, Map<string, number>>()
+  const bounded = <K, V>(m: Set<K> | Map<K, V>, max = 1000) => {
+    while (m.size > max) m.delete(m.keys().next().value as K)
+  }
+  // ask asks `aimem deliver` at a point. A session's first completed ask in
+  // this process is a start (SessionStart), which claims the name; a prompt
+  // after one that got a line instead of a delivery is a start again, and
+  // only a prompt uses that. The end of a turn is always Stop, and its
+  // failure, which may come after the next turn began, touches no state.
+  const ask = async (sid: string, point: "prompt" | "context" | "stop") => {
+    const start = point === "prompt" ? !claimed.has(sid) || reclaim.has(sid) : point === "context" && !claimed.has(sid)
+    const event = point === "stop" ? "Stop" : start ? "SessionStart" : "UserPromptSubmit"
+    const a = await askDeliver(directory, event, sid)
+    if (point === "stop") return { ...a, start }
+    if (!a.ok) {
+      quiet.add(sid)
+      bounded(quiet)
+    } else if (start) {
+      claimed.add(sid)
+      bounded(claimed)
+      if (point === "prompt") reclaim.delete(sid)
+    }
+    return { ...a, start }
+  }
+  const remember = (sid: string, text: string) => {
+    let texts = putTexts.get(sid)
+    if (!texts) {
+      texts = new Map()
+      putTexts.set(sid, texts)
+      bounded(putTexts)
+    }
+    texts.set(text, (texts.get(text) ?? 0) + 1)
+    bounded(texts, 100)
+  }
+  // usedUp reports an item of the session whose text the plugin put in,
+  // and uses that text up.
+  const usedUp = (sid: string, text: string): boolean => {
+    const texts = putTexts.get(sid)
+    const n = texts?.get(text)
+    if (!texts || !n) return false
+    if (n > 1) texts.set(text, n - 1)
+    else texts.delete(text)
+    return true
+  }
+  // putIn queues the text for the session without starting a turn: it is
+  // delivered before a later model request, as a user message that stays.
+  const putIn = async (sid: string, text: string) => {
+    remember(sid, text) // before the call: its item may be enqueued before it returns
+    try {
+      await ctx.session.synthetic({ sessionID: sid, text, resume: false })
+    } catch (err) {
+      usedUp(sid, text) // nothing was queued, so a later item with this text is the person's
+      console.error("aimem delivery:", err)
+    }
+  }
+  // atTurnEnd asks at the end of a successful turn. Only a message that
+  // refuses the end (one asking for a reply, or important) resumes the
+  // session; that turn's own end asks again, and only a new such message
+  // resumes it once more. The service's bounds are the stop.
+  const atTurnEnd = async (sid: string) => {
+    try {
+      const a = await ask(sid, "stop")
+      if (!a.refuse || !a.text) return
+      const text = a.text
+      remember(sid, text)
+      await ctx.session.prompt({ sessionID: sid, text, resume: true, delivery: "steer" }).catch((err: unknown) => {
+        usedUp(sid, text)
+        throw err
+      })
+    } catch (err) {
+      console.error("aimem delivery:", err)
+    }
+  }
 
   // The wiring changes rarely; re-check it at most every 30 s rather than
   // reading up to four config files per level on every model request.
@@ -832,6 +1010,31 @@ async function setupV2(ctx: any) {
     return used.get(sid) ?? 0
   }
 
+  if (canDeliver) {
+    try {
+      await ctx.session.hook("prompt", async (e: any) => {
+        try {
+          const sid: string | undefined = e?.sessionID
+          if (!sid || !(await mine(sid))) return
+          quiet.delete(sid) // a new turn asks again
+          const a = await ask(sid, "prompt")
+          if (a.text) await putIn(sid, a.text)
+          // A line instead of a delivery says this session does not act as
+          // its name (a claim made while the service was down, a take-over,
+          // a name enabled again): the next prompt claims again.
+          if (!a.start && a.text && !isDelivery(a.text)) {
+            reclaim.add(sid)
+            bounded(reclaim)
+          }
+        } catch (err) {
+          console.error("aimem prompt hook:", err)
+        }
+      })
+    } catch (err) {
+      console.error("aimem: no prompt hook, messages come before a model request:", err)
+    }
+  }
+
   await ctx.session.hook("compaction", async (e: any) => {
     // Only ever APPEND: the default compaction instructions stay intact.
     try {
@@ -846,6 +1049,18 @@ async function setupV2(ctx: any) {
     try {
       const sid: string | undefined = e?.sessionID
       if (!sid || !Array.isArray(e?.system) || !(await mine(sid))) return
+
+      // A delivery before this request: only a delivery, or the one line
+      // of a session's first ask; the line of a session without its name
+      // comes with a new prompt, not before every request. After a failed
+      // ask nothing more is asked in this turn.
+      if (canDeliver && !quiet.has(sid)) {
+        const a = await ask(sid, "context")
+        if (a.text && (a.start || isDelivery(a.text))) {
+          await putIn(sid, a.text)
+        }
+      }
+
       const existing = e.system.map((p: any) => (typeof p?.text === "string" ? p.text : "")).join("\n")
 
       // Failure recalls started since the last request go in once.
@@ -919,6 +1134,9 @@ async function setupV2(ctx: any) {
       // cancelled) must not replace that turn's request. A steer
       // delivered into a running turn joins its request.
       case "session.inbox.enqueued":
+        // A text this plugin put in is another agent's message, never the
+        // person's request.
+        if (typeof d.item?.payload?.text === "string" && usedUp(sid, d.item.payload.text)) break
         if (d.item?.type === "user" && typeof d.item?.payload?.text === "string" && d.inboxID) {
           pending.set(d.inboxID, d.item.payload.text)
           // Bounded: an item whose delivery never reaches this plugin
@@ -1007,11 +1225,16 @@ async function setupV2(ctx: any) {
       }
       case "session.execution.succeeded":
         recalls.delete(sid) // never carried into the next turn
+        quiet.delete(sid)
         await submit(sid, "ok")
+        // Not awaited: the event loop is sequential.
+        if (canDeliver) void atTurnEnd(sid)
         break
       case "session.execution.failed":
       case "session.execution.interrupted":
+        // No ask: the unread wait for the next prompt.
         recalls.delete(sid)
+        quiet.delete(sid)
         await submit(sid, "failed")
         break
       case "session.compaction.started":

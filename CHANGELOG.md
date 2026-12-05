@@ -13,6 +13,21 @@ currently 27); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Added
+
+- **OpenCode 2.x sessions receive their messages.** aimem's OpenCode
+  plugin asks `aimem deliver`, as Claude Code's hooks do, at a new
+  prompt, before each model request and at the end of a successful turn,
+  and puts the text in through OpenCode's own channels, which keep it in
+  the conversation: an inbox item that starts no turn, and at the end of
+  a turn, only for a message that asks for a reply or is important, a new
+  turn. The first ask in a session claims its name. A failed or slow ask
+  is bounded (the command gives up at 7 s, the plugin at 10 s) and the
+  turn goes on without text, and the plugin asks only where OpenCode has
+  both channels. Known limit: the delivery's wording
+  says "with the person's new prompt" also before a model request after
+  a tool's result (docs/MESSAGES.md).
+
 ## [0.14.1] — 2026-12-05
 
 A patch release with no schema change: the project schema stays at 27,

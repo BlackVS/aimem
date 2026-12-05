@@ -448,3 +448,29 @@ func TestDeliverExactlyAtTheLimit(t *testing.T) {
 		t.Fatalf("not whole: read %v noticed %v counted %v", d.Read, d.Noticed, d.Counted)
 	}
 }
+
+// A message a delivery recorded as read stays readable through find,
+// whether or not the client put the text in (a hook output lost after the
+// service's commit): a search without a status lists it, and find on its
+// address reads it. It is no longer listed as unread.
+func TestDeliveredMessageStaysReadableByFind(t *testing.T) {
+	s := world(t, "a", "b")
+	m := send(t, s, "a", SendRequest{To: []string{"b"}, Subject: "lost", Text: "the text the client dropped"})
+	if d := deliver(t, s, "b", PointPrompt); !strings.Contains(d.Text, "the text the client dropped") {
+		t.Fatalf("delivery:\n%s", d.Text)
+	}
+	if st := statusOf(t, s, m, "b"); st != "read" {
+		t.Fatalf("status after the delivery: %q", st)
+	}
+	rows := find(t, s, "b", FindRequest{From: "a"})
+	if len(rows) != 1 || rows[0].Address != m.Address {
+		t.Fatalf("search: %+v", rows)
+	}
+	if unread := find(t, s, "b", FindRequest{Status: "unread"}); len(unread) != 0 {
+		t.Fatalf("still unread: %+v", unread)
+	}
+	got := find(t, s, "b", FindRequest{Message: m.Address})
+	if len(got) != 1 || got[0].Text != "the text the client dropped" {
+		t.Fatalf("read by address: %+v", got)
+	}
+}
