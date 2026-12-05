@@ -203,7 +203,10 @@ they ran in. `bind` and `unbind` act on their own directory only. `bind`
 in a subdirectory gives that subdirectory and those below it a name of
 their own, and says which binding still holds above it. `unbind` in a
 subdirectory without a binding of its own changes nothing and says which
-binding the name comes from.
+binding the name comes from. A plain `reissue-key` of a name other than
+the one the nearest binding names writes that name's default key file,
+also when a binding further up gives that name a file of its own: run it
+in the directory bound to that name, or give `--key-file`.
 
 ## The claim and the session link
 
