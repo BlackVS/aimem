@@ -140,6 +140,33 @@ func socketPath(root string) string {
 	return filepath.Join(root, "aimem.sock")
 }
 
+// ClientSocketPath is where a client dials the service: SocketPath, except
+// for a client started with none of AIMEM_SOCKET, AIMEM_STATE_DIR and
+// XDG_RUNTIME_DIR (Codex starts its MCP servers with six variables only)
+// while nothing is at <root>/aimem.sock. Then, on Linux, the socket of the
+// account's systemd user unit in /run/user/<uid> is used when it is there
+// and the account's own. Every case that resolved before resolves the same,
+// and the listener never moves (it keeps SocketPath).
+func ClientSocketPath(root string) string {
+	p := clientSocketPath(root)
+	isolation.Require("local socket", p, "set AIMEM_STATE_DIR or AIMEM_SOCKET to a t.TempDir() path")
+	return p
+}
+
+func clientSocketPath(root string) string {
+	p := socketPath(root)
+	if os.Getenv("AIMEM_SOCKET") != "" || os.Getenv("AIMEM_STATE_DIR") != "" || os.Getenv("XDG_RUNTIME_DIR") != "" {
+		return p
+	}
+	if _, err := os.Lstat(p); err == nil {
+		return p
+	}
+	if rs := accountRuntimeSocket(); rs != "" {
+		return rs
+	}
+	return p
+}
+
 // maxSocketPath is the longest Unix socket path every supported platform
 // accepts (sun_path is 104 bytes on macOS and BSD, 108 on Linux, NUL
 // included).

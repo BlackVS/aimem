@@ -11,7 +11,8 @@ OpenCode 2.x sessions**: through Claude Code's hooks at a session's start,
 at a new prompt and at the end of a turn, and through aimem's OpenCode
 plugin at a new prompt, before each model request and at the end of a
 turn (see "Delivery into a session" below). A Codex session uses `send`
-and `find`; messages are not delivered into it yet.
+and `find`; messages are not delivered into it yet, and nothing claims its
+name at its start (see "Codex: claiming the name" below).
 
 ## What a name is
 
@@ -258,7 +259,7 @@ whatever else a request carries: a name registered for OpenCode ignores
 **Codex: approving aimem's tools.** A headless `codex exec` refuses an MCP
 tool call that needs approval ("MCP tool call requires approval, but
 approval policy is never"), so `send` and `find` run there only when the
-person approves aimem's tools. There are two ways (the first was run on
+person approves aimem's tools. There are two ways (both were run on
 codex-cli 0.172.0):
 
 - for one run: `codex exec -c 'mcp_servers.aimem.default_tools_approval_mode="approve"' ...`
@@ -272,7 +273,18 @@ codex-cli 0.172.0):
 The setting approves every tool of aimem's MCP server, not only `send` and
 `find`, and an interactive Codex then stops asking before them too. It
 touches no other server and not Codex's approval policy. It is the
-person's choice: aimem's installers print it and never write it. A call
+person's choice: aimem's installers print it and never write it.
+
+**Codex: claiming the name.** Until aimem delivers into Codex sessions,
+nothing claims the name for a Codex session at its start, as Claude Code's
+start hook does. A person or a launcher claims it with
+`aimem names claim --session <thread id>`, run in the checkout, where the
+thread id is the one `codex exec --json` prints. A session that holds no
+claim gets this answer from `send` and `find`:
+
+```
+error: this session does not act as local:NAME: the name NAME is not claimed; a session claims it at its start with `aimem names claim`
+``` A call
 without a usable id (none, not a string, or not an id the service
 accepts) is refused as a session that does not hold the name.
 

@@ -86,7 +86,7 @@ ADMIN-MANUAL, "Releases", explains what it proves.
 | `~/.config/opencode/plugins/aimem.ts` | the OpenCode plugin (1.18+ and 2.x). It journals turns, injects the handoff on 2.x, and, when a shell call fails, runs `aimem failure-recall` and gives the model at most 3 matching memories, as the Claude Code hook does. On 2.x it also delivers messages from other agents through `aimem deliver` (docs/MESSAGES.md) |
 | `~/.codex/hooks.json` | `Stop`, `PreCompact` hooks running `aimem submit-codex` |
 | `~/.codex/config.toml` | `[mcp_servers.aimem]` MCP registration (via `codex mcp add` when codex is on PATH). The approval a headless `codex exec` needs for aimem's tools is printed, not written: it approves every aimem tool and stops interactive Codex from asking, so it is the person's choice (docs/MESSAGES.md, "Codex: approving aimem's tools") |
-| `~/.config/systemd/user/aimem.service` | the local service (macOS: launchd user agents, see section 6; Windows: an `aimem-serve` logon scheduled task) |
+| `~/.config/systemd/user/aimem.service` | the local service (macOS: launchd user agents, see section 6; Windows: an `aimem-serve` logon scheduled task). On Linux it listens at `$XDG_RUNTIME_DIR/aimem.sock`, and a client started without `XDG_RUNTIME_DIR` (Codex's MCP server) finds it in `/run/user/<uid>` |
 | `~/.local/state/aimem/` | journals and memories, one SQLite database per project |
 
 Checkpoint hooks are installed at **user level only**. Never add
