@@ -47,14 +47,15 @@ func callMeta(t *testing.T, s *srv, name string, args, meta any) (string, bool) 
 // returns its canonical top.
 func (m *messaging) checkout(subs ...string) string {
 	m.t.Helper()
-	top, err := msgstore.Canonical(filepath.Join(m.t.TempDir(), "repo"))
-	if err != nil {
-		m.t.Fatal(err)
-	}
+	repo := filepath.Join(m.t.TempDir(), "repo")
 	for _, d := range append([]string{".git"}, subs...) {
-		if err := os.MkdirAll(filepath.Join(top, d), 0o700); err != nil {
+		if err := os.MkdirAll(filepath.Join(repo, d), 0o700); err != nil {
 			m.t.Fatal(err)
 		}
+	}
+	top, err := msgstore.Canonical(repo) // once it exists (an 8.3 temp path)
+	if err != nil {
+		m.t.Fatal(err)
 	}
 	return top
 }

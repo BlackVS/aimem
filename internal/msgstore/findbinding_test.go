@@ -15,17 +15,20 @@ import (
 // is a row of the table in the pull request's description.
 
 // checkoutTree makes a checkout (a directory holding .git) with the given
-// subdirectories and returns its canonical top.
+// subdirectories and returns its canonical top. The path is canonical only
+// once it exists: before, Canonical keeps a temp directory's 8.3 spelling
+// on a Windows runner, and the walk compares the long one.
 func checkoutTree(t *testing.T, subs ...string) string {
 	t.Helper()
-	top, err := Canonical(filepath.Join(t.TempDir(), "repo"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	repo := filepath.Join(t.TempDir(), "repo")
 	for _, d := range append([]string{".git"}, subs...) {
-		if err := os.MkdirAll(filepath.Join(top, d), 0o700); err != nil {
+		if err := os.MkdirAll(filepath.Join(repo, d), 0o700); err != nil {
 			t.Fatal(err)
 		}
+	}
+	top, err := Canonical(repo)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return top
 }
