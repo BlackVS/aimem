@@ -152,9 +152,9 @@ func TestMessageToolsListedOnlyWithAName(t *testing.T) {
 		}
 	}
 	// A name of a client this version cannot tell sessions of lists neither.
-	m.register("oc", "opencode")
-	if l := listed(t, m.agent(map[string]string{msgstore.NameEnv: "oc"})); l["send"] {
-		t.Error("an opencode name lists send")
+	m.register("cx", "codex")
+	if l := listed(t, m.agent(map[string]string{msgstore.NameEnv: "cx"})); l["send"] {
+		t.Error("a codex name lists send")
 	}
 	// The checkout's binding names the session as AIMEM_NAME does.
 	s := m.agent(map[string]string{"CLAUDE_CODE_SESSION_ID": "s-arch"})

@@ -8,8 +8,9 @@ the parts that exist now: the **local registry of names**, the **local
 conversations** that a session holding a name writes and reads with the
 two MCP tools `send` and `find`, and the **delivery into a Claude Code
 session** through its hooks, at its start, at a new prompt and at the end
-of a turn (see "Delivery into a session" below). Codex and OpenCode
-sessions read their messages with `find` until their delivery is built.
+of a turn (see "Delivery into a session" below). OpenCode 2.x sessions
+read their messages with `find` until their delivery is built; Codex
+sessions are not identified yet, so they get no message tools.
 
 ## What a name is
 
@@ -141,8 +142,10 @@ key, holds a wrong key, or the name's key was revoked, issue a new key:
   need, remove it and run the reissue again; otherwise give the name a file
   of its own, as for another name's key below.
 - In a checkout bound to the name with a key file of its own, run it in
-  that checkout: it writes the binding's file. From anywhere else, name the
-  file: `aimem names reissue-key arch --key-file PATH`.
+  that checkout or in any directory below it that finds the same binding
+  (see "Which name a session acts under"): it writes the binding's file and
+  names the directory the binding was found in. From anywhere else, name
+  the file: `aimem names reissue-key arch --key-file PATH`.
 - When the file holds another name's key, the reissue is refused. Give the
   name a file of its own and bind the checkout to it:
 
@@ -179,6 +182,38 @@ session names itself is decided with its delivery adapter.
 Order: a name given on the command line, then `AIMEM_NAME`, then the
 binding.
 
+**How the binding is found.** A client starts its MCP server and its hooks
+in the directory the session was launched in, which may be a subdirectory
+of the checkout. So aimem looks for the binding of that directory, then of
+each directory above it, up to the top of the checkout: the first
+directory holding a `.git` entry (a linked worktree's top is the worktree
+itself). The nearest binding wins. Nothing above the checkout's top is
+read, so a binding of a parent folder or of another checkout never names
+a session, and a checkout nested in another (a submodule, a clone in a
+subfolder) stops the search at its own top. Outside any checkout only the
+directory itself is read. The search runs on the real path: a directory
+entered through a symbolic link finds the binding of its real path, and
+the search never goes up through a link. A directory that does not exist
+(a deleted working directory, or a `--dir` naming a missing path) has no
+real path to go up from, so only its own binding is read. A path given
+with `--dir` is cleaned first, so `a/../b` names `b` whether or not `a`
+exists. A binding met on
+the way that cannot be read stops it with the reason, and nothing is
+changed.
+
+The MCP tools, the delivery hook, `claim`, `status` and a plain
+`reissue-key` find the binding this way; `claim`, `status` and
+`reissue-key` say which directory it was found in when it is not the one
+they ran in. A refused `claim` and a `status` that finds the session not
+holding the name print that line after the reason, with the error. `bind` and `unbind` act on their own directory only. `bind`
+in a subdirectory gives that subdirectory and those below it a name of
+their own, and says which binding still holds above it. `unbind` in a
+subdirectory without a binding of its own changes nothing and says which
+binding the name comes from. A plain `reissue-key` of a name other than
+the one the nearest binding names writes that name's default key file,
+also when a binding further up gives that name a file of its own: run it
+in the directory bound to that name, or give `--key-file`.
+
 ## The claim and the session link
 
     aimem names claim --session SESSION_ID [--take-over]
@@ -195,6 +230,11 @@ command is for a take-over and for other clients.
   after a session ended without a word, and is recorded. A repeated claim
   by the session that holds the name changes nothing.
 - A disabled name, or one whose key was revoked, cannot be claimed.
+- A second session started anywhere in the checkout, a subdirectory
+  included, finds the same name, and is refused while the first one holds
+  it: its hook prints that the name is held by another session, and its
+  tools answer that it does not act as the name. To give a subdirectory a
+  name of its own, bind it.
 
 A session **holds** its name only while its own session id is the one the
 claim recorded. The MCP tools `send` and `find` act under a name only for
@@ -207,8 +247,14 @@ Where a session's id comes from depends on its client:
 | Client | Session id | Status |
 | --- | --- | --- |
 | Claude Code | `CLAUDE_CODE_SESSION_ID`, which Claude Code gives its MCP servers; it equals the session id its hooks see | In use |
-| OpenCode | Carried in each tool call (`_meta`), not in the MCP server's environment | Decided with its delivery adapter |
-| Codex | Carried in each tool call (`_meta.sessionId`); its MCP server gets no session variable | Decided with its delivery adapter |
+| OpenCode 2.x | `_meta["ai.opencode/sessionID"]` of each tool call, not the MCP server's environment; it equals the session id OpenCode's plugins see (measured on OpenCode 2.4.2) | In use for `send` and `find`; delivery into the session is not yet built |
+| Codex | Carried in each tool call; Codex 0.172.0 puts it inside `_meta["x-codex-turn-metadata"]`, and its MCP server gets no session variable | Not identified yet: a Codex session gets no message tools |
+
+The id is read from the source of the client the name is registered for,
+whatever else a request carries: a name registered for OpenCode ignores
+`CLAUDE_CODE_SESSION_ID`, and a Claude Code name ignores `_meta`. A call
+without a usable id (none, not a string, or not an id the service
+accepts) is refused as a session that does not hold the name.
 
 `aimem names status` answers whether the session holds the name, and when
 it does not, why: no session id, another session's claim, a disabled name,
@@ -242,8 +288,9 @@ place in the conversation.
 ## The tools: `send` and `find`
 
 The MCP server lists both tools to a session for which a name resolves
-(`AIMEM_NAME`, then the checkout's binding) and whose client gives its
-session id (Claude Code in this version). A session with no name lists
+(`AIMEM_NAME`, then the checkout's binding, found as described above)
+and whose client gives its session id (Claude Code and OpenCode 2.x in
+this version; Codex not yet). A session with no name lists
 neither. Listing is not permission: the service checks on **every call**
 that the session holds the name, and refuses a session that does not, with
 the reason. The tools never take a name or a session from their
@@ -471,9 +518,12 @@ The recipient then reads it with `find` by its address; `find` with
 `unread` does not list it, and its sender sees `read`.
 
 The hook reads the name as the MCP tools do: `AIMEM_NAME`, else the
-binding of the session's project directory (`CLAUDE_PROJECT_DIR`, which
-Claude Code gives its hooks), also when the session's shell has moved to
-a subdirectory. It prints nothing in a checkout that configures no name (no
+nearest binding up to the checkout's top from the first of these
+directories that is given: `CLAUDE_PROJECT_DIR`, which Claude Code gives
+its hooks; the `cwd` of the hook's input, which follows the session's
+shell; the hook process's own working directory. They can have different
+nearest bindings, and the first one given decides, also when the
+session's shell has moved to a subdirectory. It prints nothing in a checkout that configures no name (no
 binding and no `AIMEM_NAME`), in an aicrew team conversation, and when
 the local service does not run or does not answer within the hook's
 deadline. Where a name is configured and this session cannot act under
@@ -582,6 +632,7 @@ service keeps them.
   and retention.
 - Listing the messages further up a thread by pages: they are read with
   `find` `thread` on the message the notice names.
+- Identifying a Codex session, so that it gets the message tools.
 - Delivery into Codex and OpenCode sessions, delivery after a tool call,
   and waking an idle session.
 - Telling a sender that a recipient's name is disabled

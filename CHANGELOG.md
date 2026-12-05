@@ -13,6 +13,29 @@ currently 27); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Added
+
+- **OpenCode 2.x sessions use `send` and `find`.** The MCP server takes an
+  OpenCode session's id from each tool call's `_meta["ai.opencode/sessionID"]`,
+  so a name registered for `opencode` and claimed for that session acts
+  under the name. Delivery into an OpenCode session is not yet built, and
+  Codex sessions are not identified yet.
+
+### Changed
+
+- **A checkout's name binding is found from a subdirectory.** The MCP
+  tools, the delivery hook, `aimem names claim`, `status` and a plain
+  `reissue-key` look for the binding from the directory they run in up to
+  the top of the checkout (the first directory holding `.git`); the nearest
+  binding wins, and nothing above the checkout is read. `bind` and `unbind`
+  still act on their own directory, and say which binding the name comes
+  from when one above it holds. A behaviour change for Claude Code: a
+  session started in a subdirectory of a bound checkout, without
+  `CLAUDE_PROJECT_DIR`, had no name; it now claims the checkout's name, or
+  is told that another session holds it. A binding that cannot be read in
+  a directory above the one a session runs in, which was never read
+  before, now stops it with the reason.
+
 ### Fixed
 
 - **No names command leaves another name without its working key.** This
