@@ -2,13 +2,14 @@
 // It records every call (its arguments, its input, its working directory
 // and CLAUDE_PROJECT_DIR) as one JSON line in $FAKE_AIMEM_LOG. A
 // `deliver` call answers with the next entry of $FAKE_AIMEM_SCRIPT, a JSON
-// list of {out, exit, sleep_ms}; past its end it prints nothing.
+// list of {out, exit, sleep_ms, split_at}; past its end it prints nothing.
+// With split_at the answer is written in two writes, split at that byte,
+// with a pause between them.
 package main
 
 import (
 	"bufio"
 	"encoding/json"
-	"fmt"
 	"io"
 	"os"
 	"time"
@@ -18,6 +19,7 @@ type answer struct {
 	Out     string `json:"out"`
 	Exit    int    `json:"exit"`
 	SleepMs int    `json:"sleep_ms"`
+	SplitAt int    `json:"split_at"`
 }
 
 func main() {
@@ -50,7 +52,14 @@ func main() {
 	}
 	a := script[n]
 	time.Sleep(time.Duration(a.SleepMs) * time.Millisecond)
-	fmt.Print(a.Out)
+	out := []byte(a.Out)
+	if a.SplitAt > 0 && a.SplitAt < len(out) {
+		_, _ = os.Stdout.Write(out[:a.SplitAt])
+		_ = os.Stdout.Sync()
+		time.Sleep(300 * time.Millisecond)
+		out = out[a.SplitAt:]
+	}
+	_, _ = os.Stdout.Write(out)
 	os.Exit(a.Exit)
 }
 

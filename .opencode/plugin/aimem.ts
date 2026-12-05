@@ -253,7 +253,10 @@ function askDeliver(directory: string, event: string, sessionID: string): Promis
   const failed: DeliverAnswer = { ok: false, text: "", refuse: false }
   const input = JSON.stringify({ hook_event_name: event, session_id: sessionID, cwd: directory })
   return new Promise((resolve) => {
-    let out = ""
+    // Bytes, decoded once at the end: a character split between two reads
+    // stays whole.
+    const chunks: Buffer[] = []
+    let size = 0
     let done = false
     const started = Date.now()
     const finish = (a: DeliverAnswer) => {
@@ -282,12 +285,15 @@ function askDeliver(directory: string, event: string, sessionID: string): Promis
         finish(failed)
       })
       child.stdout.on("data", (c: Buffer) => {
-        if (out.length < 64 * 1024) out += c.toString("utf8")
+        if (size < 64 * 1024) {
+          chunks.push(c)
+          size += c.length
+        }
       })
       child.on("close", (code: number | null) => {
         clearTimeout(timer)
         if (code !== 0) return finish(failed)
-        const text = out.trim()
+        const text = Buffer.concat(chunks).toString("utf8").trim()
         if (!text) return finish({ ok: Date.now() - started < DELIVER_GAVE_UP_MS, text: "", refuse: false })
         try {
           const j = JSON.parse(text)
@@ -795,39 +801,64 @@ async function setupV2(ctx: any) {
   // 2.4.2): without them nothing is asked, since the service records what
   // it answers as put in.
   const canDeliver = typeof ctx.session.synthetic === "function" && typeof ctx.session.prompt === "function"
-  const claimed = new Set<string>() // sessions whose SessionStart ask completed in this process
+  const claimed = new Set<string>() // sessions whose first ask (a start) completed in this process
+  const reclaim = new Set<string>() // sessions whose next prompt asks as the start again
   const quiet = new Set<string>() // sessions whose ask failed in the running turn: no more asks before a request
-  const putTexts = new Set<string>() // texts this plugin put in, never journaled as the person's request
-  const bounded = (set: Set<string>) => {
-    while (set.size > 1000) set.delete(set.values().next().value as string)
+  // Per session, the texts this plugin put in and not yet seen enqueued,
+  // with their counts: each is used up by its first matching item, so a
+  // later item with the same text is the person's.
+  const putTexts = new Map<string, Map<string, number>>()
+  const bounded = <K, V>(m: Set<K> | Map<K, V>, max = 1000) => {
+    while (m.size > max) m.delete(m.keys().next().value as K)
   }
-  // ask asks `aimem deliver` at a point. The first completed ask of a
-  // session in this process is its SessionStart, which claims the name for
-  // the session; the end of a turn is always Stop.
+  // ask asks `aimem deliver` at a point. A session's first completed ask in
+  // this process is a start (SessionStart), which claims the name; a prompt
+  // after one that got a line instead of a delivery is a start again, and
+  // only a prompt uses that. The end of a turn is always Stop, and its
+  // failure, which may come after the next turn began, touches no state.
   const ask = async (sid: string, point: "prompt" | "context" | "stop") => {
-    const start = point !== "stop" && !claimed.has(sid)
+    const start = point === "prompt" ? !claimed.has(sid) || reclaim.has(sid) : point === "context" && !claimed.has(sid)
     const event = point === "stop" ? "Stop" : start ? "SessionStart" : "UserPromptSubmit"
     const a = await askDeliver(directory, event, sid)
+    if (point === "stop") return { ...a, start }
     if (!a.ok) {
       quiet.add(sid)
       bounded(quiet)
     } else if (start) {
       claimed.add(sid)
       bounded(claimed)
+      if (point === "prompt") reclaim.delete(sid)
     }
     return { ...a, start }
   }
-  const remember = (text: string) => {
-    putTexts.add(text)
-    bounded(putTexts)
+  const remember = (sid: string, text: string) => {
+    let texts = putTexts.get(sid)
+    if (!texts) {
+      texts = new Map()
+      putTexts.set(sid, texts)
+      bounded(putTexts)
+    }
+    texts.set(text, (texts.get(text) ?? 0) + 1)
+    bounded(texts, 100)
+  }
+  // usedUp reports an item of the session whose text the plugin put in,
+  // and uses that text up.
+  const usedUp = (sid: string, text: string): boolean => {
+    const texts = putTexts.get(sid)
+    const n = texts?.get(text)
+    if (!texts || !n) return false
+    if (n > 1) texts.set(text, n - 1)
+    else texts.delete(text)
+    return true
   }
   // putIn queues the text for the session without starting a turn: it is
-  // delivered before the next model request, as a user message that stays.
+  // delivered before a later model request, as a user message that stays.
   const putIn = async (sid: string, text: string) => {
-    remember(text)
+    remember(sid, text) // before the call: its item may be enqueued before it returns
     try {
       await ctx.session.synthetic({ sessionID: sid, text, resume: false })
     } catch (err) {
+      usedUp(sid, text) // nothing was queued, so a later item with this text is the person's
       console.error("aimem delivery:", err)
     }
   }
@@ -839,8 +870,12 @@ async function setupV2(ctx: any) {
     try {
       const a = await ask(sid, "stop")
       if (!a.refuse || !a.text) return
-      remember(a.text)
-      await ctx.session.prompt({ sessionID: sid, text: a.text, resume: true, delivery: "steer" })
+      const text = a.text
+      remember(sid, text)
+      await ctx.session.prompt({ sessionID: sid, text, resume: true, delivery: "steer" }).catch((err: unknown) => {
+        usedUp(sid, text)
+        throw err
+      })
     } catch (err) {
       console.error("aimem delivery:", err)
     }
@@ -987,7 +1022,10 @@ async function setupV2(ctx: any) {
           // A line instead of a delivery says this session does not act as
           // its name (a claim made while the service was down, a take-over,
           // a name enabled again): the next prompt claims again.
-          if (!a.start && a.text && !isDelivery(a.text)) claimed.delete(sid)
+          if (!a.start && a.text && !isDelivery(a.text)) {
+            reclaim.add(sid)
+            bounded(reclaim)
+          }
         } catch (err) {
           console.error("aimem prompt hook:", err)
         }
@@ -1098,7 +1136,7 @@ async function setupV2(ctx: any) {
       case "session.inbox.enqueued":
         // A text this plugin put in is another agent's message, never the
         // person's request.
-        if (typeof d.item?.payload?.text === "string" && putTexts.has(d.item.payload.text)) break
+        if (typeof d.item?.payload?.text === "string" && usedUp(sid, d.item.payload.text)) break
         if (d.item?.type === "user" && typeof d.item?.payload?.text === "string" && d.inboxID) {
           pending.set(d.inboxID, d.item.payload.text)
           // Bounded: an item whose delivery never reaches this plugin
