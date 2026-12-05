@@ -715,7 +715,7 @@ func namesClaim(args []string, env namesEnv) error {
 	if err := namesDo(env, http.MethodPost, namePath(id.Name, "/claim"), map[string]any{
 		"key": key, "session": *session, "take_over": *takeOver,
 	}, &n); err != nil {
-		return err
+		return withBoundAbove(env, id.BoundAt, err)
 	}
 	fmt.Fprintf(env.out, "session %s holds %s (claim %d; the name came from the %s)\n", n.Holder, n.Address, n.Claim, sourceWords(id.Source))
 	if line := boundAbove(env, id.BoundAt); line != "" {
@@ -766,7 +766,7 @@ func namesStatus(args []string, env namesEnv) error {
 		return err
 	}
 	if !h.Holds {
-		return fmt.Errorf("this session does not hold %s: %s", h.Address, h.Reason)
+		return withBoundAbove(env, id.BoundAt, fmt.Errorf("this session does not hold %s: %s", h.Address, h.Reason))
 	}
 	fmt.Fprintf(env.out, "this session (%s) holds %s\n", sid, h.Address)
 	if line := boundAbove(env, id.BoundAt); line != "" {
@@ -785,4 +785,13 @@ func boundAbove(env namesEnv, boundAt string) string {
 		return ""
 	}
 	return "The name binding is that of " + boundAt + ", above this directory."
+}
+
+// withBoundAbove adds boundAbove's line to a refusal, on a line of its
+// own after the reason, so it is printed with the error.
+func withBoundAbove(env namesEnv, boundAt string, err error) error {
+	if line := boundAbove(env, boundAt); line != "" {
+		return fmt.Errorf("%w\n%s", err, line)
+	}
+	return err
 }

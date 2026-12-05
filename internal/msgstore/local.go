@@ -133,14 +133,22 @@ type Binding struct {
 
 // Canonical is the checkout's path as bindings key it.
 func Canonical(dir string) (string, error) {
+	c, _, err := resolve(dir)
+	return c, err
+}
+
+// resolve is dir's absolute path with its symbolic links resolved, and
+// whether they could be: they cannot for a path that does not exist, and
+// then the path is the absolute one, still spelled through any link.
+func resolve(dir string) (string, bool, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if c, err := filepath.EvalSymlinks(abs); err == nil {
-		return c, nil
+		return c, true, nil
 	}
-	return abs, nil
+	return abs, false, nil
 }
 
 // BindingPath is the binding file of the checkout at the canonical path.
@@ -174,11 +182,17 @@ func LoadBinding(root, dir string) (*Binding, error) {
 // outside any checkout; nil when none. It walks the canonical path, so it
 // never passes through a symbolic link, and it never reads above the
 // checkout's top. A binding that cannot be read, met before a readable
-// one, is an error: the name it would give is not known.
+// one, is an error: the name it would give is not known. A directory whose
+// path cannot be resolved (it does not exist) has only its own binding
+// read: its directories above may be reached through a link, and so lie
+// in another checkout.
 func FindBinding(root, dir string) (*Binding, error) {
-	c, err := Canonical(dir)
+	c, resolved, err := resolve(dir)
 	if err != nil {
 		return nil, err
+	}
+	if !resolved {
+		return LoadBinding(root, dir)
 	}
 	top := ident.CheckoutDir(c)
 	for d := c; ; {

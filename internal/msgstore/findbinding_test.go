@@ -179,3 +179,35 @@ func TestFindBindingThroughALink(t *testing.T) {
 		t.Fatalf("the walk went up through the link: %q", n)
 	}
 }
+
+// A start directory that does not exist has no real path, so only its own
+// binding is read: through a link (external round 1 of #443) the
+// directories above it may lie in another checkout, and without one the
+// rule is the same.
+func TestFindBindingFromAMissingDirectory(t *testing.T) {
+	root := t.TempDir()
+	top := checkoutTree(t, "sub")
+	bind(t, root, top, "repo")
+	if n, _ := resolved(t, root, filepath.Join(top, "sub", "gone")); n != "" {
+		t.Fatalf("a missing directory in the checkout went up: %q", n)
+	}
+	missing := filepath.Join(top, "gone")
+	bind(t, root, missing, "own") // its own binding is still read
+	if n, _ := resolved(t, root, missing); n != "own" {
+		t.Fatalf("a missing directory's own binding: %q", n)
+	}
+	outside, err := Canonical(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(top, "link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+	if n, _ := resolved(t, root, filepath.Join(link, "missing")); n != "" {
+		t.Fatalf("a missing directory through a link took the checkout's name: %q", n)
+	}
+	if n, _ := resolved(t, root, link); n != "" { // the link's real place is outside any checkout
+		t.Fatalf("the link's own directory: %q", n)
+	}
+}

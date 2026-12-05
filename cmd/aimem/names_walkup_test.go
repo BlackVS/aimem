@@ -177,3 +177,67 @@ func TestDeliverHookInASubdirectoryOfACheckout(t *testing.T) {
 	}
 	w.helpOnly(w.start(sid2), "the name local:b is held by another session", keyFile, sid1, sid2, top)
 }
+
+// A refused claim and a status that finds the session not holding the
+// name, in a subdirectory, print the reason and then the directory the
+// binding was found in, with the error; the exit is still an error.
+func TestRefusalsNameTheBindingAbove(t *testing.T) {
+	w := newNamesWorld(t)
+	top := w.gitTree("sub")
+	w.ok("register", "b", "--client", "claude-code", "--role", "b")
+	w.ok("bind", "b")
+	w.checkout = filepath.Join(top, "sub")
+	w.ok("claim", "--session", "s-first")
+	for _, args := range [][]string{{"claim", "--session", "s-second"}, {"status", "--session", "s-second"}} {
+		_, err := w.run(args...)
+		if err == nil {
+			t.Fatalf("%v: not refused", args)
+		}
+		lines := strings.Split(err.Error(), "\n")
+		if len(lines) != 2 || lines[1] != above(top) || strings.Contains(lines[0], "above") {
+			t.Fatalf("%v: %q", args, err)
+		}
+	}
+	mustContain(t, func() string { _, err := w.run("status", "--session", "s-second"); return err.Error() }(), "this session does not hold local:b")
+	w.checkout = top // in the bound directory the refusal is as before
+	if _, err := w.run("status", "--session", "s-second"); err == nil || strings.Contains(err.Error(), "\n") {
+		t.Fatalf("in the bound directory: %v", err)
+	}
+}
+
+// A missing start directory reads only its own binding: the hook's
+// directory, bind --dir and unbind --dir, with a link on the way and
+// without one.
+func TestMissingDirectoryReadsOnlyItsOwnBinding(t *testing.T) {
+	w, _ := keyWorld(t, false)
+	top := w.gitTree("sub")
+	outside, err := msgstore.Canonical(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	starts := []string{filepath.Join(top, "sub", "gone")}
+	if os.Symlink(outside, filepath.Join(top, "link")) == nil {
+		starts = append(starts, filepath.Join(top, "link", "missing"))
+	} else {
+		t.Log("no symbolic links here: the row with a link is not run")
+	}
+	for _, start := range starts {
+		// the hook, with its input's cwd there: no name, nothing printed, no claim
+		if out := w.hook("SessionStart", sid1, map[string]any{"source": "startup", "cwd": start}); out != "" {
+			t.Fatalf("hook in %s: %q", start, out)
+		}
+		if _, err := w.run("status", "b", "--session", sid1); err == nil {
+			t.Fatalf("the hook in %s claimed", start)
+		}
+		w.checkout = top
+		out := w.ok("unbind", "--dir", start)
+		if strings.Contains(out, "comes from") || strings.Contains(out, "Its name is now") {
+			t.Fatalf("unbind --dir %s:\n%s", start, out)
+		}
+		out = w.ok("bind", "a", "--dir", start)
+		if strings.Contains(out, "still holds above") {
+			t.Fatalf("bind --dir %s:\n%s", start, out)
+		}
+		w.ok("unbind", "--dir", start)
+	}
+}

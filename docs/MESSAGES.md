@@ -193,13 +193,17 @@ a session, and a checkout nested in another (a submodule, a clone in a
 subfolder) stops the search at its own top. Outside any checkout only the
 directory itself is read. The search runs on the real path: a directory
 entered through a symbolic link finds the binding of its real path, and
-the search never goes up through a link. A binding met on the way that
-cannot be read stops it with the reason, and nothing is changed.
+the search never goes up through a link. A directory that does not exist
+(a deleted working directory, or a `--dir` naming a missing path) has no
+real path to go up from, so only its own binding is read. A binding met on
+the way that cannot be read stops it with the reason, and nothing is
+changed.
 
 The MCP tools, the delivery hook, `claim`, `status` and a plain
 `reissue-key` find the binding this way; `claim`, `status` and
 `reissue-key` say which directory it was found in when it is not the one
-they ran in. `bind` and `unbind` act on their own directory only. `bind`
+they ran in. A refused `claim` and a `status` that finds the session not
+holding the name print that line after the reason, with the error. `bind` and `unbind` act on their own directory only. `bind`
 in a subdirectory gives that subdirectory and those below it a name of
 their own, and says which binding still holds above it. `unbind` in a
 subdirectory without a binding of its own changes nothing and says which
@@ -512,10 +516,12 @@ The recipient then reads it with `find` by its address; `find` with
 `unread` does not list it, and its sender sees `read`.
 
 The hook reads the name as the MCP tools do: `AIMEM_NAME`, else the
-nearest binding from the session's project directory (`CLAUDE_PROJECT_DIR`,
-which Claude Code gives its hooks, else the hook's working directory) up to
-the checkout's top, also when the session's shell has moved to a
-subdirectory. It prints nothing in a checkout that configures no name (no
+nearest binding up to the checkout's top from the first of these
+directories that is given: `CLAUDE_PROJECT_DIR`, which Claude Code gives
+its hooks; the `cwd` of the hook's input, which follows the session's
+shell; the hook process's own working directory. They can have different
+nearest bindings, and the first one given decides, also when the
+session's shell has moved to a subdirectory. It prints nothing in a checkout that configures no name (no
 binding and no `AIMEM_NAME`), in an aicrew team conversation, and when
 the local service does not run or does not answer within the hook's
 deadline. Where a name is configured and this session cannot act under
