@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -158,7 +159,9 @@ func clientSocketPath(root string) string {
 	if os.Getenv("AIMEM_SOCKET") != "" || os.Getenv("AIMEM_STATE_DIR") != "" || os.Getenv("XDG_RUNTIME_DIR") != "" {
 		return p
 	}
-	if _, err := os.Lstat(p); err == nil {
+	// Anything at the root, or an error other than its absence, keeps
+	// the root as before.
+	if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
 		return p
 	}
 	if rs := accountRuntimeSocket(); rs != "" {

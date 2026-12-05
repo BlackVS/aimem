@@ -87,6 +87,16 @@ func TestClientSocketPath(t *testing.T) {
 	check("a dead file at the root and the unit's socket", atRoot)
 	os.Remove(atRoot)
 
+	// An error other than absence at the root (here ENOTDIR: the state
+	// root is a file) keeps the root, as before.
+	fileRoot := filepath.Join(base, "rootfile")
+	if err := os.WriteFile(fileRoot, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := clientSocketPath(fileRoot), filepath.Join(fileRoot, "aimem.sock"); got != want {
+		t.Errorf("a lookup error at the root: client = %s, want %s", got, want)
+	}
+
 	// A symbolic link at the socket's place is not found.
 	os.Remove(unitSock)
 	other := filepath.Join(base, "o.sock")

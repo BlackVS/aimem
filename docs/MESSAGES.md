@@ -284,8 +284,9 @@ claim gets this answer from `send` and `find`:
 
 ```
 error: this session does not act as local:NAME: the name NAME is not claimed; a session claims it at its start with `aimem names claim`
-``` A call
-without a usable id (none, not a string, or not an id the service
+```
+
+A call without a usable id (none, not a string, or not an id the service
 accepts) is refused as a session that does not hold the name.
 
 `aimem names status` answers whether the session holds the name, and when
