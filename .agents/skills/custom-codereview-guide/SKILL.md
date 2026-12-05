@@ -21,6 +21,7 @@ since, request a focused probe instead of proposing speculative hardening.
 | `Invoke-WebRequest` follows a redirect from https to http and downloads over http | Windows PowerShell 5.1 (5.1.26100, and the GitHub `windows-latest` runner) | the 302 to an http URL was followed and the http request made; `boot.ps1` therefore walks redirects itself and refuses a non-https hop | 2026-11-15 · a local https listener answering 302, and workflow runs 43704068123 and 43704265021 on a scratch branch |
 | `Invoke-WebRequest` does **not** follow a redirect from https to http | PowerShell 7.6 on `windows-latest` | refused with an InvalidOperationException unless `-AllowInsecureRedirect` is given; https to https is followed | 2026-11-15 · runs 43704068123 and 43704265021 |
 | A 3xx is returned to the caller with `-MaximumRedirection 0` | 5.1 and 7.6 | 5.1 returns it only with `-ErrorAction SilentlyContinue` (with `Stop` it throws); 7 only with `-SkipHttpErrorCheck` | 2026-11-15 · run 43704265021 |
+| aimem reads a path lexically: it is made absolute and cleaned, then its links are resolved (`msgstore.Canonical`), for the writers of name bindings (`bind`, `unbind`) and for their readers (the binding search) alike. A spelling with `..` through a missing component, `missing/../sub`, names the cleaned directory `sub`, and the search for a binding starts there because the same command's write acts on it | Go's `filepath.Abs` and `EvalSymlinks`, on Linux (`golang:1.26`) and on Windows 11 | Linux refuses the raw spelling (`os.Stat` fails) while the cleaned path exists and resolves; Windows resolves the raw spelling itself | 2026-12-05 · a throwaway Go program on both platforms; pinned by `TestADotDotSpellingNamesTheCleanedDirectory` |
 | An unsigned script run with `-ExecutionPolicy RemoteSigned -File` from a share | 5.1 and 7.6 on `windows-latest` | 5.1 refuses a share named by an address or a dotted host name; 7 runs the address and refuses the dotted name; an undotted name runs in both. A `Copy-Item` copy in a local folder runs in both and carries no Zone.Identifier, so the documented export form copies `boot.ps1` first | 2026-11-15 · runs 43703910712 and 43704504385 |
 
 ## Rejected hypotheses
@@ -29,3 +30,11 @@ since, request a focused probe instead of proposing speculative hardening.
   needs a PowerShell 7 specific guard" — disproved 2026-11-15 (row two
   above). The redirect walk in `boot.ps1` is for Windows PowerShell 5.1;
   under 7 it is harmless and 7's own guard stays in place.
+- "A start directory spelled with `..` through a missing component does not
+  resolve, so the binding search must read only its own binding" (external
+  review of pull request 443, round 2): rejected 2026-12-05 (the path row
+  above). Every names command cleans the path before it acts, the binding's
+  writers included, so the search names the binding that holds for the
+  existing directory the same command writes to. Following the kernel's
+  reading of the raw spelling on Linux only would make the lookup and the
+  write disagree there.

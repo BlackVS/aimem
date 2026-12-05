@@ -241,3 +241,29 @@ func TestMissingDirectoryReadsOnlyItsOwnBinding(t *testing.T) {
 		w.ok("unbind", "--dir", start)
 	}
 }
+
+// A path is read lexically: made absolute and cleaned, then its links
+// resolved, by the binding's writers and readers alike. So a spelling with
+// ".." through a missing component names the cleaned directory, on every
+// platform: unbind --dir removes that directory's own binding and names
+// the one above, and the search from that spelling starts there (external
+// review of #443, round 2: rejected, see the review guide).
+func TestADotDotSpellingNamesTheCleanedDirectory(t *testing.T) {
+	w := newNamesWorld(t)
+	top := w.gitTree("sub")
+	w.ok("register", "b", "--client", "claude-code", "--role", "b")
+	w.ok("register", "c", "--client", "claude-code", "--role", "c")
+	w.ok("bind", "b")
+	sub := filepath.Join(top, "sub")
+	w.ok("bind", "c", "--dir", sub)
+	sep := string(filepath.Separator)
+	spelled := top + sep + "missing" + sep + ".." + sep + "sub" // not filepath.Join, which cleans
+	subBinding := msgstore.BindingPath(w.root, sub)
+	mustContain(t, w.ok("unbind", "--dir", spelled), "this checkout has no name binding now ("+subBinding+")",
+		"Its name is now local:b, from the binding of "+top+".")
+	if fileExists(subBinding) {
+		t.Fatal("the binding of sub was not removed")
+	}
+	w.checkout = spelled
+	mustContain(t, w.ok("claim", "--session", "s-dotdot"), "session s-dotdot holds local:b", above(top))
+}

@@ -195,7 +195,9 @@ directory itself is read. The search runs on the real path: a directory
 entered through a symbolic link finds the binding of its real path, and
 the search never goes up through a link. A directory that does not exist
 (a deleted working directory, or a `--dir` naming a missing path) has no
-real path to go up from, so only its own binding is read. A binding met on
+real path to go up from, so only its own binding is read. A path given
+with `--dir` is cleaned first, so `a/../b` names `b` whether or not `a`
+exists. A binding met on
 the way that cannot be read stops it with the reason, and nothing is
 changed.
 
