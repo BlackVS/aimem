@@ -28,8 +28,9 @@ currently 27); a binary refuses a database newer than it understands.
   it as its `instructions` (only from the tool sets that can list `send`);
   `send`'s description says in one sentence that the reply asks for none.
   The delivery's first line is unchanged, so a client side of 0.15.0 still
-  recognises it. The delivery's head is 381 bytes longer, which a message
-  near the 9,500-byte bound gives up.
+  recognises it. The delivery's head is 381 characters longer, which a
+  message near the bound of 9,500 characters (9,500 bytes for a name
+  registered for Codex) gives up.
 
 ## [0.15.0] — 2026-12-05
 

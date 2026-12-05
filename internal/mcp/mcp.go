@@ -157,10 +157,9 @@ func (s *srv) handle(ctx context.Context, raw []byte) []byte {
 			"capabilities":    map[string]any{"tools": tools},
 			"serverInfo":      map[string]any{"name": "aimem", "version": "0.1.0"},
 		}
-		// Only a facade whose sets can hold send states the reply rule
-		// (sessionName's own condition); a team member and the tasks-only
-		// set are not told about a tool they do not have.
-		if s.local != nil && s.team == nil && !s.tasksOnly {
+		// A team member and the tasks-only set are not told about a tool
+		// they do not have.
+		if s.offersMessages() {
 			res["instructions"] = serverInstructions
 		}
 		return reply(req.ID, res, nil)

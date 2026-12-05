@@ -84,11 +84,18 @@ var messageToolDefs = []map[string]any{
 
 func isMessageTool(name string) bool { return name == "send" || name == "find" }
 
+// offersMessages says whether this facade's sets can hold send and find:
+// the stdio facade of a checkout, outside a team conversation and the
+// tasks-only set. The tool list and the server's instructions both follow it.
+func (s *srv) offersMessages() bool {
+	return s.local != nil && s.team == nil && !s.tasksOnly
+}
+
 // sessionName is the name this session acts under and the session id its
 // client gives, or why there is none. meta is the call's _meta (nil for
 // tools/list).
 func (s *srv) sessionName(meta map[string]any) (name, session string, err error) {
-	if s.local == nil || s.team != nil || s.tasksOnly {
+	if !s.offersMessages() {
 		return "", "", errors.New("messages are offered only to a session of a checkout on this machine")
 	}
 	getenv := s.getenv
