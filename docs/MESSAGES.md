@@ -568,16 +568,21 @@ it in the conversation (measured on OpenCode 2.4.2):
 | Point | Plugin | Asked as | How the text goes in |
 | --- | --- | --- | --- |
 | A new prompt from the person | `prompt` hook | `UserPromptSubmit` | an inbox item that starts no turn (`ctx.session.synthetic` with `resume: false`), placed before the prompt |
-| Before each model request of a turn, also after a tool's result | `context` hook | `UserPromptSubmit` | the same, delivered before the turn's next model request; if the turn would end, it runs one more request |
-| The end of a successful turn | `session.execution.succeeded` | `Stop` | only when the stop would be refused (a message with `reply_required` or `important`): a new turn with the messages (`ctx.session.prompt` with `resume: true`, steered) |
+| Before each model request of a turn, also after a tool's result | `context` hook | `UserPromptSubmit` | the same; it reaches the request after the one being prepared, so the model can answer a tool's result before it sees the message, and where that request would have been the turn's last, the turn runs one more |
+| The end of a successful turn | `session.execution.succeeded` | `Stop` | only when the stop would be refused (a message with `reply_required` or `important`): the messages as a steered prompt that resumes the session (`ctx.session.prompt` with `resume: true`); with OpenCode's background server a new turn runs with them, and in a headless run on a private server (`opencode run --standalone`) no new turn runs, see the known limits |
 
 - **The claim.** The first ask of a session that the plugin makes in its
   process is asked as `SessionStart`, so it claims the name for the
-  session as Claude Code's start does, with the same lines; later asks
-  never claim. After a restart of OpenCode the first ask claims again,
-  which changes nothing for the session that holds the name.
-- **A session that does not hold the name** gets the one line saying why
-  at the first ask and with each new prompt, as in Claude Code; before a
+  session as Claude Code's start does, with the same lines. When a later
+  prompt gets the line saying the session does not act as its name
+  instead of a delivery, the next prompt is asked as `SessionStart`
+  again, so a claim missed while the service was down is made at the
+  next prompt but one. A claim never takes the name over from another
+  session, and a claim by the session that holds the name changes
+  nothing.
+- **A session that does not hold the name** gets one line saying why
+  with each new prompt, as in Claude Code: the reason the claim was
+  refused, or that the session does not hold the name, in turn. Before a
   model request only a delivery is put in, never that line.
 - **No loop.** A turn the plugin started ends with another ask, and only
   a new message that asks for a reply, or an important one, starts a
@@ -605,6 +610,11 @@ Known limits of this version:
   wording fits every point.
 - A turn that fails or is interrupted asks nothing at its end: the
   messages still waiting come with the next prompt.
+- In a headless run on a private server (`opencode run --standalone`)
+  the steered prompt at the end of a turn starts no new turn: the run
+  exits, the messages are recorded `read`, and they come with the
+  session's next turn, where they wait queued (measured on the lab with
+  OpenCode 2.x; with the background server a new turn runs).
 - What OpenCode does with an item put in before a model request when the
   turn then fails or is interrupted before its next step was not
   measured; nothing is promised about it.

@@ -238,6 +238,12 @@ const DELIVERY_OPENING = "aimem: messages from other agents on this machine."
 
 type DeliverAnswer = { ok: boolean; text: string; refuse: boolean }
 
+// isDelivery reports a text that carries messages, as opposed to the one
+// line saying why a session gets none.
+function isDelivery(text: string): boolean {
+  return text === DELIVERY_OPENING || text.startsWith(DELIVERY_OPENING + "\n")
+}
+
 // askDeliver runs `aimem deliver`, the Claude Code hook, with that hook's
 // input for one event of one session, and returns what it would put in.
 // The frame, the bounds and the delivery record are the command's and the
@@ -978,6 +984,10 @@ async function setupV2(ctx: any) {
           quiet.delete(sid) // a new turn asks again
           const a = await ask(sid, "prompt")
           if (a.text) await putIn(sid, a.text)
+          // A line instead of a delivery says this session does not act as
+          // its name (a claim made while the service was down, a take-over,
+          // a name enabled again): the next prompt claims again.
+          if (!a.start && a.text && !isDelivery(a.text)) claimed.delete(sid)
         } catch (err) {
           console.error("aimem prompt hook:", err)
         }
@@ -1008,7 +1018,7 @@ async function setupV2(ctx: any) {
       // ask nothing more is asked in this turn.
       if (canDeliver && !quiet.has(sid)) {
         const a = await ask(sid, "context")
-        if (a.text && (a.start || a.text === DELIVERY_OPENING || a.text.startsWith(DELIVERY_OPENING + "\n"))) {
+        if (a.text && (a.start || isDelivery(a.text))) {
           await putIn(sid, a.text)
         }
       }

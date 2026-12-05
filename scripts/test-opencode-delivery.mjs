@@ -120,6 +120,25 @@ test('rows 2 and 9: before a request only a delivery goes in; a status line come
   w.stop();
 });
 
+test('rows 9 and 14 (D3): a line instead of a delivery at a prompt makes the next prompt claim again', async () => {
+  const notHolder = 'aimem: this session gets no messages from other agents: the name local:b is not claimed by this session; a session start claims it or says why.';
+  const held = 'aimem: this session gets no messages from other agents: the name local:b is held by another session.';
+  const w = await world([
+    {out: ''}, // 1: the first ask finds the service down: silent, claimed in the plugin's eyes
+    {out: context(notHolder)}, // 2: the service is back; the session does not hold the name
+    {out: context(delivery('now mine'))}, // 3: asked as the start again: the claim and the delivery
+    {out: ''}, // 4: an ordinary prompt
+    {out: context(notHolder)}, // 5: taken over by another session
+    {out: context(held)}, // 6: the start again: held by another, no take-over
+    {out: context(notHolder)}, // 7: the lines alternate, one per prompt
+  ]);
+  for (let i = 0; i < 7; i++) await w.prompt('s11');
+  assert.deepEqual(delivers().map((c) => c.input.hook_event_name), [
+    'SessionStart', 'UserPromptSubmit', 'SessionStart', 'UserPromptSubmit', 'UserPromptSubmit', 'SessionStart', 'UserPromptSubmit']);
+  assert.deepEqual(w.synthetic.map((s) => s.text), [notHolder, delivery('now mine'), notHolder, held, notHolder]);
+  w.stop();
+});
+
 test('row 15: after a failed ask nothing more is asked before a request in that turn; a new turn asks again', async () => {
   const w = await world([{out: '', exit: 1}, {out: context(delivery('four'))}, {out: ''}]);
   await w.request('s3'); // fails
