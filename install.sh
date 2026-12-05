@@ -279,6 +279,44 @@ remove_codex_hooks() { # file marker
     else . end' "$file" > "$tmp" && mv "$tmp" "$file"
 }
 
+# The message delivery's Codex hooks are found by their exact command, never
+# by a substring: a person's own command that mentions "aimem deliver" (a
+# wrapper, an audit tool's arguments) is theirs, so it is neither taken for
+# aimem's entry at install nor removed with it. Removal takes out aimem's
+# handler alone, keeps any sibling in its group, and drops a group, an event
+# or the hooks key only when aimem's removal emptied it.
+add_exact_agent_hook() { # file event command status
+  local file=$1 event=$2 cmd=$3 status=$4
+  mkdir -p "$(dirname "$file")"
+  [ -s "$file" ] || echo '{}' > "$file"
+  jq -e . "$file" >/dev/null || { echo "error: $file is not valid JSON; fix it first" >&2; exit 1; }
+  local tmp
+  tmp=$(mktemp)
+  jq --arg ev "$event" --arg cmd "$cmd" --arg st "$status" '
+    .hooks[$ev] = ((.hooks[$ev] // []) |
+      if any(.[]; any(.hooks[]?; .command == $cmd))
+      then .
+      else . + [{"hooks":[{"type":"command","command":$cmd,"timeout":10,"statusMessage":$st}]}]
+      end)' "$file" > "$tmp" && mv "$tmp" "$file"
+}
+
+remove_exact_agent_hook() { # file command
+  local file=$1 cmd=$2
+  [ -s "$file" ] || return 0
+  local tmp
+  tmp=$(mktemp)
+  jq --arg cmd "$cmd" '
+    def ours: any(.hooks[]?; .command == $cmd);
+    if (.hooks | type) == "object" and any(.hooks[]; type == "array" and any(.[]; ours)) then
+      .hooks |= with_entries(
+        if (.value | type) == "array" and any(.value[]; ours) then
+          .value |= map(if ours then (.hooks |= map(select(.command != $cmd))) | select(.hooks | length > 0) else . end)
+          | select(.value | length > 0)
+        else . end)
+      | if (.hooks | length) == 0 then del(.hooks) else . end
+    else . end' "$file" > "$tmp" && mv "$tmp" "$file"
+}
+
 # service_kind prints the service manager this installation uses: systemd
 # user units on Linux, launchd user agents on macOS, or none.
 # AIMEM_NO_SERVICE=1 (or the older AIMEM_NO_SYSTEMD=1) keeps the manual mode.
@@ -499,9 +537,9 @@ EOF
   say "Codex user hooks -> $codex_hooks"
   add_agent_hook "$codex_hooks" Stop       "$CODEX_SUBMIT_CMD" "Checkpointing turn" "aimem submit-codex"
   add_agent_hook "$codex_hooks" PreCompact "$CODEX_SUBMIT_CMD" "Journaling compaction marker" "aimem submit-codex"
-  add_agent_hook "$codex_hooks" SessionStart     "$CODEX_DELIVER_CMD" "Checking messages from other agents" "aimem deliver"
-  add_agent_hook "$codex_hooks" UserPromptSubmit "$CODEX_DELIVER_CMD" "Checking messages from other agents" "aimem deliver"
-  add_agent_hook "$codex_hooks" Stop             "$CODEX_DELIVER_CMD" "Checking messages from other agents" "aimem deliver"
+  add_exact_agent_hook "$codex_hooks" SessionStart     "$CODEX_DELIVER_CMD" "Checking messages from other agents"
+  add_exact_agent_hook "$codex_hooks" UserPromptSubmit "$CODEX_DELIVER_CMD" "Checking messages from other agents"
+  add_exact_agent_hook "$codex_hooks" Stop             "$CODEX_DELIVER_CMD" "Checking messages from other agents"
   # MCP recall facade: Codex registers MCP servers globally in
   # ~/.codex/config.toml. Prefer the official CLI writer; the guarded
   # TOML append is the fallback BOTH when codex is off PATH and when
@@ -748,7 +786,7 @@ uninstall_user() {
   rm -f "$UNIT_DIR/aimem.service" "$BIN_DIR/aimem" "$OC_PLUGIN_DIR/aimem.ts"
   remove_claude_hooks "$CLAUDE_SETTINGS"
   remove_codex_hooks "$CODEX_HOME_DIR/hooks.json" "aimem submit-codex"
-  remove_codex_hooks "$CODEX_HOME_DIR/hooks.json" "aimem deliver"
+  remove_exact_agent_hook "$CODEX_HOME_DIR/hooks.json" "$CODEX_DELIVER_CMD"
   if command -v codex >/dev/null 2>&1; then
     codex mcp remove aimem >/dev/null 2>&1 || true
   fi

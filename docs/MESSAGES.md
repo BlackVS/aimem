@@ -694,8 +694,12 @@ its name (measured on codex-cli 0.172.0):
 - **Install.** aimem's client install (`install.sh user`, `install.ps1` on
   Windows, and the one-line install) adds the three hooks to the account's
   `~/.codex/hooks.json`, after the hooks already there, and
-  `uninstall-user` (`-UninstallUser`) removes them; every other entry of
-  the file is kept.
+  `uninstall-user` (`-UninstallUser`) removes them. aimem knows its own
+  hook by its exact command, `aimem deliver`: a person's command that
+  only mentions it (a wrapper such as `timeout 5 aimem deliver`) is theirs,
+  so the install adds aimem's hook beside it and the removal leaves it. The
+  removal takes out aimem's hook alone, keeps another hook in the same
+  group, and leaves the rest of the file as it was.
 - **Trust.** Codex runs no hook until a person has trusted it, and says
   nothing about one it skips: without that trust nothing is delivered and
   nothing is printed. After the install, a person starts an interactive

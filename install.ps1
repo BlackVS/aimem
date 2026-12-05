@@ -496,6 +496,51 @@ function Add-AgentHook($file, $event, $cmd, $status, $marker, $matcher = '') {
   $s.hooks.$event = @($s.hooks.$event) + ,$entry
   Write-Json $file $s
 }
+
+# The message delivery's Codex hooks are found by their exact command
+# (case-sensitive), never by a substring: a person's own command that
+# mentions "aimem deliver" is theirs, so it is neither taken for aimem's
+# entry at install nor removed with it. Removal takes out aimem's handler
+# alone, keeps any sibling in its group, and drops a group, an event or the
+# hooks key only when aimem's removal emptied it.
+function Test-ExactHook($entry, $cmd) {
+  return [bool](@($entry.hooks | Where-Object { $_ -and "$($_.command)" -ceq $cmd }).Count)
+}
+function Add-ExactAgentHook($file, $event, $cmd, $status) {
+  $s = Read-Json $file
+  if (-not $s.PSObject.Properties['hooks']) { $s | Add-Member hooks ([pscustomobject]@{}) }
+  if (-not $s.hooks.PSObject.Properties[$event]) { $s.hooks | Add-Member $event @() }
+  foreach ($entry in @($s.hooks.$event)) { if (Test-ExactHook $entry $cmd) { return } }
+  $entry = [pscustomobject]@{
+    hooks = @([pscustomobject]@{ type = 'command'; command = $cmd; timeout = 10; statusMessage = $status })
+  }
+  $s.hooks.$event = @($s.hooks.$event) + ,$entry
+  Write-Json $file $s
+}
+function Remove-ExactAgentHook($file, $cmd) {
+  if (-not (Test-Path $file)) { return }
+  $s = Read-Json $file
+  if (-not $s.PSObject.Properties['hooks']) { return }
+  $changed = $false
+  foreach ($ev in @($s.hooks.PSObject.Properties.Name)) {
+    $entries = @($s.hooks.$ev)
+    if (-not @($entries | Where-Object { Test-ExactHook $_ $cmd }).Count) { continue }
+    $kept = @()
+    foreach ($entry in $entries) {
+      if (Test-ExactHook $entry $cmd) {
+        $rest = @($entry.hooks | Where-Object { "$($_.command)" -cne $cmd })
+        if (-not $rest.Count) { continue }
+        $entry.hooks = $rest
+      }
+      $kept += ,$entry
+    }
+    if ($kept.Count) { $s.hooks.$ev = $kept } else { $s.hooks.PSObject.Properties.Remove($ev) }
+    $changed = $true
+  }
+  if (-not $changed) { return }
+  if (-not @($s.hooks.PSObject.Properties).Count) { $s.PSObject.Properties.Remove('hooks') }
+  Write-Json $file $s
+}
 # END json-io
 
 # Register-AimemTasks registers (or refreshes) the logon task for
@@ -605,9 +650,9 @@ function Install-User {
   Say "Codex user hooks -> $codexHooks"
   Add-AgentHook $codexHooks 'Stop'       $CodexSubmitCmd 'Checkpointing turn'           'aimem submit-codex'
   Add-AgentHook $codexHooks 'PreCompact' $CodexSubmitCmd 'Journaling compaction marker' 'aimem submit-codex'
-  Add-AgentHook $codexHooks 'SessionStart'     $CodexDeliverCmd 'Checking messages from other agents' 'aimem deliver'
-  Add-AgentHook $codexHooks 'UserPromptSubmit' $CodexDeliverCmd 'Checking messages from other agents' 'aimem deliver'
-  Add-AgentHook $codexHooks 'Stop'             $CodexDeliverCmd 'Checking messages from other agents' 'aimem deliver'
+  Add-ExactAgentHook $codexHooks 'SessionStart'     $CodexDeliverCmd 'Checking messages from other agents'
+  Add-ExactAgentHook $codexHooks 'UserPromptSubmit' $CodexDeliverCmd 'Checking messages from other agents'
+  Add-ExactAgentHook $codexHooks 'Stop'             $CodexDeliverCmd 'Checking messages from other agents'
   # MCP recall facade: Codex registers MCP servers globally in
   # ~/.codex/config.toml. Prefer the official CLI writer; the guarded
   # TOML append is the fallback BOTH when codex is off PATH and when
@@ -717,13 +762,14 @@ function Uninstall-User {
     if ($s.PSObject.Properties['hooks']) {
       foreach ($ev in @($s.hooks.PSObject.Properties.Name)) {
         $kept = @($s.hooks.$ev | Where-Object {
-          -not (@($_.hooks | Where-Object { "$($_.command)" -match 'aimem submit-codex|aimem deliver' }).Count)
+          -not (@($_.hooks | Where-Object { "$($_.command)" -match 'aimem submit-codex' }).Count)
         })
         if ($kept.Count) { $s.hooks.$ev = $kept } else { $s.hooks.PSObject.Properties.Remove($ev) }
       }
       Write-Json $codexHooks $s
     }
   }
+  Remove-ExactAgentHook $codexHooks $CodexDeliverCmd
   if (Get-Command codex -ErrorAction SilentlyContinue) {
     # Same PS 5.1 trap as in Install-User: relax EAP around the native
     # call or the expected "no such server" stderr becomes terminating.

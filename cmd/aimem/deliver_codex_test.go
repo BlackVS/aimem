@@ -59,9 +59,12 @@ func wantBlock(t *testing.T, out string) string {
 // "Codex: messages at three points") against a real local service.
 func TestDeliverHookCodex(t *testing.T) {
 	// The service's clock moves a minute on before each send, so no rate
-	// bound holds a conversation until row 5 makes it.
+	// bound holds a conversation until row 5 makes it. It starts two hours
+	// before the machine's clock and stays behind it through every step,
+	// so the hook's deadline (the machine's clock plus a minute) always
+	// lies after the service's time, whatever the machine's date.
 	var mu sync.Mutex
-	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Add(-2 * time.Hour)
 	t.Cleanup(msgstore.ClockForTests(func() time.Time { mu.Lock(); defer mu.Unlock(); return now }))
 	w := newNamesWorld(t)
 	send := func(req map[string]any) {
@@ -248,5 +251,40 @@ func TestDeliverHookCodexFailsOpen(t *testing.T) {
 				t.Fatalf("%s %s: %v %q", c.name, ev, err, out.String())
 			}
 		}
+	}
+}
+
+// Row 6 at a start, after the claim: the claim succeeds and the delivery's
+// call then fails. The hook prints nothing and sets no status; the claim
+// stands, as at any start (the session acts as its name), and the message
+// waits for the next point.
+func TestDeliverHookCodexClaimStandsWhenDeliveryFails(t *testing.T) {
+	w := newNamesWorld(t)
+	w.agent("a")
+	w.ok("register", "b", "--client", "codex", "--role", "test b")
+	w.ok("bind", "b")
+	if code, body := w.send("a", map[string]any{"to": []string{"b"}, "subject": "waits", "text": "still unread", "idempotency_key": "k1"}); code != 200 {
+		t.Fatalf("send: %d %s", code, body)
+	}
+	failDeliver := func(method, path string, body any) (int, []byte, error) {
+		if path == "/v1/messages/deliver" {
+			return 0, nil, fmt.Errorf("%w: the service went away", errSocketUnreachable)
+		}
+		return namesSocket(method, path, body)
+	}
+	for _, src := range []string{"startup", "resume"} {
+		raw, _ := json.Marshal(map[string]any{"hook_event_name": "SessionStart", "session_id": "T1", "source": src, "cwd": w.checkout})
+		var out bytes.Buffer
+		if err := runDeliver(deliverEnv{call: failDeliver, root: w.root, dir: w.checkout, getenv: func(k string) string { return w.env[k] },
+			in: bytes.NewReader(raw), out: &out, deadline: time.Now().Add(time.Minute)}); err != nil || out.Len() != 0 {
+			t.Fatalf("%s: %v %q", src, err, out.String())
+		}
+		if !strings.Contains(w.ok("status", "b", "--session", "T1"), "holds local:b") {
+			t.Fatalf("%s: the claim made before the failed delivery does not stand", src)
+		}
+	}
+	ctx := wantContext(t, w.codexHook("UserPromptSubmit", "T1", nil), "UserPromptSubmit")
+	if !strings.Contains(ctx, "| still unread") {
+		t.Fatalf("the message did not wait for the next point:\n%s", ctx)
 	}
 }
