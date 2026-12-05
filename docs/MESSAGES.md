@@ -6,13 +6,11 @@ and no person relaying. The design is
 [DESIGN-agent-messaging.md](DESIGN-agent-messaging.md). This page covers
 the parts that exist now: the **local registry of names**, the **local
 conversations** that a session holding a name writes and reads with the
-two MCP tools `send` and `find`, and the **delivery into Claude Code and
-OpenCode 2.x sessions**: through Claude Code's hooks at a session's start,
-at a new prompt and at the end of a turn, and through aimem's OpenCode
-plugin at a new prompt, before each model request and at the end of a
-turn (see "Delivery into a session" below). A Codex session uses `send`
-and `find`; messages are not delivered into it yet, and nothing claims its
-name at its start (see "Codex: claiming the name" below).
+two MCP tools `send` and `find`, and the **delivery into Claude Code,
+OpenCode 2.x and Codex sessions**: through Claude Code's and Codex's hooks
+at a session's start, at a new prompt and at the end of a turn, and
+through aimem's OpenCode plugin at a new prompt, before each model
+request and at the end of a turn (see "Delivery into a session" below).
 
 ## What a name is
 
@@ -250,7 +248,7 @@ Where a session's id comes from depends on its client:
 | --- | --- | --- |
 | Claude Code | `CLAUDE_CODE_SESSION_ID`, which Claude Code gives its MCP servers; it equals the session id its hooks see | In use |
 | OpenCode 2.x | `_meta["ai.opencode/sessionID"]` of each tool call, not the MCP server's environment; it equals the session id OpenCode's plugins see (measured on OpenCode 2.4.2) | In use for `send`, `find` and delivery (aimem's OpenCode plugin) |
-| Codex | `_meta["sessionId"]` of each tool call; it equals the `session_id` Codex's hooks see (measured on codex-cli 0.172.0). The same id inside `_meta["x-codex-turn-metadata"]` is not read, so a Codex that does not send the top-level key is refused as a session without an id | In use for `send` and `find`; a headless run needs the approval below |
+| Codex | `_meta["sessionId"]` of each tool call; it equals the `session_id` Codex's hooks see (measured on codex-cli 0.172.0). The same id inside `_meta["x-codex-turn-metadata"]` is not read, so a Codex that does not send the top-level key is refused as a session without an id | In use for `send`, `find` and delivery (Codex's hooks); a headless run needs the approval below, and the hooks need the person's trust (see "Delivery into a Codex session") |
 
 The id is read from the source of the client the name is registered for,
 whatever else a request carries: a name registered for OpenCode ignores
@@ -275,9 +273,13 @@ The setting approves every tool of aimem's MCP server, not only `send` and
 touches no other server and not Codex's approval policy. It is the
 person's choice: aimem's installers print it and never write it.
 
-**Codex: claiming the name.** Until aimem delivers into Codex sessions,
-nothing claims the name for a Codex session at its start, as Claude Code's
-start hook does. A person or a launcher claims it with
+**Codex: claiming the name.** aimem's `SessionStart` hook claims the name
+for a Codex session at its start and at a resume (`codex exec resume`),
+as Claude Code's start hook does, and never takes it over from another
+session; when the claim is refused, the session gets one line that says
+why, and no message (see "Delivery into a Codex session"). A session
+started without the hooks, or before they are trusted, holds no claim
+until a person or a launcher claims it with
 `aimem names claim --session <thread id>`, run in the checkout, where the
 thread id is the one `codex exec --json` prints. A session that holds no
 claim gets this answer from `send` and `find`:
@@ -518,8 +520,9 @@ What is put in, by kind of message:
   prompt. It never refuses a stop, since it says not to answer it.
 
 The order is: by name, replies, important or `reply_required` to `all`,
-the lines. One hook's output is at most 9,500 characters at every point,
-and messages that fit use all of it. Past that, the rest are lines while
+the lines. One hook's output is at most 9,500 characters at every point
+(9,500 bytes for a name registered for Codex, see "Delivery into a Codex
+session"), and messages that fit use all of it. Past that, the rest are lines while
 they fit, then one line with their count, for which room is kept only
 when something is counted; a message too long to fit by itself is put
 in as its line. Every text is
@@ -651,6 +654,68 @@ Known limits of this version:
   turn then fails or is interrupted before its next step was not
   measured; nothing is promised about it.
 
+### Delivery into a Codex session
+
+A Codex session gets its messages through the same command, `aimem
+deliver`, run by Codex's hooks at the same three points, with the same
+frame, the same statuses and the same lines for a session that cannot use
+its name (measured on codex-cli 0.172.0):
+
+| Point | Hook | How the text goes in |
+| --- | --- | --- |
+| The session's start, and a resume (`codex exec resume`) | `SessionStart` | `hookSpecificOutput.additionalContext`; the model reads it as a message of the `developer` role |
+| A new prompt from the person | `UserPromptSubmit` | the same |
+| The end of a turn | `Stop` | only a message with `reply_required` or `important`: `{"decision":"block","reason":...}`, which continues the turn with the messages as a `user` message |
+
+- **The bound counts bytes.** Codex counts a hook's text in tokens of 4
+  UTF-8 bytes each, rounded up, and past 2,500 of them it cuts the text to
+  a head and a tail at every point, the end of a turn included (read in
+  Codex's source at `rust-v0.172.0`; the estimate is Codex's and can
+  change with its version). So for a name registered for Codex the 9,500
+  of a delivery are counted in bytes: at most 2,375 of Codex's tokens,
+  whatever the script, and never cut. Text in a script of more than one
+  byte per character fits in fewer characters: 4,750 of Cyrillic. A
+  message that does not fit is put in as its line and read whole with
+  `find`. The other clients count characters, as above.
+- **The claim** is the start hook's, at a start and at a resume, as
+  described in "Codex: claiming the name".
+- **No loop.** A stop refused once is not refused again: the next `Stop`
+  of that turn carries `stop_hook_active` and the hook asks nothing. A
+  message that asks for a reply and arrives during that continued turn is
+  therefore not asked for at its end: it comes with the next prompt or
+  session start. (OpenCode's plugin asks again at the end of a turn it
+  started.)
+- **Never in the way.** A failed or slow `aimem deliver` prints nothing,
+  and the session goes on, as in Claude Code.
+- **The journal.** A refused stop's reason reaches Codex's record of the
+  turn as a user item that opens with `<hook_prompt `; the journal never
+  takes such an item as the person's request. A person's prompt that only
+  contains that text further in is recorded.
+- **Install.** aimem's client install (`install.sh user`, `install.ps1` on
+  Windows, and the one-line install) adds the three hooks to the account's
+  `~/.codex/hooks.json`, after the hooks already there, and
+  `uninstall-user` (`-UninstallUser`) removes them; every other entry of
+  the file is kept.
+- **Trust.** Codex runs no hook until a person has trusted it, and says
+  nothing about one it skips: without that trust nothing is delivered and
+  nothing is printed. Codex asks a person to review new or changed hooks
+  in an interactive session; a person trusts aimem's hooks there once,
+  after the install and after an upgrade that changes them.
+
+Known limits of this version:
+
+- After a refused stop the journal keeps the turn as it stood at the
+  first stop: the person's prompt and the reply before the messages. The
+  reply the session wrote after the delivered messages is not journaled
+  for Codex. Codex keeps one turn id for the turn and its continuation,
+  and the journal records a turn once.
+- Another hook of the person's that also puts text in at the same point,
+  or also refuses the stop, runs too (two `Stop` hooks both run, in the
+  order of the file); how Codex combines two outputs was not measured,
+  and nothing is promised about it.
+- An interactive Codex was not measured beyond the same hooks being
+  installed.
+
 ## Bounds and holds
 
 An agent in a loop does not see its own loop, so the service bounds what
@@ -729,8 +794,7 @@ service keeps them.
   and retention.
 - Listing the messages further up a thread by pages: they are read with
   `find` `thread` on the message the notice names.
-- Delivery into Codex sessions, delivery after a tool call in Claude
-  Code, and waking an idle session.
+- Delivery after a tool call in Claude Code, and waking an idle session.
 - Telling a sender that a recipient's name is disabled
   (`undeliverable`), which comes with `expired`.
 - The rest of the flood control: repeated texts, a bound on

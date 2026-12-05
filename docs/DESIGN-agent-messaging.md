@@ -281,6 +281,15 @@ skips a turn whose next line is the delivery's fixed first line; a hook's added 
 a prompt is recorded as an attachment, which the journal never reads. A session without a configured
 name gets nothing, not a line (operator decision on the part's table).
 
+**As built (Codex).** Codex's hooks run the same `aimem deliver` at the three points, installed in the
+account's `~/.codex/hooks.json` by the client install; Codex runs them only once a person has trusted
+them. Codex cuts a hook's text past 2,500 of its tokens at every point, and counts a token as 4 UTF-8
+bytes (its source at `rust-v0.172.0`), so for a name registered for Codex the service counts the same
+9,500 in bytes: at most 2,375 tokens whatever the script. The measure follows the name's registered
+client, as the session source does, and the request is unchanged. A refused stop's reason reaches
+Codex's rollout as a user item that opens with `<hook_prompt `, which the journal's adapter skips; the
+continuation keeps the turn's id, so the journal holds the turn as it stood at the first stop.
+
 **An idle session** gets its messages at its next turn. Waking it is later work (section 11) and differs per
 client; launcher-run team members are already woken by their launcher.
 

@@ -27,6 +27,9 @@ FAILURE_RECALL_CMD='command -v aimem >/dev/null 2>&1 && aimem failure-recall || 
 # verified against codex-cli 0.153: quoted paths fail, shell operators
 # would too), so the command must be a bare program + args.
 CODEX_SUBMIT_CMD='aimem submit-codex'
+# The message delivery's hook at Codex's session start, new prompt and end
+# of turn (docs/MESSAGES.md), the same command Claude Code runs.
+CODEX_DELIVER_CMD='aimem deliver'
 
 say() { printf '==> %s\n' "$*"; }
 
@@ -496,6 +499,9 @@ EOF
   say "Codex user hooks -> $codex_hooks"
   add_agent_hook "$codex_hooks" Stop       "$CODEX_SUBMIT_CMD" "Checkpointing turn" "aimem submit-codex"
   add_agent_hook "$codex_hooks" PreCompact "$CODEX_SUBMIT_CMD" "Journaling compaction marker" "aimem submit-codex"
+  add_agent_hook "$codex_hooks" SessionStart     "$CODEX_DELIVER_CMD" "Checking messages from other agents" "aimem deliver"
+  add_agent_hook "$codex_hooks" UserPromptSubmit "$CODEX_DELIVER_CMD" "Checking messages from other agents" "aimem deliver"
+  add_agent_hook "$codex_hooks" Stop             "$CODEX_DELIVER_CMD" "Checking messages from other agents" "aimem deliver"
   # MCP recall facade: Codex registers MCP servers globally in
   # ~/.codex/config.toml. Prefer the official CLI writer; the guarded
   # TOML append is the fallback BOTH when codex is off PATH and when
@@ -522,6 +528,7 @@ EOF
   # written (it would also stop interactive Codex from asking).
   say "Codex: a headless codex exec refuses aimem's tools (send, find, ...) unless they are approved: per run -c 'mcp_servers.aimem.default_tools_approval_mode=\"approve\"', or that key under [mcp_servers.aimem] in $CODEX_HOME_DIR/config.toml (docs/MESSAGES.md)"
   say "Codex wired (first Codex run will ask once to trust the new hooks)"
+  say "Codex: until a person has trusted these hooks, Codex runs none of them: no message from other agents is delivered and nothing says so (docs/MESSAGES.md)"
 
   if [ "$TXN_MANAGED" = 1 ]; then
     "$BIN_DIR/aimem" spool-flush >/dev/null 2>&1 || true
@@ -741,6 +748,7 @@ uninstall_user() {
   rm -f "$UNIT_DIR/aimem.service" "$BIN_DIR/aimem" "$OC_PLUGIN_DIR/aimem.ts"
   remove_claude_hooks "$CLAUDE_SETTINGS"
   remove_codex_hooks "$CODEX_HOME_DIR/hooks.json" "aimem submit-codex"
+  remove_codex_hooks "$CODEX_HOME_DIR/hooks.json" "aimem deliver"
   if command -v codex >/dev/null 2>&1; then
     codex mcp remove aimem >/dev/null 2>&1 || true
   fi

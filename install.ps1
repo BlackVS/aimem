@@ -31,6 +31,9 @@ $FailureRecallCmd = 'aimem failure-recall'
 # Codex space-splits hook commands and spawns them directly (no shell),
 # so its command must stay a bare program + args.
 $CodexSubmitCmd = 'aimem submit-codex'
+# The message delivery's hook at Codex's session start, new prompt and end
+# of turn (docs/MESSAGES.md), the same command Claude Code runs.
+$CodexDeliverCmd = 'aimem deliver'
 
 function Say($m) { Write-Host "==> $m" }
 
@@ -602,6 +605,9 @@ function Install-User {
   Say "Codex user hooks -> $codexHooks"
   Add-AgentHook $codexHooks 'Stop'       $CodexSubmitCmd 'Checkpointing turn'           'aimem submit-codex'
   Add-AgentHook $codexHooks 'PreCompact' $CodexSubmitCmd 'Journaling compaction marker' 'aimem submit-codex'
+  Add-AgentHook $codexHooks 'SessionStart'     $CodexDeliverCmd 'Checking messages from other agents' 'aimem deliver'
+  Add-AgentHook $codexHooks 'UserPromptSubmit' $CodexDeliverCmd 'Checking messages from other agents' 'aimem deliver'
+  Add-AgentHook $codexHooks 'Stop'             $CodexDeliverCmd 'Checking messages from other agents' 'aimem deliver'
   # MCP recall facade: Codex registers MCP servers globally in
   # ~/.codex/config.toml. Prefer the official CLI writer; the guarded
   # TOML append is the fallback BOTH when codex is off PATH and when
@@ -637,6 +643,7 @@ function Install-User {
   # written (it would also stop interactive Codex from asking).
   Say "Codex: a headless codex exec refuses aimem's tools (send, find, ...) unless they are approved: per run -c 'mcp_servers.aimem.default_tools_approval_mode=`"approve`"', or that key under [mcp_servers.aimem] in $(Join-Path $CodexHome 'config.toml') (docs/MESSAGES.md)"
   Say 'Codex wired (first Codex run will ask once to trust the new hooks)'
+  Say 'Codex: until a person has trusted these hooks, Codex runs none of them: no message from other agents is delivered and nothing says so (docs/MESSAGES.md)'
 
   & $Exe spool-flush 2>$null | Out-Null
   Say 'user install done. Restart running OpenCode, Claude Code, and Codex sessions to activate.'
@@ -710,7 +717,7 @@ function Uninstall-User {
     if ($s.PSObject.Properties['hooks']) {
       foreach ($ev in @($s.hooks.PSObject.Properties.Name)) {
         $kept = @($s.hooks.$ev | Where-Object {
-          -not (@($_.hooks | Where-Object { "$($_.command)" -match 'aimem submit-codex' }).Count)
+          -not (@($_.hooks | Where-Object { "$($_.command)" -match 'aimem submit-codex|aimem deliver' }).Count)
         })
         if ($kept.Count) { $s.hooks.$ev = $kept } else { $s.hooks.PSObject.Properties.Remove($ev) }
       }

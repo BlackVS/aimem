@@ -244,7 +244,7 @@ func parseRollout(path, turnID string, deadline time.Time) (userReq, reply strin
 				}
 				switch ev.Item.Type {
 				case "UserMessage":
-					if text != "" {
+					if text != "" && !strings.HasPrefix(text, hookPromptOpening) {
 						userReq = text
 					}
 				case "AgentMessage":
@@ -283,6 +283,14 @@ func parseRollout(path, turnID string, deadline time.Time) (userReq, reply strin
 	}
 	return userReq, reply, curTools, lastTurnID, turnDone, nil
 }
+
+// hookPromptOpening opens the user item that carries a Stop hook's refusal:
+// Codex continues the turn with the reason wrapped as
+// <hook_prompt hook_run_id="stop:...">reason</hook_prompt> (codex-cli
+// 0.172.0, lab probe). Its text is a hook's, never the person's request, so
+// the turn keeps the prompt before it. A prompt that only contains the
+// wrapper later in its text is the person's and is recorded.
+const hookPromptOpening = "<hook_prompt "
 
 // rolloutTurnStart returns the offset of the first task_started line of
 // the turn parseRollout reads: the turn named by turnID, or the last turn

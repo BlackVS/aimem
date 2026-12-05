@@ -17,11 +17,26 @@ import (
 	"unicode/utf8"
 )
 
-// DeliveryLimit is the most characters one hook output carries. Claude
-// Code puts 10,000 characters of a start or prompt hook's text in as it is
-// (measured on 2.1.286, each hook on its own); the end of a turn takes more,
-// but one rule holds at the three points. The margin is session start's.
+// DeliveryLimit is the most one hook output carries, in the measure of the
+// client the name is registered for (deliveryMeasure). Claude Code puts
+// 10,000 characters of a start or prompt hook's text in as it is (measured
+// on 2.1.286, each hook on its own); the end of a turn takes more, but one
+// rule holds at the three points. The margin is session start's.
 const DeliveryLimit = 9500
+
+// deliveryMeasure is how a delivery's size is counted for a client. Codex
+// counts a hook's output in tokens of 4 UTF-8 bytes each, rounded up, and
+// cuts a text over 2,500 of them at every point, the end of a turn
+// included (approx_token_count and DEFAULT_HOOK_OUTPUT_TOKEN_LIMIT in
+// codex-rs, read at rust-v0.172.0). DeliveryLimit counted in bytes is at
+// most 2,375 of its tokens, whatever the script. Every other client counts
+// characters.
+func deliveryMeasure(client string) func(string) int {
+	if client == "codex" {
+		return func(s string) int { return len(s) }
+	}
+	return utf8.RuneCountInString
+}
 
 // The points of delivery.
 const (
@@ -121,7 +136,11 @@ func (s *Store) Deliver(name, session string, req DeliverRequest) (Delivery, err
 		if err != nil {
 			return err
 		}
-		if out, err = s.compose(tx, name, req.Point, ws); err != nil {
+		var client string
+		if err := tx.QueryRow(`SELECT client FROM names WHERE name = ?`, name).Scan(&client); err != nil {
+			return err
+		}
+		if out, err = s.compose(tx, name, req.Point, ws, deliveryMeasure(client)); err != nil {
 			return err
 		}
 		// Checked after the statuses are set and before they commit: past
@@ -180,8 +199,9 @@ ORDER BY m.at, m.conv, m.seq`, name)
 	return out, nil
 }
 
-// compose builds the delivery within DeliveryLimit and sets the statuses.
-func (s *Store) compose(tx *sql.Tx, name, point string, ws []waiting) (Delivery, error) {
+// compose builds the delivery within DeliveryLimit, counted by size, and
+// sets the statuses.
+func (s *Store) compose(tx *sql.Tx, name, point string, ws []waiting, size func(string) int) (Delivery, error) {
 	var picked []waiting
 	for _, w := range ws {
 		if point == PointStop && !w.stops() {
@@ -193,13 +213,13 @@ func (s *Store) compose(tx *sql.Tx, name, point string, ws []waiting) (Delivery,
 	sort.SliceStable(picked, func(i, j int) bool { return picked[i].order() < picked[j].order() })
 	// Without a count line the whole budget is the messages'. Only when
 	// something is counted is room kept for that line, at its largest.
-	plan, err := planned(tx, name, point, picked, 0)
+	plan, err := planned(tx, name, point, picked, 0, size)
 	if err != nil {
 		return Delivery{}, err
 	}
 	if len(plan.set["delivered"]) > 0 {
-		reserve := 2 + utf8.RuneCountInString(countLine(len(picked), name))
-		if plan, err = planned(tx, name, point, picked, reserve); err != nil {
+		reserve := 2 + size(countLine(len(picked), name))
+		if plan, err = planned(tx, name, point, picked, reserve, size); err != nil {
 			return Delivery{}, err
 		}
 	}
@@ -215,16 +235,16 @@ type deliveryPlan struct {
 
 // planned fits the picked messages into DeliveryLimit less reserve, in
 // their order: each whole where its text fits, else as its line, else
-// counted.
-func planned(tx *sql.Tx, name, point string, picked []waiting, reserve int) (deliveryPlan, error) {
+// counted. size counts every piece, the head and the separators included.
+func planned(tx *sql.Tx, name, point string, picked []waiting, reserve int, size func(string) int) (deliveryPlan, error) {
 	var parts []string
-	used := utf8.RuneCountInString(deliveryHead(name, point))
+	used := size(deliveryHead(name, point))
 	room := func(text string) bool {
-		return used+2+utf8.RuneCountInString(text) <= DeliveryLimit-reserve
+		return used+2+size(text) <= DeliveryLimit-reserve
 	}
 	add := func(text string) {
 		parts = append(parts, text)
-		used += 2 + utf8.RuneCountInString(text)
+		used += 2 + size(text)
 	}
 	set := map[string][]waiting{}
 	for _, w := range picked {
