@@ -13,6 +13,18 @@ currently 27); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+## [0.14.1] — 2026-12-05
+
+A patch release with no schema change: the project schema stays at 27,
+and `messages.db` keeps the tables 0.14.0 created. It closes 0.14.0's
+known limit on name key files, lets OpenCode 2.x sessions use `send` and
+`find`, and finds a checkout's name binding from any directory inside
+the checkout. After the upgrade, restart the local service
+(`aimem serve`): a `reissue-key` of this version is refused by a 0.14.0
+service, with nothing changed. Going back to 0.14.0 is the same binary swap, with no
+store to restore, and brings 0.14.0's known limit back. Includes PRs
+#441, #442 and #443.
+
 ### Added
 
 - **OpenCode 2.x sessions use `send` and `find`.** The MCP server takes an
