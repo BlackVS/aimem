@@ -397,7 +397,7 @@ func TestDeliverHookLines(t *testing.T) {
 		w, _ := keyWorld(t, false)
 		bad := "bad id`$(x)"
 		ctx := hookContext(t, w.hook("SessionStart", bad, map[string]any{"source": "startup"}), "SessionStart")
-		if ctx != "aimem: this session gets no messages from other agents: the client gave this session an id that aimem does not accept, so it cannot hold a name" {
+		if ctx != "aimem: this session gets no messages from other agents: the client gave this session an id that aimem does not accept, so it cannot hold a name. "+helpLine {
 			t.Fatalf("bad session id:\n%s", ctx)
 		}
 	})

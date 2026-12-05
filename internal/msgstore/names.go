@@ -327,11 +327,34 @@ func (s *Store) SetState(name, state string) (Name, error) {
 // removes it when digest is empty (a revocation). Either way the old key
 // stops working and the live claim ends.
 func (s *Store) SetKey(name, digest string) (Name, error) {
+	return s.ReissueKey(name, digest, nil)
+}
+
+// ReissueKey is SetKey for a command that writes the new key over a file:
+// replaces is the digest of the key that file holds now, "" when there is
+// no file, nil when the command does not say (an older client). In the
+// transaction that would accept the new digest it refuses, naming the
+// other name, when replaces is another name's current key: a reissue never
+// replaces the file another name claims with. A digest that is the name's
+// own current key, or nobody's (revoked or stale), is accepted.
+func (s *Store) ReissueKey(name, digest string, replaces *string) (Name, error) {
 	if digest != "" && !validDigest(digest) {
 		return Name{}, refuse("invalid", "the key digest is 64 lowercase hex digits")
 	}
+	if replaces != nil && *replaces != "" && !validDigest(*replaces) {
+		return Name{}, refuse("invalid", "the replaced key's digest is 64 lowercase hex digits")
+	}
 	var out Name
 	err := s.write(func(tx *sql.Tx) error {
+		if replaces != nil && *replaces != "" {
+			var other string
+			err := tx.QueryRow(`SELECT name FROM names WHERE key_digest = ? AND name <> ? LIMIT 1`, *replaces, name).Scan(&other)
+			if err == nil {
+				return refuse("other_key", "the key file holds the current key of %s; it is left as it is: give %s a key file of its own with --key-file", Address(other), Address(name))
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
 		res, err := tx.Exec(`UPDATE names SET key_digest = ?, key_generation = key_generation + 1, updated_at = ? WHERE name = ?`, digest, s.now(), name)
 		if err != nil {
 			return err

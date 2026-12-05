@@ -148,7 +148,7 @@ func deliverAsk(env deliverEnv, session, point string) (string, bool) {
 		return noMessages(point, "this checkout's name (AIMEM_NAME or its name binding) cannot be read. "+helpLine), false
 	}
 	if msgstore.ValidSession(session) != nil {
-		return noMessages(point, "the client gave this session an id that aimem does not accept, so it cannot hold a name"), false
+		return noMessages(point, "the client gave this session an id that aimem does not accept, so it cannot hold a name. "+helpLine), false
 	}
 	if point == msgstore.PointStart {
 		if line, ok := claimAtStart(env, id, session); !ok {

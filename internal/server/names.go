@@ -88,6 +88,7 @@ func (s *Server) nameError(w http.ResponseWriter, err error) {
 		"key": http.StatusForbidden, "disabled": http.StatusForbidden, "held": http.StatusConflict,
 		"not_holder": http.StatusForbidden, "not_admitted": http.StatusForbidden, "undeliverable": http.StatusUnprocessableEntity,
 		"on_hold": http.StatusConflict, "bound": http.StatusTooManyRequests,
+		"other_key": http.StatusConflict,
 	}[r.Kind]
 	if code == 0 {
 		code = http.StatusBadRequest
@@ -187,8 +188,13 @@ func (s *Server) reissueNameKey(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// replaces is the digest of the key the destination file holds now,
+	// "" for no file; an older client omits it. A service older than the
+	// field refuses a request that carries it (unknown fields are refused),
+	// so a client that sends it never has its check skipped.
 	var req struct {
-		KeyDigest string `json:"key_digest"`
+		KeyDigest string  `json:"key_digest"`
+		Replaces  *string `json:"replaces"`
 	}
 	if err := decodeName(w, r, &req); err != nil {
 		s.nameError(w, err)
@@ -198,7 +204,7 @@ func (s *Server) reissueNameKey(w http.ResponseWriter, r *http.Request) {
 		s.nameError(w, &msgstore.Refusal{Kind: "invalid", Reason: "a reissue needs the new key's digest; DELETE revokes the key"})
 		return
 	}
-	n, err := db.SetKey(r.PathValue("name"), req.KeyDigest)
+	n, err := db.ReissueKey(r.PathValue("name"), req.KeyDigest, req.Replaces)
 	if err != nil {
 		s.nameError(w, err)
 		return

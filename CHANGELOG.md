@@ -13,6 +13,41 @@ currently 27); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Fixed
+
+- **No names command leaves another name without its working key.** This
+  closes the known limit of 0.14.0.
+  - `aimem names register`, `reissue-key` and `bind` refuse another
+    name's default key file, `<state root>/names/OTHER.key`, registered
+    or not.
+  - `reissue-key` replaces a file only when it holds a name key that is
+    no other name's current key; the local service checks it in the step
+    that accepts the new key, and the refusal names the other name. A path
+    that holds anything else (no name key, a directory, a symbolic link, a
+    file other accounts can read) is refused before a key is made, where
+    0.14.0 replaced whatever the path held.
+  - A plain `reissue-key NAME`, run in a checkout bound to NAME with a key
+    file of its own, writes that file, which the checkout's sessions claim
+    with, and says so.
+  - The names commands refuse a key file inside `<state root>/names/bindings/`
+    or `<state root>/messages/`, where aimem writes and removes files of its
+    own. A file already at the path where the new key is written first
+    (`KEYFILE.PID.tmp`) is refused as in the way, where 0.14.0 removed it.
+    A plain `reissue-key` in a checkout whose binding cannot be read is
+    refused, where 0.14.0 wrote the default file.
+  - The names commands refuse a key file named like aimem's own temp files
+    (`NAME.DIGITS.tmp`), and `bind` and `unbind` no longer replace or
+    remove a name key that 0.14.0 let be registered at a binding's path.
+    A key file that 0.14.0 let be registered inside
+    `<state root>/messages/` should be moved elsewhere (docs/MESSAGES.md).
+  - A `reissue-key` of this version against an older local service is
+    refused with nothing changed; restart the service with this version.
+  - docs/MESSAGES.md says how a missing, wrong or revoked key file is
+    recovered, for a default file and for a binding's own file.
+- The delivery hook's line for a session id aimem does not accept ends
+  with `aimem names help`, as its other lines do, and docs/MESSAGES.md's
+  opening no longer says that delivery into a session is still to come.
+
 ## [0.14.0] — 2026-12-04
 
 A minor release with no change to the project schema, which stays at 27.

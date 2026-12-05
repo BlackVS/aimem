@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,7 +41,21 @@ func NewKey() (string, error) {
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}
-	return "aimem-name-key-" + base64.RawURLEncoding.EncodeToString(b), nil
+	return KeyPrefix + base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+// KeyPrefix opens every name key, so a file can be told to hold one.
+const KeyPrefix = "aimem-name-key-"
+
+// ValidKey reports whether key has the form NewKey makes: the prefix and
+// 32 bytes in unpadded base64url.
+func ValidKey(key string) bool {
+	rest, ok := strings.CutPrefix(key, KeyPrefix)
+	if !ok || len(rest) != base64.RawURLEncoding.EncodedLen(32) {
+		return false
+	}
+	_, err := base64.RawURLEncoding.Strict().DecodeString(rest)
+	return err == nil
 }
 
 // WriteKeyTemp writes key into a new owner-only file beside path and
@@ -53,8 +68,10 @@ func WriteKeyTemp(path, key string) (string, error) {
 		return "", err
 	}
 	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
-	os.Remove(tmp)
 	f, err := privatefile.Create(tmp)
+	if errors.Is(err, os.ErrExist) {
+		return "", fmt.Errorf("a file is in the way at %s, where the new key is written first; nothing was changed: look at what it holds, then remove it", tmp)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -85,11 +102,21 @@ func ReadKey(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("the key file %s cannot be read", path)
 	}
-	key := strings.TrimSpace(string(raw))
-	if key == "" || strings.ContainsAny(key, " \t\r\n") || len(key) > 256 {
+	key, ok := keyText(raw)
+	if !ok {
 		return "", fmt.Errorf("the key file %s does not hold one name key", path)
 	}
 	return key, nil
+}
+
+// keyText is a key file's text as a key: trimmed of surrounding white
+// space, one word of at most 256 bytes; ok is false for anything else.
+func keyText(raw []byte) (string, bool) {
+	key := strings.TrimSpace(string(raw))
+	if key == "" || strings.ContainsAny(key, " \t\r\n") || len(key) > 256 {
+		return "", false
+	}
+	return key, true
 }
 
 // Binding is a checkout's default name and key file. It lives under the
@@ -155,10 +182,16 @@ func SaveBinding(root, dir, name, keyFile string) (*Binding, string, error) {
 		return nil, "", err
 	}
 	path := BindingPath(root, c)
+	if err := notAKeyAt(path); err != nil {
+		return nil, "", err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, "", err
 	}
 	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
+	if err := notAKeyAt(tmp); err != nil {
+		return nil, "", err
+	}
 	if err := os.WriteFile(tmp, append(raw, '\n'), 0o600); err != nil {
 		return nil, "", err
 	}
@@ -169,6 +202,34 @@ func SaveBinding(root, dir, name, keyFile string) (*Binding, string, error) {
 	return b, path, nil
 }
 
+// notAKeyAt refuses to replace or remove the file at a binding's path
+// when it holds a name key: an older aimem let a key file be registered
+// there. Any other content, an unparsable binding included, is not
+// refused, and a file that cannot be read is left to the write or the
+// removal to succeed or fail by itself.
+func notAKeyAt(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	raw, err := readBindingFile(f)
+	if err != nil {
+		return fmt.Errorf("the file %s, which aimem replaces or removes for this checkout's binding, cannot be read, so what it holds cannot be told; nothing was changed", path)
+	}
+	if key, ok := keyText(raw); ok && ValidKey(key) {
+		return fmt.Errorf("the file %s, which aimem replaces or removes for this checkout's binding, holds a name key; nothing was changed: move that key file elsewhere, then run this again", path)
+	}
+	return nil
+}
+
+// readBindingFile reads what notAKeyAt classifies: enough of the file to
+// hold a key with any surrounding white space. A short file and the end
+// of the file are not errors; a failed read is. A test replaces it.
+var readBindingFile = func(r io.Reader) ([]byte, error) {
+	return io.ReadAll(io.LimitReader(r, 64<<10))
+}
+
 // RemoveBinding removes the checkout's binding; none is not an error.
 func RemoveBinding(root, dir string) (string, error) {
 	c, err := Canonical(dir)
@@ -176,6 +237,9 @@ func RemoveBinding(root, dir string) (string, error) {
 		return "", err
 	}
 	path := BindingPath(root, c)
+	if err := notAKeyAt(path); err != nil {
+		return "", err
+	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}

@@ -2,9 +2,11 @@ package msgstore
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -310,5 +312,94 @@ func TestNewerSchemaIsRefused(t *testing.T) {
 	s.Close()
 	if _, err := Open(root); err == nil || !strings.Contains(err.Error(), "newer") {
 		t.Fatalf("Open of a newer schema = %v", err)
+	}
+}
+
+// ReissueKey refuses, in its write, a destination that holds another
+// name's current key, and accepts the name's own key, nobody's key, no
+// file, and a request that does not say (an older client).
+func TestReissueKeyChecksTheReplacedKey(t *testing.T) {
+	s, _ := open(t)
+	register(t, s, "arch", "ka")
+	register(t, s, "work", "kw")
+	ptr := func(v string) *string { return &v }
+	if _, err := s.ReissueKey("arch", Digest("ka2"), ptr(Digest("kw"))); kind(err) != "other_key" || !strings.Contains(err.Error(), "local:work") {
+		t.Fatalf("over another name's key: %v", err)
+	}
+	if n, _ := s.Claim("arch", "ka", "s1", false); n.KeyGeneration != 1 {
+		t.Fatalf("a refused reissue changed the key: %+v", n)
+	}
+	if _, err := s.ReissueKey("arch", Digest("ka2"), ptr("XY")); kind(err) != "invalid" {
+		t.Fatalf("a malformed replaced digest: %v", err)
+	}
+	for i, replaces := range []*string{ptr(Digest("ka")), ptr(Digest("ka")), ptr(""), nil} {
+		if i == 1 {
+			replaces = ptr(Digest("stale")) // nobody's key
+		}
+		if _, err := s.ReissueKey("arch", Digest("n"+strconv.Itoa(i)), replaces); err != nil {
+			t.Fatalf("case %d: %v", i, err)
+		}
+	}
+	if _, err := s.Claim("work", "kw", "s2", false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// notAKeyAt, for bind (SaveBinding) and unbind (RemoveBinding): a read
+// that fails after the file opened is refused with nothing changed; a key
+// with white space around it, as ReadKey reads it, is a key; a short file
+// that is no key is replaced and removed as before.
+func TestBindingWritersKeepWhatTheyCannotRead(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	c, err := Canonical(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bp := BindingPath(root, c)
+	if err := os.MkdirAll(filepath.Dir(bp), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	key, _ := NewKey()
+	put := func(text string) []byte {
+		t.Helper()
+		if err := os.WriteFile(bp, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return []byte(text)
+	}
+	same := func(want []byte) {
+		t.Helper()
+		if b, err := os.ReadFile(bp); err != nil || string(b) != string(want) {
+			t.Fatalf("the file at the binding path changed: %q %v", b, err)
+		}
+	}
+	want := put(key + "\n")
+	real := readBindingFile
+	t.Cleanup(func() { readBindingFile = real })
+	readBindingFile = func(io.Reader) ([]byte, error) { return nil, errors.New("injected read failure") }
+	if _, _, err := SaveBinding(root, dir, "arch", ""); err == nil || !strings.Contains(err.Error(), "cannot be read") {
+		t.Fatalf("bind over an unreadable file: %v", err)
+	}
+	if _, err := RemoveBinding(root, dir); err == nil || !strings.Contains(err.Error(), "cannot be read") {
+		t.Fatalf("unbind of an unreadable file: %v", err)
+	}
+	readBindingFile = real
+	same(want)
+	want = put("  \t" + key + " \r\n\n")
+	for _, err := range []error{func() error { _, _, err := SaveBinding(root, dir, "arch", ""); return err }(), func() error { _, err := RemoveBinding(root, dir); return err }()} {
+		if err == nil || !strings.Contains(err.Error(), "holds a name key") {
+			t.Fatalf("a key with white space around it: %v", err)
+		}
+	}
+	same(want)
+	put("x")
+	if _, _, err := SaveBinding(root, dir, "arch", ""); err != nil {
+		t.Fatalf("bind over a short file that is no key: %v", err)
+	}
+	if _, err := RemoveBinding(root, dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(bp); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unbind left the binding: %v", err)
 	}
 }
