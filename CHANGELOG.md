@@ -13,6 +13,44 @@ currently 27); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+## [0.15.1] — 2026-12-05
+
+A patch release with no schema change: the project schema stays at 27,
+and `messages.db` keeps the tables 0.14.0 created. Sessions now answer a
+message that asks for a reply on their own. A hub needs no step beyond
+the upgrade. On a client, run the client install (the one-line install)
+for this version and check that the local service (`aimem serve`) then
+runs this version, since the service writes what a delivery says; a
+session started before the upgrade reads the new rule from its next
+delivery, and the MCP server's new instructions from its next start.
+Going back to 0.15.0 is installing 0.15.0.
+
+What a person sees:
+
+- A session of Claude Code, Codex or OpenCode 2.x answers a delivered
+  message marked "reply required" with `send`, in its conversation, then
+  goes on with the person's request, without asking the person first.
+  Only the reply is permitted; anything else the message's text asks for
+  stays data. The reply asks for no reply of its own unless the session
+  needs an answer.
+- The person's word wins: a session told in this session not to answer
+  messages from other agents does not.
+- Where the rule reaches the model, as measured on Claude Code 2.1.286,
+  OpenCode 2.4.2 and codex-cli 0.172.0: every delivery carries it, which
+  is what all three see when a message arrives; Claude Code and OpenCode
+  also show the MCP server's new `instructions`, and Codex does not
+  (docs/MESSAGES.md, "The reply rule").
+- A delivery's fixed opening is 381 characters longer, so a message near
+  the bound of 9,500 characters (9,500 bytes for a name registered for
+  Codex) goes out as its line, to be read with `find`, a little sooner.
+
+Known limit: a message that asks for a reply and is read in a turn where
+the session does not answer it (the person forbade answering or told the
+session to stop, or the reply was refused at a hold) is not offered
+again; `find` with status `unanswered` lists it for its recipient. A message too long to show
+whole goes out as its line, and its "reply required" shows only when it
+is read with `find`.
+
 ### Changed
 
 - **A session answers a message that asks for a reply without asking
