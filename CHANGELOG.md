@@ -15,6 +15,15 @@ currently 27); a binary refuses a database newer than it understands.
 
 ### Added
 
+- **A Codex session sends and finds messages.** The MCP server takes a
+  Codex session's id from `_meta["sessionId"]` of each tool call
+  (measured on codex-cli 0.172.0, equal to the id Codex's hooks see), and
+  its name from the checkout's binding, found upwards from where Codex
+  started. A Codex without that key is refused as a session without an
+  id. A headless `codex exec` runs aimem's tools only when the person
+  approves them; the installers print the setting and never write it
+  (docs/MESSAGES.md, "Codex: approving aimem's tools").
+
 - **OpenCode 2.x sessions receive their messages.** aimem's OpenCode
   plugin asks `aimem deliver`, as Claude Code's hooks do, at a new
   prompt, before each model request and at the end of a successful turn,

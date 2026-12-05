@@ -633,6 +633,9 @@ function Install-User {
       [System.IO.File]::AppendAllText($codexToml, "`n[mcp_servers.aimem]`ncommand = `"aimem`"`nargs = [`"mcp`"]`n", $Utf8NoBom)
     }
   }
+  # The approval of aimem's tools is the person's choice: printed, never
+  # written (it would also stop interactive Codex from asking).
+  Say "Codex: a headless codex exec refuses aimem's tools (send, find, ...) unless they are approved: per run -c 'mcp_servers.aimem.default_tools_approval_mode=`"approve`"', or that key under [mcp_servers.aimem] in $(Join-Path $CodexHome 'config.toml') (docs/MESSAGES.md)"
   Say 'Codex wired (first Codex run will ask once to trust the new hooks)'
 
   & $Exe spool-flush 2>$null | Out-Null

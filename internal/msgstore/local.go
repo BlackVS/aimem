@@ -342,14 +342,21 @@ func Resolve(root, dir, name, keyFile string, getenv func(string) string) (Ident
 // the session id of its hooks' payloads (lab probe, Claude Code 2.1.286,
 // 2026-12-03). OpenCode 2.x gives it only in each tool call's _meta, under
 // "ai.opencode/sessionID", equal to its plugin's sessionID (lab probe,
-// OpenCode 2.4.2, 2026-12-04). Codex has no source here yet: 0.172.0 gives
-// it inside _meta["x-codex-turn-metadata"] (lab probe, 2026-12-05). The
-// source is the one of the client the name is registered for, whatever
-// else a request carries; a value that is not a string gives none.
+// OpenCode 2.4.2, 2026-12-04). Codex gives it in each tool call's _meta
+// under "sessionId", equal to the session_id of its hooks' input (lab
+// probe, codex-cli 0.172.0, 2026-12-05); the same id inside
+// "x-codex-turn-metadata" is not read, so a Codex without the top-level
+// key gets no session. The source is the one of the client the name is
+// registered for, whatever else a request carries; a value that is not a
+// string gives none.
 var sessionSources = map[string]func(getenv func(string) string, meta map[string]any) string{
 	"claude-code": func(getenv func(string) string, _ map[string]any) string { return getenv("CLAUDE_CODE_SESSION_ID") },
 	"opencode": func(_ func(string) string, meta map[string]any) string {
 		id, _ := meta["ai.opencode/sessionID"].(string)
+		return id
+	},
+	"codex": func(_ func(string) string, meta map[string]any) string {
+		id, _ := meta["sessionId"].(string)
 		return id
 	},
 }

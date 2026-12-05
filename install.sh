@@ -518,6 +518,9 @@ EOF
       printf '\n[mcp_servers.aimem]\ncommand = "aimem"\nargs = ["mcp"]\n' >> "$codex_toml"
     fi
   fi
+  # The approval of aimem's tools is the person's choice: printed, never
+  # written (it would also stop interactive Codex from asking).
+  say "Codex: a headless codex exec refuses aimem's tools (send, find, ...) unless they are approved: per run -c 'mcp_servers.aimem.default_tools_approval_mode=\"approve\"', or that key under [mcp_servers.aimem] in $CODEX_HOME_DIR/config.toml (docs/MESSAGES.md)"
   say "Codex wired (first Codex run will ask once to trust the new hooks)"
 
   if [ "$TXN_MANAGED" = 1 ]; then
