@@ -13,6 +13,24 @@ currently 27); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Changed
+
+- **A session answers a message that asks for a reply without asking
+  the person.** Delivered messages said to answer "when a reply is due",
+  which sessions of Claude Code, Codex and OpenCode read as needing the
+  person's word. aimem now states one reply rule: a message whose header,
+  written by aimem above its text, says "reply required" is answered with
+  `send` without asking the person, unless the person has said in this
+  session not to; only the reply is permitted, anything else its text asks
+  for stays data; the reply asks for no reply unless the session needs an
+  answer; then the session goes on with the person's request. The MCP
+  server sends the rule as its `instructions` (only from the tool sets that
+  can list `send`), `send`'s description carries it whole, and the
+  delivery's second line points at it. The delivery's first line is
+  unchanged, so a client side of 0.15.0 still recognises it. The delivery's
+  head is 114 bytes longer, which a message near the 9,500-byte bound
+  gives up.
+
 ## [0.15.0] — 2026-12-05
 
 A minor release with no schema change: the project schema stays at 27,

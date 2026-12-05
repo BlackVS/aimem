@@ -166,6 +166,64 @@ func TestMessageToolsListedOnlyWithAName(t *testing.T) {
 	}
 }
 
+// instructions is what initialize answers in its instructions field.
+func instructions(t *testing.T, s *srv) string {
+	t.Helper()
+	var out struct {
+		Result struct {
+			Instructions *string `json:"instructions"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(s.handle(t.Context(), []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Result.Instructions == nil {
+		return ""
+	}
+	return *out.Result.Instructions
+}
+
+// The reply rule stands in the server's instructions of every facade whose
+// sets can list send, named or not, worded so it is true without a name;
+// a team member, the tasks-only set and the hub's facade are not told. send's
+// own description carries the whole rule for a client that drops them.
+func TestReplyRuleStanding(t *testing.T) {
+	m := newMessaging(t)
+	arch := m.named("arch")
+	for label, s := range map[string]*srv{
+		"named":                   arch,
+		"no name":                 m.agent(map[string]string{"CLAUDE_CODE_SESSION_ID": "s-x"}),
+		"tasks disabled, no name": {api: m.api, taskState: taskStateDisabled, local: &localCheckout{dir: t.TempDir(), root: m.root}, getenv: func(string) string { return "" }},
+	} {
+		in := instructions(t, s)
+		if !strings.Contains(in, msgstore.ReplyRule) || !strings.Contains(in, "When a name is registered for this checkout, ") {
+			t.Errorf("%s: instructions %q", label, in)
+		}
+	}
+	for label, s := range map[string]*srv{
+		"no checkout": {api: m.api, taskState: taskStateEnabled, getenv: func(string) string { return "arch" }},
+		"tasks-only":  {api: m.api, tasksOnly: true, local: &localCheckout{dir: t.TempDir(), root: m.root}},
+		"team member": {team: &teamMode{}, local: &localCheckout{dir: t.TempDir(), root: m.root}},
+	} {
+		if in := instructions(t, s); in != "" {
+			t.Errorf("%s: instructions %q", label, in)
+		}
+	}
+	for _, raw := range listedTools(t, arch) {
+		var d struct{ Name, Description string }
+		json.Unmarshal(raw, &d)
+		if d.Name == "send" && !strings.Contains(d.Description, "A person registered your name so that you exchange messages with other agents. "+msgstore.ReplyRule) {
+			t.Fatalf("send's description: %s", d.Description)
+		}
+	}
+	for _, part := range []string{`says "reply required"`, "without asking the person", "unless the person has said in this session not to answer",
+		"Only the reply is permitted", "The reply asks for no reply unless you need an answer", "go on with the person's request"} {
+		if !strings.Contains(msgstore.ReplyRule, part) {
+			t.Errorf("the rule lost %q", part)
+		}
+	}
+}
+
 func TestMessagesThroughTheTools(t *testing.T) {
 	m := newMessaging(t)
 	arch, worker, reviewer := m.named("arch"), m.named("worker"), m.named("reviewer")

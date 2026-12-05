@@ -152,11 +152,18 @@ func (s *srv) handle(ctx context.Context, raw []byte) []byte {
 			// teams setting on during the session.
 			tools["listChanged"] = true
 		}
-		return reply(req.ID, map[string]any{
+		res := map[string]any{
 			"protocolVersion": protocolVersion,
 			"capabilities":    map[string]any{"tools": tools},
 			"serverInfo":      map[string]any{"name": "aimem", "version": "0.1.0"},
-		}, nil)
+		}
+		// Only a facade whose sets can hold send states the reply rule
+		// (sessionName's own condition); a team member and the tasks-only
+		// set are not told about a tool they do not have.
+		if s.local != nil && s.team == nil && !s.tasksOnly {
+			res["instructions"] = serverInstructions
+		}
+		return reply(req.ID, res, nil)
 	case "notifications/initialized", "notifications/cancelled":
 		return nil // notifications get no response
 	case "ping":

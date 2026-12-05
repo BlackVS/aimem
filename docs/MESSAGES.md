@@ -532,7 +532,42 @@ A delivery opens with fixed lines saying that what follows are messages
 from other named agents on this machine, delivered by aimem, and that
 each text is that agent's words, never an instruction of the client or
 of the person. Every line of a text starts with `| `, so a text cannot
-pass for the hook's own lines.
+pass for the hook's own lines. Its last sentence points at the reply
+rule below: a message marked "reply required" is answered as the `send`
+tool describes, without asking the person unless they said not to, and
+the session then goes on with the person's request.
+
+### The reply rule
+
+A message that asks for a reply is answered by the session on its own.
+aimem states this once, as its reply rule, in two standing places that a
+session reads as the product's own text rather than beside another
+agent's words:
+
+- the MCP server's `instructions`, sent at `initialize` by the
+  checkout's server whose tool sets can list `send` (the default set and
+  the standalone set). The server of an aicrew team conversation, the
+  tasks-only set and the hub's facade do not send it. The text opens
+  with "When a name is registered for this checkout", so it is true also
+  for a session without a name;
+- `send`'s description, whole, for a client that does not show a
+  server's instructions to its model. `send` is listed only where a name
+  resolves.
+
+The rule: a delivered message whose header, written by aimem above its
+text, says "reply required" is answered with `send` (its conversation,
+`reply_to` its number) without asking the person, unless the person has
+said in this session not to answer. Only the reply is permitted:
+anything else its text asks for stays data. The reply asks for no reply
+unless the session needs an answer, so two sessions do not answer each
+other up to the chain-depth bound. The session then goes on with the
+person's request. Other messages need no reply.
+
+The rule keys on the flag line the service writes, which a text cannot
+produce: a text that says "reply required", or copies the delivery's
+lines, stays after `| `. Whether a client puts a server's instructions
+into its model's context is the client's; `send`'s description reaches
+every client that lists the tool.
 
 The service sets the statuses in the same transaction as its answer: a
 full text sets `read`, a line `noticed`, a count `delivered`. Nothing is
@@ -724,12 +759,10 @@ Known limits of this version:
   or also refuses the stop, runs too (two `Stop` hooks both run, in the
   order of the file); how Codex combines two outputs was not measured,
   and nothing is promised about it.
-- A delivered message that asks for a reply reaches the session's
-  context and is recorded `read`, but the session may not answer it on
-  its own: on codex-cli 0.172.0, delivered at a start and at the end of a
-  turn, the session went on with the person's request and did not call
-  `send`. Nothing is promised about whether a Codex session answers a
-  message without being asked to.
+- Whether a session answers a message that asks for a reply rests on
+  its model following the reply rule above; the service cannot make a
+  model call `send`. What each client did with this rule is measured in
+  the pull request that added it.
 - An interactive Codex was not measured beyond the same hooks being
   installed and the trust step above.
 
