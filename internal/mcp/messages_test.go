@@ -151,10 +151,10 @@ func TestMessageToolsListedOnlyWithAName(t *testing.T) {
 			t.Errorf("%s: send called by name answered %q", label, text)
 		}
 	}
-	// A name of a client this version cannot tell sessions of lists neither.
+	// A Codex name lists both: its session comes with each call.
 	m.register("cx", "codex")
-	if l := listed(t, m.agent(map[string]string{msgstore.NameEnv: "cx"})); l["send"] {
-		t.Error("a codex name lists send")
+	if l := listed(t, m.agent(map[string]string{msgstore.NameEnv: "cx"})); !l["send"] || !l["find"] {
+		t.Error("a codex name lists neither send nor find")
 	}
 	// The checkout's binding names the session as AIMEM_NAME does.
 	s := m.agent(map[string]string{"CLAUDE_CODE_SESSION_ID": "s-arch"})

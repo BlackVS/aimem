@@ -10,8 +10,9 @@ two MCP tools `send` and `find`, and the **delivery into Claude Code and
 OpenCode 2.x sessions**: through Claude Code's hooks at a session's start,
 at a new prompt and at the end of a turn, and through aimem's OpenCode
 plugin at a new prompt, before each model request and at the end of a
-turn (see "Delivery into a session" below). Codex sessions are not
-identified yet, so they get no message tools.
+turn (see "Delivery into a session" below). A Codex session uses `send`
+and `find`; messages are not delivered into it yet, and nothing claims its
+name at its start (see "Codex: claiming the name" below).
 
 ## What a name is
 
@@ -177,8 +178,8 @@ example. Claude Code's hooks and MCP servers inherit the variable.
 OpenCode's did in the mode it was observed in, a session run with its own
 private server; whether a session attached to a shared OpenCode server sees
 it is not known yet. Codex starts its MCP servers with a fixed set of variables only, so
-`AIMEM_NAME` set where Codex was started does not reach them; how a Codex
-session names itself is decided with its delivery adapter.
+`AIMEM_NAME` set where Codex was started does not reach them, and a Codex
+session takes its name from the checkout's binding.
 
 Order: a name given on the command line, then `AIMEM_NAME`, then the
 binding.
@@ -249,12 +250,43 @@ Where a session's id comes from depends on its client:
 | --- | --- | --- |
 | Claude Code | `CLAUDE_CODE_SESSION_ID`, which Claude Code gives its MCP servers; it equals the session id its hooks see | In use |
 | OpenCode 2.x | `_meta["ai.opencode/sessionID"]` of each tool call, not the MCP server's environment; it equals the session id OpenCode's plugins see (measured on OpenCode 2.4.2) | In use for `send`, `find` and delivery (aimem's OpenCode plugin) |
-| Codex | Carried in each tool call; Codex 0.172.0 puts it inside `_meta["x-codex-turn-metadata"]`, and its MCP server gets no session variable | Not identified yet: a Codex session gets no message tools |
+| Codex | `_meta["sessionId"]` of each tool call; it equals the `session_id` Codex's hooks see (measured on codex-cli 0.172.0). The same id inside `_meta["x-codex-turn-metadata"]` is not read, so a Codex that does not send the top-level key is refused as a session without an id | In use for `send` and `find`; a headless run needs the approval below |
 
 The id is read from the source of the client the name is registered for,
 whatever else a request carries: a name registered for OpenCode ignores
-`CLAUDE_CODE_SESSION_ID`, and a Claude Code name ignores `_meta`. A call
-without a usable id (none, not a string, or not an id the service
+`CLAUDE_CODE_SESSION_ID`, and a Claude Code name ignores `_meta`.
+
+**Codex: approving aimem's tools.** A headless `codex exec` refuses an MCP
+tool call that needs approval ("MCP tool call requires approval, but
+approval policy is never"), so `send` and `find` run there only when the
+person approves aimem's tools. There are two ways (both were run on
+codex-cli 0.172.0):
+
+- for one run: `codex exec -c 'mcp_servers.aimem.default_tools_approval_mode="approve"' ...`
+- standing: the key in the table of aimem's server in `~/.codex/config.toml`:
+
+  ```toml
+  [mcp_servers.aimem]
+  default_tools_approval_mode = "approve"
+  ```
+
+The setting approves every tool of aimem's MCP server, not only `send` and
+`find`, and an interactive Codex then stops asking before them too. It
+touches no other server and not Codex's approval policy. It is the
+person's choice: aimem's installers print it and never write it.
+
+**Codex: claiming the name.** Until aimem delivers into Codex sessions,
+nothing claims the name for a Codex session at its start, as Claude Code's
+start hook does. A person or a launcher claims it with
+`aimem names claim --session <thread id>`, run in the checkout, where the
+thread id is the one `codex exec --json` prints. A session that holds no
+claim gets this answer from `send` and `find`:
+
+```
+error: this session does not act as local:NAME: the name NAME is not claimed; a session claims it at its start with `aimem names claim`
+```
+
+A call without a usable id (none, not a string, or not an id the service
 accepts) is refused as a session that does not hold the name.
 
 `aimem names status` answers whether the session holds the name, and when
@@ -290,8 +322,8 @@ place in the conversation.
 
 The MCP server lists both tools to a session for which a name resolves
 (`AIMEM_NAME`, then the checkout's binding, found as described above)
-and whose client gives its session id (Claude Code and OpenCode 2.x in
-this version; Codex not yet). A session with no name lists
+and whose client gives its session id (Claude Code, OpenCode 2.x and
+Codex). A session with no name lists
 neither. Listing is not permission: the service checks on **every call**
 that the session holds the name, and refuses a session that does not, with
 the reason. The tools never take a name or a session from their
@@ -697,7 +729,6 @@ service keeps them.
   and retention.
 - Listing the messages further up a thread by pages: they are read with
   `find` `thread` on the message the notice names.
-- Identifying a Codex session, so that it gets the message tools.
 - Delivery into Codex sessions, delivery after a tool call in Claude
   Code, and waking an idle session.
 - Telling a sender that a recipient's name is disabled

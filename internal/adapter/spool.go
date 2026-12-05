@@ -116,7 +116,7 @@ type Client struct {
 var localTimeout = 5 * time.Second
 
 func NewClient(stateRoot string) *Client {
-	sock := server.SocketPath(stateRoot)
+	sock := server.ClientSocketPath(stateRoot)
 	return &Client{
 		root: stateRoot,
 		http: &http.Client{

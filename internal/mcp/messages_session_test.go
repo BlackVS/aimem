@@ -68,6 +68,13 @@ func (m *messaging) in(dir string, env map[string]string) *srv {
 
 func ocMeta(session any) map[string]any { return map[string]any{"ai.opencode/sessionID": session} }
 
+// cxMeta is a Codex tool call's _meta as codex-cli 0.172.0 sends it: the
+// session at the top level and again in the turn's metadata.
+func cxMeta(session any) map[string]any {
+	return map[string]any{"callId": "call_1", "sessionId": session, "threadId": session,
+		"x-codex-turn-metadata": map[string]any{"session_id": session, "thread_id": session}}
+}
+
 func sendTo(to, key string) map[string]any {
 	return map[string]any{"to": []string{to}, "subject": "s", "text": "t", "idempotency_key": key}
 }
@@ -164,6 +171,41 @@ func TestSessionSourceIsTheNamesClients(t *testing.T) {
 	cc = m.in(sub, map[string]string{msgstore.NameEnv: "cc", "CLAUDE_CODE_SESSION_ID": "s-cc"})
 	if text, isErr := callMeta(t, cc, "send", sendTo("worker", "c2"), ocMeta("ses_other")); isErr {
 		t.Fatalf("a claude-code name with both: %q", text)
+	}
+	// Codex's key changes neither client's source.
+	if text, isErr := callMeta(t, cc, "send", sendTo("worker", "c3"), cxMeta("s-other")); isErr {
+		t.Fatalf("a claude-code name with Codex's key: %q", text)
+	}
+	if text, isErr := callMeta(t, oc, "send", sendTo("worker", "o3"), cxMeta("ses_oc1")); !isErr || !strings.Contains(text, "does not act as local:oc") {
+		t.Fatalf("an opencode name took Codex's key: %q", text)
+	}
+}
+
+// Codex in a subdirectory of a bound checkout: its MCP server starts in
+// the launch directory and gets no AIMEM_NAME, so the name comes from the
+// binding found upwards, and the session from _meta["sessionId"]. Without
+// that key the call is refused as a call without a session is.
+func TestCodexSessionSendsAndFinds(t *testing.T) {
+	m := newMessaging(t)
+	m.named("worker")
+	top := m.checkout("sub")
+	m.register("cx", "codex")
+	m.claim("cx", "019a-thread", false)
+	if _, _, err := msgstore.SaveBinding(m.root, top, "cx", ""); err != nil {
+		t.Fatal(err)
+	}
+	cx := m.in(filepath.Join(top, "sub"), map[string]string{"CLAUDE_CODE_SESSION_ID": "019a-thread"})
+	if text, isErr := callMeta(t, cx, "send", sendTo("worker", "x1"), cxMeta("019a-thread")); isErr {
+		t.Fatalf("codex send: %q", text)
+	}
+	if text, isErr := callMeta(t, cx, "find", map[string]any{"to": "worker"}, cxMeta("019a-thread")); isErr || !strings.Contains(text, "from local:cx") {
+		t.Fatalf("codex find: %q", text)
+	}
+	nested := map[string]any{"x-codex-turn-metadata": map[string]any{"session_id": "019a-thread"}}
+	for name, meta := range map[string]any{"no _meta": nil, "only the nested object": nested, "another session": cxMeta("019b-other"), "OpenCode's key": ocMeta("019a-thread")} {
+		if text, isErr := callMeta(t, cx, "send", sendTo("worker", "x-"+name), meta); !isErr || !strings.Contains(text, "does not act as local:cx") {
+			t.Fatalf("%s: %q", name, text)
+		}
 	}
 }
 

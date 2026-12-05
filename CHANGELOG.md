@@ -15,6 +15,17 @@ currently 27); a binary refuses a database newer than it understands.
 
 ### Added
 
+- **A Codex session sends and finds messages.** The MCP server takes a
+  Codex session's id from `_meta["sessionId"]` of each tool call
+  (measured on codex-cli 0.172.0, equal to the id Codex's hooks see), and
+  its name from the checkout's binding, found upwards from where Codex
+  started. A Codex without that key is refused as a session without an
+  id. A headless `codex exec` runs aimem's tools only when the person
+  approves them; the installers print the setting and never write it
+  (docs/MESSAGES.md, "Codex: approving aimem's tools"). Until Codex's
+  delivery, a person or launcher claims the name with
+  `aimem names claim --session <thread id>`.
+
 - **OpenCode 2.x sessions receive their messages.** aimem's OpenCode
   plugin asks `aimem deliver`, as Claude Code's hooks do, at a new
   prompt, before each model request and at the end of a successful turn,
@@ -27,6 +38,19 @@ currently 27); a binary refuses a database newer than it understands.
   both channels. Known limit: the delivery's wording
   says "with the person's new prompt" also before a model request after
   a tool's result (docs/MESSAGES.md).
+
+### Fixed
+
+- **A client started without `XDG_RUNTIME_DIR` reaches the Linux
+  service.** Codex starts its MCP servers with six environment variables
+  only, so aimem's MCP server looked for the service at
+  `<state root>/aimem.sock` while the systemd user unit listens in the
+  account's runtime directory, and the message tools were not listed. A
+  client with none of `AIMEM_SOCKET`, `AIMEM_STATE_DIR` and
+  `XDG_RUNTIME_DIR`, and nothing at the state root's socket, now uses
+  `/run/user/<uid>/aimem.sock` when that directory and socket are the
+  account's own. Every other case resolves as before, and the service
+  still listens where it did.
 
 ## [0.14.1] — 2026-12-05
 

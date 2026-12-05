@@ -435,7 +435,7 @@ func serve() error {
 
 // client returns an HTTP client dialing the service's Unix socket.
 func client() *http.Client {
-	sock := server.SocketPath(stateRoot())
+	sock := server.ClientSocketPath(stateRoot())
 	return &http.Client{
 		Timeout: 30 * time.Second,
 		Transport: &http.Transport{
