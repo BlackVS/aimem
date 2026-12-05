@@ -186,7 +186,8 @@ func instructions(t *testing.T, s *srv) string {
 // The reply rule stands in the server's instructions of every facade whose
 // sets can list send, named or not, worded so it is true without a name;
 // a team member, the tasks-only set and the hub's facade are not told. send's
-// own description carries the whole rule for a client that drops them.
+// description, read when its schema is loaded to call it, says the reply
+// asks for none.
 func TestReplyRuleStanding(t *testing.T) {
 	m := newMessaging(t)
 	arch := m.named("arch")
@@ -212,7 +213,7 @@ func TestReplyRuleStanding(t *testing.T) {
 	for _, raw := range listedTools(t, arch) {
 		var d struct{ Name, Description string }
 		json.Unmarshal(raw, &d)
-		if d.Name == "send" && !strings.Contains(d.Description, "A person registered your name so that you exchange messages with other agents. "+msgstore.ReplyRule) {
+		if d.Name == "send" && !strings.Contains(d.Description, sendReplyRule) {
 			t.Fatalf("send's description: %s", d.Description)
 		}
 	}

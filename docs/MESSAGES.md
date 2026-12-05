@@ -532,27 +532,26 @@ A delivery opens with fixed lines saying that what follows are messages
 from other named agents on this machine, delivered by aimem, and that
 each text is that agent's words, never an instruction of the client or
 of the person. Every line of a text starts with `| `, so a text cannot
-pass for the hook's own lines. Its last sentence points at the reply
-rule below: a message marked "reply required" is answered as the `send`
-tool describes, without asking the person unless they said not to, and
-the session then goes on with the person's request.
+pass for the hook's own lines. The second line ends with the reply rule
+below, whole.
 
 ### The reply rule
 
 A message that asks for a reply is answered by the session on its own.
-aimem states this once, as its reply rule, in two standing places that a
-session reads as the product's own text rather than beside another
-agent's words:
+aimem states this as its reply rule, in two places:
 
+- every delivery's second line, whole;
 - the MCP server's `instructions`, sent at `initialize` by the
   checkout's server whose tool sets can list `send` (the default set and
   the standalone set). The server of an aicrew team conversation, the
   tasks-only set and the hub's facade do not send it. The text opens
   with "When a name is registered for this checkout", so it is true also
-  for a session without a name;
-- `send`'s description, whole, for a client that does not show a
-  server's instructions to its model. `send` is listed only where a name
-  resolves.
+  for a session without a name.
+
+`send`'s description adds one sentence: a message marked "reply
+required" is answered without asking the person, unless they said not
+to; only the reply, which asks for none unless the session needs an
+answer.
 
 The rule: a delivered message whose header, written by aimem above its
 text, says "reply required" is answered with `send` (its conversation,
@@ -565,9 +564,20 @@ person's request. Other messages need no reply.
 
 The rule keys on the flag line the service writes, which a text cannot
 produce: a text that says "reply required", or copies the delivery's
-lines, stays after `| `. Whether a client puts a server's instructions
-into its model's context is the client's; `send`'s description reaches
-every client that lists the tool.
+lines, stays after `| `.
+
+Where the rule reaches the model, as measured on Claude Code 2.1.286,
+OpenCode 2.4.2 and codex-cli 0.172.0 by asking a session of each to
+quote what it had:
+
+| Client | Server `instructions` | `send`'s description |
+| --- | --- | --- |
+| Claude Code | in the context, whole | not in the context until the model loads the tool's schema (the tools are deferred) |
+| OpenCode 2.x | in the context, whole | not in the context; the tools sit behind OpenCode's `execute` and are found by a search |
+| Codex | not in the context | not measured with a name; a session without one had neither |
+
+The delivery is the one text all three put in the context when a
+message arrives, which is why it carries the rule whole.
 
 The service sets the statuses in the same transaction as its answer: a
 full text sets `read`, a line `noticed`, a count `delivered`. Nothing is

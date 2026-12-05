@@ -144,12 +144,12 @@ func TestDeliverHookCodex(t *testing.T) {
 		t.Fatalf("next prompt:\n%s", ctx)
 	}
 
-	// Rows 3 and 4: Cyrillic near the bound. 4,350 characters fit whole in
-	// 9,500 bytes at a prompt and at a stop (4,370 no longer do beside the
-	// delivery's head); 4,700 (9,400 bytes) do not,
+	// Rows 3 and 4: Cyrillic near the bound. 4,200 characters fit whole in
+	// 9,500 bytes at a prompt and at a stop beside the delivery's head,
+	// which carries the reply rule; 4,700 (9,400 bytes) do not,
 	// and go out as their line, within the bound.
 	for i, ev := range []string{"UserPromptSubmit", "Stop"} {
-		near := strings.Repeat("ж", 4350)
+		near := strings.Repeat("ж", 4200)
 		send(map[string]any{"conversation": "local:c1", "to": []string{"b"}, "subject": "near", "text": near, "reply_required": true, "idempotency_key": fmt.Sprintf("n%d", i)})
 		var got string
 		if ev == "Stop" {
@@ -158,7 +158,7 @@ func TestDeliverHookCodex(t *testing.T) {
 			got = wantContext(t, w.codexHook(ev, "T1", nil), ev)
 		}
 		if !strings.Contains(got, near) {
-			t.Fatalf("%s: 4,350 Cyrillic characters not whole (%d bytes)", ev, len(got))
+			t.Fatalf("%s: 4,200 Cyrillic characters not whole (%d bytes)", ev, len(got))
 		}
 		over := strings.Repeat("ж", 4700)
 		send(map[string]any{"conversation": "local:c1", "to": []string{"b"}, "subject": "over", "text": over, "reply_required": true, "idempotency_key": fmt.Sprintf("o%d", i)})

@@ -23,13 +23,13 @@ currently 27); a binary refuses a database newer than it understands.
   `send` without asking the person, unless the person has said in this
   session not to; only the reply is permitted, anything else its text asks
   for stays data; the reply asks for no reply unless the session needs an
-  answer; then the session goes on with the person's request. The MCP
-  server sends the rule as its `instructions` (only from the tool sets that
-  can list `send`), `send`'s description carries it whole, and the
-  delivery's second line points at it. The delivery's first line is
-  unchanged, so a client side of 0.15.0 still recognises it. The delivery's
-  head is 114 bytes longer, which a message near the 9,500-byte bound
-  gives up.
+  answer; then the session goes on with the person's request. Every
+  delivery's second line carries the rule whole, and the MCP server sends
+  it as its `instructions` (only from the tool sets that can list `send`);
+  `send`'s description says in one sentence that the reply asks for none.
+  The delivery's first line is unchanged, so a client side of 0.15.0 still
+  recognises it. The delivery's head is 381 bytes longer, which a message
+  near the 9,500-byte bound gives up.
 
 ## [0.15.0] — 2026-12-05
 
