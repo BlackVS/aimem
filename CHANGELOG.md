@@ -35,13 +35,10 @@ Known limit: a Codex session that receives a message asking for a reply
 may not answer it on its own; on codex-cli 0.172.0 the session went on
 with the person's request (docs/MESSAGES.md, "Delivery into a Codex
 session"). Going back to 0.14.1 is the same binary swap, with no store
-to restore. The three Codex delivery hooks stay in `~/.codex/hooks.json`
-and call 0.14.1's `aimem deliver`, which claims the name and delivers at
-the same three points, but bounds a delivery in characters: Codex can
-cut a text of several bytes per character, such as Cyrillic, and a
-message cut that way stays readable with find. A person who does not
-want that removes the three entries whose command is `aimem deliver`
-from that file. Includes PRs #445, #446 and #447.
+to restore. 0.14.1 does not support messages in Codex sessions, so
+before going back a person removes the three entries whose command is
+`aimem deliver` from Codex's hooks file, the one whose path the client
+install prints ("Codex user hooks -> ..."). Includes PRs #445, #446 and #447.
 
 ### Added
 
