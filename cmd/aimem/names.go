@@ -435,10 +435,12 @@ func namesReissue(args []string, env namesEnv) error {
 		return err
 	}
 	// A checkout bound to the name with a key file of its own claims with
-	// that file, so a plain reissue run there writes it.
+	// that file, so a plain reissue run there writes it. The binding is
+	// found as a claim finds it: the nearest one up to the checkout's top.
 	bound := false
+	var b *msgstore.Binding
 	if *keyFile == "" {
-		b, err := msgstore.LoadBinding(env.root, env.dir)
+		b, err = msgstore.FindBinding(env.root, env.dir)
 		if err != nil {
 			return errors.New("this checkout's name binding cannot be read, so the key file a plain reissue should write is not known; nothing was changed: give the key file with --key-file")
 		}
@@ -473,6 +475,9 @@ func namesReissue(args []string, env namesEnv) error {
 	fmt.Fprintf(env.out, "issued a new key for %s (generation %d)\nkey file: %s\n", n.Address, n.KeyGeneration, path)
 	if bound {
 		fmt.Fprintf(env.out, "This checkout is bound to %s with that key file, so the reissue wrote it.\n", n.Address)
+		if line := boundAbove(env, b.Checkout); line != "" {
+			fmt.Fprintln(env.out, line)
+		}
 		if def := msgstore.DefaultKeyFile(env.root, name); fileExists(def) {
 			fmt.Fprintf(env.out, "The default key file %s was left as it is; this checkout claims with the binding's file.\n", def)
 		}
@@ -634,11 +639,15 @@ func namesBind(args []string, env namesEnv) error {
 			return err
 		}
 	}
+	above, _ := msgstore.FindBinding(env.root, d)
 	b, path, err := msgstore.SaveBinding(env.root, d, name, kf)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(env.out, "bound %s to %s\nbinding: %s\n$%s, where set, overrides it for one session.\n", b.Checkout, msgstore.Address(name), path, msgstore.NameEnv)
+	if above != nil && above.Checkout != b.Checkout {
+		fmt.Fprintf(env.out, "The binding of %s (%s) still holds above this directory; this directory and those below it now take this one.\n", above.Checkout, msgstore.Address(above.Name))
+	}
 	return nil
 }
 
@@ -656,11 +665,25 @@ func namesUnbind(args []string, env namesEnv) error {
 	if *dir != "" {
 		d = *dir
 	}
+	c, err := msgstore.Canonical(d)
+	if err != nil {
+		return err
+	}
+	had := fileExists(msgstore.BindingPath(env.root, c))
 	path, err := msgstore.RemoveBinding(env.root, d)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(env.out, "this checkout has no name binding now (%s)\n", path)
+	// Every other names command finds the nearest binding up to the
+	// checkout's top, so say where the name still comes from.
+	if b, err := msgstore.FindBinding(env.root, d); err == nil && b != nil {
+		if had {
+			fmt.Fprintf(env.out, "Its name is now %s, from the binding of %s.\n", msgstore.Address(b.Name), b.Checkout)
+		} else {
+			fmt.Fprintf(env.out, "This directory had no binding of its own, so nothing was changed: its name %s comes from the binding of %s.\n", msgstore.Address(b.Name), b.Checkout)
+		}
+	}
 	return nil
 }
 
@@ -695,6 +718,9 @@ func namesClaim(args []string, env namesEnv) error {
 		return err
 	}
 	fmt.Fprintf(env.out, "session %s holds %s (claim %d; the name came from the %s)\n", n.Holder, n.Address, n.Claim, sourceWords(id.Source))
+	if line := boundAbove(env, id.BoundAt); line != "" {
+		fmt.Fprintln(env.out, line)
+	}
 	return nil
 }
 
@@ -743,5 +769,20 @@ func namesStatus(args []string, env namesEnv) error {
 		return fmt.Errorf("this session does not hold %s: %s", h.Address, h.Reason)
 	}
 	fmt.Fprintf(env.out, "this session (%s) holds %s\n", sid, h.Address)
+	if line := boundAbove(env, id.BoundAt); line != "" {
+		fmt.Fprintln(env.out, line)
+	}
 	return nil
+}
+
+// boundAbove is the line that names the directory a binding was found in,
+// when it is not the one the command ran in; "" otherwise.
+func boundAbove(env namesEnv, boundAt string) string {
+	if boundAt == "" {
+		return ""
+	}
+	if c, err := msgstore.Canonical(env.dir); err == nil && c == boundAt {
+		return ""
+	}
+	return "The name binding is that of " + boundAt + ", above this directory."
 }

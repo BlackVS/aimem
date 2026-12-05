@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"aimem/internal/ident"
 	"aimem/internal/privatefile"
 )
 
@@ -167,6 +168,32 @@ func LoadBinding(root, dir string) (*Binding, error) {
 	return &b, nil
 }
 
+// FindBinding is the binding that names the session's name in dir: the
+// nearest binding from dir up to the top of the checkout dir is in (the
+// first directory holding a .git entry, ident.CheckoutDir), or dir's own
+// outside any checkout; nil when none. It walks the canonical path, so it
+// never passes through a symbolic link, and it never reads above the
+// checkout's top. A binding that cannot be read, met before a readable
+// one, is an error: the name it would give is not known.
+func FindBinding(root, dir string) (*Binding, error) {
+	c, err := Canonical(dir)
+	if err != nil {
+		return nil, err
+	}
+	top := ident.CheckoutDir(c)
+	for d := c; ; {
+		b, err := LoadBinding(root, d)
+		if err != nil || b != nil {
+			return b, err
+		}
+		parent := filepath.Dir(d)
+		if top == "" || d == top || parent == d {
+			return nil, nil
+		}
+		d = parent
+	}
+}
+
 // SaveBinding binds the checkout at dir to name and keyFile, atomically.
 func SaveBinding(root, dir, name, keyFile string) (*Binding, string, error) {
 	if err := ValidName(name); err != nil {
@@ -252,17 +279,19 @@ type Identity struct {
 	Name    string
 	KeyFile string
 	Source  string // "argument", "AIMEM_NAME" or "binding"
+	BoundAt string // the bound directory, when Source is "binding"
 }
 
 // Resolve finds the session's name: an explicit name first, then
-// AIMEM_NAME, then the checkout's binding. The key file is the explicit
+// AIMEM_NAME, then the checkout's binding (FindBinding: the nearest one
+// from dir up to the checkout's top). The key file is the explicit
 // one, else the binding's when it binds the same name, else the default.
 // ErrNoName is Resolve's answer where no name is given, set or bound: the
 // checkout configures none.
 var ErrNoName = errors.New("no name")
 
 func Resolve(root, dir, name, keyFile string, getenv func(string) string) (Identity, error) {
-	b, berr := LoadBinding(root, dir)
+	b, berr := FindBinding(root, dir)
 	id := Identity{Name: name, Source: "argument"}
 	if id.Name == "" {
 		if env := getenv(NameEnv); env != "" {
@@ -276,7 +305,7 @@ func Resolve(root, dir, name, keyFile string, getenv func(string) string) (Ident
 		if b == nil {
 			return Identity{}, fmt.Errorf("%w: give one, set %s, or bind this checkout with `aimem names bind NAME`", ErrNoName, NameEnv)
 		}
-		id.Name, id.Source = b.Name, "binding"
+		id.Name, id.Source, id.BoundAt = b.Name, "binding", b.Checkout
 	}
 	n, err := ParseAddress(id.Name)
 	if err != nil {
@@ -297,11 +326,18 @@ func Resolve(root, dir, name, keyFile string, getenv func(string) string) (Ident
 // sessionSources are the per-client sources of the client's session id.
 // Claude Code gives its stdio MCP servers CLAUDE_CODE_SESSION_ID, equal to
 // the session id of its hooks' payloads (lab probe, Claude Code 2.1.286,
-// 2026-12-03). OpenCode and Codex give it only in each tool call's _meta
-// (OpenCode under "ai.opencode/sessionID", Codex under "sessionId"); their
-// adapters add their source here once decided.
+// 2026-12-03). OpenCode 2.x gives it only in each tool call's _meta, under
+// "ai.opencode/sessionID", equal to its plugin's sessionID (lab probe,
+// OpenCode 2.4.2, 2026-12-04). Codex has no source here yet: 0.172.0 gives
+// it inside _meta["x-codex-turn-metadata"] (lab probe, 2026-12-05). The
+// source is the one of the client the name is registered for, whatever
+// else a request carries; a value that is not a string gives none.
 var sessionSources = map[string]func(getenv func(string) string, meta map[string]any) string{
 	"claude-code": func(getenv func(string) string, _ map[string]any) string { return getenv("CLAUDE_CODE_SESSION_ID") },
+	"opencode": func(_ func(string) string, meta map[string]any) string {
+		id, _ := meta["ai.opencode/sessionID"].(string)
+		return id
+	},
 }
 
 // HasSessionSource says whether this version can tell the sessions of

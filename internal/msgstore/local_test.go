@@ -18,8 +18,11 @@ func TestSessionPerClient(t *testing.T) {
 	if got := Session("claude-code", e, meta); got != "cc-1" {
 		t.Errorf("claude-code session = %q", got)
 	}
-	// No source is decided for the other clients yet: they hold no name.
-	for _, c := range []string{"codex", "opencode", ""} {
+	if got := Session("opencode", e, meta); got != "oc-1" {
+		t.Errorf("opencode session = %q", got)
+	}
+	// No source is decided for Codex yet: its names hold no session.
+	for _, c := range []string{"codex", ""} {
 		if got := Session(c, e, meta); got != "" {
 			t.Errorf("%s session = %q, want none", c, got)
 		}
