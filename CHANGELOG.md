@@ -13,6 +13,33 @@ currently 27); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+## [0.15.0] — 2026-12-05
+
+A minor release with no schema change: the project schema stays at 27,
+and `messages.db` keeps the tables 0.14.0 created. Codex sessions now
+send, find and receive messages, and OpenCode 2.x sessions receive
+theirs. A hub needs no step beyond the upgrade. On a client:
+
+- Run the client install (the one-line install) for this version, and
+  check that the local service (`aimem serve`) then runs this version:
+  the service is what bounds a delivery to a Codex name in bytes.
+- Codex: start an interactive `codex` once and trust the hooks when it
+  asks ("Hooks need review", then "Trust all and continue"). Until a
+  person has trusted them, Codex runs none of aimem's hooks, delivers
+  nothing and says nothing about it. A headless `codex exec` also runs
+  aimem's tools only with the approval setting the installer prints
+  (docs/MESSAGES.md, "Codex: approving aimem's tools").
+- OpenCode: restart running sessions, so they load the plugin.
+
+Known limit: a Codex session that receives a message asking for a reply
+may not answer it on its own; on codex-cli 0.172.0 the session went on
+with the person's request (docs/MESSAGES.md, "Delivery into a Codex
+session"). Going back to 0.14.1 is the same binary swap, with no store
+to restore. Run this version's client uninstall before 0.14.1's client
+install: it removes the Codex delivery hooks, which 0.14.1's uninstall
+does not know, and 0.14.1 bounds a delivery in characters, which Codex
+can cut. Includes PRs #445, #446 and #447.
+
 ### Added
 
 - **A Codex session sends and finds messages.** The MCP server takes a
@@ -42,12 +69,13 @@ currently 27); a binary refuses a database newer than it understands.
   and puts the text in through OpenCode's own channels, which keep it in
   the conversation: an inbox item that starts no turn, and at the end of
   a turn, only for a message that asks for a reply or is important, a new
-  turn. The first ask in a session claims its name. A failed or slow ask
-  is bounded (the command gives up at 7 s, the plugin at 10 s) and the
-  turn goes on without text, and the plugin asks only where OpenCode has
-  both channels. Known limit: the delivery's wording
-  says "with the person's new prompt" also before a model request after
-  a tool's result (docs/MESSAGES.md).
+  turn. The first ask in a session claims its name. An ask is bounded
+  (the command gives up at 7 s, the plugin at 10 s): one that fails or
+  times out lets the turn go on without text, and a slow ask that answers
+  within its bound puts its text in and delays the request by that much.
+  The plugin asks only where OpenCode has both channels. Known limit:
+  the delivery's wording says "with the person's new prompt" also before
+  a model request after a tool's result (docs/MESSAGES.md).
 
 ### Fixed
 
