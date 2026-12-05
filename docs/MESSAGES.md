@@ -698,9 +698,16 @@ its name (measured on codex-cli 0.172.0):
   the file is kept.
 - **Trust.** Codex runs no hook until a person has trusted it, and says
   nothing about one it skips: without that trust nothing is delivered and
-  nothing is printed. Codex asks a person to review new or changed hooks
-  in an interactive session; a person trusts aimem's hooks there once,
-  after the install and after an upgrade that changes them.
+  nothing is printed. After the install, a person starts an interactive
+  `codex` once. Codex then asks for the review, "Hooks need review", with
+  the choices "Trust all and continue" and "Continue without trusting
+  (hooks won't run)"; on codex-cli 0.172.0 the question did not show at
+  once, but after a pause. After "Trust all and continue", Codex keeps a
+  `hooks.state` entry with a `trusted_hash` for each hook in its
+  configuration, and runs the hooks from then on, also in `codex exec`.
+  Codex's own wording is that new or changed hooks are reviewed again;
+  whether the entries an upgrade adds make it ask again for hooks trusted
+  before was not measured.
 
 Known limits of this version:
 
@@ -713,8 +720,14 @@ Known limits of this version:
   or also refuses the stop, runs too (two `Stop` hooks both run, in the
   order of the file); how Codex combines two outputs was not measured,
   and nothing is promised about it.
+- A delivered message that asks for a reply reaches the session's
+  context and is recorded `read`, but the session may not answer it on
+  its own: on codex-cli 0.172.0, delivered at a start and at the end of a
+  turn, the session went on with the person's request and did not call
+  `send`. Nothing is promised about whether a Codex session answers a
+  message without being asked to.
 - An interactive Codex was not measured beyond the same hooks being
-  installed.
+  installed and the trust step above.
 
 ## Bounds and holds
 
