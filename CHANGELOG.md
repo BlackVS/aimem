@@ -38,7 +38,20 @@ session"). Going back to 0.14.1 is the same binary swap, with no store
 to restore. Run this version's client uninstall before 0.14.1's client
 install: it removes the Codex delivery hooks, which 0.14.1's uninstall
 does not know, and 0.14.1 bounds a delivery in characters, which Codex
-can cut. Includes PRs #445, #446 and #447.
+can cut. Three things do not come back as they were; set them again
+after the install:
+
+- On macOS, a sync agent pointed at one hub with `enable-sync
+  <ssh-dest>`: run v0.14.1's `install.sh enable-sync <ssh-dest>` again,
+  or it syncs with every configured hub.
+- Any key a person added under Codex's `[mcp_servers.aimem]`, such as
+  the approval of aimem's tools for a headless `codex exec`
+  (docs/MESSAGES.md).
+- A person's own hook in the same group as aimem's Claude Code or
+  `submit-codex` hook, or whose command contains `aimem submit-claude`,
+  `aimem failure-recall` or `aimem submit-codex`.
+
+Includes PRs #445, #446 and #447.
 
 ### Added
 
