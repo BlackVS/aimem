@@ -22,9 +22,19 @@ currently 27); a binary refuses a database newer than it understands.
   started. A Codex without that key is refused as a session without an
   id. A headless `codex exec` runs aimem's tools only when the person
   approves them; the installers print the setting and never write it
-  (docs/MESSAGES.md, "Codex: approving aimem's tools"). Until Codex's
-  delivery, a person or launcher claims the name with
-  `aimem names claim --session <thread id>`.
+  (docs/MESSAGES.md, "Codex: approving aimem's tools").
+
+- **Codex sessions receive their messages.** The client install adds
+  `aimem deliver` to Codex's hooks at a session's start (and a resume), at
+  a new prompt and at the end of a turn, as for Claude Code: the start
+  claims the name, and a stop is refused once for a message that asks for
+  a reply or is important. For a name registered for Codex a delivery is
+  bounded at 9,500 bytes instead of characters, because Codex cuts a
+  hook's text past 2,500 of its tokens of 4 bytes each, so text in
+  Cyrillic or another script of several bytes per character is never cut.
+  The journal does not take a refused stop's continuation as the person's
+  request. Codex runs the hooks only after a person has trusted them
+  (docs/MESSAGES.md, "Delivery into a Codex session").
 
 - **OpenCode 2.x sessions receive their messages.** aimem's OpenCode
   plugin asks `aimem deliver`, as Claude Code's hooks do, at a new

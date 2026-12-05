@@ -1,8 +1,9 @@
 package main
 
 // aimem deliver: the hook that puts a session's waiting messages into its
-// context (docs/DESIGN-agent-messaging.md, section 5). Claude Code runs it
-// at the session's start, at each new prompt and at the end of each turn;
+// context (docs/DESIGN-agent-messaging.md, section 5). Claude Code's and
+// Codex's hooks run it at the session's start, at each new prompt and at
+// the end of each turn, with the same input and output forms;
 // it reads the hook's input, asks the local service once, and prints what
 // the service answers. It never blocks a session: where the service does
 // not answer in time, or is not running, it prints nothing.
@@ -21,7 +22,8 @@ import (
 	"aimem/internal/teamsession"
 )
 
-// hookInput is the part of a Claude Code hook's input the delivery reads.
+// hookInput is the part of a Claude Code or Codex hook's input the
+// delivery reads. Codex gives no CLAUDE_PROJECT_DIR, so its cwd decides.
 type hookInput struct {
 	Event          string `json:"hook_event_name"`
 	Session        string `json:"session_id"`
