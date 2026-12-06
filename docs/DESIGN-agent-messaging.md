@@ -328,6 +328,10 @@ is recorded once, the hold with the number of sends refused since and the last o
 record per refused send. The bounds are checked by the sender's local service and again by the hub.
 An exhausted quota always has an owner-side release (the lesson of aimem audit finding A-6).
 
+Correction (2026-12-06, the architect, with rule W4 of section 6a): on the local service no agent
+releases a hold, a team's coordinator included; the release is a person's only. A right of that kind
+for a team belongs to the hub channel and is decided with that goal.
+
 What the service cannot do is tell a useful long talk from a slow loop of different texts. The tool
 description therefore says, in one sentence: do not answer a notice, do not send thanks or bare
 acknowledgements nobody asked for, do not reply without new content; a receipt that a message marked
@@ -382,6 +386,24 @@ tasks call them R1 to R4.
   - For Codex, W4 rests on two of the signs. A command that Codex runs carries the client's marker
     variables and has no terminal, but Codex's sandbox hides its process ancestry.
   - On Windows the signs are probed first, by the task of W4.
+
+As built (2026-12-06, for the release of a held conversation; the operator's guide is
+docs/MESSAGES.md, "Who may release"):
+
+- The service reads the calling process from the socket and its signs from outside any sandbox. A
+  marker is one exact variable per client, never a prefix: `CLAUDECODE`, `OPENCODE`,
+  `CODEX_THREAD_ID`. An ancestor is matched on its executable's base name without `.exe`: `claude`,
+  `codex`, `opencode`.
+- Codex (correcting the line above): read from outside the sandbox, a tool's command has `codex` among
+  its ancestors, so all three signs work for Codex. In Codex's default sandbox a tool's command does
+  not reach the local service at all (measured on Codex CLI 0.172.0).
+- Windows (the owner's decision of 2026-12-06): the service reads the calling process and its
+  ancestors, but no documented interface gives another process's environment or tells whether it has
+  a console, so W4 rests on the ancestor sign alone there. The stated limit for Windows: a scheduler's
+  task and `ssh` without a terminal are carried out. An ancestor that cannot be read still refuses.
+- A client run as an interpreter with a script is caught by its marker on Linux and macOS; where only
+  the ancestor sign exists, it is a stated limit.
+- macOS is unverified until a run on a Mac is shown.
 
 A conversation on hold wakes nobody (section 6). Section 6's bounds are counted before the bound of
 wakes.

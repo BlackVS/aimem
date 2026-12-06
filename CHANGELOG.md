@@ -15,6 +15,23 @@ currently 27); a binary refuses a database newer than it understands.
 
 ### Changed
 
+- **An agent's session can no longer release a held conversation
+  (rule W4).** `aimem conversations release` posts to the local service,
+  which until now carried it out for any caller of its socket; in a goal
+  check a session released its own hold that way. The service now reads
+  the calling process from the socket and refuses the release when the
+  caller has no controlling terminal, carries a client's marker
+  (`CLAUDECODE`, `OPENCODE`, `CODEX_THREAD_ID`), or runs under a client's
+  executable (`claude`, `codex`, `opencode`), or when it cannot read the
+  caller. The refusal tells the session to pass it to its person; the hold
+  stays. A person releases from their own terminal; `ssh host command`
+  without a terminal is refused (use `ssh -t`). On Windows only the
+  client's executable is read, so a scheduler's task and `ssh` without a
+  terminal are carried out there (stated limit). Listing the held
+  conversations stays open to a session. An agent that deliberately
+  disguises its origin on the same host and OS user is not stopped
+  (docs/MESSAGES.md, "Who may release").
+
 - **OpenCode 2.0.30 and later: a handoff over the session-start limit
   gets the limit note.** From 2.0.30 OpenCode loads opencode.json's
   `instructions` itself, so `docs/SESSION-STATE.md` reaches the model

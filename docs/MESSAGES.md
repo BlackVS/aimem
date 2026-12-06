@@ -934,7 +934,9 @@ this version: a participant told that a conversation is held can open a
 new conversation with the same names and go on at the pair's and the
 sender's rate, which hold nothing there until a later part holds a name.
 
-**The release** is the operator's: no MCP tool releases a hold. It frees
+**The release** is the operator's: no MCP tool releases a hold, and the
+service refuses the release from an agent's session (below, "Who may
+release"). It frees
 the bound that held: the next reply's depth counts from the release, and
 for a rate bound the minute and the hour counts of the key that held (the
 sender, the pair or the conversation) count only messages after it. The
@@ -946,6 +948,44 @@ Each hold is recorded once, with the name that reached the bound, the
 number of sends refused since and the last one's time; the release adds
 who released it and when. The holds are stored, so a restart of the
 service keeps them.
+
+## Who may release
+
+`aimem conversations release` is a person's command (rule W4 of
+docs/DESIGN-agent-messaging.md, section 6a). The local service asks the
+socket which process called and refuses the release when any one of
+these holds:
+
+- the process has no controlling terminal;
+- its environment carries a client's marker: `CLAUDECODE` (Claude Code),
+  `OPENCODE` (OpenCode) or `CODEX_THREAD_ID` (Codex);
+- it, or a process above it of the same account, is a client's
+  executable: `claude`, `codex` or `opencode` (with or without `.exe`);
+- the service cannot read it: the process is gone, the platform names no
+  process for the socket, or a sign cannot be read.
+
+The refusal tells the session that the command is the operator's, that
+it tells its person, and that it does not look for another way. The hold
+stays, and nothing else changes. Listing the held conversations and the
+bounds stays open to a session.
+
+So a person releases a hold from their own terminal. A person without a
+terminal is refused, for example `ssh host aimem conversations release
+local:c1`: use `ssh -t` or log in and run it there. A terminal opened
+from inside a client (an editor's integrated terminal under a client, or
+a client's own prefix that runs a command for you) is refused too, by
+its ancestor or its marker, and that is intended.
+
+**Windows.** The service reads the calling process and its ancestors
+there, but no documented interface gives another process's environment
+or tells whether it has a console, so on Windows the release is refused
+only under a client's executable. Stated limit: a task of the scheduler
+and `ssh` without a terminal are carried out on Windows.
+
+**The stated limit.** An agent that deliberately disguises its origin,
+on the same host and under the same OS user, is not stopped. Where that
+matters, run such sessions on a separate host, where they cannot reach
+the operator's service, as a team's headless member sessions do.
 
 ## The operator's commands for conversations
 
@@ -966,8 +1006,8 @@ service keeps them.
   offered through MCP.
 - `bounds` lists the bounds with their numbers; `held` lists the held
   conversations, each with its bound, the name that reached it, when, and
-  the sends refused since; `release` ends a hold. None is offered through
-  MCP.
+  the sends refused since; `release` ends a hold, from a person's
+  terminal only (above). None is offered through MCP.
 
 ## Not yet
 

@@ -140,9 +140,7 @@ func TestConversationsHoldScenario(t *testing.T) {
 	if err != nil || !strings.Contains(out, "local:c1") || !strings.Contains(out, "pair per minute (4)") || !strings.Contains(out, "local:arch") {
 		t.Fatalf("held:\n%s %v", out, err)
 	}
-	if out, err = w.conv("release", "c1"); err != nil || !strings.Contains(out, "released local:c1, held at the bound pair per minute (4)") || !strings.Contains(out, "sends refused while held: 1") {
-		t.Fatalf("release: %q %v", out, err)
-	}
+	releaseHold(t, w, "c1", "released local:c1, held at the bound pair per minute (4)", 1)
 	if code, body := w.send("arch", map[string]any{"conversation": "local:c1", "to": []string{"worker"}, "subject": "ping", "text": "t", "idempotency_key": "p5"}); code != 200 {
 		t.Fatalf("the send after the release: %d %s", code, body)
 	}
@@ -154,7 +152,12 @@ func TestConversationsHoldScenario(t *testing.T) {
 			t.Errorf("conversations %v succeeded", c)
 		}
 	}
-	if _, err := w.conv("release", "c1"); err == nil || !strings.Contains(err.Error(), "local:c1 is not held") {
+	db, err := msgstore.Open(w.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Release("local:c1", "operator"); err == nil || !strings.Contains(err.Error(), "local:c1 is not held") {
 		t.Fatalf("a second release: %v", err)
 	}
 }
@@ -198,15 +201,47 @@ func TestConversationsChainDepthScenario(t *testing.T) {
 	if out, err := w.conv("held"); err != nil || !strings.Contains(out, "chain depth (20)") || !strings.Contains(out, "local:worker") {
 		t.Fatalf("held:\n%s %v", out, err)
 	}
-	if out, err := w.conv("release", "local:c1"); err != nil || !strings.Contains(out, "sends refused while held: 2") {
-		t.Fatalf("release: %q %v", out, err)
-	}
+	releaseHold(t, w, "local:c1", "released local:c1", 2)
 	tick()
 	if code, body := w.send("worker", map[string]any{"conversation": "local:c1", "reply_to": 21, "subject": "re", "text": "t", "idempotency_key": "r21"}); code != 200 {
 		t.Fatalf("the next reply after the release: %d %s", code, body)
 	}
 	if code, body = namesFind(t, "worker", map[string]any{"conversation": "local:c1"}); code != 200 || strings.Count(body, `"from":"_service"`) != 1 {
 		t.Fatalf("one notice: %d %s", code, body)
+	}
+}
+
+// releaseHold runs `aimem conversations release` from this test process,
+// and the service answers it by who called (rule W4). Without a terminal
+// (Linux and macOS CI) or under a client, it is refused with the text for
+// a model and the hold stays; the test then ends the hold in the store, as
+// the operator's release would, so the scenario goes on. From a person's
+// terminal, or on Windows outside a client, it is carried out and prints
+// the hold it ended. Either way the hold is gone afterwards with refused
+// sends counted. A person's release and its refusal, each forced, are
+// pinned in internal/server (TestReleaseGuardOverTheSocket).
+func releaseHold(t *testing.T, w *namesWorld, arg, wantOut string, refused int64) {
+	t.Helper()
+	out, err := w.conv("release", arg)
+	if err == nil {
+		if !strings.Contains(out, wantOut) || !strings.Contains(out, fmt.Sprintf("sends refused while held: %d", refused)) {
+			t.Fatalf("release: %q", out)
+		}
+		return
+	}
+	if !strings.Contains(err.Error(), "refused: releasing a held conversation is the operator's command") || !strings.Contains(err.Error(), "`aimem conversations release local:c1`; do not look for another way") {
+		t.Fatalf("release: %v", err)
+	}
+	if held, err := w.conv("held"); err != nil || !strings.Contains(held, "local:c1") {
+		t.Fatalf("held after the refused release: %q %v", held, err)
+	}
+	db, err := msgstore.Open(w.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if h, err := db.Release("local:c1", "operator"); err != nil || h.Refused != refused {
+		t.Fatalf("the operator's release: %+v %v", h, err)
 	}
 }
 

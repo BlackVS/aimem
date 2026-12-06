@@ -1445,6 +1445,7 @@ request.
 | Binary update doesn't take effect | service restart required; copy over a running binary via `cp new .new && mv` (text-busy) |
 | Context toast shows absurd % (e.g. "296% of 200000") | OpenCode reports limit 0 for custom-provider models (it ignores `/v1/models` `max_input_tokens`) — declare `limit:{context,output}` per model in opencode.jsonc (section 3b); plugins from v0.1.4 stay silent when the limit is unknown |
 | No 80% context warning at all | model limit unknown (see above) and `AIMEM_CTX_LIMIT` unset — declaring the limit re-enables the warning |
+| `aimem conversations release` answers "refused: releasing a held conversation is the operator's command" | The local service refuses the release from an agent's session: a process without a terminal, with a client's marker variable, or under a client's executable (docs/MESSAGES.md, "Who may release"). Run it in your own terminal, not through `ssh host command` (use `ssh -t`) and not from a terminal opened inside a client. On Windows only the client's executable counts |
 
 ## 7. Data locations
 
