@@ -269,7 +269,7 @@ func TestOpenCodePluginSendsTheWholeFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := string(b)
-	if !strings.Contains(src, `spawn(aimemBin(directory), ["failure-recall"]`) {
+	if !strings.Contains(src, `spawn(bin, ["failure-recall"]`) {
 		t.Error("the plugin no longer runs `aimem failure-recall`")
 	}
 	if !strings.Contains(src, `if (Buffer.byteLength(errorText) > FAILURE_TEXT_MAX) return Promise.resolve("")`) {

@@ -2,7 +2,12 @@
 //
 // The OpenCode 2.x plugin's message delivery (docs/MESSAGES.md), driven
 // through the plugin's own setup with a fake OpenCode context and a fake
-// aimem (scripts/testdata/fakeaimem) at the plugin's local-binary path.
+// aimem (scripts/testdata/fakeaimem) installed in a directory on PATH.
+// Copies of the fake are also planted where the plugin must never run one:
+// at the project's root and in a PATH entry inside the project, reached
+// also through the relative and empty PATH entries put first. Every call
+// the fake records names its executable, and a case fails when a planted
+// copy ran.
 // The rows are those of the delivery task's table; the service's side of
 // each row is tested in Go.
 import assert from 'node:assert/strict';
@@ -21,17 +26,30 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aimem-oc-delivery-'));
 const project = path.join(tmp, 'project');
 fs.mkdirSync(project);
 const exe = process.platform === 'win32' ? '.exe' : '';
-execFileSync('go', ['build', '-o', path.join(project, 'aimem' + exe), './scripts/testdata/fakeaimem'], {cwd: repo, stdio: 'inherit'});
+const installed = path.join(tmp, 'bin');
+const projectBin = path.join(project, 'bin');
+fs.mkdirSync(installed);
+fs.mkdirSync(projectBin);
+execFileSync('go', ['build', '-o', path.join(installed, 'aimem' + exe), './scripts/testdata/fakeaimem'], {cwd: repo, stdio: 'inherit'});
+for (const dir of [project, projectBin]) fs.copyFileSync(path.join(installed, 'aimem' + exe), path.join(dir, 'aimem' + exe));
+fs.chmodSync(path.join(projectBin, 'aimem' + exe), 0o755);
+fs.chmodSync(path.join(project, 'aimem' + exe), 0o755);
+const realInstalled = fs.realpathSync(installed);
+const pathWith = (...dirs) => ['.', '', projectBin, ...dirs].join(path.delimiter);
+process.env.PATH = pathWith(installed, process.env.PATH ?? '');
+// OpenCode runs in the project, so a relative PATH entry names a
+// directory of it, here as there.
+process.chdir(project);
 
 const source = fs.readFileSync(path.join(repo, '.opencode', 'plugin', 'aimem.ts'), 'utf8');
 const pluginFile = path.join(tmp, 'plugin.mjs');
 fs.writeFileSync(pluginFile, module.stripTypeScriptTypes(source));
 const plugin = (await import(pathToFileURL(pluginFile).href)).default;
 
-const logFile = path.join(tmp, 'calls.jsonl');
-const scriptFile = path.join(tmp, 'script.json');
-process.env.FAKE_AIMEM_LOG = logFile;
-process.env.FAKE_AIMEM_SCRIPT = scriptFile;
+// Each case owns its log and its scripts: world gives it a directory of
+// its own and points the fake there, so a late child of one case writes
+// into that case's log, never into the next one's.
+let logFile = path.join(tmp, 'none.jsonl');
 process.env.CLAUDE_PROJECT_DIR = path.join(tmp, 'another-checkout');
 
 // A rejection nobody handled is a failure of the plugin, whichever case
@@ -44,8 +62,9 @@ const delivery = (body) => `${OPENING}\nThey came with the person's new prompt.\
 const context = (text) => JSON.stringify({hookSpecificOutput: {hookEventName: 'UserPromptSubmit', additionalContext: text}});
 const block = (text) => JSON.stringify({decision: 'block', reason: text});
 
-const calls = () => fs.existsSync(logFile)
-  ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+const callsIn = (file) => fs.existsSync(file)
+  ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+const calls = () => callsIn(logFile);
 const delivers = () => calls().filter((c) => c.args[0] === 'deliver').map((c) => ({...c, input: JSON.parse(c.stdin)}));
 const waitFor = async (cond, what, ms = 5000) => {
   const until = Date.now() + ms;
@@ -56,9 +75,14 @@ const waitFor = async (cond, what, ms = 5000) => {
 };
 
 // world starts the plugin with a fake OpenCode 2.x context.
-async function world(script, {owner = project, channels = true, reject = false, promptHook = true} = {}) {
-  fs.rmSync(logFile, {force: true});
-  fs.writeFileSync(scriptFile, JSON.stringify(script));
+async function world(script, {launch = project, owner = launch, channels = true, reject = false, promptHook = true, recall = {}} = {}) {
+  const dir = fs.mkdtempSync(path.join(tmp, 'case-'));
+  logFile = path.join(dir, 'calls.jsonl');
+  process.env.FAKE_AIMEM_LOG = logFile;
+  process.env.FAKE_AIMEM_SCRIPT = path.join(dir, 'script.json');
+  process.env.FAKE_AIMEM_RECALL = path.join(dir, 'recall.json');
+  fs.writeFileSync(process.env.FAKE_AIMEM_SCRIPT, JSON.stringify(script));
+  fs.writeFileSync(process.env.FAKE_AIMEM_RECALL, JSON.stringify(recall));
   const hooks = {};
   const synthetic = [];
   const prompts = [];
@@ -84,7 +108,7 @@ async function world(script, {owner = project, channels = true, reject = false, 
     };
   }
   const ctx = {
-    location: {directory: project, project: {id: 'global', directory: project}},
+    location: {directory: launch, project: {id: 'global', directory: launch}},
     model: {list: async () => []},
     session,
     event: {
@@ -112,7 +136,11 @@ async function world(script, {owner = project, channels = true, reject = false, 
   };
   const emit = (type, data) => { queue.push({type, data}); wake(); };
   const prompt = (sid) => hooks.prompt?.({sessionID: sid, messageID: 'm', prompt: {text: 'hi'}});
-  const request = (sid) => hooks.context({sessionID: sid, system: [], messages: [], model: undefined});
+  const request = async (sid) => {
+    const e = {sessionID: sid, system: [], messages: [], model: undefined};
+    await hooks.context(e);
+    return e;
+  };
   return {hooks, synthetic, prompts, emit, prompt, request, stop};
 }
 
@@ -416,11 +444,177 @@ test('repeat: a repeat at the end of a turn resumes it steered, and its item is 
   await w.stop();
 });
 
+test('P1: the plugin runs the installed aimem, never one in the project or a relative or empty PATH entry', async () => {
+  const w = await world([{out: context(delivery('one'))}]);
+  await w.prompt('p1');
+  const c = calls();
+  assert.ok(c.length >= 1, 'the installed aimem ran');
+  assert.ok(c.every((x) => path.dirname(fs.realpathSync(x.exe)) === realInstalled), 'only the installed aimem ran');
+  assert.equal(w.synthetic.length, 1);
+  await w.stop();
+});
+
+test('P2: with no aimem installed the plugin runs nothing and the session goes on', async () => {
+  const saved = process.env.PATH;
+  process.env.PATH = pathWith();
+  try {
+    const w = await world([{out: context(delivery('one'))}]);
+    await w.prompt('p2');
+    const e = await w.request('p2');
+    w.emit('session.tool.input.started', {sessionID: 'p2', id: 't1', name: 'shell'});
+    w.emit('session.tool.failed', {sessionID: 'p2', id: 't1', error: {message: 'boom'}});
+    w.emit('session.execution.succeeded', {sessionID: 'p2'});
+    await new Promise((r) => setTimeout(r, 300));
+    assert.deepEqual(calls(), [], 'no aimem ran, a planted one least of all');
+    assert.deepEqual(w.synthetic, []);
+    assert.deepEqual(e.system, []);
+    await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+// failed shell call, then the next request: what the recall put in.
+async function recalled(w, sid) {
+  w.emit('session.tool.input.started', {sessionID: sid, id: 't1', name: 'shell'});
+  w.emit('session.tool.failed', {sessionID: sid, id: 't1', error: {message: 'boom'}});
+  await waitFor(() => calls().some((c) => c.args[0] === 'failure-recall'), 'the recall');
+  return (await w.request(sid)).system.map((x) => x.text);
+}
+
+test('R1: a character split between two reads of the recall goes in whole', async () => {
+  const text = 'aimem recall: café, naïve';
+  const out = JSON.stringify({hookSpecificOutput: {hookEventName: 'PostToolUseFailure', additionalContext: text}});
+  const at = Buffer.from(out).indexOf(Buffer.from('é')) + 1; // inside the two bytes of é
+  const w = await world([], {recall: {out, split_at: at}});
+  await w.prompt('r1');
+  assert.ok((await recalled(w, 'r1')).includes(text), 'the recall whole');
+  await w.stop();
+});
+
+test('R2: a recall past the bound is not used, and a delivery past it puts nothing in', async () => {
+  const big = 'x'.repeat(70 * 1024);
+  const out = JSON.stringify({hookSpecificOutput: {hookEventName: 'PostToolUseFailure', additionalContext: big}});
+  const w = await world([{out: context(delivery(big))}], {recall: {out, split_at: 1000}});
+  await w.prompt('r2');
+  assert.deepEqual(w.synthetic, [], 'no part of the delivery');
+  const texts = await recalled(w, 'r2');
+  assert.ok(!texts.some((t) => t.includes('xxxx')), 'no part of the recall');
+  await w.stop();
+});
+
+// The directories an aimem may run from in the current case: the install
+// directory, and in P4 the target of the person's own link.
+let allowedExe = new Set([realInstalled]);
+
+test('P3: launched in a subdirectory, an entry inside the checkout is still skipped', async () => {
+  const top = fs.mkdtempSync(path.join(tmp, 'checkout-'));
+  const sub = path.join(top, 'sub');
+  const topBin = path.join(top, 'bin');
+  fs.mkdirSync(path.join(top, '.git'));
+  fs.mkdirSync(sub);
+  fs.mkdirSync(topBin);
+  fs.copyFileSync(path.join(installed, 'aimem' + exe), path.join(topBin, 'aimem' + exe));
+  fs.chmodSync(path.join(topBin, 'aimem' + exe), 0o755);
+  const saved = process.env.PATH;
+  process.env.PATH = [topBin, installed].join(path.delimiter);
+  try {
+    const w = await world([{out: context(delivery('one'))}], {launch: sub});
+    await w.prompt('p3');
+    assert.ok(calls().length >= 1, 'the installed aimem ran');
+    assert.equal(w.synthetic.length, 1);
+    await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test('P4: a link the person made outside the checkout is followed where it leads', async () => {
+  const linkBin = fs.mkdtempSync(path.join(tmp, 'linkbin-'));
+  try {
+    fs.symlinkSync(path.join(project, 'aimem' + exe), path.join(linkBin, 'aimem' + exe), 'file');
+  } catch (err) {
+    if (process.platform === 'win32' && err.code === 'EPERM') {
+      console.log('note: P4 skipped: this Windows account may not create symlinks');
+      return;
+    }
+    throw err;
+  }
+  allowedExe.add(fs.realpathSync(project));
+  const saved = process.env.PATH;
+  process.env.PATH = [linkBin, installed].join(path.delimiter);
+  try {
+    const w = await world([{out: context(delivery('one'))}]);
+    await w.prompt('p4');
+    const c = calls();
+    assert.ok(c.length >= 1);
+    assert.ok(c.every((x) => path.dirname(fs.realpathSync(x.exe)) === fs.realpathSync(project)), 'the link ran');
+    assert.equal(w.synthetic.length, 1);
+    await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test('R3: a whole answer followed by padding past the bound in a later read is not used', async () => {
+  const pad = ' '.repeat(70 * 1024);
+  const answer = context(delivery('one'));
+  const recallAnswer = JSON.stringify({hookSpecificOutput: {hookEventName: 'PostToolUseFailure', additionalContext: 'aimem recall: whole'}});
+  const w = await world([{out: answer + pad, split_at: Buffer.byteLength(answer)}],
+    {recall: {out: recallAnswer + pad, split_at: Buffer.byteLength(recallAnswer)}});
+  await w.prompt('r3');
+  assert.deepEqual(w.synthetic, [], 'no delivery from an answer past the bound');
+  const texts = await recalled(w, 'r3');
+  assert.ok(!texts.some((t) => t.includes('aimem recall: whole')), 'no recall from an answer past the bound');
+  await w.stop();
+});
+
+test('X3: the 1.x submit passes the binary and the payload as arguments, never in the script', async () => {
+  if (process.platform === 'win32') {
+    console.log('note: X3 runs off Windows only: the 1.x Windows submit spawns the binary directly');
+    return;
+  }
+  const odd = fs.mkdtempSync(path.join(tmp, 'in$tools-'));
+  fs.copyFileSync(path.join(installed, 'aimem'), path.join(odd, 'aimem'));
+  fs.chmodSync(path.join(odd, 'aimem'), 0o755);
+  allowedExe.add(fs.realpathSync(odd));
+  const saved = process.env.PATH;
+  process.env.PATH = [odd, installed].join(path.delimiter);
+  try {
+    await world([]);
+    const lines = [];
+    const $ = (strings, ...values) => {
+      lines.push({strings: [...strings], values});
+      return {quiet: async () => {}};
+    };
+    const hooks = await plugin.server({directory: project, client: {}, $});
+    await hooks.event({event: {type: 'session.compacted', properties: {sessionID: 'x3'}}});
+    assert.equal(lines.length, 1, 'one submit');
+    const {strings, values} = lines[0];
+    assert.deepEqual(strings, ['bash -c ', ' ', ' ', ''], 'nothing spliced into the command');
+    assert.equal(values[1], path.join(fs.realpathSync(odd), 'aimem'), 'the binary as $0');
+    assert.ok(!values[0].includes(values[1]) && !values[0].includes(values[2]), 'the script holds no path');
+    // The built line, run as Bun's $ runs it: one argument per value.
+    execFileSync('bash', ['-c', values[0], values[1], values[2]], {env: {...process.env, PATH: saved}});
+    await waitFor(() => calls().some((c) => c.args[0] === 'submit'), 'the submit through a path with $');
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
 let failed = 0;
 for (const [name, fn] of tests) {
   unhandled.length = 0;
+  allowedExe = new Set([realInstalled]);
   try {
     await fn();
+    // Checked for every case: a rejection nobody handled, and a run of a
+    // planted aimem, fail the case they happen in.
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(unhandled, [], 'no unhandled rejection');
+    for (const c of calls()) {
+      assert.ok(allowedExe.has(path.dirname(fs.realpathSync(c.exe))), `the installed aimem ran, not ${c.exe}`);
+    }
     console.log(`ok   ${name}`);
   } catch (err) {
     failed++;
@@ -429,6 +623,7 @@ for (const [name, fn] of tests) {
 }
 // The plugin's journal submits are detached spawns of the fake, which may
 // still hold a file here on Windows: the cleanup never fails the run.
+process.chdir(repo);
 try {
   fs.rmSync(tmp, {recursive: true, force: true, maxRetries: 10, retryDelay: 200});
 } catch (err) {

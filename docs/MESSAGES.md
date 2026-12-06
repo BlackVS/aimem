@@ -768,6 +768,11 @@ it in the conversation (measured on OpenCode 2.4.2):
   that turn; the next prompt and the end of the turn ask again.
 - **Only where it can put the text in.** On an OpenCode 2.x that lacks
   either channel the plugin never asks, so no message is marked read.
+- **The `aimem` on `PATH`.** The plugin runs the `aimem` the person's
+  `PATH` names, and never takes one because it lies in the open checkout
+  (docs/INSTALL-CLIENT.md). It
+  reads at most 64 KiB of an answer and decodes it whole: a longer answer
+  puts nothing in, and a character split between two reads stays whole.
 - **The journal.** A text the plugin put in is never journaled as the
   person's request.
 - The plugin is installed and removed with aimem's client install
