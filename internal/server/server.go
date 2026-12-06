@@ -640,7 +640,7 @@ func (s *Server) ListenAndServe(root string) (*http.Server, net.Listener, error)
 		ln.Close()
 		return nil, nil, err
 	}
-	srv := &http.Server{Handler: s.localTeamGate(s.LocalHandler()), ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second}
+	srv := &http.Server{Handler: s.localTeamGate(s.LocalHandler()), ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, ConnContext: withConn}
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			s.log.Error("serve", "err", err)

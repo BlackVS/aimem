@@ -5,7 +5,8 @@ package server
 // the local socket only: they are not in Routes(), so the hub's TCP
 // listener, its OpenAPI document and its ordinary-token gate never see
 // them. The socket's caller is the machine's OS user, the operator of the
-// local registry.
+// local registry; an operator's command that rule W4 guards is refused when
+// that caller is an agent's session (caller.go).
 
 import (
 	"encoding/json"

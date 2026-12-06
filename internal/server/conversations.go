@@ -58,7 +58,19 @@ func (s *Server) listHolds(w http.ResponseWriter, r *http.Request) {
 	s.ok(w, h)
 }
 
+// releaseConversation is an operator's command: rule W4's guard refuses it
+// from an agent's session before anything is read.
 func (s *Server) releaseConversation(w http.ResponseWriter, r *http.Request) {
+	// The refusal names the address only in its normal form, never the
+	// caller's own text.
+	tell := "the conversation is held and that they release it in their own terminal with `aimem conversations release`"
+	if n, err := msgstore.ParseConversation(r.PathValue("conv")); err == nil {
+		addr := msgstore.ConversationAddress(n)
+		tell = addr + " is held and that they release it in their own terminal with `aimem conversations release " + addr + "`"
+	}
+	if !s.operatorOnly(w, r, "releasing a held conversation", tell) {
+		return
+	}
 	db, ok := s.messages(w)
 	if !ok {
 		return
