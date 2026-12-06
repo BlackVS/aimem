@@ -82,7 +82,7 @@ func socketWait(c *http.Client, seconds int) <-chan string {
 func TestWaitEndsAtShutdown(t *testing.T) {
 	srv, s, c := wakeSocket(t)
 	done := socketWait(c, 600)
-	time.Sleep(300 * time.Millisecond)
+	parked(t, s, 1)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
@@ -100,8 +100,9 @@ func TestWaitEndsAtShutdown(t *testing.T) {
 // TestWaitOutlivesWriteTimeout: a wait longer than the socket's write
 // timeout of 30 seconds still answers. It takes about 31 seconds.
 func TestWaitOutlivesWriteTimeout(t *testing.T) {
-	_, _, c := wakeSocket(t)
+	_, s, c := wakeSocket(t)
 	done := socketWait(c, 60)
+	parked(t, s, 1)
 	time.Sleep(31 * time.Second)
 	resp, err := c.Post("http://aimem/v1/messages", "application/json", strings.NewReader(`{"name":"a","session":"s-a","to":["b"],"subject":"q","text":"t","reply_required":true,"idempotency_key":"q"}`))
 	if err != nil {

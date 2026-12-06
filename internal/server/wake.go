@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"aimem/internal/msgstore"
@@ -30,6 +31,9 @@ type waitBoard struct {
 	changed chan struct{}
 	stopped chan struct{}
 	stop1   sync.Once
+	// parked counts the waits between two checks, so a test can act
+	// once a wait is open rather than after a guessed delay.
+	parked atomic.Int32
 }
 
 func (b *waitBoard) init() {
@@ -130,18 +134,24 @@ func (s *Server) waitMessage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		t := time.NewTimer(min(left, waitRecheck))
+		s.waits.parked.Add(1)
+		stop, gone := false, false
 		select {
 		case <-changed:
 		case <-t.C:
 		case <-stopped:
-			t.Stop()
-			answer(false)
-			return
+			stop = true
 		case <-r.Context().Done():
-			t.Stop()
+			gone = true
+		}
+		s.waits.parked.Add(-1)
+		t.Stop()
+		if stop {
+			answer(false)
+		}
+		if stop || gone {
 			return
 		}
-		t.Stop()
 	}
 }
 

@@ -67,6 +67,18 @@ func ask2b(t *testing.T, s *Server, subject string) {
 	}
 }
 
+// parked waits until n waits are open between two checks, so a test acts
+// on an open wait rather than after a guessed delay.
+func parked(t *testing.T, s *Server, n int32) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if s.waits.parked.Load() == n {
+			return
+		}
+	}
+	t.Fatalf("%d waits open, want %d", s.waits.parked.Load(), n)
+}
+
 // noRecheck makes an open wait look again only on a signal, so a test
 // shows the signal works.
 func noRecheck(t *testing.T) {
@@ -125,9 +137,7 @@ func TestWaitWhileOpen(t *testing.T) {
 		s, db := wakeWorld(t)
 		db.SetWake("b", true, "op")
 		done := waitAsync(s, "s-b", 60)
-		if w := answered(done, 300*time.Millisecond); w != nil {
-			t.Fatalf("answered before anything came: %s", w.Body)
-		}
+		parked(t, s, 1)
 		ask2b(t, s, "q")
 		if w := answered(done, 5*time.Second); w == nil || w.Body.String() != "{\"waits\":true}\n" {
 			t.Fatalf("after the send: %v", w)
@@ -137,7 +147,7 @@ func TestWaitWhileOpen(t *testing.T) {
 		s, db := wakeWorld(t)
 		db.SetWake("b", true, "op")
 		done := waitAsync(s, "s-b", 60)
-		answered(done, 200*time.Millisecond)
+		parked(t, s, 1)
 		if w := local(s, "POST", "/v1/names/b/wake/off", ""); w.Code != 200 {
 			t.Fatalf("off: %d %s", w.Code, w.Body)
 		}
@@ -149,7 +159,7 @@ func TestWaitWhileOpen(t *testing.T) {
 		s, db := wakeWorld(t)
 		db.SetWake("b", true, "op")
 		done := waitAsync(s, "s-b", 60)
-		answered(done, 200*time.Millisecond)
+		parked(t, s, 1)
 		if w := local(s, "POST", "/v1/names/b/claim", `{"key":"k-b","session":"s-new","take_over":true}`); w.Code != 200 {
 			t.Fatalf("take-over: %d %s", w.Code, w.Body)
 		}
@@ -164,7 +174,7 @@ func TestWaitWhileOpen(t *testing.T) {
 		s, db := wakeWorld(t)
 		db.SetWake("b", true, "op")
 		done := waitAsync(s, "s-b", 60)
-		answered(done, 200*time.Millisecond)
+		parked(t, s, 1)
 		s.waits.stop()
 		if w := answered(done, 5*time.Second); w == nil || w.Body.String() != "{\"waits\":false}\n" {
 			t.Fatalf("after the stop: %v", w)
@@ -177,7 +187,7 @@ func TestWaitWhileOpen(t *testing.T) {
 		s, db := wakeWorld(t)
 		db.SetWake("b", true, "op")
 		one, two := waitAsync(s, "s-b", 2), waitAsync(s, "s-b", 2)
-		answered(one, 200*time.Millisecond)
+		parked(t, s, 2)
 		ask2b(t, s, "q")
 		a, b := answered(one, 5*time.Second), answered(two, 5*time.Second)
 		if a == nil || b == nil {
@@ -203,9 +213,7 @@ func TestWaitWhileOpen(t *testing.T) {
 			t.Fatal("the conversation was not held")
 		}
 		done := waitAsync(s, "s-b", 60)
-		if w := answered(done, 300*time.Millisecond); w != nil {
-			t.Fatalf("a held conversation woke: %s", w.Body)
-		}
+		parked(t, s, 1)
 		if rs, _ := db.Wakes("b"); len(rs) != 0 {
 			t.Fatalf("recorded while held: %v", rs)
 		}
