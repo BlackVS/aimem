@@ -412,7 +412,8 @@ Two more rules close the model:
 - Every wake is recorded once, with the name, the time, the conversation and the message. So is every
   message that stayed over the bound. The operator's list shows both.
 
-**What the probes showed.** The architect ran them on the lab container on 2026-12-06, on aimem v0.16.0.
+**What the probes showed.** The architect ran them on the lab container on 2026-12-06, on aimem
+v0.16.0 and builds of its main branch after it.
 Each client has a way to wake an idle session, and none of them needs a flag that the client marks
 dangerous.
 
