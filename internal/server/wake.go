@@ -79,9 +79,11 @@ func (s *Server) wakeRoutes() []Route {
 }
 
 // waitMessage holds the request open until a message that may wake waits
-// for the name, waking is turned off, the claim is lost, its own time ends
-// or the service stops. The claim is checked before any message is read,
-// with the refusal every agent's call gives.
+// for the name, the claim is lost, its own time ends or the service stops.
+// While waking is off it stays open to its time too, so a waiter that asks
+// again after false does not spin against the service, and turning waking
+// on takes effect in a wait already open. The claim is checked before any
+// message is read, with the refusal every agent's call gives.
 func (s *Server) waitMessage(w http.ResponseWriter, r *http.Request) {
 	db, ok := s.messages(w)
 	if !ok {
@@ -123,9 +125,6 @@ func (s *Server) waitMessage(w http.ResponseWriter, r *http.Request) {
 		case a == msgstore.WakeYes:
 			s.log.Info("wake", "name", name)
 			answer(true)
-			return
-		case a == msgstore.WakeOff:
-			answer(false)
 			return
 		}
 		left := time.Until(end)

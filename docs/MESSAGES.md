@@ -1074,10 +1074,13 @@ an agent's session turns waking off, it reads
 The request a waiter sends is `POST /v1/messages/wait` on the local <!-- doc-check: skip -->
 socket with `name`, `session` and `wait_seconds` (1 to 600). The session
 must hold the name's claim, and is refused as delivery refuses
-otherwise. The request stays open until a message may wake the name,
-waking is turned off, the claim moves to another session, its time ends
-or the service stops; it answers only `{"waits":true}` or
-`{"waits":false}`.
+otherwise. The request stays open until a message may wake the name, the
+claim moves to another session, its time ends or the service stops; it
+answers only `{"waits":true}` or `{"waits":false}`. While waking is off
+for the name, the request stays open to its time and then answers
+false, so a waiter that asks again does not spin; turning waking on
+takes effect in a request already open, and turning it off does not end
+one early.
 
 The messages store moves to schema 6 for the settings and the record.
 aimem 0.16.0 and earlier refuse to open it: their service logs "the

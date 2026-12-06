@@ -91,8 +91,14 @@ func noRecheck(t *testing.T) {
 // and nothing of the message is in it.
 func TestWaitAnswers(t *testing.T) {
 	s, db := wakeWorld(t)
-	if w := local(s, "POST", "/v1/messages/wait", `{"name":"b","session":"s-b","wait_seconds":1}`); w.Code != 200 || w.Body.String() != "{\"waits\":false}\n" {
-		t.Fatalf("waking off: %d %q", w.Code, w.Body)
+	ask2b(t, s, "early")
+	// Waking off: the request stays open to its time, then answers false.
+	start := time.Now()
+	if w := local(s, "POST", "/v1/messages/wait", `{"name":"b","session":"s-b","wait_seconds":1}`); w.Code != 200 || w.Body.String() != "{\"waits\":false}\n" || time.Since(start) < time.Second {
+		t.Fatalf("waking off: %d %q after %v", w.Code, w.Body, time.Since(start))
+	}
+	if rs, _ := db.Wakes("b"); len(rs) != 0 {
+		t.Fatalf("recorded while off: %v", rs)
 	}
 	db.SetWake("b", true, "op")
 	ask2b(t, s, "the subject")
@@ -130,7 +136,8 @@ func TestWaitRefusedAsDeliver(t *testing.T) {
 }
 
 // TestWaitWhileOpen: the open request answers on a signal: a message that
-// arrives, waking turned off, the claim taken over, the service stopping.
+// arrives, waking turned on, the claim taken over, the service stopping;
+// waking turned off does not end it early.
 func TestWaitWhileOpen(t *testing.T) {
 	noRecheck(t)
 	t.Run("a message arrives", func(t *testing.T) {
@@ -143,16 +150,54 @@ func TestWaitWhileOpen(t *testing.T) {
 			t.Fatalf("after the send: %v", w)
 		}
 	})
-	t.Run("waking turned off", func(t *testing.T) {
+	t.Run("waking turned off: stays open, false at its time", func(t *testing.T) {
 		s, db := wakeWorld(t)
 		db.SetWake("b", true, "op")
-		done := waitAsync(s, "s-b", 60)
+		start := time.Now()
+		done := waitAsync(s, "s-b", 2)
 		parked(t, s, 1)
 		if w := local(s, "POST", "/v1/names/b/wake/off", ""); w.Code != 200 {
 			t.Fatalf("off: %d %s", w.Code, w.Body)
 		}
+		ask2b(t, s, "q")
+		w := answered(done, 10*time.Second)
+		if w == nil || w.Body.String() != "{\"waits\":false}\n" || time.Since(start) < 2*time.Second {
+			t.Fatalf("after off: %v after %v", w, time.Since(start))
+		}
+		if rs, _ := db.Wakes("b"); len(rs) != 0 {
+			t.Fatalf("recorded while off: %v", rs)
+		}
+	})
+	t.Run("waking off: the claim lost and the stop still end it at once", func(t *testing.T) {
+		s, _ := wakeWorld(t)
+		done := waitAsync(s, "s-b", 600)
+		parked(t, s, 1)
+		if w := local(s, "POST", "/v1/names/b/claim", `{"key":"k-b","session":"s-new","take_over":true}`); w.Code != 200 {
+			t.Fatalf("take-over: %d %s", w.Code, w.Body)
+		}
 		if w := answered(done, 5*time.Second); w == nil || w.Body.String() != "{\"waits\":false}\n" {
-			t.Fatalf("after off: %v", w)
+			t.Fatalf("after the take-over: %v", w)
+		}
+		done = waitAsync(s, "s-new", 600)
+		parked(t, s, 1)
+		s.waits.stop()
+		if w := answered(done, 5*time.Second); w == nil || w.Body.String() != "{\"waits\":false}\n" {
+			t.Fatalf("after the stop: %v", w)
+		}
+	})
+	t.Run("waking turned on in an open wait", func(t *testing.T) {
+		s, db := wakeWorld(t)
+		ask2b(t, s, "q")
+		done := waitAsync(s, "s-b", 60)
+		parked(t, s, 1)
+		if w := asPerson(s, "POST", "/v1/names/b/wake/on", ""); w.Code != 200 {
+			t.Fatalf("on: %d %s", w.Code, w.Body)
+		}
+		if w := answered(done, 5*time.Second); w == nil || w.Body.String() != "{\"waits\":true}\n" {
+			t.Fatalf("after on: %v", w)
+		}
+		if rs, _ := db.Wakes("b"); len(rs) != 1 {
+			t.Fatalf("records %v", rs)
 		}
 	})
 	t.Run("the claim taken over", func(t *testing.T) {
