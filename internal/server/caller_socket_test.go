@@ -35,7 +35,7 @@ func TestReleaseGuardOverTheSocket(t *testing.T) {
 	pc.Close()
 	pc2.Close()
 	if sign, err := agentSign(selfConn{}, pc); err != nil || sign != "" {
-		t.Skipf("this test runs inside a client's session (%s %v): its children inherit it", sign, err)
+		skipOutsideCI(t, fmt.Sprintf("this test runs inside a client's session (%s %v): its children inherit it", sign, err))
 	}
 	root := t.TempDir()
 	sock := filepath.Join(os.TempDir(), fmt.Sprintf("aimem-w4-%d.sock", os.Getpid()))
@@ -73,6 +73,16 @@ func TestReleaseGuardOverTheSocket(t *testing.T) {
 		refused("a marker on a terminal", withMarker, "carries OPENCODE")
 	}
 	refused("under a client's executable", child(t, sock, true, nil, clientExe), "runs under claude")
+}
+
+// skipOutsideCI skips a case that cannot run here, except in CI, where the
+// case must run: there it fails, so a pin cannot pass by being skipped.
+func skipOutsideCI(t *testing.T, why string) {
+	t.Helper()
+	if os.Getenv("CI") != "" {
+		t.Fatalf("in CI this case must run: %s", why)
+	}
+	t.Skip(why)
 }
 
 // selfConn makes agentSign read this process, to learn whether the test
