@@ -441,8 +441,11 @@ session"):
   `wait_seconds` from 1 to 600. "Proves the name's key" is the session holding the name's live claim,
   refused as delivery refuses and before any message is read. The answer is `{"waits":true}` or
   `{"waits":false}` and nothing else. The request extends its own write deadline past the socket's
-  30 seconds; a stop of the service, or the claim moving to another session, ends an open wait with
-  false at once and records nothing. While waking is off the request stays open to its own time and
+  30 seconds. A stop of the service ends a parked wait with false and records nothing; a check
+  already running at the stop completes, and its answer is given. The claim taken over while a request
+  is open ends it with false at its next check, unless its session holds the claim again by then;
+  disabling the name and reissuing or revoking its key signal the open waits, as a claim does. While
+  waking is off the request stays open to its own time and
   answers false then, so a waiter that asks again does not spin; turning waking on takes effect in an
   open wait, and turning it off does not end one early.
 - "Not yet read" is the recipient status `accepted`: no delivery point has given the message to the

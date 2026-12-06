@@ -185,6 +185,23 @@ func TestWaitWhileOpen(t *testing.T) {
 			t.Fatalf("after the stop: %v", w)
 		}
 	})
+	for _, c := range []struct{ name, method, path, body string }{
+		{"disable", "PUT", "/v1/names/b/state", `{"state":"disabled"}`},
+		{"reissue-key", "PUT", "/v1/names/b/key", `{"key_digest":"` + msgstore.Digest("k-new") + `"}`},
+		{"revoke-key", "DELETE", "/v1/names/b/key", ""},
+	} {
+		t.Run("waking off: "+c.name+" ends it at once", func(t *testing.T) {
+			s, _ := wakeWorld(t)
+			done := waitAsync(s, "s-b", 600)
+			parked(t, s, 1)
+			if w := local(s, c.method, c.path, c.body); w.Code != 200 {
+				t.Fatalf("%s: %d %s", c.name, w.Code, w.Body)
+			}
+			if w := answered(done, 5*time.Second); w == nil || w.Body.String() != "{\"waits\":false}\n" {
+				t.Fatalf("after %s: %v", c.name, w)
+			}
+		})
+	}
 	t.Run("waking turned on in an open wait", func(t *testing.T) {
 		s, db := wakeWorld(t)
 		ask2b(t, s, "q")
