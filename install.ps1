@@ -692,6 +692,7 @@ function Install-User {
 
   & $Exe spool-flush 2>$null | Out-Null
   Say 'user install done. Restart running OpenCode, Claude Code, and Codex sessions to activate.'
+  Say 'OpenCode 2.x keeps a background server that holds the plugin it loaded: run `opencode service restart` once to load this one.'
 }
 
 # BEGIN wire-decision

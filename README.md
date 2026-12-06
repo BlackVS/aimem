@@ -11,7 +11,7 @@ Works with **Claude Code** and **OpenCode**. One static Go binary, no
 runtime dependencies, no external database, no cloud service.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.15.1/boot.sh | bash
+curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.16.0/boot.sh | bash
 ```
 
 ---
@@ -194,14 +194,14 @@ already run, with tasks, the handoff and design documents, is
 
 ```sh
 # Linux / macOS
-curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.15.1/boot.sh | bash
+curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.16.0/boot.sh | bash
 ```
 
 Windows, in a PowerShell window (from cmd or Win+R, type `powershell`
 first):
 
 ```powershell
-irm https://github.com/BlackVS/aimem/releases/download/v0.15.1/boot.ps1 | iex
+irm https://github.com/BlackVS/aimem/releases/download/v0.16.0/boot.ps1 | iex
 ```
 
 The line runs the release's `boot.ps1` in your window. `boot.ps1` checks
@@ -210,7 +210,9 @@ it; nothing checks `boot.ps1` itself before it runs.
 [INSTALL-CLIENT](docs/INSTALL-CLIENT.md#1-one-liner) has an optional
 stricter form that does.
 
-Then restart any running Claude Code or OpenCode session. The first run
+Then restart any running Claude Code or OpenCode session. OpenCode 2.x also keeps a background server that outlives its sessions
+and keeps the plugin it loaded: after an install or an upgrade, run
+`opencode service restart` once so that it loads the new plugin. The first run
 installs the binary, hooks, plugin and background service, and wires the
 project you are standing in. The one-liner names a release, and the
 prebuilt static binary comes from that release, checked against its
@@ -262,7 +264,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Target C:\pat
 **Hub** (optional) — on a fresh Debian or Ubuntu host, as root:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.15.1/install-hub.sh | bash
+curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.16.0/install-hub.sh | bash
 ```
 
 Full detail: **[INSTALL-CLIENT.md](docs/INSTALL-CLIENT.md)** ·
