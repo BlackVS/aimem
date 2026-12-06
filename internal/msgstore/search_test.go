@@ -289,7 +289,7 @@ func TestSearchMigrationIndexesWhatExists(t *testing.T) {
 	}
 	send(t, s, "arch", SendRequest{To: []string{"worker"}, Subject: "old", Text: "written before the index"})
 	// roll the file back to what version 2 wrote: no index, no triggers, user_version 2
-	if _, err := s.db.Exec(rollBack4 + `DROP TRIGGER messages_text_insert; DROP TRIGGER messages_text_delete; DROP TRIGGER messages_text_update;
+	if _, err := s.db.Exec(rollBack5 + rollBack4 + `DROP TRIGGER messages_text_insert; DROP TRIGGER messages_text_delete; DROP TRIGGER messages_text_update;
 DROP TABLE messages_text; PRAGMA user_version = 2`); err != nil {
 		t.Fatal(err)
 	}

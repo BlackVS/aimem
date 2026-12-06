@@ -439,8 +439,18 @@ func TestDeliverBroadcastAskingForAReply(t *testing.T) {
 		if point == PointStop && statusOf(t, s, note, "b") != "accepted" {
 			t.Fatalf("stop put the note in:\n%s", d.Text)
 		}
-		if again := deliver(t, s, "b", PointStop); again.Refuse {
-			t.Fatalf("%s: refused again:\n%s", point, again.Text)
+		// Put in at a prompt and unanswered, the question comes back once at
+		// the end of that turn, without its text; put in at the end of a
+		// turn, it already had that moment.
+		again := deliver(t, s, "b", PointStop)
+		if point == PointPrompt && (!again.Refuse || len(again.Repeated) != 1 || again.Repeated[0] != ask.Address || strings.Contains(again.Text, "which port")) {
+			t.Fatalf("prompt: the end of the turn:\n%+v", again)
+		}
+		if point == PointStop && again.Refuse {
+			t.Fatalf("stop: refused again:\n%s", again.Text)
+		}
+		if third := deliver(t, s, "b", PointStop); third.Refuse {
+			t.Fatalf("%s: refused a third time:\n%s", point, third.Text)
 		}
 	}
 }

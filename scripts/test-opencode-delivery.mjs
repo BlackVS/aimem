@@ -56,7 +56,7 @@ const waitFor = async (cond, what, ms = 5000) => {
 };
 
 // world starts the plugin with a fake OpenCode 2.x context.
-async function world(script, {owner = project, channels = true, reject = false} = {}) {
+async function world(script, {owner = project, channels = true, reject = false, promptHook = true} = {}) {
   fs.rmSync(logFile, {force: true});
   fs.writeFileSync(scriptFile, JSON.stringify(script));
   const hooks = {};
@@ -65,7 +65,10 @@ async function world(script, {owner = project, channels = true, reject = false} 
   const queue = [];
   let wake = () => {};
   const session = {
-    hook: async (name, fn) => { hooks[name] = fn; },
+    hook: async (name, fn) => {
+      if (name === 'prompt' && !promptHook) throw new Error('no prompt hook');
+      hooks[name] = fn;
+    },
     get: async () => ({location: {directory: owner}}),
     context: async () => [],
   };
@@ -362,6 +365,54 @@ test('row 18: an item the plugin put in is not journaled as the person\'s reques
   const submitted = calls().filter((c) => c.args[0] === 'submit').map((c) => c.stdin).join('\n');
   assert.ok(submitted.includes('the person asks'), submitted);
   assert.ok(!submitted.includes('mail'), 'the delivery was journaled as the request');
+  await w.stop();
+});
+
+// The repeat (task 01a2474c): the plugin labels each ask, so the service
+// knows which one is the person's prompt, also the first one, which goes as
+// a start.
+const repeat = (addr) => `${OPENING}\nat the end of your turn\n\n${addr} from local:a at now\nreply required\nsubject: asks\n` +
+  'aimem put this message in whole earlier in this turn, and it has no reply from you yet; its text is above.';
+
+test('repeat: a prompt-hook ask is labelled prompt, also the first one sent as a start; a request\'s ask context; an end none', async () => {
+  const w = await world([{out: ''}, {out: ''}, {out: ''}, {out: ''}]);
+  await w.prompt('r1');
+  await w.request('r1');
+  await w.prompt('r1');
+  w.emit('session.execution.succeeded', {sessionID: 'r1'});
+  await waitFor(() => delivers().length === 4, 'the end ask');
+  const d = delivers();
+  assert.deepEqual(d.map((c) => [c.input.hook_event_name, c.input.aimem_point]),
+    [['SessionStart', 'prompt'], ['UserPromptSubmit', 'context'], ['UserPromptSubmit', 'prompt'], ['Stop', undefined]]);
+  await w.stop();
+});
+
+test('repeat: without a prompt hook no ask is labelled, so the service marks nothing (no repeat)', async () => {
+  const w = await world([{out: ''}, {out: ''}], {promptHook: false});
+  await w.request('r2');
+  await w.request('r2');
+  const d = delivers();
+  assert.deepEqual(d.map((c) => [c.input.hook_event_name, c.input.aimem_point]),
+    [['SessionStart', undefined], ['UserPromptSubmit', undefined]]);
+  await w.stop();
+});
+
+test('repeat: a repeat at the end of a turn resumes it steered, and its item is not journaled as the person\'s', async () => {
+  const text = repeat('local:c1#3');
+  const w = await world([{out: ''}, {out: block(text)}, {out: ''}]);
+  await w.prompt('r3');
+  w.emit('session.execution.succeeded', {sessionID: 'r3'});
+  await waitFor(() => w.prompts.length === 1, 'the resume');
+  assert.deepEqual(w.prompts[0], {sessionID: 'r3', text, resume: true, delivery: 'steer'});
+  w.emit('session.inbox.enqueued', {sessionID: 'r3', inboxID: 'j1', item: {type: 'user', payload: {text}}});
+  w.emit('session.inbox.delivered', {sessionID: 'r3', inboxID: 'j1'});
+  w.emit('session.text.ended', {sessionID: 'r3', text: 'replied', assistantMessageID: 'a9'});
+  w.emit('session.execution.succeeded', {sessionID: 'r3'});
+  await waitFor(() => delivers().length === 3, 'the resumed turn\'s end ask');
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(w.prompts.length, 1, 'the resumed turn ends without another resume');
+  const submitted = calls().filter((c) => c.args[0] === 'submit').map((c) => c.stdin).join('\n');
+  assert.ok(!submitted.includes('no reply from you yet'), 'the repeat was journaled as the request');
   await w.stop();
 });
 

@@ -167,7 +167,7 @@ func TestDeliverHookCodex(t *testing.T) {
 		} else {
 			got = wantContext(t, w.codexHook(ev, "T1", nil), ev)
 		}
-		if strings.Contains(got, over) || !strings.Contains(got, "(too long to show here), subject: over") {
+		if strings.Contains(got, over) || !strings.Contains(got, "(too long to show here, reply required), subject: over") {
 			t.Fatalf("%s: 4,700 Cyrillic characters:\n%s", ev, got[:min(len(got), 400)])
 		}
 	}
