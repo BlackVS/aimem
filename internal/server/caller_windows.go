@@ -3,6 +3,7 @@
 package server
 
 import (
+	"errors"
 	"net"
 	"unsafe"
 
@@ -71,5 +72,10 @@ func (osProcs) read(pid int, _ bool, _ int) (proc, error) {
 		}
 		return p, nil
 	}
-	return proc{}, errExited
+	// Only the end of the list shows that the process is not there; any
+	// other error is a process the service could not read.
+	if errors.Is(err, windows.ERROR_NO_MORE_FILES) {
+		return proc{}, errExited
+	}
+	return proc{}, err
 }

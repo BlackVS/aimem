@@ -32,6 +32,6 @@ func TestReadOwnProcessDarwin(t *testing.T) {
 	}
 	exe, _ := os.Executable()
 	if p.ppid != os.Getppid() || p.uid != os.Getuid() || len(p.names) != 2 || p.names[1] != filepath.Base(exe) || len(p.env) == 0 {
-		t.Fatalf("read %+v", p)
+		t.Fatalf("read: ppid %d uid %d names %q, %d environment entries", p.ppid, p.uid, p.names, len(p.env))
 	}
 }

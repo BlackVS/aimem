@@ -102,7 +102,7 @@ func agentSign(src procReader, c net.Conn) (string, error) {
 		return fmt.Sprintf("process %d is %s", pid, n), nil
 	}
 	cur := p
-	for i := 0; cur.ppid > 1; i++ {
+	for i := 0; cur.ppid > 0; i++ {
 		if i == maxAncestors {
 			return "", fmt.Errorf("process %d has more than %d ancestors", pid, maxAncestors)
 		}

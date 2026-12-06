@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"aimem/internal/msgstore"
 	"aimem/internal/store"
 )
 
@@ -51,6 +53,8 @@ func TestReleaseGuardOverTheSocket(t *testing.T) {
 	}
 	t.Cleanup(func() { srv.Close(); ln.Close(); s.Close(); reg.Close(); os.Remove(sock) })
 
+	held := seedHold(t, s, root)
+
 	passed := func(name, got string) {
 		t.Helper()
 		if strings.HasPrefix(got, "403") || strings.Contains(got, "operator's command") || !strings.Contains(got, "local:c1") {
@@ -62,17 +66,66 @@ func TestReleaseGuardOverTheSocket(t *testing.T) {
 		if !strings.HasPrefix(got, "403") || !strings.Contains(got, sign) || !strings.Contains(got, "aimem conversations release local:c1") {
 			t.Fatalf("%s: %s", name, got)
 		}
+		if !held() {
+			t.Fatalf("%s: the hold is gone after a refusal", name)
+		}
 	}
-	passed("a person on a terminal", child(t, sock, true, nil, ""))
-	noTTY, withMarker := child(t, sock, false, nil, ""), child(t, sock, true, []string{"OPENCODE=1"}, "")
-	if ancestorsOnly {
-		passed("no terminal, on Windows", noTTY)
-		passed("a marker, on Windows", withMarker)
-	} else {
-		refused("no terminal", noTTY, "has no terminal")
-		refused("a marker on a terminal", withMarker, "carries OPENCODE")
-	}
+	// The refusals come first, while the conversation is held.
 	refused("under a client's executable", child(t, sock, true, nil, clientExe), "runs under claude")
+	if !ancestorsOnly {
+		refused("no terminal", child(t, sock, false, nil, ""), "has no terminal")
+		refused("a marker on a terminal", child(t, sock, true, []string{"OPENCODE=1"}, ""), "carries OPENCODE")
+	}
+	// A person on a terminal releases the hold.
+	if got := child(t, sock, true, nil, ""); !strings.HasPrefix(got, "200") || !strings.Contains(got, "local:c1") || held() {
+		t.Fatalf("a person on a terminal: %s (held afterwards: %v)", got, held())
+	}
+	if ancestorsOnly {
+		// Windows reads neither sign: these pass the guard (the stated
+		// limit), and the store answers that nothing is held now.
+		passed("no terminal, on Windows", child(t, sock, false, nil, ""))
+		passed("a marker, on Windows", child(t, sock, true, []string{"OPENCODE=1"}, ""))
+	}
+}
+
+// seedHold holds local:c1 at the pair's bound in the service's own store,
+// as two agents sending past it would, and answers whether c1 is still held
+// as GET /v1/holds lists it.
+func seedHold(t *testing.T, s *Server, root string) func() bool {
+	t.Helper()
+	db, err := msgstore.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, n := range []string{"arch", "worker"} {
+		if _, err := db.Register(msgstore.NewName{Name: n, Client: "claude-code", Role: "r", KeyDigest: msgstore.Digest("k-" + n)}, "op", "box"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Claim(n, "k-"+n, "s-"+n, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var heldErr error
+	for i := 0; i < 20 && heldErr == nil; i++ {
+		req := msgstore.SendRequest{To: []string{"worker"}, Subject: "ping", Text: "t", IdempotencyKey: fmt.Sprintf("p%d", i)}
+		if i > 0 {
+			req.Conversation = "local:c1"
+		}
+		_, heldErr = db.Send("arch", "s-arch", req)
+	}
+	if heldErr == nil || !strings.Contains(heldErr.Error(), "local:c1 is held") {
+		t.Fatalf("no hold: %v", heldErr)
+	}
+	return func() bool {
+		r := httptest.NewRequest("GET", "/v1/holds", nil)
+		w := httptest.NewRecorder()
+		s.LocalHandler().ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET /v1/holds: %d %s", w.Code, w.Body)
+		}
+		return strings.Contains(w.Body.String(), "local:c1")
+	}
 }
 
 // skipOutsideCI skips a case that cannot run here, except in CI, where the

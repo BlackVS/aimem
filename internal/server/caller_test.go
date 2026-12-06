@@ -45,6 +45,7 @@ func person() map[int]proc {
 		9:  {ppid: 8, uid: 1000, tty: true, names: []string{"bash"}},
 		8:  {ppid: 7, uid: 1000, tty: false, names: []string{"sshd"}},
 		7:  {ppid: 1, uid: 0, tty: false, names: []string{"sshd"}},
+		1:  {ppid: 0, uid: 0, tty: false, names: []string{"systemd"}},
 	}
 }
 
@@ -83,6 +84,8 @@ func TestAgentSignTable(t *testing.T) {
 		{"Codex's sandbox helper alone is no client", fakeProcs{peer: 10, procs: with(person(), 9, func(p *proc) { p.names = []string{"codex-linux-san", "bwrap"} })}, "", "", false},
 		{"the walk ends at another account", fakeProcs{peer: 10, procs: with(person(), 7, func(p *proc) { p.names = []string{"claude"} })}, "", "", false},
 		{"a client above another account is not read", fakeProcs{peer: 10, procs: with(with(person(), 7, func(p *proc) { p.ppid = 6 }), 6, func(p *proc) { p.ppid = 1; p.uid = 1000; p.names = []string{"claude"} })}, "", "", false},
+		{"a same-account client at PID 1 (a container's init)", fakeProcs{peer: 10, procs: with(with(person(), 9, func(p *proc) { p.ppid = 1 }), 1, func(p *proc) { p.uid = 1000; p.names = []string{"claude"} })}, "runs under claude (process 1)", "", false},
+		{"another account's PID 1 ends the walk", fakeProcs{peer: 10, procs: with(with(person(), 9, func(p *proc) { p.ppid = 1 }), 1, func(p *proc) { p.names = []string{"claude"} })}, "", "", false},
 		{"the platform gives no peer", fakeProcs{peerErr: errNoPeer}, "", "no calling process", false},
 		{"the socket names no process", fakeProcs{peer: 0}, "", "names no process", false},
 		{"the caller is gone", fakeProcs{peer: 10, procs: person(), errs: map[int]error{10: errors.New("no such process")}}, "", "process 10: no such process", false},
