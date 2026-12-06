@@ -701,6 +701,42 @@ test('H3: with OpenCode\'s copy within the limit nothing is added; without it th
   }
 });
 
+test('H4: a first paragraph past the limit: OpenCode\'s copy is recognised by the file\'s own start, and the fallback still cuts', async () => {
+  // The external review's fixture: the cut falls right after the heading,
+  // so the plugin's own copy starts with its note, never in OpenCode's.
+  const saved = process.env.PATH;
+  process.env.PATH = installed;
+  try {
+    const long = '# Handoff\n\n' + 'x'.repeat(9000);
+    const dir = handoffProject(long);
+    const w = await world([], {launch: dir});
+    assert.deepEqual(await requestWith(w, 'h4', [openCodeCopy(dir, long)]), [openCodeCopy(dir, long), OVER_NOTE(Buffer.byteLength(long))]);
+    const own = await requestWith(w, 'h4', []);
+    assert.equal(own.length, 1);
+    assert.ok(fold(own[0]).startsWith(pluginCopy(dir, '# Handoff\n\n[aimem: ')), 'the fallback is the cut head and its note');
+    assert.ok(!own[0].includes('xxx'));
+    await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test('H5: a handoff whose first 1 KiB is blank gives no probe, so a request without OpenCode\'s copy gets the plugin\'s', async () => {
+  const saved = process.env.PATH;
+  process.env.PATH = installed;
+  try {
+    const blank = ' '.repeat(1100) + '# Handoff\n\n' + 'y'.repeat(9000);
+    const dir = handoffProject(blank);
+    const w = await world([], {launch: dir});
+    const sys = await requestWith(w, 'h5', []);
+    assert.equal(sys.length, 1, 'one part: the plugin\'s copy');
+    assert.ok(fold(sys[0]).startsWith(pluginCopy(dir, '')), 'the plugin\'s copy, not the note alone');
+    await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
 // failed shell call, then the next request: what the recall put in.
 async function recalled(w, sid) {
   w.emit('session.tool.input.started', {sessionID: sid, id: 't1', name: 'shell'});
