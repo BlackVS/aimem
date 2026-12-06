@@ -15,6 +15,21 @@ currently 27); a binary refuses a database newer than it understands.
 
 ### Changed
 
+- **The OpenCode plugin says when it found no `aimem` to run, and why.**
+  Since the plugin runs only the `aimem` the person's `PATH` names, a
+  missing one left it silent: no journal, no messages, and nothing said.
+  It now says so once per project directory an OpenCode server opens, as an item of the first
+  session that asks, which starts no turn, and in OpenCode's log (the log
+  alone where the host lacks that channel): either no usable `aimem` is on the
+  `PATH` OpenCode started with (only absolute entries outside the open
+  checkout count), or the only ones found lie inside the
+  open checkout, which it names. A home directory that is itself a git
+  work tree, with OpenCode started outside any nearer repository, makes
+  the home directory the checkout, and the second line then names it.
+- The real-host OpenCode runner's `text` scenario
+  (`scripts/opencode-plugin-e2e`) finds its fake `aimem` on `PATH` outside
+  the project, as every other scenario does; it relied on the launch
+  directory, which the plugin no longer uses.
 - **The OpenCode plugin runs the `aimem` the person's `PATH` names.**
   Before, it preferred an `aimem` (`aimem.exe`) at the root of the
   project it was opened in, at every prompt, before every model request

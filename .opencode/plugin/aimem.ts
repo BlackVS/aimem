@@ -160,9 +160,9 @@ const HANDOFF_NOTE =
 // aimemBin is the `aimem` the person's PATH names, as an absolute path:
 // the first `aimem` (`aimem.exe` on Windows) in an absolute PATH entry
 // outside the open checkout, or "" when there is none, and the plugin then
-// stays silent. A checkout is not trusted more than the person who opened
-// it, so the plugin never takes an `aimem` because it lies in the open
-// checkout: an empty or relative entry (which would resolve against the
+// says so once (noAimemLine). A checkout is not trusted more than the
+// person who opened it, so the plugin never takes an `aimem` because it
+// lies in the open checkout: an empty or relative entry (which would resolve against the
 // launch directory, the working directory of every command it runs) and
 // an entry inside the checkout are skipped. The checkout is its top, the
 // first directory up from the launch directory that holds a .git entry,
@@ -182,30 +182,71 @@ function checkoutTop(directory: string): string {
   }
 }
 
-function aimemBin(directory: string): string {
+// usable reports a file the plugin would run: a regular file, and off
+// Windows one it may execute.
+function usable(bin: string): boolean {
+  try {
+    if (!fs.statSync(bin).isFile()) return false
+    if (process.platform !== "win32") fs.accessSync(bin, fs.constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+// findAimem is aimemBin's lookup with what it passed over: skipped is the
+// first usable `aimem` in a directory it skipped as the open checkout or
+// inside it, reached through an entry inside it or through an empty or
+// relative one (resolved against the launch directory), for the one line
+// that says why none is run. A relative entry that resolves outside the
+// checkout is skipped too, and is not noted.
+function findAimem(directory: string): { bin: string; top: string; skipped: string } {
   const name = process.platform === "win32" ? "aimem.exe" : "aimem"
   let root = checkoutTop(directory)
   try {
     root = fs.realpathSync(root)
   } catch {}
+  const inside = (dir: string) => {
+    const rel = path.relative(root, dir)
+    return rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel)
+  }
+  let skipped = ""
   for (const entry of (process.env.PATH ?? "").split(path.delimiter)) {
-    if (!entry || !path.isAbsolute(entry)) continue
     let dir: string
     try {
-      dir = fs.realpathSync(entry)
+      dir = fs.realpathSync(path.isAbsolute(entry) ? entry : path.resolve(directory, entry))
     } catch {
       continue
     }
-    const rel = path.relative(root, dir)
-    if (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel)) continue // the checkout or inside it
     const bin = path.join(dir, name)
-    try {
-      if (!fs.statSync(bin).isFile()) continue
-      if (process.platform !== "win32") fs.accessSync(bin, fs.constants.X_OK)
-      return bin
-    } catch {}
+    if (!entry || !path.isAbsolute(entry) || inside(dir)) {
+      if (!skipped && inside(dir) && usable(bin)) skipped = bin
+      continue
+    }
+    if (usable(bin)) return { bin, top: root, skipped }
   }
-  return ""
+  return { bin: "", top: root, skipped }
+}
+
+function aimemBin(directory: string): string {
+  return findAimem(directory).bin
+}
+
+// noAimemLine is the one line a process says when it found no `aimem` to
+// run, with the reason: none on PATH, or only ones in the open checkout.
+function noAimemLine(directory: string): string {
+  const f = findAimem(directory)
+  const cost = "so this session is not journaled and gets no messages from other agents."
+  if (f.skipped) {
+    return (
+      `aimem: the OpenCode plugin found \`aimem\` only inside the open checkout \`${f.top}\` (\`${f.skipped}\`), ` +
+      `and it never runs one from there, ${cost} Put an installed \`aimem\` in a PATH directory outside \`${f.top}\`, then restart OpenCode.`
+    )
+  }
+  return (
+    "aimem: the OpenCode plugin found no usable `aimem` on the PATH OpenCode started with " +
+    `(it uses only absolute PATH entries outside the open checkout), ${cost} Install aimem (its client install guide), then restart OpenCode.`
+  )
 }
 
 // OUTPUT_MAX bounds what the plugin reads of a command's answer. An answer
@@ -235,11 +276,14 @@ function readOutput(child: any): () => string | undefined {
 // and the payload file as $1.
 const V1_SUBMIT = 'nohup "$0" submit < "$1" >/dev/null 2>&1 && rm -f "$1" &'
 
-function makePoster(directory: string, $?: any) {
+function makePoster(directory: string, $?: any, onMissing?: () => void) {
   return async (payload: unknown) => {
     try {
       const bin = aimemBin(directory)
-      if (!bin) return false
+      if (!bin) {
+        onMissing?.()
+        return false
+      }
       const tmp = path.join(os.tmpdir(), `aimem-oc-${Date.now()}-${Math.random().toString(36).slice(2)}.json`)
       fs.writeFileSync(tmp, JSON.stringify(payload), { mode: 0o600 })
       if (process.platform === "win32") {
@@ -304,7 +348,7 @@ const DELIVER_GAVE_UP_MS = 6_500
 // (msgstore.DeliveryOpening).
 const DELIVERY_OPENING = "aimem: messages from other agents on this machine."
 
-type DeliverAnswer = { ok: boolean; text: string; refuse: boolean }
+type DeliverAnswer = { ok: boolean; text: string; refuse: boolean; missing?: boolean }
 
 // isDelivery reports a text that carries messages, as opposed to the one
 // line saying why a session gets none.
@@ -338,7 +382,7 @@ function askDeliver(directory: string, event: string, sessionID: string, label?:
       const env: NodeJS.ProcessEnv = { ...process.env }
       delete env.CLAUDE_PROJECT_DIR
       const bin = aimemBin(directory)
-      if (!bin) return finish(failed)
+      if (!bin) return finish({ ...failed, missing: true })
       const child = spawn(bin, ["deliver"], {
         stdio: ["pipe", "pipe", "ignore"],
         windowsHide: true,
@@ -839,7 +883,22 @@ async function setupV2(ctx: any) {
         "tune opencode.json `compaction` instead",
     )
   }
-  const postDetached = makePoster(directory)
+  // noAimem says once per setup (one per project directory an OpenCode
+  // server opens) that no `aimem` is run, and why: to OpenCode's log, and
+  // where the host has the channels, as an item of the session whose ask
+  // found none, which starts no turn. A submit says it only on a host
+  // without them: there an ask always follows. Nothing else changes.
+  let noticed = false
+  const noAimem = async (sid?: string) => {
+    if (noticed) return
+    noticed = true
+    const line = noAimemLine(directory)
+    console.error(line)
+    if (sid && canDeliver) await putIn(sid, line)
+  }
+  const postDetached = makePoster(directory, undefined, () => {
+    if (!canDeliver) void noAimem()
+  })
   // fallbackID names a turn that ends before any model step (it is fixed
   // when the turn starts); a turn is dropped once submitted.
   const turns = new Map<
@@ -890,6 +949,7 @@ async function setupV2(ctx: any) {
     const start = point === "prompt" ? !claimed.has(sid) || reclaim.has(sid) : point === "context" && !claimed.has(sid)
     const event = point === "stop" ? "Stop" : start ? "SessionStart" : "UserPromptSubmit"
     const a = await askDeliver(directory, event, sid, promptHooked && point !== "stop" ? point : undefined)
+    if (a.missing) await noAimem(sid)
     if (point === "stop") return { ...a, start }
     if (!a.ok) {
       quiet.add(sid)

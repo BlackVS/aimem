@@ -43,9 +43,7 @@ const v2 = major >= 2;
 // model-facing context warning) or whose trigger point differs by
 // generation (auto-compaction thresholds).
 const scenarios = {
-  // text keeps the fake aimem in the launch directory, the plugin's
-  // preferred (development) location; every other scenario finds it on PATH.
-  text: { mode: 'text', localBin: true },
+  text: { mode: 'text' },
   tool: { mode: 'tool' },
   // A failed turn may end `opencode run` with 0 or 1 depending on the
   // release; either is a normal exit (a timeout or signal is not).
@@ -272,9 +270,9 @@ async function run(name, sc) {
   fs.mkdirSync(path.join(proj, 'docs'), { recursive: true });
   fs.mkdirSync(home, { recursive: true });
   fs.copyFileSync(path.join(repo, '.opencode', 'plugin', 'aimem.ts'), path.join(proj, '.opencode', 'plugin', 'aimem.ts'));
-  // The fake aimem goes on PATH, as a user-level install puts the real one;
-  // with `localBin` it goes in the launch directory instead, which the
-  // plugin prefers (a development build).
+  // The fake aimem goes on PATH, in a directory outside the project, as a
+  // user-level install puts the real one: the plugin runs only the aimem
+  // the PATH names, never one in the open checkout (docs/INSTALL-CLIENT.md).
   const bin = path.join(work, 'bin');
   fs.mkdirSync(bin);
   // `failure-recall` goes to the real binary when the scenario asks for it.
@@ -308,7 +306,7 @@ async function run(name, sc) {
   if (sc.aimemJson) fs.writeFileSync(path.join(proj, '.aimem.json'), JSON.stringify(sc.aimemJson));
   const cwd = sc.subdir ? path.join(proj, 'sub') : sc.worktree ? path.join(work, 'wt') : proj;
   fs.mkdirSync(cwd, { recursive: true });
-  fs.writeFileSync(path.join(sc.localBin ? cwd : bin, 'aimem'), fakeAimem, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'aimem'), fakeAimem, { mode: 0o755 });
   const env = {
     PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: home, TERM: 'dumb',
     XDG_CONFIG_HOME: path.join(home, '.config'), XDG_DATA_HOME: path.join(home, '.local', 'share'),

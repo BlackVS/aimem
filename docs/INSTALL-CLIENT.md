@@ -76,7 +76,10 @@ absolute `PATH` entry outside the open checkout. It never takes an
 first directory up from where OpenCode started that holds a `.git` entry.
 A checkout is not trusted more than the person who opened it. A link you
 made outside the checkout is followed where it leads. With no such
-`aimem` the plugin runs nothing, and the session goes on. To use an
+`aimem` the plugin runs nothing, and the session goes on: it says so once
+per project directory an OpenCode server opens, in the first session that asks and in OpenCode's
+log, with the reason (no usable `aimem` on `PATH`, or only ones inside the open
+checkout, which it names). To use an
 `aimem` you built yourself, install it, or copy or link it into a
 directory outside the checkout that comes first on the `PATH` OpenCode
 starts with.
