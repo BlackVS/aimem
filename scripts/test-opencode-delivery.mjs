@@ -454,21 +454,78 @@ test('P1: the plugin runs the installed aimem, never one in the project or a rel
   await w.stop();
 });
 
-test('P2: with no aimem installed the plugin runs nothing and the session goes on', async () => {
+// logged collects what the plugin writes to console.error while fn runs.
+async function logged(fn) {
+  const lines = [];
+  const original = console.error;
+  console.error = (...args) => lines.push(args.map(String).join(' '));
+  try {
+    await fn();
+  } finally {
+    console.error = original;
+  }
+  return lines;
+}
+const NOT_JOURNALED = 'so this session is not journaled and gets no messages from other agents.';
+
+test('P2: with only planted aimem copies the plugin runs none, says why once, and the session goes on', async () => {
   const saved = process.env.PATH;
   process.env.PATH = pathWith();
   try {
-    const w = await world([{out: context(delivery('one'))}]);
-    await w.prompt('p2');
-    const e = await w.request('p2');
-    w.emit('session.tool.input.started', {sessionID: 'p2', id: 't1', name: 'shell'});
-    w.emit('session.tool.failed', {sessionID: 'p2', id: 't1', error: {message: 'boom'}});
-    w.emit('session.execution.succeeded', {sessionID: 'p2'});
-    await new Promise((r) => setTimeout(r, 300));
+    let w, e;
+    const lines = await logged(async () => {
+      w = await world([{out: context(delivery('one'))}]);
+      await w.prompt('p2');
+      e = await w.request('p2');
+      await w.prompt('p2');
+      w.emit('session.tool.input.started', {sessionID: 'p2', id: 't1', name: 'shell'});
+      w.emit('session.tool.failed', {sessionID: 'p2', id: 't1', error: {message: 'boom'}});
+      w.emit('session.execution.succeeded', {sessionID: 'p2'});
+      await new Promise((r) => setTimeout(r, 300));
+    });
+    const top = fs.realpathSync(project);
+    const line = `aimem: the OpenCode plugin found \`aimem\` only inside the open checkout \`${top}\` ` +
+      `(\`${path.join(project, 'aimem' + exe)}\`), and it never runs one from there, ${NOT_JOURNALED} ` +
+      `Put an installed \`aimem\` in a PATH directory outside \`${top}\`, then restart OpenCode.`;
     assert.deepEqual(calls(), [], 'no aimem ran, a planted one least of all');
-    assert.deepEqual(w.synthetic, []);
+    assert.deepEqual(w.synthetic, [{sessionID: 'p2', text: line, resume: false}], 'the one line, once, as an item without a turn');
+    assert.deepEqual(lines.filter((l) => l.startsWith('aimem: the OpenCode plugin found')), [line], 'the same line logged once');
+    assert.deepEqual(w.prompts, [], 'no turn started');
     assert.deepEqual(e.system, []);
     await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test('P5: with no aimem anywhere on PATH the line says so, once per process, also across sessions', async () => {
+  const saved = process.env.PATH;
+  process.env.PATH = fs.mkdtempSync(path.join(tmp, 'empty-'));
+  const line = `aimem: the OpenCode plugin found no \`aimem\` on the PATH OpenCode started with, ${NOT_JOURNALED} ` +
+    'Install aimem (its client install guide), then restart OpenCode.';
+  try {
+    let w;
+    const lines = await logged(async () => {
+      w = await world([]);
+      await w.request('n1');
+      await w.prompt('n1');
+      await w.prompt('n2');
+      await new Promise((r) => setTimeout(r, 100));
+    });
+    assert.deepEqual(w.synthetic, [{sessionID: 'n1', text: line, resume: false}], 'once, to the session that asked first');
+    assert.deepEqual(lines.filter((l) => l.startsWith('aimem: the OpenCode plugin found')), [line]);
+    await w.stop();
+    // A host without the channels: the log line alone, at the first submit.
+    let v;
+    const alone = await logged(async () => {
+      v = await world([], {channels: false});
+      v.emit('session.text.ended', {sessionID: 'n3', text: 'a reply', assistantMessageID: 'a1'});
+      v.emit('session.execution.succeeded', {sessionID: 'n3'});
+      await new Promise((r) => setTimeout(r, 200));
+    });
+    assert.deepEqual(v.synthetic, []);
+    assert.deepEqual(alone.filter((l) => l.startsWith('aimem: the OpenCode plugin found')), [line]);
+    await v.stop();
   } finally {
     process.env.PATH = saved;
   }

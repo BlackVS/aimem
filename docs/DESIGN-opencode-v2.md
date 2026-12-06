@@ -361,7 +361,9 @@ Binaries were obtained with `npm pack opencode-linux-x64@<version>`
   warning reworded; the re-subscribe timer unref'd, with a bounded
   backoff, and a turn open across a reconnect kept but never merged into
   the next; the `text` scenario keeps the
-  fake `aimem` in the launch directory so that path stays covered. The
+  fake `aimem` in the launch directory so that path stays covered (that
+  path was retired with #458, and the scenario now finds its fake on
+  PATH outside the project like every other one). The
   subdirectory project identity is recorded as a known gap (section 7).
 - The external review of `87f358c` raised two follow-ups, both fixed: a
   prompt queued behind a running turn replaced that turn's request
