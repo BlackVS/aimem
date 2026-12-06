@@ -606,7 +606,8 @@ the person beside it.
   after this recipient replied (another recipient's reply does not
   count), not while its conversation is held, since the reply would be
   refused, and not when its sender is no longer a participant or its name
-  is disabled, or the recipient is no longer a participant. A message put
+  is disabled, or the recipient is no longer a participant or was
+  admitted again without the history, which its reply could not answer. A message put
   in at the end of a turn already had that moment and is not brought
   back; nor is a message given as its line, or read with `find`.
 - **The person's word decides.** A turn in which the person said not to
@@ -700,7 +701,7 @@ it in the conversation (measured on OpenCode 2.4.2):
 
 | Point | Plugin | Asked as | How the text goes in |
 | --- | --- | --- | --- |
-| A new prompt from the person | `prompt` hook | `UserPromptSubmit` | an inbox item that starts no turn (`ctx.session.synthetic` with `resume: false`), placed before the prompt |
+| A new prompt from the person | `prompt` hook | `UserPromptSubmit`, with `"aimem_point": "prompt"` | an inbox item that starts no turn (`ctx.session.synthetic` with `resume: false`), placed before the prompt |
 | Before each model request of a turn, also after a tool's result | `context` hook | `UserPromptSubmit`, with `"aimem_point": "context"` | the same; it reaches the request after the one being prepared, so the model can answer a tool's result before it sees the message, and where that request would have been the turn's last, the turn runs one more |
 | The end of a successful turn | `session.execution.succeeded` | `Stop` | only when the stop would be refused (a message with `reply_required` or `important`, or the one repeat of a message left unanswered in the turn): the messages as a steered prompt that resumes the session (`ctx.session.prompt` with `resume: true`); with OpenCode's background server a new turn runs with them, and in a headless run on a private server (`opencode run --standalone`) no new turn runs, see the known limits |
 
@@ -721,13 +722,19 @@ it in the conversation (measured on OpenCode 2.4.2):
   a new message that asks for a reply, or an important one, or the one
   repeat of a message put in during that turn, starts a further turn; the
   bounds and holds below stop an exchange that goes on.
-- **The turn.** Both the person's prompt and the ask before a model
-  request are asked as `UserPromptSubmit`; the second adds
-  `"aimem_point": "context"`, so the service does not take it for a
-  prompt, which ends the turn's marks for the repeat. The plugin adds it
-  only where it has the `prompt` hook; without that hook every ask is a
-  prompt and there is no repeat. An older plugin gives no repeat either,
-  and an older aimem ignores the field.
+- **The turn.** The plugin asks the person's prompt as `SessionStart`
+  when it is the session's first ask in its process, and asks before each
+  model request as `UserPromptSubmit`, so the hook's event does not say
+  which ask begins a turn. The plugin labels each ask instead:
+  `"aimem_point": "prompt"` at the person's prompt, also the first one,
+  and `"aimem_point": "context"` before a model request. The hook passes
+  the label on, and the service marks a message for the repeat at an
+  OpenCode name's ask only when the ask is labelled; a message put in at
+  the first prompt is marked as that prompt's, so the next prompt ends
+  its mark when the first turn was interrupted. The plugin labels its
+  asks only where it has the `prompt` hook; without that hook, and with
+  an older plugin, nothing is marked and there is no repeat. An older
+  aimem ignores the label.
 - **Never in the way.** A failed or timed-out ask (the command's own
   limit is 7 seconds, the plugin's 10) puts nothing in, and the turn goes
   on. After one, the plugin asks nothing more before a model request in
@@ -759,10 +766,23 @@ Known limits of this version:
 - What OpenCode does with an item put in before a model request when the
   turn then fails or is interrupted before its next step was not
   measured; nothing is promised about it.
-- A local service still running an older version refuses the field
-  `context` that the hook sends it for that ask: until the service runs
-  this version, nothing is put in before a model request. The person's
-  prompt still delivers.
+- A local service older than this version refuses the field `turn`
+  that the hook sends it for each labelled ask. The installer stops the
+  service it manages before it replaces the binary and starts it again
+  after, in the same run, so the hook never meets an older service there.
+  A service the person runs by hand (where the installer manages none, as
+  it says when it upgrades) keeps its version until it is restarted;
+  until then an OpenCode session gets, at each prompt, the line that the
+  local service refused its request, and nothing before a model request.
+  Restarting `aimem serve` ends it.
+- A name registered for another client than the one its session runs in
+  (an OpenCode session under a name registered for `claude-code`) cannot
+  normally send: the tools take the session from the registered client.
+  With this plugin its asks are labelled and its marks are an OpenCode
+  name's. With an older plugin they are a Claude Code name's, so a
+  message put in at the first prompt can be brought back once at the end
+  of a later turn, which the session cannot answer either. Register a
+  name for the client that uses it.
 
 ### Delivery into a Codex session
 

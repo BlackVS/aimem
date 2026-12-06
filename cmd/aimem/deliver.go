@@ -24,8 +24,9 @@ import (
 
 // hookInput is the part of a Claude Code or Codex hook's input the
 // delivery reads. Codex gives no CLAUDE_PROJECT_DIR, so its cwd decides.
-// AimemPoint is the OpenCode plugin's own: "context" for its ask before a
-// model request of a turn already begun, which it sends as a prompt.
+// AimemPoint is the OpenCode plugin's own label of its ask: "prompt" at
+// the person's prompt (also when asked as a start), "context" before a
+// model request of a turn already begun.
 type hookInput struct {
 	Event          string `json:"hook_event_name"`
 	Session        string `json:"session_id"`
@@ -99,8 +100,11 @@ func runDeliver(env deliverEnv) error {
 	} else if in.Cwd != "" {
 		env.dir = in.Cwd
 	}
-	context := point == msgstore.PointPrompt && in.AimemPoint == "context"
-	text, refuse := deliverText(env, in.Session, point, context)
+	turn := ""
+	if point != msgstore.PointStop && (in.AimemPoint == msgstore.TurnPrompt || in.AimemPoint == msgstore.TurnContext) {
+		turn = in.AimemPoint
+	}
+	text, refuse := deliverText(env, in.Session, point, turn)
 	if text == "" {
 		return nil
 	}
@@ -120,14 +124,14 @@ func runDeliver(env deliverEnv) error {
 
 // deliverText is what the hook puts in, within the hook's deadline: the
 // delivery, one line on why there is none, or "".
-func deliverText(env deliverEnv, session, point string, context bool) (string, bool) {
+func deliverText(env deliverEnv, session, point, turn string) (string, bool) {
 	type answer struct {
 		text   string
 		refuse bool
 	}
 	done := make(chan answer, 1)
 	go func() {
-		t, r := deliverAsk(env, session, point, context)
+		t, r := deliverAsk(env, session, point, turn)
 		done <- answer{t, r}
 	}()
 	wait := time.Until(env.deadline)
@@ -142,7 +146,7 @@ func deliverText(env deliverEnv, session, point string, context bool) (string, b
 	}
 }
 
-func deliverAsk(env deliverEnv, session, point string, context bool) (string, bool) {
+func deliverAsk(env deliverEnv, session, point, turn string) (string, bool) {
 	id, err := msgstore.Resolve(env.root, env.dir, "", "", env.getenv)
 	if errors.Is(err, msgstore.ErrNoName) {
 		return "", false // the checkout configures no name: messaging is not used here
@@ -165,10 +169,9 @@ func deliverAsk(env deliverEnv, session, point string, context bool) (string, bo
 	// would no longer wait for sets no status.
 	commitBy := env.deadline.Add(-deliverMargin).UTC().Format(time.RFC3339Nano)
 	req := map[string]any{"name": id.Name, "session": session, "point": point, "deadline": commitBy}
-	if context {
-		// Only when set: a service older than the field refuses it, and a
-		// prompt without it ends the turn's marks, which loses only a repeat.
-		req["context"] = true
+	if turn != "" {
+		// Only when set: a service older than the field refuses it.
+		req["turn"] = turn
 	}
 	code, data, err := env.call(http.MethodPost, "/v1/messages/deliver", req)
 	if err != nil {

@@ -72,7 +72,7 @@ func nothingAtEnd(t *testing.T, s *Store, name string) {
 // Row 1: put in whole at a start, a prompt or before a model request, a
 // message gets the mark; put in at the end of a turn, it does not.
 func TestRepeatRow1MarkOnlyBeforeTheEnd(t *testing.T) {
-	for _, req := range []DeliverRequest{{Point: PointStart}, {Point: PointPrompt}, {Point: PointPrompt, Context: true}, {Point: PointStop}} {
+	for _, req := range []DeliverRequest{{Point: PointStart}, {Point: PointPrompt}, {Point: PointPrompt, Turn: TurnContext}, {Point: PointStop}} {
 		s := world(t, "a", "b")
 		m := ask(t, s, "a", "b", "q")
 		d := deliverReq(t, s, "b", req)
@@ -106,7 +106,7 @@ func TestRepeatRow2BroughtBackOnce(t *testing.T) {
 		if first.Point == PointStart {
 			deliver(t, s, "b", PointPrompt) // the start's delivery is read with the first prompt
 		}
-		deliverReq(t, s, "b", DeliverRequest{Point: PointPrompt, Context: true}) // a model request: no new turn
+		deliverReq(t, s, "b", DeliverRequest{Point: PointPrompt, Turn: TurnContext}) // a model request: no new turn
 		repeated(t, deliver(t, s, "b", PointStop), m)
 		if statusOf(t, s, m, "b") != "read" || dueRows(t, s, "b") != 0 {
 			t.Fatalf("after the repeat: %s, %d marks", statusOf(t, s, m, "b"), dueRows(t, s, "b"))
@@ -261,7 +261,7 @@ func TestRepeatSecondEndOfATurn(t *testing.T) {
 		t.Fatalf("%+v", d)
 	}
 	second := ask(t, s, "a", "b", "second")
-	deliverReq(t, s, "b", DeliverRequest{Point: PointPrompt, Context: true})
+	deliverReq(t, s, "b", DeliverRequest{Point: PointPrompt, Turn: TurnContext})
 	repeated(t, deliver(t, s, "b", PointStop), second)
 	if statusOf(t, s, first, "b") != "read" {
 		t.Fatal(first.Address)
@@ -348,12 +348,19 @@ func TestRepeatSeveralBesideNewMessages(t *testing.T) {
 	}
 }
 
-// Context goes only with a prompt.
-func TestRepeatContextOnlyWithAPrompt(t *testing.T) {
+// The plugin's label: prompt or context, never at a stop, never another
+// value; context may come with a start (the first ask after OpenCode's
+// restart, before a model request).
+func TestRepeatTurnLabel(t *testing.T) {
 	s := world(t, "a", "b")
-	for _, p := range []string{PointStart, PointStop} {
-		if _, err := s.Deliver("b", "s-b", DeliverRequest{Point: p, Context: true}); kind(err) != "invalid" {
-			t.Fatalf("%s: %v", p, err)
+	for _, req := range []DeliverRequest{{Point: PointStop, Turn: TurnContext}, {Point: PointStop, Turn: TurnPrompt}, {Point: PointPrompt, Turn: "other"}} {
+		if _, err := s.Deliver("b", "s-b", req); kind(err) != "invalid" {
+			t.Fatalf("%+v: %v", req, err)
+		}
+	}
+	for _, req := range []DeliverRequest{{Point: PointStart, Turn: TurnPrompt}, {Point: PointStart, Turn: TurnContext}, {Point: PointPrompt, Turn: TurnPrompt}} {
+		if _, err := s.Deliver("b", "s-b", req); err != nil {
+			t.Fatalf("%+v: %v", req, err)
 		}
 	}
 }
@@ -439,7 +446,7 @@ func TestRepeatMoreThanFit(t *testing.T) {
 			ask(t, s, "a", "b", fmt.Sprintf("question %d of round %d", i, round))
 			n++
 		}
-		deliverReq(t, s, "b", DeliverRequest{Point: PointPrompt, Context: true})
+		deliverReq(t, s, "b", DeliverRequest{Point: PointPrompt, Turn: TurnContext})
 	}
 	marks := dueRows(t, s, "b")
 	d := deliver(t, s, "b", PointStop)
@@ -451,4 +458,88 @@ func TestRepeatMoreThanFit(t *testing.T) {
 	}
 	nothingAtEnd(t, s, "b")
 	t.Logf("%d sent, %d marked, %d brought back, %d characters", n, marks, len(d.Repeated), utf8.RuneCountInString(d.Text))
+}
+
+// B1 of the first external review: a recipient removed and admitted again
+// without the history cannot answer a message from before its admission,
+// so the message is not brought back; admitted again with the history, it
+// is.
+func TestRepeatReadmitted(t *testing.T) {
+	for _, history := range []bool{false, true} {
+		s := world(t, "a", "b", "c")
+		m := send(t, s, "a", SendRequest{To: []string{"b", "c"}, Subject: "q", Text: "the text of q", ReplyRequired: true})
+		deliver(t, s, "b", PointPrompt)
+		if _, err := s.Remove(m.Conversation, "b"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Admit(m.Conversation, "b", history); err != nil {
+			t.Fatal(err)
+		}
+		d := deliver(t, s, "b", PointStop)
+		if history {
+			repeated(t, d, m)
+		} else if len(d.Repeated) != 0 {
+			t.Fatalf("admitted without the history: %+v", d)
+		}
+		if dueRows(t, s, "b") != 0 {
+			t.Fatal("the mark stayed")
+		}
+	}
+}
+
+// B2 and B3: a name registered for OpenCode. The plugin asks the first
+// prompt of its process as a start labelled prompt; its marks are a
+// prompt's, so an interrupted first turn's mark ends at the next prompt.
+// An older plugin labels nothing, and gets no mark and no repeat.
+func TestRepeatOpenCodeFirstPrompt(t *testing.T) {
+	first := DeliverRequest{Point: PointStart, Turn: TurnPrompt}
+	model := DeliverRequest{Point: PointPrompt, Turn: TurnContext}
+	next := DeliverRequest{Point: PointPrompt, Turn: TurnPrompt}
+
+	// The first turn, answered by nothing: brought back at its end.
+	s := worldOf(t, "opencode", "a", "b")
+	m := ask(t, s, "a", "b", "q")
+	deliverReq(t, s, "b", first)
+	deliverReq(t, s, "b", model)
+	repeated(t, deliver(t, s, "b", PointStop), m)
+
+	// The first turn interrupted (no stop): the next prompt ends its mark.
+	s = worldOf(t, "opencode", "a", "b")
+	ask(t, s, "a", "b", "q")
+	deliverReq(t, s, "b", first)
+	deliverReq(t, s, "b", model)
+	deliverReq(t, s, "b", next)
+	deliverReq(t, s, "b", model)
+	nothingAtEnd(t, s, "b")
+
+	// OpenCode restarted in a turn: its first ask is a start before a model
+	// request; what it puts in is this turn's.
+	s = worldOf(t, "opencode", "a", "b")
+	m = ask(t, s, "a", "b", "q")
+	deliverReq(t, s, "b", DeliverRequest{Point: PointStart, Turn: TurnContext})
+	repeated(t, deliver(t, s, "b", PointStop), m)
+
+	// An older plugin: no label at the first prompt, at a model request or
+	// at a later prompt, so no mark and no repeat.
+	s = worldOf(t, "opencode", "a", "b")
+	ask(t, s, "a", "b", "q1")
+	deliver(t, s, "b", PointStart)
+	deliver(t, s, "b", PointPrompt)
+	nothingAtEnd(t, s, "b")
+	ask(t, s, "a", "b", "q2")
+	deliver(t, s, "b", PointPrompt)
+	deliver(t, s, "b", PointPrompt)
+	if dueRows(t, s, "b") != 0 {
+		t.Fatal("an older plugin's ask set a mark")
+	}
+	nothingAtEnd(t, s, "b")
+
+	// Claude Code and Codex label nothing and keep their marks.
+	for _, client := range []string{"claude-code", "codex"} {
+		s = worldOf(t, client, "a", "b")
+		m = ask(t, s, "a", "b", "q")
+		deliver(t, s, "b", PointStart)
+		deliver(t, s, "b", PointPrompt)
+		repeated(t, deliver(t, s, "b", PointStop), m)
+	}
 }

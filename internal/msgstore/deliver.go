@@ -53,15 +53,24 @@ const DeliveryOpening = "aimem: messages from other agents on this machine."
 // DeliverRequest is a hook's request: the point it runs at, and the time
 // by which its answer must be committed (RFC 3339). An answer that would
 // commit later is rolled back: the hook has stopped waiting, so nothing it
-// would have put in may be marked as put in. Context marks a prompt ask
-// made before a model request of a turn already begun (OpenCode's), which
-// is no person's prompt and so begins no turn. The hook sends it only when
-// it is set: a service that does not know it refuses the field.
+// would have put in may be marked as put in. Turn is the OpenCode
+// plugin's label of its ask (TurnPrompt, TurnContext), "" from every other
+// client. The hook sends it only when it is set: a service that does not
+// know it refuses the field.
 type DeliverRequest struct {
 	Point    string `json:"point"`
 	Deadline string `json:"deadline,omitempty"`
-	Context  bool   `json:"context,omitempty"`
+	Turn     string `json:"turn,omitempty"`
 }
+
+// The OpenCode plugin's labels of its asks. It asks the person's prompt
+// as a start when it is the session's first ask in its process, and asks
+// before each model request as a prompt, so the point alone does not say
+// whether an ask begins a turn.
+const (
+	TurnPrompt  = "prompt"  // an ask at the person's prompt, also one asked as a start
+	TurnContext = "context" // an ask before a model request of a turn already begun
+)
 
 // errLate rolls back a delivery whose hook has stopped waiting.
 var errLate = errors.New("the hook's deadline passed")
@@ -125,8 +134,13 @@ func (s *Store) Deliver(name, session string, req DeliverRequest) (Delivery, err
 	default:
 		return Delivery{}, refuse("invalid", "point is start, prompt or stop")
 	}
-	if req.Context && req.Point != PointPrompt {
-		return Delivery{}, refuse("invalid", "context is given only with point prompt")
+	switch req.Turn {
+	case "", TurnPrompt, TurnContext:
+	default:
+		return Delivery{}, refuse("invalid", "turn is prompt or context")
+	}
+	if req.Turn != "" && req.Point == PointStop {
+		return Delivery{}, refuse("invalid", "turn is given only with point start or prompt")
 	}
 	var deadline time.Time
 	if req.Deadline != "" {
@@ -159,7 +173,7 @@ func (s *Store) Deliver(name, session string, req DeliverRequest) (Delivery, err
 		if err := tx.QueryRow(`SELECT client FROM names WHERE name = ?`, name).Scan(&client); err != nil {
 			return err
 		}
-		if out, err = s.compose(tx, name, req.Point, repeats, ws, deliveryMeasure(client)); err != nil {
+		if out, err = s.compose(tx, name, req, client, repeats, ws); err != nil {
 			return err
 		}
 		// Checked after the statuses are set and before they commit: past
@@ -222,7 +236,8 @@ ORDER BY m.at, m.conv, m.seq`, name)
 // sets the statuses. At the end of a turn the messages brought back come
 // first: each is a few header lines, and a new message that then finds no
 // room for its text goes out as its line or is counted, as always.
-func (s *Store) compose(tx *sql.Tx, name, point string, repeats []Message, ws []waiting, size func(string) int) (Delivery, error) {
+func (s *Store) compose(tx *sql.Tx, name string, req DeliverRequest, client string, repeats []Message, ws []waiting) (Delivery, error) {
+	point, size := req.Point, deliveryMeasure(client)
 	var picked []waiting
 	for _, w := range ws {
 		if point == PointStop && !w.stops() {
@@ -244,7 +259,7 @@ func (s *Store) compose(tx *sql.Tx, name, point string, repeats []Message, ws []
 			return Delivery{}, err
 		}
 	}
-	return s.apply(tx, name, point, plan)
+	return s.apply(tx, name, req, client, plan)
 }
 
 // deliveryPlan is what one delivery puts in and the status each message
@@ -309,7 +324,8 @@ func planned(tx *sql.Tx, name, point string, repeats []Message, picked []waiting
 }
 
 // apply sets the statuses of a plan and gives its text.
-func (s *Store) apply(tx *sql.Tx, name, point string, p deliveryPlan) (Delivery, error) {
+func (s *Store) apply(tx *sql.Tx, name string, req DeliverRequest, client string, p deliveryPlan) (Delivery, error) {
+	point := req.Point
 	if len(p.parts) == 0 {
 		return Delivery{}, nil
 	}
@@ -325,7 +341,7 @@ func (s *Store) apply(tx *sql.Tx, name, point string, p deliveryPlan) (Delivery,
 			switch st {
 			case "read":
 				if raised {
-					if err := markDue(tx, w.m, name, point, now); err != nil {
+					if err := markDue(tx, w.m, name, req, client, now); err != nil {
 						return Delivery{}, err
 					}
 				}

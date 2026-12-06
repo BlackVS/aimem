@@ -36,14 +36,14 @@ CREATE INDEX due_replies_by_name ON due_replies(name, point);`)
 // every mark of the name goes. A person's prompt ends the turn before it:
 // the marks set at a prompt go, and those set at a start are adopted,
 // since a start's delivery is read with the first prompt. The ask before
-// a model request of a turn already begun (OpenCode's, Context) clears
+// a model request of a turn already begun (OpenCode's, TurnContext) clears
 // nothing.
 func turnBegins(tx *sql.Tx, name string, req DeliverRequest) error {
 	switch {
 	case req.Point == PointStart:
 		_, err := tx.Exec(`DELETE FROM due_replies WHERE name = ?`, name)
 		return err
-	case req.Point == PointPrompt && !req.Context:
+	case req.Point == PointPrompt && req.Turn != TurnContext:
 		if _, err := tx.Exec(`DELETE FROM due_replies WHERE name = ? AND point = 'prompt'`, name); err != nil {
 			return err
 		}
@@ -55,13 +55,21 @@ func turnBegins(tx *sql.Tx, name string, req DeliverRequest) error {
 
 // markDue marks a message a delivery has just raised to read, when it
 // asks for a reply and the delivery is not the end of a turn, which is
-// the message's own moment already.
-func markDue(tx *sql.Tx, m Message, name, point, now string) error {
-	if point == PointStop || !m.ReplyRequired || m.From == ServiceSender {
+// the message's own moment already. For a name registered for OpenCode it
+// marks only an ask its plugin labelled: an older plugin's asks do not say
+// which begins a turn, so it gets no repeat. A mark is a start's only when
+// the start comes before the person's prompt, as Claude Code's and Codex's
+// do; every labelled ask is already in the person's turn.
+func markDue(tx *sql.Tx, m Message, name string, req DeliverRequest, client, now string) error {
+	if req.Point == PointStop || !m.ReplyRequired || m.From == ServiceSender {
 		return nil
 	}
-	if point != PointStart {
-		point = PointPrompt
+	if client == "opencode" && req.Turn == "" {
+		return nil
+	}
+	point := PointPrompt
+	if req.Point == PointStart && req.Turn == "" {
+		point = PointStart
 	}
 	_, err := tx.Exec(`INSERT OR IGNORE INTO due_replies(conv, seq, name, point, at) VALUES(?,?,?,?,?)`, convNum(m), m.Seq, name, point, now)
 	return err
@@ -70,19 +78,22 @@ func markDue(tx *sql.Tx, m Message, name, point, now string) error {
 // dueAtEnd ends the turn's marks: it gives the messages to bring back,
 // oldest first, and deletes every mark of the name. A message is brought
 // back only while this recipient has not replied (its status is still
-// read), its conversation is not held, and its sender and this recipient
-// are participants and the sender's name is active, so that a reply can
-// reach the sender.
+// read), its conversation is not held, its sender is a participant with
+// an active name, and this recipient is a participant whose admission
+// still covers the message (the rule of waitingFor and of a reply), so
+// that a reply can be given and can reach the sender.
 func dueAtEnd(tx *sql.Tx, name string) ([]Message, error) {
 	const added = `(SELECT action FROM admissions a WHERE a.conv = d.conv AND a.name = %s ORDER BY a.id DESC LIMIT 1) = 'added'`
 	rows, err := tx.Query(`SELECT d.conv, d.seq FROM due_replies d
 JOIN recipients r ON r.conv = d.conv AND r.seq = d.seq AND r.name = d.name
 JOIN messages m ON m.conv = d.conv AND m.seq = d.seq
 JOIN names n ON n.name = m.sender
+JOIN admissions a ON a.conv = d.conv AND a.name = d.name
+ AND a.id = (SELECT MAX(id) FROM admissions b WHERE b.conv = a.conv AND b.name = a.name)
 WHERE d.name = ? AND r.status = 'read' AND n.state = 'active'
+ AND a.action = 'added' AND m.seq >= a.from_seq
  AND NOT EXISTS (SELECT 1 FROM holds h WHERE h.conv = d.conv AND h.released_at = '')
  AND `+strings.Replace(added, "%s", "m.sender", 1)+`
- AND `+strings.Replace(added, "%s", "d.name", 1)+`
 ORDER BY m.at, d.conv, d.seq`, name)
 	if err != nil {
 		return nil, err

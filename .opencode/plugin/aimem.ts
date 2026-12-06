@@ -249,11 +249,12 @@ function isDelivery(text: string): boolean {
 // The frame, the bounds and the delivery record are the command's and the
 // service's; the plugin only carries the text. ok is false when the run
 // failed or timed out, which never fails the session.
-function askDeliver(directory: string, event: string, sessionID: string, context = false): Promise<DeliverAnswer> {
+function askDeliver(directory: string, event: string, sessionID: string, label?: "prompt" | "context"): Promise<DeliverAnswer> {
   const failed: DeliverAnswer = { ok: false, text: "", refuse: false }
-  // aimem_point "context": an ask before a model request of a turn already
-  // begun, sent as a prompt, which ends no turn. An older aimem ignores it.
-  const input = JSON.stringify({ hook_event_name: event, session_id: sessionID, cwd: directory, ...(context ? { aimem_point: "context" } : {}) })
+  // aimem_point labels the ask: "prompt" at the person's prompt, also when
+  // it is asked as a start, and "context" before a model request of a turn
+  // already begun. An older aimem ignores it.
+  const input = JSON.stringify({ hook_event_name: event, session_id: sessionID, cwd: directory, ...(label ? { aimem_point: label } : {}) })
   return new Promise((resolve) => {
     // Bytes, decoded once at the end: a character split between two reads
     // stays whole.
@@ -818,14 +819,14 @@ async function setupV2(ctx: any) {
   // after one that got a line instead of a delivery is a start again, and
   // only a prompt uses that. The end of a turn is always Stop, and its
   // failure, which may come after the next turn began, touches no state.
-  // Set once the prompt hook is in: only then is a context ask no turn's
-  // beginning. Without it a context ask is sent as a plain prompt, which
-  // ends the turn's marks and so loses only the repeat.
+  // Set once the prompt hook is in: only then do the asks say which one is
+  // the person's prompt, so they are labelled. Without it no ask is
+  // labelled, and the service marks nothing for the repeat.
   let promptHooked = false
   const ask = async (sid: string, point: "prompt" | "context" | "stop") => {
     const start = point === "prompt" ? !claimed.has(sid) || reclaim.has(sid) : point === "context" && !claimed.has(sid)
     const event = point === "stop" ? "Stop" : start ? "SessionStart" : "UserPromptSubmit"
-    const a = await askDeliver(directory, event, sid, promptHooked && point === "context" && event === "UserPromptSubmit")
+    const a = await askDeliver(directory, event, sid, promptHooked && point !== "stop" ? point : undefined)
     if (point === "stop") return { ...a, start }
     if (!a.ok) {
       quiet.add(sid)

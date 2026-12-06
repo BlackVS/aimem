@@ -40,11 +40,15 @@ currently 27); a binary refuses a database newer than it understands.
   from an earlier version gets the table empty: a message read and
   unanswered before the upgrade is not brought back. aimem 0.15.1 and
   earlier refuse to open a `messages.db` of schema 5.
-- **The OpenCode plugin's ask before a model request** adds
-  `"aimem_point": "context"` to the input it gives `aimem deliver`, so the
-  service does not take it for the person's prompt, which ends the turn's
-  marks. An older plugin with this aimem, or this plugin with an older
-  aimem, gives no repeat in OpenCode and changes nothing else.
+- **The OpenCode plugin labels its asks** in the input it gives `aimem
+  deliver`: `"aimem_point": "prompt"` at the person's prompt (also the
+  first one, which it asks as a start) and `"aimem_point": "context"`
+  before a model request, so the service knows which ask begins a turn.
+  The service marks an OpenCode name's message for the repeat only at a
+  labelled ask: an older plugin with this aimem, or this plugin with an
+  older aimem, gives no repeat in OpenCode and changes nothing else. A
+  local service of an older version, run by hand rather than by the
+  installer, refuses the label until it is restarted.
 
 ## [0.15.1] — 2026-12-05
 

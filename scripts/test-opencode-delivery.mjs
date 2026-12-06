@@ -368,12 +368,13 @@ test('row 18: an item the plugin put in is not journaled as the person\'s reques
   await w.stop();
 });
 
-// The repeat (task 01a2474c): the service ends a turn's marks at a person's
-// prompt, so the ask before a model request says it is none.
+// The repeat (task 01a2474c): the plugin labels each ask, so the service
+// knows which one is the person's prompt, also the first one, which goes as
+// a start.
 const repeat = (addr) => `${OPENING}\nat the end of your turn\n\n${addr} from local:a at now\nreply required\nsubject: asks\n` +
   'aimem put this message in whole earlier in this turn, and it has no reply from you yet; its text is above.';
 
-test('repeat: only the ask before a model request carries aimem_point "context"; a start, a prompt and an end do not', async () => {
+test('repeat: a prompt-hook ask is labelled prompt, also the first one sent as a start; a request\'s ask context; an end none', async () => {
   const w = await world([{out: ''}, {out: ''}, {out: ''}, {out: ''}]);
   await w.prompt('r1');
   await w.request('r1');
@@ -382,11 +383,11 @@ test('repeat: only the ask before a model request carries aimem_point "context";
   await waitFor(() => delivers().length === 4, 'the end ask');
   const d = delivers();
   assert.deepEqual(d.map((c) => [c.input.hook_event_name, c.input.aimem_point]),
-    [['SessionStart', undefined], ['UserPromptSubmit', 'context'], ['UserPromptSubmit', undefined], ['Stop', undefined]]);
+    [['SessionStart', 'prompt'], ['UserPromptSubmit', 'context'], ['UserPromptSubmit', 'prompt'], ['Stop', undefined]]);
   await w.stop();
 });
 
-test('repeat: without a prompt hook an ask before a model request is a plain prompt, so it ends the marks (no repeat)', async () => {
+test('repeat: without a prompt hook no ask is labelled, so the service marks nothing (no repeat)', async () => {
   const w = await world([{out: ''}, {out: ''}], {promptHook: false});
   await w.request('r2');
   await w.request('r2');
