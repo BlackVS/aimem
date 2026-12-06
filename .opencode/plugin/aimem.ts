@@ -770,11 +770,12 @@ function handoffText(file: string, size: number): string {
 
 // handoffProbe is how the context hook recognises the handoff in a
 // request: the file's own first 200 characters, trimmed, read from its
-// first 1 KiB (at least 256 characters, so a character the read cuts lies
-// past them). It is taken from the file, never from handoffText's output,
-// whose cut and note are the plugin's and never in OpenCode's copy.
+// first HANDOFF_INJECT_LIMIT bytes. For a file within the limit that is
+// the whole file, so the probe is the one the hook always used. It is
+// taken from the file, never from handoffText's output, whose cut and note
+// are the plugin's and never in OpenCode's copy.
 function handoffProbe(file: string): string {
-  const buf = Buffer.alloc(1024)
+  const buf = Buffer.alloc(HANDOFF_INJECT_LIMIT)
   const fd = fs.openSync(file, "r")
   let n = 0
   try {
@@ -1245,8 +1246,12 @@ async function setupV2(ctx: any) {
             // itself, as 2.0.30 and later do), the plugin adds no copy, and
             // over the limit only the note. The system prompt is built anew
             // for each request, so the note goes into each, as the copy did.
+            // Over the limit a probe shorter than 200 characters (a file
+            // that opens with nearly 8 KiB of blanks) is too weak to say
+            // OpenCode carries it, and the note would then be false.
             const probe = handoffProbe(file)
-            if (probe && existing.includes(probe)) {
+            const strong = st.size <= HANDOFF_INJECT_LIMIT || probe.length >= 200
+            if (strong && existing.includes(probe)) {
               if (st.size > HANDOFF_INJECT_LIMIT) e.system.push({ type: "text", text: handoffOverNote(st.size) })
             } else if (body.trim()) {
               e.system.push({ type: "text", text: `Instructions from: ${file}\n${body}` })

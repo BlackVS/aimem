@@ -721,7 +721,7 @@ test('H4: a first paragraph past the limit: OpenCode\'s copy is recognised by th
   }
 });
 
-test('H5: a handoff whose first 1 KiB is blank gives no probe, so a request without OpenCode\'s copy gets the plugin\'s', async () => {
+test('H5: a handoff that opens with a kilobyte of blanks is still found by its text, so a request without OpenCode\'s copy gets the plugin\'s', async () => {
   const saved = process.env.PATH;
   process.env.PATH = installed;
   try {
@@ -732,6 +732,57 @@ test('H5: a handoff whose first 1 KiB is blank gives no probe, so a request with
     assert.equal(sys.length, 1, 'one part: the plugin\'s copy');
     assert.ok(fold(sys[0]).startsWith(pluginCopy(dir, '')), 'the plugin\'s copy, not the note alone');
     await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+// The probe's table (external review 2, B2): file size by leading blanks
+// by what the request carries gives what the hook adds. Expectations first.
+// `none`: nothing; `note`: the limit note alone; `copy`: the plugin's copy
+// (over the limit: the cut head and its note).
+const LEAD = {none: '', some: ' '.repeat(1023), near: ' '.repeat(8100), all: ' '.repeat(8192)};
+const PROBE_TABLE = {
+  //              present  absent  unrelated
+  'within/none': ['none', 'copy', 'copy'],
+  'within/some': ['none', 'copy', 'copy'],
+  'within/near': ['none', 'copy', 'copy'],
+  'within/all': ['none', 'none', 'none'],
+  'over/none': ['note', 'copy', 'copy'],
+  'over/some': ['note', 'copy', 'copy'],
+  'over/near': ['copy', 'copy', 'copy'],
+  'over/all': ['copy', 'copy', 'copy'],
+};
+const UNRELATED = '# Project rules\nbe brief';
+const HANDOFF_TEXT = '# Handoff\nResume the migration.\n';
+
+test('H6: the probe table, file size by leading blanks by what the request carries', async () => {
+  const saved = process.env.PATH;
+  process.env.PATH = installed;
+  try {
+    for (const [cell, row] of Object.entries(PROBE_TABLE)) {
+      const [size, lead] = cell.split('/');
+      let body = lead === 'all' && size === 'within' ? LEAD.all : LEAD[lead] + HANDOFF_TEXT;
+      if (size === 'over') body += Array.from({length: 400}, (_, i) => `- item ${i}: an old line kept for the record\n`).join('');
+      assert.equal(Buffer.byteLength(body) > 8192, size === 'over', `${cell}: the fixture's size`);
+      const dir = handoffProject(body);
+      const w = await world([], {launch: dir});
+      for (const [i, carries] of ['present', 'absent', 'unrelated'].entries()) {
+        const given = carries === 'present' ? [openCodeCopy(dir, body)] : carries === 'unrelated' ? [UNRELATED] : [];
+        const sys = await requestWith(w, 'h6', given);
+        const where = `${cell} / ${carries}`;
+        const added = sys.slice(given.length);
+        assert.deepEqual(sys.slice(0, given.length), given, `${where}: what the request carried is kept`);
+        if (row[i] === 'none') assert.deepEqual(added, [], `${where}: nothing added`);
+        if (row[i] === 'note') assert.deepEqual(added, [OVER_NOTE(Buffer.byteLength(body))], `${where}: the note alone`);
+        if (row[i] === 'copy') {
+          assert.equal(added.length, 1, `${where}: one part`);
+          assert.ok(fold(added[0]).startsWith(pluginCopy(dir, '')), `${where}: the plugin's copy`);
+          assert.equal(added[0].includes('session-start limit; only its first'), size === 'over', `${where}: cut with the note only over the limit`);
+        }
+      }
+      await w.stop();
+    }
   } finally {
     process.env.PATH = saved;
   }
