@@ -467,6 +467,13 @@ async function logged(fn) {
   return lines;
 }
 const NOT_JOURNALED = 'so this session is not journaled and gets no messages from other agents.';
+const NONE_LINE = 'aimem: the OpenCode plugin found no usable `aimem` on the PATH OpenCode started with ' +
+  `(it uses only absolute PATH entries outside the open checkout), ${NOT_JOURNALED} ` +
+  'Install aimem (its client install guide), then restart OpenCode.';
+const insideLine = (top, bin) => `aimem: the OpenCode plugin found \`aimem\` only inside the open checkout \`${top}\` ` +
+  `(\`${bin}\`), and it never runs one from there, ${NOT_JOURNALED} ` +
+  `Put an installed \`aimem\` in a PATH directory outside \`${top}\`, then restart OpenCode.`;
+const noticeLines = (lines) => lines.filter((l) => l.startsWith('aimem: the OpenCode plugin found'));
 
 test('P2: with only planted aimem copies the plugin runs none, says why once, and the session goes on', async () => {
   const saved = process.env.PATH;
@@ -485,7 +492,7 @@ test('P2: with only planted aimem copies the plugin runs none, says why once, an
     });
     const top = fs.realpathSync(project);
     const line = `aimem: the OpenCode plugin found \`aimem\` only inside the open checkout \`${top}\` ` +
-      `(\`${path.join(project, 'aimem' + exe)}\`), and it never runs one from there, ${NOT_JOURNALED} ` +
+      `(\`${path.join(top, 'aimem' + exe)}\`), and it never runs one from there, ${NOT_JOURNALED} ` +
       `Put an installed \`aimem\` in a PATH directory outside \`${top}\`, then restart OpenCode.`;
     assert.deepEqual(calls(), [], 'no aimem ran, a planted one least of all');
     assert.deepEqual(w.synthetic, [{sessionID: 'p2', text: line, resume: false}], 'the one line, once, as an item without a turn');
@@ -501,8 +508,7 @@ test('P2: with only planted aimem copies the plugin runs none, says why once, an
 test('P5: with no aimem anywhere on PATH the line says so, once per process, also across sessions', async () => {
   const saved = process.env.PATH;
   process.env.PATH = fs.mkdtempSync(path.join(tmp, 'empty-'));
-  const line = `aimem: the OpenCode plugin found no \`aimem\` on the PATH OpenCode started with, ${NOT_JOURNALED} ` +
-    'Install aimem (its client install guide), then restart OpenCode.';
+  const line = NONE_LINE;
   try {
     let w;
     const lines = await logged(async () => {
@@ -526,6 +532,90 @@ test('P5: with no aimem anywhere on PATH the line says so, once per process, als
     assert.deepEqual(v.synthetic, []);
     assert.deepEqual(alone.filter((l) => l.startsWith('aimem: the OpenCode plugin found')), [line]);
     await v.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+// The notice's decision: one PATH entry (its kind) by what sits there
+// gives a run, wording 1 (none usable) or wording 2 (only inside the open
+// checkout). Expectations first; off Windows a file without the execute
+// bit is a column of its own (Windows has no such bit).
+const RUNS = 'runs';
+const NOTICE_TABLE = {
+  //                 executable  non-exec  directory  nothing
+  'absolute outside': [RUNS, 1, 1, 1],
+  'absolute inside': [2, 1, 1, 1],
+  'relative inside': [2, 1, 1, 1],
+  'relative outside': [1, 1, 1, 1],
+  'empty': [2, 1, 1, 1],
+};
+const CONTENTS = ['executable', 'non-exec', 'directory', 'nothing'];
+
+test('N: the notice table, every PATH entry kind by what sits there', async () => {
+  const saved = process.env.PATH;
+  let cell = 0;
+  try {
+    for (const [kind, row] of Object.entries(NOTICE_TABLE)) {
+      for (const [i, what] of CONTENTS.entries()) {
+        if (what === 'non-exec' && process.platform === 'win32') continue;
+        const base = fs.mkdtempSync(path.join(tmp, `notice-${cell++}-`));
+        const top = path.join(base, 'checkout');
+        const out = path.join(base, 'out');
+        fs.mkdirSync(path.join(top, '.git'), {recursive: true});
+        fs.mkdirSync(path.join(top, 'bin'));
+        fs.mkdirSync(out);
+        const [dir, entry] = {
+          'absolute outside': [out, out],
+          'absolute inside': [path.join(top, 'bin'), path.join(top, 'bin')],
+          'relative inside': [path.join(top, 'bin'), 'bin'],
+          'relative outside': [out, path.join('..', 'out')],
+          'empty': [top, ''],
+        }[kind];
+        const bin = path.join(dir, 'aimem' + exe);
+        if (what === 'executable' || what === 'non-exec') {
+          fs.copyFileSync(path.join(installed, 'aimem' + exe), bin);
+          fs.chmodSync(bin, what === 'executable' ? 0o755 : 0o644);
+        } else if (what === 'directory') {
+          fs.mkdirSync(bin);
+        }
+        process.env.PATH = entry;
+        if (row[i] === RUNS) allowedExe.add(fs.realpathSync(dir));
+        let w;
+        const lines = await logged(async () => {
+          w = await world([], {launch: top});
+          await w.prompt('n');
+          await new Promise((r) => setTimeout(r, 50));
+        });
+        const want = row[i] === RUNS ? [] : [row[i] === 1 ? NONE_LINE : insideLine(fs.realpathSync(top), path.join(fs.realpathSync(dir), 'aimem' + exe))];
+        const where = `${kind} / ${what}`;
+        assert.deepEqual(w.synthetic.map((x) => x.text).filter((t) => t.startsWith('aimem: the OpenCode plugin found')), want, `${where}: the item`);
+        assert.deepEqual(noticeLines(lines), want, `${where}: the log`);
+        assert.equal(calls().length > 0, row[i] === RUNS, `${where}: whether an aimem ran`);
+        await w.stop();
+      }
+    }
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test('N: an aimem gone between a turn\'s prompt and its end is said at the end, in the session, not used up by the submit', async () => {
+  const saved = process.env.PATH;
+  try {
+    let w;
+    const lines = await logged(async () => {
+      w = await world([{out: ''}]);
+      await w.prompt('g');
+      process.env.PATH = fs.mkdtempSync(path.join(tmp, 'gone-'));
+      w.emit('session.text.ended', {sessionID: 'g', text: 'a reply', assistantMessageID: 'a1'});
+      w.emit('session.execution.succeeded', {sessionID: 'g'});
+      await waitFor(() => w.synthetic.length > 0, 'the notice item');
+    });
+    assert.deepEqual(w.synthetic, [{sessionID: 'g', text: NONE_LINE, resume: false}]);
+    assert.deepEqual(noticeLines(lines), [NONE_LINE]);
+    assert.deepEqual(w.prompts, []);
+    await w.stop();
   } finally {
     process.env.PATH = saved;
   }

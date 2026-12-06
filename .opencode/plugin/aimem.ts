@@ -182,43 +182,48 @@ function checkoutTop(directory: string): string {
   }
 }
 
+// usable reports a file the plugin would run: a regular file, and off
+// Windows one it may execute.
+function usable(bin: string): boolean {
+  try {
+    if (!fs.statSync(bin).isFile()) return false
+    if (process.platform !== "win32") fs.accessSync(bin, fs.constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
 // findAimem is aimemBin's lookup with what it passed over: skipped is the
-// first `aimem` found in an entry it skipped as lying in the open checkout
-// (an entry inside it, or an empty or relative one, resolved against the
-// launch directory), for the one line that says why none is run.
+// first usable `aimem` in a directory it skipped as the open checkout or
+// inside it, reached through an entry inside it or through an empty or
+// relative one (resolved against the launch directory), for the one line
+// that says why none is run. A relative entry that resolves outside the
+// checkout is skipped too, and is not noted.
 function findAimem(directory: string): { bin: string; top: string; skipped: string } {
   const name = process.platform === "win32" ? "aimem.exe" : "aimem"
   let root = checkoutTop(directory)
   try {
     root = fs.realpathSync(root)
   } catch {}
-  let skipped = ""
-  const note = (dir: string) => {
-    const bin = path.join(dir, name)
-    if (!skipped && fs.existsSync(bin)) skipped = bin
+  const inside = (dir: string) => {
+    const rel = path.relative(root, dir)
+    return rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel)
   }
+  let skipped = ""
   for (const entry of (process.env.PATH ?? "").split(path.delimiter)) {
-    if (!entry || !path.isAbsolute(entry)) {
-      note(path.resolve(directory, entry))
-      continue
-    }
     let dir: string
     try {
-      dir = fs.realpathSync(entry)
+      dir = fs.realpathSync(path.isAbsolute(entry) ? entry : path.resolve(directory, entry))
     } catch {
       continue
     }
-    const rel = path.relative(root, dir)
-    if (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel)) {
-      note(dir) // the checkout or inside it
+    const bin = path.join(dir, name)
+    if (!entry || !path.isAbsolute(entry) || inside(dir)) {
+      if (!skipped && inside(dir) && usable(bin)) skipped = bin
       continue
     }
-    const bin = path.join(dir, name)
-    try {
-      if (!fs.statSync(bin).isFile()) continue
-      if (process.platform !== "win32") fs.accessSync(bin, fs.constants.X_OK)
-      return { bin, top: root, skipped }
-    } catch {}
+    if (usable(bin)) return { bin, top: root, skipped }
   }
   return { bin: "", top: root, skipped }
 }
@@ -238,7 +243,10 @@ function noAimemLine(directory: string): string {
       `and it never runs one from there, ${cost} Put an installed \`aimem\` in a PATH directory outside \`${f.top}\`, then restart OpenCode.`
     )
   }
-  return `aimem: the OpenCode plugin found no \`aimem\` on the PATH OpenCode started with, ${cost} Install aimem (its client install guide), then restart OpenCode.`
+  return (
+    "aimem: the OpenCode plugin found no usable `aimem` on the PATH OpenCode started with " +
+    `(it uses only absolute PATH entries outside the open checkout), ${cost} Install aimem (its client install guide), then restart OpenCode.`
+  )
 }
 
 // OUTPUT_MAX bounds what the plugin reads of a command's answer. An answer
@@ -875,9 +883,11 @@ async function setupV2(ctx: any) {
         "tune opencode.json `compaction` instead",
     )
   }
-  // noAimem says once per process that no `aimem` is run, and why: to
-  // OpenCode's log, and where the host has the channel, as an item of the
-  // session that asked, which starts no turn. Nothing else changes.
+  // noAimem says once per setup (one per project directory an OpenCode
+  // server opens) that no `aimem` is run, and why: to OpenCode's log, and
+  // where the host has the channels, as an item of the session whose ask
+  // found none, which starts no turn. A submit says it only on a host
+  // without them: there an ask always follows. Nothing else changes.
   let noticed = false
   const noAimem = async (sid?: string) => {
     if (noticed) return
@@ -886,7 +896,9 @@ async function setupV2(ctx: any) {
     console.error(line)
     if (sid && canDeliver) await putIn(sid, line)
   }
-  const postDetached = makePoster(directory, undefined, () => void noAimem())
+  const postDetached = makePoster(directory, undefined, () => {
+    if (!canDeliver) void noAimem()
+  })
   // fallbackID names a turn that ends before any model step (it is fixed
   // when the turn starts); a turn is dropped once submitted.
   const turns = new Map<
