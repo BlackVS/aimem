@@ -1241,19 +1241,25 @@ async function setupV2(ctx: any) {
           const st = fs.statSync(file)
           if (st.isFile() && st.size > 0) {
             const body = handoffText(file, st.size)
-            // What the request shows decides, never a version: when it
-            // already carries the handoff (OpenCode resolved `instructions`
-            // itself, as 2.0.30 and later do), the plugin adds no copy, and
-            // over the limit only the note. The system prompt is built anew
-            // for each request, so the note goes into each, as the copy did.
-            // Over the limit a probe shorter than 200 characters (a file
-            // that opens with nearly 8 KiB of blanks) is too weak to say
-            // OpenCode carries it, and the note would then be false.
-            const probe = handoffProbe(file)
-            const strong = st.size <= HANDOFF_INJECT_LIMIT || probe.length >= 200
-            if (strong && existing.includes(probe)) {
-              if (st.size > HANDOFF_INJECT_LIMIT) e.system.push({ type: "text", text: handoffOverNote(st.size) })
-            } else if (body.trim()) {
+            if (st.size > HANDOFF_INJECT_LIMIT) {
+              // Over the limit what the request shows decides, never a
+              // version: when it already carries the handoff (OpenCode
+              // resolved `instructions` itself, as 2.0.30 and later do), the
+              // plugin adds only the note, else its cut copy. The system
+              // prompt is built anew for each request, so the note goes into
+              // each, as the copy does. A probe shorter than 200 characters
+              // (a file that opens with nearly 8 KiB of blanks) is too weak
+              // to say OpenCode carries it, and the note would then be false.
+              const probe = handoffProbe(file)
+              if (probe.length >= 200 && existing.includes(probe)) {
+                e.system.push({ type: "text", text: handoffOverNote(st.size) })
+              } else if (body.trim()) {
+                e.system.push({ type: "text", text: `Instructions from: ${file}\n${body}` })
+              }
+            } else
+            // Skip when the handoff is already present, e.g. once OpenCode
+            // starts honoring `instructions` itself.
+            if (body.trim() && !existing.includes(body.trim().slice(0, 200))) {
               e.system.push({ type: "text", text: `Instructions from: ${file}\n${body}` })
             }
           }

@@ -748,12 +748,20 @@ const PROBE_TABLE = {
   'within/some': ['none', 'copy', 'copy'],
   'within/near': ['none', 'copy', 'copy'],
   'within/all': ['none', 'none', 'none'],
+  // External review 3, B3: a literal U+FFFD in a file within the limit is
+  // its text, matched as the base always did.
+  'within/fffd': ['none', 'copy', 'copy'],
+  'within/investigate': ['none', 'copy', 'copy'],
   'over/none': ['note', 'copy', 'copy'],
   'over/some': ['note', 'copy', 'copy'],
   'over/near': ['copy', 'copy', 'copy'],
   'over/all': ['copy', 'copy', 'copy'],
 };
 const UNRELATED = '# Project rules\nbe brief';
+// Rows whose file is not a lead of blanks before HANDOFF_TEXT, and rows
+// whose unrelated part shares more than a few characters with the file.
+const BODY_OF = {'within/fffd': '\uFFFD', 'within/investigate': 'Investigate \uFFFD'};
+const UNRELATED_OF = {'within/investigate': 'Investigate the build'};
 const HANDOFF_TEXT = '# Handoff\nResume the migration.\n';
 
 test('H6: the probe table, file size by leading blanks by what the request carries', async () => {
@@ -762,13 +770,13 @@ test('H6: the probe table, file size by leading blanks by what the request carri
   try {
     for (const [cell, row] of Object.entries(PROBE_TABLE)) {
       const [size, lead] = cell.split('/');
-      let body = lead === 'all' && size === 'within' ? LEAD.all : LEAD[lead] + HANDOFF_TEXT;
+      let body = BODY_OF[cell] ?? (lead === 'all' && size === 'within' ? LEAD.all : LEAD[lead] + HANDOFF_TEXT);
       if (size === 'over') body += Array.from({length: 400}, (_, i) => `- item ${i}: an old line kept for the record\n`).join('');
       assert.equal(Buffer.byteLength(body) > 8192, size === 'over', `${cell}: the fixture's size`);
       const dir = handoffProject(body);
       const w = await world([], {launch: dir});
       for (const [i, carries] of ['present', 'absent', 'unrelated'].entries()) {
-        const given = carries === 'present' ? [openCodeCopy(dir, body)] : carries === 'unrelated' ? [UNRELATED] : [];
+        const given = carries === 'present' ? [openCodeCopy(dir, body)] : carries === 'unrelated' ? [UNRELATED_OF[cell] ?? UNRELATED] : [];
         const sys = await requestWith(w, 'h6', given);
         const where = `${cell} / ${carries}`;
         const added = sys.slice(given.length);
@@ -778,6 +786,7 @@ test('H6: the probe table, file size by leading blanks by what the request carri
         if (row[i] === 'copy') {
           assert.equal(added.length, 1, `${where}: one part`);
           assert.ok(fold(added[0]).startsWith(pluginCopy(dir, '')), `${where}: the plugin's copy`);
+          if (size === 'within') assert.equal(fold(added[0]), pluginCopy(dir, body), `${where}: the whole file, as the base delivered it`);
           assert.equal(added[0].includes('session-start limit; only its first'), size === 'over', `${where}: cut with the note only over the limit`);
         }
       }
