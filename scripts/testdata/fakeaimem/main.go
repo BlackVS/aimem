@@ -1,8 +1,10 @@
 // Command fakeaimem stands in for aimem in scripts/test-opencode-delivery.mjs.
 // It records every call (its arguments, its input, its working directory
-// and CLAUDE_PROJECT_DIR) as one JSON line in $FAKE_AIMEM_LOG. A
-// `deliver` call answers with the next entry of $FAKE_AIMEM_SCRIPT, a JSON
-// list of {out, exit, sleep_ms, split_at}; past its end it prints nothing.
+// CLAUDE_PROJECT_DIR and its own executable) as one JSON line in
+// $FAKE_AIMEM_LOG. A `deliver` call answers with the next entry of
+// $FAKE_AIMEM_SCRIPT, a JSON list of {out, exit, sleep_ms, split_at}; past
+// its end it prints nothing. A `failure-recall` call answers with the one
+// entry in $FAKE_AIMEM_RECALL.
 // With split_at the answer is written in two writes, split at that byte,
 // with a pause between them.
 package main
@@ -32,25 +34,33 @@ func main() {
 		n = delivers(logPath)
 	}
 	wd, _ := os.Getwd()
+	self, _ := os.Executable()
 	line, _ := json.Marshal(map[string]any{
-		"args": args, "stdin": string(in), "cwd": wd,
+		"args": args, "stdin": string(in), "cwd": wd, "exe": self,
 		"claude_project_dir": os.Getenv("CLAUDE_PROJECT_DIR"),
 	})
 	if f, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 		_, _ = f.Write(append(line, '\n'))
 		_ = f.Close()
 	}
-	if !deliver {
+	var a answer
+	switch {
+	case deliver:
+		var script []answer
+		if b, err := os.ReadFile(os.Getenv("FAKE_AIMEM_SCRIPT")); err == nil {
+			_ = json.Unmarshal(b, &script)
+		}
+		if n >= len(script) {
+			return
+		}
+		a = script[n]
+	case len(args) > 0 && args[0] == "failure-recall":
+		if b, err := os.ReadFile(os.Getenv("FAKE_AIMEM_RECALL")); err == nil {
+			_ = json.Unmarshal(b, &a)
+		}
+	default:
 		return
 	}
-	var script []answer
-	if b, err := os.ReadFile(os.Getenv("FAKE_AIMEM_SCRIPT")); err == nil {
-		_ = json.Unmarshal(b, &script)
-	}
-	if n >= len(script) {
-		return
-	}
-	a := script[n]
 	time.Sleep(time.Duration(a.SleepMs) * time.Millisecond)
 	out := []byte(a.Out)
 	if a.SplitAt > 0 && a.SplitAt < len(out) {

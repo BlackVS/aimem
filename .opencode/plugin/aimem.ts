@@ -157,22 +157,69 @@ const HANDOFF_NOTE =
   "continuing; verify volatile state against git/tests; recent completed " +
   "turns are recoverable from the aimem journal."
 
-// makePoster returns postDetached for one project: it hands one payload
-// to `aimem submit` in a way that survives host-process teardown (see
-// header comment). Binary resolution: project-local build first
-// (development), else PATH (user-level install via install.sh). `$` is
-// the V1 Bun shell helper; V2 has none, so without it the spawn goes
-// through node:child_process with the same detach semantics.
+// aimemBin is the installed aimem, as an absolute path: the first `aimem`
+// (`aimem.exe` on Windows) in an absolute PATH entry outside the project's
+// directory, or "" when there is none, and the plugin then stays silent.
+// A checkout is not trusted more than the person who opened it, so the
+// plugin never runs a binary from it: not one at its root, and not one
+// reached through a relative or empty PATH entry, which would resolve
+// against the project, the working directory of every command it runs.
+// The path is resolved here, never by the runtime's lookup of a bare
+// name. Claude Code's and Codex's hooks run the `aimem` on PATH too.
 function aimemBin(directory: string): string {
-  const localBin = `${directory}/aimem${process.platform === "win32" ? ".exe" : ""}`
-  return fs.existsSync(localBin) ? localBin : "aimem"
+  const name = process.platform === "win32" ? "aimem.exe" : "aimem"
+  let root = path.resolve(directory)
+  try {
+    root = fs.realpathSync(root)
+  } catch {}
+  for (const entry of (process.env.PATH ?? "").split(path.delimiter)) {
+    if (!entry || !path.isAbsolute(entry)) continue
+    let dir: string
+    try {
+      dir = fs.realpathSync(entry)
+    } catch {
+      continue
+    }
+    const rel = path.relative(root, dir)
+    if (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel)) continue // the project or inside it
+    const bin = path.join(dir, name)
+    try {
+      if (!fs.statSync(bin).isFile()) continue
+      if (process.platform !== "win32") fs.accessSync(bin, fs.constants.X_OK)
+      return bin
+    } catch {}
+  }
+  return ""
 }
 
+// OUTPUT_MAX bounds what the plugin reads of a command's answer. An answer
+// past it is not used at all, never cut: a cut JSON answer, or a cut
+// character, would put in a text the command did not write.
+const OUTPUT_MAX = 64 * 1024
+
+// readOutput collects a child's stdout within OUTPUT_MAX. It decodes the
+// bytes once, at the end, so a character split between two reads stays
+// whole; it returns undefined when the answer passed the bound.
+function readOutput(child: any): () => string | undefined {
+  const chunks: Buffer[] = []
+  let size = 0
+  child.stdout.on("data", (c: Buffer) => {
+    size += c.length
+    if (size <= OUTPUT_MAX) chunks.push(c)
+  })
+  return () => (size > OUTPUT_MAX ? undefined : Buffer.concat(chunks).toString("utf8"))
+}
+
+// makePoster returns postDetached for one project: it hands one payload
+// to `aimem submit` in a way that survives host-process teardown (see
+// header comment). `$` is the V1 Bun shell helper; V2 has none, so without
+// it the spawn goes through node:child_process with the same detach
+// semantics.
 function makePoster(directory: string, $?: any) {
-  const bin = aimemBin(directory)
   return async (payload: unknown) => {
     try {
-      if (bin.includes("/") && !fs.existsSync(bin)) return false
+      const bin = aimemBin(directory)
+      if (!bin) return false
       const tmp = path.join(os.tmpdir(), `aimem-oc-${Date.now()}-${Math.random().toString(36).slice(2)}.json`)
       fs.writeFileSync(tmp, JSON.stringify(payload), { mode: 0o600 })
       if (process.platform === "win32") {
@@ -256,10 +303,6 @@ function askDeliver(directory: string, event: string, sessionID: string, label?:
   // already begun. An older aimem ignores it.
   const input = JSON.stringify({ hook_event_name: event, session_id: sessionID, cwd: directory, ...(label ? { aimem_point: label } : {}) })
   return new Promise((resolve) => {
-    // Bytes, decoded once at the end: a character split between two reads
-    // stays whole.
-    const chunks: Buffer[] = []
-    let size = 0
     let done = false
     const started = Date.now()
     const finish = (a: DeliverAnswer) => {
@@ -273,7 +316,9 @@ function askDeliver(directory: string, event: string, sessionID: string, label?:
       // that Claude Code started, it would name another checkout.
       const env: NodeJS.ProcessEnv = { ...process.env }
       delete env.CLAUDE_PROJECT_DIR
-      const child = spawn(aimemBin(directory), ["deliver"], {
+      const bin = aimemBin(directory)
+      if (!bin) return finish(failed)
+      const child = spawn(bin, ["deliver"], {
         stdio: ["pipe", "pipe", "ignore"],
         windowsHide: true,
         cwd: directory,
@@ -287,16 +332,12 @@ function askDeliver(directory: string, event: string, sessionID: string, label?:
         clearTimeout(timer)
         finish(failed)
       })
-      child.stdout.on("data", (c: Buffer) => {
-        if (size < 64 * 1024) {
-          chunks.push(c)
-          size += c.length
-        }
-      })
+      const output = readOutput(child)
       child.on("close", (code: number | null) => {
         clearTimeout(timer)
-        if (code !== 0) return finish(failed)
-        const text = Buffer.concat(chunks).toString("utf8").trim()
+        const out = output()
+        if (code !== 0 || out === undefined) return finish(failed)
+        const text = out.trim()
         if (!text) return finish({ ok: Date.now() - started < DELIVER_GAVE_UP_MS, text: "", refuse: false })
         try {
           const j = JSON.parse(text)
@@ -323,7 +364,6 @@ function askDeliver(directory: string, event: string, sessionID: string, label?:
 function recallFailure(directory: string, errorText: string): Promise<string> {
   if (Buffer.byteLength(errorText) > FAILURE_TEXT_MAX) return Promise.resolve("")
   return new Promise((resolve) => {
-    let out = ""
     let done = false
     const finish = (v: string) => {
       if (!done) {
@@ -332,7 +372,9 @@ function recallFailure(directory: string, errorText: string): Promise<string> {
       }
     }
     try {
-      const child = spawn(aimemBin(directory), ["failure-recall"], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true })
+      const bin = aimemBin(directory)
+      if (!bin) return finish("")
+      const child = spawn(bin, ["failure-recall"], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true })
       const timer = setTimeout(() => {
         child.kill()
         finish("")
@@ -341,11 +383,11 @@ function recallFailure(directory: string, errorText: string): Promise<string> {
         clearTimeout(timer)
         finish("")
       })
-      child.stdout.on("data", (c: Buffer) => {
-        if (out.length < 64 * 1024) out += c.toString("utf8")
-      })
+      const output = readOutput(child)
       child.on("close", () => {
         clearTimeout(timer)
+        const out = output()
+        if (out === undefined) return finish("")
         try {
           const ctx = JSON.parse(out)?.hookSpecificOutput?.additionalContext
           finish(typeof ctx === "string" ? ctx : "")

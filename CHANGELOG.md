@@ -15,6 +15,22 @@ currently 27); a binary refuses a database newer than it understands.
 
 ### Changed
 
+- **The OpenCode plugin runs only the installed `aimem`.** Before, it
+  preferred an `aimem` (`aimem.exe`) at the root of the project it was
+  opened in, at every prompt, before every model request and at each
+  failed shell call: any checkout the person opened could run its own
+  binary with their rights. It now runs the first `aimem` in an absolute
+  `PATH` entry outside the project's directory, as Claude Code's and
+  Codex's hooks do, and resolves that path itself, so a relative or empty
+  `PATH` entry never leads into the project either. A developer of aimem
+  who built `./aimem` in this repository and relied on OpenCode running
+  it now installs it, or puts its directory first on OpenCode's `PATH`
+  (docs/INSTALL-CLIENT.md).
+- **The OpenCode plugin reads a command's answer whole and within its
+  bound.** The failure recall decoded its answer read by read, which could
+  alter a character split between two reads; both readers now decode once
+  at the end, and an answer past 64 KiB is not used at all.
+
 - **A delivery's second line says truthfully when the messages came**, at
   every point of every client. A start, which is also a resume, `/clear`
   and a compaction, says "at the start of this session or of its

@@ -68,6 +68,16 @@ and keeps the plugin it loaded: after an install or an upgrade, run
 additionally asks once, in its own UI, to review-and-trust the new hooks
 before running them.
 
+The OpenCode plugin runs the installed `aimem`, as Claude Code's and
+Codex's hooks do: the first `aimem` (`aimem.exe` on Windows) in an
+absolute `PATH` entry outside the project's directory. It never runs a
+binary from the checkout: not one at the project's root, and not one
+reached through a relative or empty `PATH` entry or an entry inside the
+project. A checkout is not trusted more than the person who opened it.
+With no installed `aimem` the plugin runs nothing, and the session goes
+on. To use an `aimem` you built yourself, install it or put its
+directory, outside the checkout, first on the `PATH` OpenCode starts with.
+
 If the Windows line stops with `checksum mismatch for
 aimem-windows-amd64.exe`, or the optional block with `boot.ps1 does not
 match SHA256SUMS`, the download was cut short or changed by the CDN or a
