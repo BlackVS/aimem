@@ -702,7 +702,7 @@ it in the conversation (measured on OpenCode 2.4.2):
 | --- | --- | --- | --- |
 | A new prompt from the person | `prompt` hook | `UserPromptSubmit` | an inbox item that starts no turn (`ctx.session.synthetic` with `resume: false`), placed before the prompt |
 | Before each model request of a turn, also after a tool's result | `context` hook | `UserPromptSubmit`, with `"aimem_point": "context"` | the same; it reaches the request after the one being prepared, so the model can answer a tool's result before it sees the message, and where that request would have been the turn's last, the turn runs one more |
-| The end of a successful turn | `session.execution.succeeded` | `Stop` | only when the stop would be refused (a message with `reply_required` or `important`): the messages as a steered prompt that resumes the session (`ctx.session.prompt` with `resume: true`); with OpenCode's background server a new turn runs with them, and in a headless run on a private server (`opencode run --standalone`) no new turn runs, see the known limits |
+| The end of a successful turn | `session.execution.succeeded` | `Stop` | only when the stop would be refused (a message with `reply_required` or `important`, or the one repeat of a message left unanswered in the turn): the messages as a steered prompt that resumes the session (`ctx.session.prompt` with `resume: true`); with OpenCode's background server a new turn runs with them, and in a headless run on a private server (`opencode run --standalone`) no new turn runs, see the known limits |
 
 - **The claim.** The first ask of a session that the plugin makes in its
   process is asked as `SessionStart`, so it claims the name for the
@@ -775,7 +775,7 @@ its name (measured on codex-cli 0.172.0):
 | --- | --- | --- |
 | The session's start, and a resume (`codex exec resume`) | `SessionStart` | `hookSpecificOutput.additionalContext`; the model reads it as a message of the `developer` role |
 | A new prompt from the person | `UserPromptSubmit` | the same |
-| The end of a turn | `Stop` | only a message with `reply_required` or `important`: `{"decision":"block","reason":...}`, which continues the turn with the messages as a `user` message |
+| The end of a turn | `Stop` | only a message with `reply_required` or `important`, and the one repeat of a message left unanswered in the turn: `{"decision":"block","reason":...}`, which continues the turn with the messages as a `user` message |
 
 - **The bound counts bytes.** Codex counts a hook's text in tokens of 4
   UTF-8 bytes each, rounded up, and past 2,500 of them it cuts the text to
