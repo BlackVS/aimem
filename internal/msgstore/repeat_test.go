@@ -543,3 +543,35 @@ func TestRepeatOpenCodeFirstPrompt(t *testing.T) {
 		repeated(t, deliver(t, s, "b", PointStop), m)
 	}
 }
+
+// X1 of the second external review: a session that takes the name over
+// inside its turn did not have the turn in which the other session was
+// given the message, so its end of the turn brings nothing back, and the
+// mark goes. The session that was given it keeps it across its own claim
+// made again.
+func TestRepeatOnlyToTheSessionGivenIt(t *testing.T) {
+	s := world(t, "a", "b")
+	ask(t, s, "a", "b", "q")
+	deliver(t, s, "b", PointPrompt)
+	if _, err := s.Claim("b", "k-b", "s-b2", true); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.Deliver("b", "s-b2", DeliverRequest{Point: PointStop})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Text != "" || d.Refuse || len(d.Repeated) != 0 {
+		t.Fatalf("the new holder got:\n%+v", d)
+	}
+	if dueRows(t, s, "b") != 0 {
+		t.Fatal("the mark stayed")
+	}
+
+	s = world(t, "a", "b")
+	m := ask(t, s, "a", "b", "q")
+	deliver(t, s, "b", PointPrompt)
+	if _, err := s.Claim("b", "k-b", "s-b", false); err != nil {
+		t.Fatal(err)
+	}
+	repeated(t, deliver(t, s, "b", PointStop), m)
+}

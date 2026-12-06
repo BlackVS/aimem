@@ -602,6 +602,12 @@ the person beside it.
   person's next prompt. A turn that ends without a stop (an interrupt)
   leaves its marks to the next prompt, which takes them away: nothing is
   brought back at a later turn.
+- **Only to the session it was given to.** The mark records the session
+  the delivery put the message into, and the end of a turn brings back
+  only the marks of the session that asks. A session that takes the name
+  over, or claims it after it was released, did not have that turn, and
+  nothing is brought back to it; its first start, prompt or end of a turn
+  takes the other session's marks away.
 - **Only while a reply can still be given and is still missing:** not
   after this recipient replied (another recipient's reply does not
   count), not while its conversation is held, since the reply would be
@@ -773,8 +779,9 @@ Known limits of this version:
   A service the person runs by hand (where the installer manages none, as
   it says when it upgrades) keeps its version until it is restarted;
   until then an OpenCode session gets, at each prompt, the line that the
-  local service refused its request, and nothing before a model request.
-  Restarting `aimem serve` ends it.
+  local service refused its request, and before a model request nothing
+  but that same line when it is the first ask after the plugin started,
+  which the plugin asks as a start. Restarting `aimem serve` ends it.
 - A name registered for another client than the one its session runs in
   (an OpenCode session under a name registered for `claude-code`) cannot
   normally send: the tools take the session from the registered client.
