@@ -13,6 +13,27 @@ currently 27); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Changed
+
+- **A delivery's second line says truthfully when the messages came**, at
+  every point of every client. A start, which is also a resume, `/clear`
+  and a compaction, says "at the start of this session or of its
+  context". In OpenCode, the session's first ask at the person's prompt
+  says "with the person's new prompt", and an ask before a model request,
+  also after a tool's result or as the first ask after a restart of
+  OpenCode, says "during your turn, before your next step"; the service
+  tells them apart by the plugin's label of 0.16.0, with no new field. The
+  first line, which the journal skips, is unchanged. With a plugin older
+  than 0.16.0 the two OpenCode lines stay as before (docs/MESSAGES.md).
+- **`send`'s description carries the reply rule whole**, from the one
+  text every delivery and the server's instructions carry, and says that a
+  receipt a message marked "reply required" asks for is that message's
+  reply, beside the rule against acknowledgements nobody asked for.
+- **The end of a turn reads the header fields of its repeats in one
+  query**, instead of loading each message with its text and recipients.
+- docs/MESSAGES.md says what a slow Codex ask does: one that answers within
+  the hook's 7 seconds puts its text in.
+
 ## [0.16.0] — 2026-12-06
 
 A minor release: `messages.db` moves to schema 5, and it is one-way, since

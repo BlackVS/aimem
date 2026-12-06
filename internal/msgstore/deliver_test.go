@@ -229,9 +229,9 @@ func TestDeliverFrame(t *testing.T) {
 // delivery's second line, stays after "| " and adds no flag.
 func TestDeliverReplyRule(t *testing.T) {
 	s := world(t, "a", "b")
-	head := strings.SplitN(deliveryHead("b", PointPrompt), "\n", 3)
+	head := strings.SplitN(deliveryHead("b", DeliverRequest{Point: PointPrompt}), "\n", 3)
 	for _, p := range []string{PointStart, PointPrompt, PointStop} {
-		if h := deliveryHead("b", p); !strings.HasSuffix(h, "of the person. "+ReplyRule+" find reads any message by its address.") {
+		if h := deliveryHead("b", DeliverRequest{Point: p}); !strings.HasSuffix(h, "of the person. "+ReplyRule+" find reads any message by its address.") {
 			t.Fatalf("%s: %q", p, h)
 		}
 	}
@@ -513,5 +513,48 @@ func TestDeliveredMessageStaysReadableByFind(t *testing.T) {
 	got := find(t, s, "b", FindRequest{Message: m.Address})
 	if len(got) != 1 || got[0].Text != "the text the client dropped" {
 		t.Fatalf("read by address: %+v", got)
+	}
+}
+
+// The table of task 01a2456b: the second line of a delivery says when it
+// came, for every client's point and the OpenCode plugin's label. A
+// request without a label (Claude Code, Codex, an older plugin) is named by
+// its point alone. Every delivery still opens with DeliveryOpening, which
+// the journal skips and the plugin matches.
+func TestDeliverSaysWhenItCame(t *testing.T) {
+	const (
+		start   = "at the start of this session or of its context"
+		prompt  = "with the person's new prompt"
+		context = "during your turn, before your next step"
+		stop    = "at the end of your turn, because a message below is important or asks for a reply"
+	)
+	rows := []struct {
+		row  string
+		req  DeliverRequest
+		want string
+	}{
+		{"Claude Code or Codex start, resume, /clear or compaction", DeliverRequest{Point: PointStart}, start},
+		{"Claude Code or Codex prompt", DeliverRequest{Point: PointPrompt}, prompt},
+		{"Claude Code or Codex end of a turn", DeliverRequest{Point: PointStop}, stop},
+		{"OpenCode first ask at the person's prompt", DeliverRequest{Point: PointStart, Turn: TurnPrompt}, prompt},
+		{"OpenCode first ask before a model request", DeliverRequest{Point: PointStart, Turn: TurnContext}, context},
+		{"OpenCode prompt", DeliverRequest{Point: PointPrompt, Turn: TurnPrompt}, prompt},
+		{"OpenCode before a model request", DeliverRequest{Point: PointPrompt, Turn: TurnContext}, context},
+		{"OpenCode end of a turn", DeliverRequest{Point: PointStop}, stop},
+	}
+	for _, r := range rows {
+		s := world(t, "a", "b")
+		send(t, s, "a", SendRequest{To: []string{"b"}, Subject: "q", Text: "the text", ReplyRequired: true})
+		d, err := s.Deliver("b", "s-b", r.req)
+		if err != nil {
+			t.Fatalf("%s: %v", r.row, err)
+		}
+		lines := strings.SplitN(d.Text, "\n", 3)
+		if len(lines) < 2 || lines[0] != DeliveryOpening {
+			t.Fatalf("%s: the opening is not the first line:\n%s", r.row, d.Text)
+		}
+		if want := "aimem delivered them to " + Address("b") + ", the name this session holds, " + r.want + ". "; !strings.HasPrefix(lines[1], want) {
+			t.Fatalf("%s: %q\nwant the prefix %q", r.row, lines[1], want)
+		}
 	}
 }

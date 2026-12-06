@@ -601,3 +601,24 @@ func TestRepeatOnlyToTheSessionGivenIt(t *testing.T) {
 		t.Fatal("the mark stayed")
 	}
 }
+
+// Comment 812 of task 01a2456b: the end of a turn reads the repeats'
+// header fields in its one query. The header it writes is the one the
+// whole message gives, with every field the header shows: a reply, an
+// important message, a reply asked by a time.
+func TestRepeatHeaderFromOneQuery(t *testing.T) {
+	s := world(t, "a", "b")
+	first := ask(t, s, "b", "a", "first")
+	reply := send(t, s, "a", SendRequest{Conversation: first.Conversation, ReplyTo: first.Seq, Subject: "the reply",
+		Text: "the text of the reply", ReplyRequired: true, Important: true, ReplyBy: "2026-12-31T18:00:00Z"})
+	deliver(t, s, "b", PointPrompt)
+	conv, seq := convNum(reply), reply.Seq
+	whole, err := message(s.db, conv, seq, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := deliver(t, s, "b", PointStop)
+	if len(d.Repeated) != 1 || !strings.Contains(d.Text, repeatText(whole)) {
+		t.Fatalf("want the repeat\n%s\nin\n%s", repeatText(whole), d.Text)
+	}
+}
