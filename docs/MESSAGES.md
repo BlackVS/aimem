@@ -543,8 +543,9 @@ came, and ends with the reply rule below, whole:
 | at the end of a turn (`Stop`) | "at the end of your turn, because a message below is important or asks for a reply" |
 
 The OpenCode plugin's label of each ask (`aimem_point`, below) tells the
-service which of the middle two rows an ask is. Without it (a plugin
-older than 0.16.0), an ask is named by the point it is asked as.
+service which of the middle two rows an ask is. An ask without a label
+(a plugin older than 0.16.0, or one that could not register its prompt
+hook) is named by the point it is asked as.
 
 ### The reply rule
 
@@ -777,11 +778,12 @@ it in the conversation (measured on OpenCode 2.4.2):
 
 Known limits of this version:
 
-- With a plugin older than 0.16.0, which labels no ask, the delivery's
-  second line says the messages came "with the person's new prompt" also
-  when they come before a model request after a tool's result, and "at
-  the start of this session or of its context" at the session's first
-  ask, at the person's prompt or after a restart of OpenCode.
+- For an ask without a label (a plugin older than 0.16.0, or one that
+  could not register its prompt hook), the delivery's second line says
+  the messages came "with the person's new prompt" also when they come
+  before a model request after a tool's result, and "at the start of
+  this session or of its context" at the session's first ask, at the
+  person's prompt or after a restart of OpenCode.
 - A turn that fails or is interrupted asks nothing at its end: the
   messages still waiting come with the next prompt.
 - In a headless run on a private server (`opencode run --standalone`)

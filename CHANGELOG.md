@@ -23,8 +23,9 @@ currently 27); a binary refuses a database newer than it understands.
   also after a tool's result or as the first ask after a restart of
   OpenCode, says "during your turn, before your next step"; the service
   tells them apart by the plugin's label of 0.16.0, with no new field. The
-  first line, which the journal skips, is unchanged. With a plugin older
-  than 0.16.0 the two OpenCode lines stay as before (docs/MESSAGES.md).
+  first line, which the journal skips, is unchanged. An ask without a
+  label (a plugin older than 0.16.0, or one that could not register its
+  prompt hook) is worded by its point alone (docs/MESSAGES.md).
 - **`send`'s description carries the reply rule whole**, from the one
   text every delivery and the server's instructions carry, and says that a
   receipt a message marked "reply required" asks for is that message's
