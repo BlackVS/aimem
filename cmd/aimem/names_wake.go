@@ -1,0 +1,118 @@
+package main
+
+// aimem names wake on|off|bound and aimem names wakes: the operator's
+// settings for waking an idle session and the record of wakes
+// (docs/MESSAGES.md, "Waking an idle session").
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"text/tabwriter"
+
+	"aimem/internal/msgstore"
+)
+
+func namesWake(args []string, env namesEnv) error {
+	if len(args) == 0 {
+		return errors.New("aimem names wake needs on, off or bound (aimem names help)")
+	}
+	cmd, rest := args[0], args[1:]
+	fs := flag.NewFlagSet("wake "+cmd, flag.ContinueOnError)
+	pos, err := parseNames(fs, rest)
+	if err != nil {
+		return err
+	}
+	var ws msgstore.WakeSetting
+	switch cmd {
+	case "on", "off":
+		name, err := oneName(pos, false)
+		if err != nil {
+			return err
+		}
+		if err := namesDo(env, http.MethodPost, namePath(name, "/wake/"+cmd), nil, &ws); err != nil {
+			return err
+		}
+	case "bound":
+		if len(pos) != 2 {
+			return errors.New("give NAME and N, the wakes allowed in an hour")
+		}
+		name, err := oneName(pos[:1], false)
+		if err != nil {
+			return err
+		}
+		n, err := strconv.Atoi(pos[1])
+		if err != nil {
+			return fmt.Errorf("N is a whole number from 1 to %d, not %q", msgstore.WakeBoundMax, pos[1])
+		}
+		if err := namesDo(env, http.MethodPut, namePath(name, "/wake/bound"), map[string]int{"per_hour": n}, &ws); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("unknown names wake command %q (aimem names help)", cmd)
+	}
+	fmt.Fprintf(env.out, "%s: waking %s, at most %d wakes in an hour\n", ws.Address, onOff(ws.On), ws.PerHour)
+	return nil
+}
+
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
+}
+
+func namesWakes(args []string, env namesEnv) error {
+	fs := flag.NewFlagSet("wakes", flag.ContinueOnError)
+	pos, err := parseNames(fs, args)
+	if err != nil {
+		return err
+	}
+	name, err := oneName(pos, true)
+	if err != nil {
+		return err
+	}
+	path := "/v1/wakes"
+	if name != "" {
+		path += "?name=" + url.QueryEscape(name)
+	}
+	var out struct {
+		Settings []msgstore.WakeSetting `json:"settings"`
+		Wakes    []msgstore.WakeRecord  `json:"wakes"`
+	}
+	if err := namesDo(env, http.MethodGet, path, nil, &out); err != nil {
+		return err
+	}
+	if len(out.Settings) == 0 {
+		fmt.Fprintln(env.out, "no names are registered; register one with `aimem names register`")
+		return nil
+	}
+	tw := tabwriter.NewWriter(env.out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "ADDRESS\tWAKING\tPER HOUR\tCHANGED\tBY")
+	for _, s := range out.Settings {
+		at, by := s.UpdatedAt, s.UpdatedBy
+		if at == "" {
+			at, by = "-", "-"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\n", s.Address, onOff(s.On), s.PerHour, at, by)
+	}
+	tw.Flush()
+	fmt.Fprintln(env.out)
+	if len(out.Wakes) == 0 {
+		fmt.Fprintln(env.out, "no wakes are recorded")
+		return nil
+	}
+	tw = tabwriter.NewWriter(env.out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "TIME\tNAME\tCONVERSATION\tMESSAGE\tRESULT")
+	for _, r := range out.Wakes {
+		result := "woke (wake " + strconv.FormatInt(r.Wake, 10) + ")"
+		if r.Over {
+			result = "over the bound"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.At, msgstore.Address(r.Name), r.Conversation, r.Message, result)
+	}
+	return tw.Flush()
+}

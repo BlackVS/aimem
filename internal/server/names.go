@@ -31,6 +31,7 @@ func (s *Server) localRoutes() []Route {
 		{"GET", "/v1/names/{name}/holder", s.nameHolder, false},
 		{"GET", "/v1/names/{name}/events", s.nameEvents, false},
 	}
+	routes = append(routes, s.wakeRoutes()...)
 	return append(routes, s.conversationRoutes()...)
 }
 
@@ -248,6 +249,7 @@ func (s *Server) claimName(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("name claimed", "name", n.Name, "claim_generation", n.Claim)
+	s.waits.signal()
 	s.ok(w, n)
 }
 

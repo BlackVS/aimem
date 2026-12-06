@@ -453,7 +453,7 @@ func TestMigrationToVersion4(t *testing.T) {
 	for i := range 3 {
 		m = send(t, s, []string{"b", "a"}[i%2], SendRequest{Conversation: "local:c1", ReplyTo: m.Seq, Subject: "old" + string(rune('a'+i)), Text: "t"})
 	}
-	if _, err := s.db.Exec(rollBack5 + rollBack4 + `PRAGMA user_version = 3`); err != nil {
+	if _, err := s.db.Exec(rollBack6 + rollBack5 + rollBack4 + `PRAGMA user_version = 3`); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -476,7 +476,7 @@ func TestMigrationToVersion4(t *testing.T) {
 
 	// an empty store
 	e, eroot := open(t)
-	if _, err := e.db.Exec(rollBack5 + rollBack4 + `PRAGMA user_version = 3`); err != nil {
+	if _, err := e.db.Exec(rollBack6 + rollBack5 + rollBack4 + `PRAGMA user_version = 3`); err != nil {
 		t.Fatal(err)
 	}
 	e.Close()
