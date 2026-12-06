@@ -33,8 +33,9 @@ that such a message was not offered again.
   running Claude Code, Codex and OpenCode sessions.
 - **OpenCode 2.x keeps a background server** that outlives its sessions
   and keeps the plugin it loaded. Run `opencode service restart` once after
-  the install so that it loads this version's plugin. Until then OpenCode
-  gives no repeat at the end of a turn, and nothing else changes. The
+  the install so that it loads this version's plugin. Until then a name
+  registered for OpenCode gets no repeat at the end of a turn, and nothing
+  else changes. The
   installer does not restart it. The command was run on Linux; it was not
   run on Windows or macOS before this release.
 - **The way back.** The first open by this version adds the empty table of
@@ -53,7 +54,8 @@ What a person sees:
   refused end of the turn, in OpenCode as a resumed turn. It comes once,
   only to the session that was given it under its current claim of the
   name, and not when a reply could no longer be given or reach its
-  sender.
+  sender. It comes when it fits the end of the turn's delivery within its
+  bound; one that does not fit is left out and not brought back later.
 - The line of a message too long to show says "reply required" when it
   asks for one.
 
