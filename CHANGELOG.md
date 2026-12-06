@@ -15,17 +15,19 @@ currently 27); a binary refuses a database newer than it understands.
 
 ### Changed
 
-- **The OpenCode plugin runs only the installed `aimem`.** Before, it
-  preferred an `aimem` (`aimem.exe`) at the root of the project it was
-  opened in, at every prompt, before every model request and at each
-  failed shell call: any checkout the person opened could run its own
-  binary with their rights. It now runs the first `aimem` in an absolute
-  `PATH` entry outside the project's directory, as Claude Code's and
-  Codex's hooks do, and resolves that path itself, so a relative or empty
-  `PATH` entry never leads into the project either. A developer of aimem
-  who built `./aimem` in this repository and relied on OpenCode running
-  it now installs it, or puts its directory first on OpenCode's `PATH`
-  (docs/INSTALL-CLIENT.md).
+- **The OpenCode plugin runs the `aimem` the person's `PATH` names.**
+  Before, it preferred an `aimem` (`aimem.exe`) at the root of the
+  project it was opened in, at every prompt, before every model request
+  and at each failed shell call: any checkout the person opened could run
+  its own binary with their rights. It now runs the first `aimem` in an
+  absolute `PATH` entry outside the open checkout, as Claude Code's and
+  Codex's hooks do, and resolves that path itself: empty and relative
+  entries, and entries inside the checkout (from its top, also when
+  OpenCode starts in a subdirectory), are skipped. A link the person made
+  outside the checkout is followed. A developer of aimem who built
+  `./aimem` in this repository and relied on OpenCode running it now
+  installs it, or copies or links it into a directory outside the
+  checkout that comes first on OpenCode's `PATH` (docs/INSTALL-CLIENT.md).
 - **The OpenCode plugin reads a command's answer whole and within its
   bound.** The failure recall decoded its answer read by read, which could
   alter a character split between two reads; both readers now decode once

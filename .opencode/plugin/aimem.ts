@@ -157,18 +157,34 @@ const HANDOFF_NOTE =
   "continuing; verify volatile state against git/tests; recent completed " +
   "turns are recoverable from the aimem journal."
 
-// aimemBin is the installed aimem, as an absolute path: the first `aimem`
-// (`aimem.exe` on Windows) in an absolute PATH entry outside the project's
-// directory, or "" when there is none, and the plugin then stays silent.
-// A checkout is not trusted more than the person who opened it, so the
-// plugin never runs a binary from it: not one at its root, and not one
-// reached through a relative or empty PATH entry, which would resolve
-// against the project, the working directory of every command it runs.
-// The path is resolved here, never by the runtime's lookup of a bare
-// name. Claude Code's and Codex's hooks run the `aimem` on PATH too.
+// aimemBin is the `aimem` the person's PATH names, as an absolute path:
+// the first `aimem` (`aimem.exe` on Windows) in an absolute PATH entry
+// outside the open checkout, or "" when there is none, and the plugin then
+// stays silent. A checkout is not trusted more than the person who opened
+// it, so the plugin never takes an `aimem` because it lies in the open
+// checkout: an empty or relative entry (which would resolve against the
+// launch directory, the working directory of every command it runs) and
+// an entry inside the checkout are skipped. The checkout is its top, the
+// first directory up from the launch directory that holds a .git entry,
+// else the launch directory itself. A link the person made outside the
+// checkout is followed where it leads. The path is resolved here, never by
+// the runtime's lookup of a bare name. Claude Code's and Codex's hooks run
+// the `aimem` on PATH too.
+function checkoutTop(directory: string): string {
+  for (let d = path.resolve(directory); ; ) {
+    try {
+      fs.lstatSync(path.join(d, ".git"))
+      return d
+    } catch {}
+    const up = path.dirname(d)
+    if (up === d) return path.resolve(directory)
+    d = up
+  }
+}
+
 function aimemBin(directory: string): string {
   const name = process.platform === "win32" ? "aimem.exe" : "aimem"
-  let root = path.resolve(directory)
+  let root = checkoutTop(directory)
   try {
     root = fs.realpathSync(root)
   } catch {}
@@ -181,7 +197,7 @@ function aimemBin(directory: string): string {
       continue
     }
     const rel = path.relative(root, dir)
-    if (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel)) continue // the project or inside it
+    if (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel)) continue // the checkout or inside it
     const bin = path.join(dir, name)
     try {
       if (!fs.statSync(bin).isFile()) continue
@@ -215,6 +231,10 @@ function readOutput(child: any): () => string | undefined {
 // header comment). `$` is the V1 Bun shell helper; V2 has none, so without
 // it the spawn goes through node:child_process with the same detach
 // semantics.
+// V1_SUBMIT is the 1.x Bun-shell submit's script, with the binary as $0
+// and the payload file as $1.
+const V1_SUBMIT = 'nohup "$0" submit < "$1" >/dev/null 2>&1 && rm -f "$1" &'
+
 function makePoster(directory: string, $?: any) {
   return async (payload: unknown) => {
     try {
@@ -237,8 +257,9 @@ function makePoster(directory: string, $?: any) {
         return true
       }
       if (typeof $ === "function") {
-        const cmd = `nohup "${bin}" submit < "${tmp}" >/dev/null 2>&1 && rm -f "${tmp}" &`
-        await $`bash -c ${cmd}`.quiet()
+        // Paths travel as positional parameters, never spliced into the
+        // script: Bun's `$` passes each interpolation as one argument.
+        await $`bash -c ${V1_SUBMIT} ${bin} ${tmp}`.quiet()
         return true
       }
       // Paths travel as positional parameters, never spliced into the

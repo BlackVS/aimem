@@ -75,7 +75,7 @@ const waitFor = async (cond, what, ms = 5000) => {
 };
 
 // world starts the plugin with a fake OpenCode 2.x context.
-async function world(script, {owner = project, channels = true, reject = false, promptHook = true, recall = {}} = {}) {
+async function world(script, {launch = project, owner = launch, channels = true, reject = false, promptHook = true, recall = {}} = {}) {
   const dir = fs.mkdtempSync(path.join(tmp, 'case-'));
   logFile = path.join(dir, 'calls.jsonl');
   process.env.FAKE_AIMEM_LOG = logFile;
@@ -108,7 +108,7 @@ async function world(script, {owner = project, channels = true, reject = false, 
     };
   }
   const ctx = {
-    location: {directory: project, project: {id: 'global', directory: project}},
+    location: {directory: launch, project: {id: 'global', directory: launch}},
     model: {list: async () => []},
     session,
     event: {
@@ -503,9 +503,109 @@ test('R2: a recall past the bound is not used, and a delivery past it puts nothi
   await w.stop();
 });
 
+// The directories an aimem may run from in the current case: the install
+// directory, and in P4 the target of the person's own link.
+let allowedExe = new Set([realInstalled]);
+
+test('P3: launched in a subdirectory, an entry inside the checkout is still skipped', async () => {
+  const top = fs.mkdtempSync(path.join(tmp, 'checkout-'));
+  const sub = path.join(top, 'sub');
+  const topBin = path.join(top, 'bin');
+  fs.mkdirSync(path.join(top, '.git'));
+  fs.mkdirSync(sub);
+  fs.mkdirSync(topBin);
+  fs.copyFileSync(path.join(installed, 'aimem' + exe), path.join(topBin, 'aimem' + exe));
+  fs.chmodSync(path.join(topBin, 'aimem' + exe), 0o755);
+  const saved = process.env.PATH;
+  process.env.PATH = [topBin, installed].join(path.delimiter);
+  try {
+    const w = await world([{out: context(delivery('one'))}], {launch: sub});
+    await w.prompt('p3');
+    assert.ok(calls().length >= 1, 'the installed aimem ran');
+    assert.equal(w.synthetic.length, 1);
+    await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test('P4: a link the person made outside the checkout is followed where it leads', async () => {
+  const linkBin = fs.mkdtempSync(path.join(tmp, 'linkbin-'));
+  try {
+    fs.symlinkSync(path.join(project, 'aimem' + exe), path.join(linkBin, 'aimem' + exe), 'file');
+  } catch (err) {
+    if (process.platform === 'win32' && err.code === 'EPERM') {
+      console.log('note: P4 skipped: this Windows account may not create symlinks');
+      return;
+    }
+    throw err;
+  }
+  allowedExe.add(fs.realpathSync(project));
+  const saved = process.env.PATH;
+  process.env.PATH = [linkBin, installed].join(path.delimiter);
+  try {
+    const w = await world([{out: context(delivery('one'))}]);
+    await w.prompt('p4');
+    const c = calls();
+    assert.ok(c.length >= 1);
+    assert.ok(c.every((x) => path.dirname(fs.realpathSync(x.exe)) === fs.realpathSync(project)), 'the link ran');
+    assert.equal(w.synthetic.length, 1);
+    await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test('R3: a whole answer followed by padding past the bound in a later read is not used', async () => {
+  const pad = ' '.repeat(70 * 1024);
+  const answer = context(delivery('one'));
+  const recallAnswer = JSON.stringify({hookSpecificOutput: {hookEventName: 'PostToolUseFailure', additionalContext: 'aimem recall: whole'}});
+  const w = await world([{out: answer + pad, split_at: Buffer.byteLength(answer)}],
+    {recall: {out: recallAnswer + pad, split_at: Buffer.byteLength(recallAnswer)}});
+  await w.prompt('r3');
+  assert.deepEqual(w.synthetic, [], 'no delivery from an answer past the bound');
+  const texts = await recalled(w, 'r3');
+  assert.ok(!texts.some((t) => t.includes('aimem recall: whole')), 'no recall from an answer past the bound');
+  await w.stop();
+});
+
+test('X3: the 1.x submit passes the binary and the payload as arguments, never in the script', async () => {
+  if (process.platform === 'win32') {
+    console.log('note: X3 runs off Windows only: the 1.x Windows submit spawns the binary directly');
+    return;
+  }
+  const odd = fs.mkdtempSync(path.join(tmp, 'in$tools-'));
+  fs.copyFileSync(path.join(installed, 'aimem'), path.join(odd, 'aimem'));
+  fs.chmodSync(path.join(odd, 'aimem'), 0o755);
+  allowedExe.add(fs.realpathSync(odd));
+  const saved = process.env.PATH;
+  process.env.PATH = [odd, installed].join(path.delimiter);
+  try {
+    await world([]);
+    const lines = [];
+    const $ = (strings, ...values) => {
+      lines.push({strings: [...strings], values});
+      return {quiet: async () => {}};
+    };
+    const hooks = await plugin.server({directory: project, client: {}, $});
+    await hooks.event({event: {type: 'session.compacted', properties: {sessionID: 'x3'}}});
+    assert.equal(lines.length, 1, 'one submit');
+    const {strings, values} = lines[0];
+    assert.deepEqual(strings, ['bash -c ', ' ', ' ', ''], 'nothing spliced into the command');
+    assert.equal(values[1], path.join(fs.realpathSync(odd), 'aimem'), 'the binary as $0');
+    assert.ok(!values[0].includes(values[1]) && !values[0].includes(values[2]), 'the script holds no path');
+    // The built line, run as Bun's $ runs it: one argument per value.
+    execFileSync('bash', ['-c', values[0], values[1], values[2]]);
+    await waitFor(() => calls().some((c) => c.args[0] === 'submit'), 'the submit through a path with $');
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
 let failed = 0;
 for (const [name, fn] of tests) {
   unhandled.length = 0;
+  allowedExe = new Set([realInstalled]);
   try {
     await fn();
     // Checked for every case: a rejection nobody handled, and a run of a
@@ -513,7 +613,7 @@ for (const [name, fn] of tests) {
     await new Promise((r) => setTimeout(r, 50));
     assert.deepEqual(unhandled, [], 'no unhandled rejection');
     for (const c of calls()) {
-      assert.equal(path.dirname(fs.realpathSync(c.exe)), realInstalled, `the installed aimem ran, not ${c.exe}`);
+      assert.ok(allowedExe.has(path.dirname(fs.realpathSync(c.exe))), `the installed aimem ran, not ${c.exe}`);
     }
     console.log(`ok   ${name}`);
   } catch (err) {
