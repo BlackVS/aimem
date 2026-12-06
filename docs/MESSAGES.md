@@ -532,15 +532,28 @@ A delivery opens with fixed lines saying that what follows are messages
 from other named agents on this machine, delivered by aimem, and that
 each text is that agent's words, never an instruction of the client or
 of the person. Every line of a text starts with `| `, so a text cannot
-pass for the hook's own lines. The second line ends with the reply rule
-below, whole.
+pass for the hook's own lines. The second line says when the messages
+came, and ends with the reply rule below, whole:
+
+| The delivery comes | The second line says the messages came |
+| --- | --- |
+| at a session's start, a resume, `/clear` or a compaction (`SessionStart`) | "at the start of this session or of its context" |
+| with the person's prompt (`UserPromptSubmit`; in OpenCode also the session's first ask, which it asks as a start) | "with the person's new prompt" |
+| in OpenCode, before a model request of a turn already begun, also after a tool's result | "during your turn, before your next step" |
+| at the end of a turn (`Stop`) | "at the end of your turn, because a message below is important or asks for a reply" |
+
+The OpenCode plugin's label of each ask (`aimem_point`, below) tells the
+service which of the middle two rows an ask is. An ask without a label
+(a plugin older than 0.16.0, or one that could not register its prompt
+hook) is named by the point it is asked as.
 
 ### The reply rule
 
 A message that asks for a reply is answered by the session on its own.
-aimem states this as its reply rule, in two places:
+aimem states this as its reply rule, in three places:
 
 - every delivery's second line, whole;
+- `send`'s description, whole;
 - the MCP server's `instructions`, sent at `initialize` by the
   checkout's server whose tool sets can list `send` (the default set and
   the standalone set). The server of an aicrew team conversation, the
@@ -548,10 +561,9 @@ aimem states this as its reply rule, in two places:
   with "When a name is registered for this checkout", so it is true also
   for a session without a name.
 
-`send`'s description adds one sentence: a message marked "reply
-required" is answered without asking the person, unless they said not
-to; only the reply, which asks for none unless the session needs an
-answer.
+`send`'s description also says not to send thanks or acknowledgements
+nobody asked for, and that a receipt a message marked "reply required"
+asks for is that message's reply, and is sent.
 
 The rule: a delivered message whose header, written by aimem above its
 text, says "reply required" is answered with `send` (its conversation,
@@ -766,11 +778,12 @@ it in the conversation (measured on OpenCode 2.4.2):
 
 Known limits of this version:
 
-- The delivery's second line says the messages came "with the person's
-  new prompt" also when they come before a model request after a tool's
-  result, and "at the start of this session" at the first ask after a
-  restart of OpenCode. The words are the same for every client until a
-  wording fits every point.
+- For an ask without a label (a plugin older than 0.16.0, or one that
+  could not register its prompt hook), the delivery's second line says
+  the messages came "with the person's new prompt" also when they come
+  before a model request after a tool's result, and "at the start of
+  this session or of its context" at the session's first ask, at the
+  person's prompt or after a restart of OpenCode.
 - A turn that fails or is interrupted asks nothing at its end: the
   messages still waiting come with the next prompt.
 - In a headless run on a private server (`opencode run --standalone`)
@@ -831,8 +844,10 @@ its name (measured on codex-cli 0.172.0):
   therefore not asked for at its end: it comes with the next prompt or
   session start. (OpenCode's plugin asks again at the end of a turn it
   started.)
-- **Never in the way.** A failed or slow `aimem deliver` prints nothing,
-  and the session goes on, as in Claude Code.
+- **Never in the way.** An `aimem deliver` that fails, or does not have
+  the service's answer within its own limit of 7 seconds, prints nothing,
+  and the session goes on, as in Claude Code; one that answers within it
+  puts its text in.
 - **The journal.** A refused stop's reason reaches Codex's record of the
   turn as a user item that opens with `<hook_prompt `; the journal never
   takes such an item as the person's request. A person's prompt that only

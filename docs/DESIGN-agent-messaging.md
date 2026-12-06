@@ -327,7 +327,8 @@ An exhausted quota always has an owner-side release (the lesson of aimem audit f
 
 What the service cannot do is tell a useful long talk from a slow loop of different texts. The tool
 description therefore says, in one sentence: do not answer a notice, do not send thanks or bare
-acknowledgements, do not reply without new content. That reduces noise; the bounds are the protection.
+acknowledgements nobody asked for, do not reply without new content; a receipt that a message marked
+"reply required" asks for is its reply. That reduces noise; the bounds are the protection.
 
 Numbers are not fixed here. Start cautious, read a week of real use between the architect and the
 workers, then set them.

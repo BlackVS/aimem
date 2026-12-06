@@ -213,7 +213,12 @@ func TestReplyRuleStanding(t *testing.T) {
 	for _, raw := range listedTools(t, arch) {
 		var d struct{ Name, Description string }
 		json.Unmarshal(raw, &d)
-		if d.Name == "send" && !strings.Contains(d.Description, sendReplyRule) {
+		// The reply rule has one source: send reads msgstore.ReplyRule
+		// whole, as every delivery and the instructions do (comment 807
+		// of task 01a2456b). A receipt asked for is a reply, not a bare
+		// acknowledgement.
+		if d.Name == "send" && (!strings.Contains(d.Description, msgstore.ReplyRule) ||
+			!strings.Contains(d.Description, `a receipt that a message marked "reply required" asks for is its reply`)) {
 			t.Fatalf("send's description: %s", d.Description)
 		}
 	}

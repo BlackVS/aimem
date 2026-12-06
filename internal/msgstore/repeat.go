@@ -91,7 +91,8 @@ SELECT ?, ?, name, generation, ?, ? FROM claims WHERE name = ?`, convNum(m), m.S
 // or took it back, did not have the turn in which the marks were written.
 func dueAtEnd(tx *sql.Tx, name string) ([]Message, error) {
 	const added = `(SELECT action FROM admissions a WHERE a.conv = d.conv AND a.name = %s ORDER BY a.id DESC LIMIT 1) = 'added'`
-	rows, err := tx.Query(`SELECT d.conv, d.seq FROM due_replies d
+	rows, err := tx.Query(`SELECT d.conv, d.seq, m.sender, m.subject, m.reply_to, m.important, m.reply_required, m.reply_by, m.at
+FROM due_replies d
 JOIN recipients r ON r.conv = d.conv AND r.seq = d.seq AND r.name = d.name
 JOIN messages m ON m.conv = d.conv AND m.seq = d.seq
 JOIN names n ON n.name = m.sender
@@ -106,27 +107,22 @@ ORDER BY m.at, d.conv, d.seq`, name)
 	if err != nil {
 		return nil, err
 	}
-	type key struct{ conv, seq int64 }
-	var keys []key
+	// The header's fields only, in the one query: a repeat is never more
+	// than its header (repeatText).
+	var out []Message
 	for rows.Next() {
-		var k key
-		if err := rows.Scan(&k.conv, &k.seq); err != nil {
+		var conv int64
+		var m Message
+		if err := rows.Scan(&conv, &m.Seq, &m.From, &m.Subject, &m.ReplyTo, &m.Important, &m.ReplyRequired, &m.ReplyBy, &m.At); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		keys = append(keys, k)
+		m.Conversation, m.Address = ConversationAddress(conv), MessageAddress(conv, m.Seq)
+		out = append(out, m)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
-	}
-	out := make([]Message, 0, len(keys))
-	for _, k := range keys {
-		m, err := message(tx, k.conv, k.seq, false)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, m)
 	}
 	if _, err := tx.Exec(`DELETE FROM due_replies WHERE name = ?`, name); err != nil {
 		return nil, err
