@@ -621,6 +621,86 @@ test('N: an aimem gone between a turn\'s prompt and its end is said at the end, 
   }
 });
 
+// A project wired for the handoff (opencode.json names it in
+// `instructions`, as aimem's wiring writes), with a handoff of `body`.
+function handoffProject(body) {
+  const dir = fs.mkdtempSync(path.join(tmp, 'handoff-'));
+  fs.mkdirSync(path.join(dir, '.git'));
+  fs.mkdirSync(path.join(dir, 'docs'));
+  fs.writeFileSync(path.join(dir, 'opencode.json'), JSON.stringify({instructions: ['docs/SESSION-STATE.md']}));
+  fs.writeFileSync(path.join(dir, 'docs', 'SESSION-STATE.md'), body);
+  return dir;
+}
+const BIG_HANDOFF = '# Handoff\n\nMARKER-HEAD\n\n' + Array.from({length: 400}, (_, i) => `- item ${i}: an old line kept for the record\n`).join('') + '\nMARKER-TAIL\n';
+const OVER_NOTE = (size) => `[aimem: ${path.join('docs', 'SESSION-STATE.md')} is ${size} bytes, over the 8192-byte session-start limit; ` +
+  'OpenCode puts it in whole on every request. ' +
+  'Run `aimem handoff compact` to move its history to docs/SESSION-STATE-ARCHIVE.md, which is never injected.]';
+// openCodeCopy is the system text OpenCode 2.0.30 and later build from
+// `instructions` (instruction-discovery.ts render()): the file whole,
+// joined with the other instruction files.
+const openCodeCopy = (dir, body) => `Instructions from: ${path.join(dir, 'AGENTS.md')}\nbe brief\n\nInstructions from: ${path.join(dir, 'docs', 'SESSION-STATE.md')}\n${body}`;
+// The plugin names the handoff by the wired root, which on Windows comes
+// case-folded: the first line is compared without case there.
+const fold = (t) => (process.platform === 'win32' ? t.replace(/^[^\n]*/, (l) => l.toLowerCase()) : t);
+const pluginCopy = (dir, body) => fold(`Instructions from: ${path.join(dir, 'docs', 'SESSION-STATE.md')}\n${body}`);
+const requestWith = async (w, sid, system) => {
+  const e = {sessionID: sid, system: system.map((text) => ({type: 'text', text})), messages: [], model: undefined};
+  await w.hooks.context(e);
+  return e.system.map((p) => p.text);
+};
+
+test('H1: without OpenCode\'s copy a handoff over the limit goes in as its head and the note, never its tail', async () => {
+  // The planted copies lie outside this project: only the installed one on PATH.
+  const saved = process.env.PATH;
+  process.env.PATH = installed;
+  try {
+    const dir = handoffProject(BIG_HANDOFF);
+    const w = await world([], {launch: dir});
+    const sys = await requestWith(w, 'h1', []);
+    assert.equal(sys.length, 1);
+    assert.ok(fold(sys[0]).startsWith(pluginCopy(dir, '# Handoff')));
+    assert.ok(sys[0].includes('MARKER-HEAD') && !sys[0].includes('MARKER-TAIL'));
+    assert.ok(sys[0].includes('over the 8192-byte session-start limit; only its first'));
+    await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test('H2: with OpenCode\'s whole copy over the limit only the note goes in, at each request, and no second copy', async () => {
+  // The planted copies lie outside this project: only the installed one on PATH.
+  const saved = process.env.PATH;
+  process.env.PATH = installed;
+  try {
+    const dir = handoffProject(BIG_HANDOFF);
+    const size = Buffer.byteLength(BIG_HANDOFF);
+    const w = await world([], {launch: dir});
+    for (const sid of ['h2', 'h2']) {
+      const sys = await requestWith(w, sid, [openCodeCopy(dir, BIG_HANDOFF)]);
+      assert.deepEqual(sys, [openCodeCopy(dir, BIG_HANDOFF), OVER_NOTE(size)]);
+    }
+    await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test('H3: with OpenCode\'s copy within the limit nothing is added; without it the plugin adds the file whole', async () => {
+  // The planted copies lie outside this project: only the installed one on PATH.
+  const saved = process.env.PATH;
+  process.env.PATH = installed;
+  try {
+    const small = '# Handoff\n\nMARKER-HEAD\n\nshort.\n';
+    const dir = handoffProject(small);
+    const w = await world([], {launch: dir});
+    assert.deepEqual(await requestWith(w, 'h3', [openCodeCopy(dir, small)]), [openCodeCopy(dir, small)]);
+    assert.deepEqual((await requestWith(w, 'h3', [])).map(fold), [pluginCopy(dir, small)]);
+    await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
 // failed shell call, then the next request: what the recall put in.
 async function recalled(w, sid) {
   w.emit('session.tool.input.started', {sessionID: sid, id: 't1', name: 'shell'});
