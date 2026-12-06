@@ -595,7 +595,7 @@ test('X3: the 1.x submit passes the binary and the payload as arguments, never i
     assert.equal(values[1], path.join(fs.realpathSync(odd), 'aimem'), 'the binary as $0');
     assert.ok(!values[0].includes(values[1]) && !values[0].includes(values[2]), 'the script holds no path');
     // The built line, run as Bun's $ runs it: one argument per value.
-    execFileSync('bash', ['-c', values[0], values[1], values[2]]);
+    execFileSync('bash', ['-c', values[0], values[1], values[2]], {env: {...process.env, PATH: saved}});
     await waitFor(() => calls().some((c) => c.args[0] === 'submit'), 'the submit through a path with $');
   } finally {
     process.env.PATH = saved;
