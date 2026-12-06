@@ -37,6 +37,12 @@ if (process.platform === 'win32') {
 }
 const version = cp.execFileSync(exe, ['--version'], { encoding: 'utf8', env: { ...process.env, HOME: os.tmpdir() } }).trim().replace(/^opencode\s+/i, '');
 const major = Number((version.match(/(\d+)\.\d+/) || [])[1]);
+// OpenCode resolves opencode.json's `instructions` itself from 2.0.30 on
+// (its config/plugin/instruction.ts), and puts the handoff in whole; the
+// plugin then adds only the limit note. The runner may tell versions
+// apart; the plugin decides from what the request carries.
+const [vMaj, vMin, vPatch] = (version.match(/(\d+)\.(\d+)\.(\d+)/) || []).slice(1).map(Number);
+const loadsInstructions = vMaj > 2 || (vMaj === 2 && (vMin > 0 || vPatch >= 30));
 const v2 = major >= 2;
 
 // Scenarios. `v2only` marks behavior that exists only on OpenCode 2 (the
@@ -68,10 +74,11 @@ const scenarios = {
   // second: turn 1 succeeds, turn 2 fails; the failure must be journaled
   // under its own turn, not dropped as a repeat of turn 1.
   second: { mode: 'text', failFrom: 2, serve: 'second', v2only: true },
-  // big: a handoff over the 8 KiB session-start limit reaches the model as
-  // its head and the limit note, never whole and never skipped. 2.x only:
-  // 1.x loads it through opencode.json `instructions`, which aimem does not
-  // control.
+  // big: a handoff over the 8 KiB session-start limit. Before 2.0.30 the
+  // plugin puts it in as its head and the limit note, never whole; from
+  // 2.0.30 OpenCode puts it in whole through opencode.json `instructions`
+  // and the plugin adds the note alone. 2.x only: 1.x loads it whole and the
+  // 1.x plugin adds nothing.
   big: { mode: 'text', handoff: bigHandoff(), v2only: true },
   // recall / norecall: a shell call fails with an SSH error; the plugin runs
   // `aimem failure-recall`, the real binary named by AIMEM_E2E_AIMEM,
@@ -407,7 +414,11 @@ async function run(name, sc) {
         break;
       case 'big':
         assert.ok(primaries.some(x => x.handoffLimit), 'the session-start limit note never reached the model');
-        assert.ok(!p.requests.some(x => x.handoffTail), 'the handoff past the limit reached the model');
+        if (loadsInstructions) {
+          assert.ok(primaries.some(x => x.handoffTail), 'OpenCode 2.0.30 or later did not put the handoff in whole');
+        } else {
+          assert.ok(!p.requests.some(x => x.handoffTail), 'the handoff past the limit reached the model');
+        }
         break;
       case 'compact':
         assert.ok(p.requests.some(x => x.compaction && x.handoffNote), 'compaction request lacks the AIMEM HANDOFF note');

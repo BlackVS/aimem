@@ -15,6 +15,17 @@ currently 27); a binary refuses a database newer than it understands.
 
 ### Changed
 
+- **OpenCode 2.0.30 and later: a handoff over the session-start limit
+  gets the limit note.** From 2.0.30 OpenCode loads opencode.json's
+  `instructions` itself, so `docs/SESSION-STATE.md` reaches the model
+  whole, as on 1.x, and the plugin's own copy, cut at 8 KiB with a note
+  naming `aimem handoff compact`, was skipped without a word. Where the
+  request already carries the handoff and the file is over 8 KiB, the
+  plugin now adds that note alone. The 8 KiB limit holds only on OpenCode
+  2.0.0 to 2.0.29; the 50-line rule and `aimem handoff compact` keep the
+  handoff small elsewhere. The real-host runner's `big` scenario expects
+  the note with the whole file from 2.0.30 on.
+
 - **The OpenCode plugin says when it found no `aimem` to run, and why.**
   Since the plugin runs only the `aimem` the person's `PATH` names, a
   missing one left it silent: no journal, no messages, and nothing said.

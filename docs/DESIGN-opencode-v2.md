@@ -41,7 +41,7 @@ Packaging: 2.x ships as `@opencode/cli` (npm), installed by
 | Bun shell `$` in context | yes | removed |
 | Toast (`client.tui.showToast`) | yes | no plugin or client API |
 | Request compaction (`client.session.summarize`) | yes | not in the plugin API; the server has `POST /api/session/:id/compact`, but a plugin has no server URL or credentials |
-| opencode.json `instructions` | files injected into the system prompt | **accepted but ignored** (`instructions.mdx`: "V2 does not currently resolve its files") |
+| opencode.json `instructions` | files injected into the system prompt | **accepted but ignored** (`instructions.mdx`: "V2 does not currently resolve its files"); correction: resolved, whole, from 2.0.30 on (section 4.5) |
 | `AGENTS.md` | loaded | loaded |
 | `CLAUDE.md` fallback | yes | removed |
 | `mcp.<name>` (1.x shape) | yes | accepted; native form is `mcp.servers.<name>` |
@@ -59,7 +59,7 @@ scripted local model:
 | Turns / failures / compaction markers journaled | yes | **none** |
 | `AIMEM HANDOFF` line in compaction summaries | yes | **no** |
 | Context warnings, auto-compact | yes | **no** |
-| `docs/SESSION-STATE.md` reaches the model | yes | **no** (`instructions` ignored) |
+| `docs/SESSION-STATE.md` reaches the model | yes | **no** (`instructions` ignored); from 2.0.30 yes, whole |
 | `AGENTS.md` reaches the model | yes | yes |
 | aimem MCP server connects | yes | yes (56 tools listed) |
 
@@ -180,6 +180,22 @@ To match what the 1.x wiring did:
   `docs/SESSION-STATE-ARCHIVE.md` is never injected;
 - skipped when the system prompt already contains it, so nothing is
   duplicated once OpenCode starts honoring `instructions`.
+
+Correction (2026-12-06). OpenCode resolves the `instructions` entries of
+opencode.json itself from 2.0.30 on (`packages/core/src/config/plugin/instruction.ts`
+at tag `v2.0.30`; at `v2.0.29` its documentation still says they are
+ignored), with no size limit: it renders every instruction file into one
+system text and, when a file changes during a session, sends the model
+the change again. Observed on 2.4.2 on Linux: a 20 KB handoff reached the
+model whole, and the plugin's own copy was skipped. On 1.x and on 2.0.30
+and later the session-start limit therefore does not hold: OpenCode puts
+the handoff in whole. Where the request already carries the handoff and
+the file is over the limit, the plugin adds, in place of its copy, one
+system part with the limit note (the file, its size, the limit and
+`aimem handoff compact`). It decides from what the request carries,
+never from a version number. The system prompt is built anew for each
+request, so the note is in each request, as the plugin's copy is. On
+2.0.0 to 2.0.29 nothing changed: the first 8 KiB and the note.
 
 ### 4.5a Failure recall
 

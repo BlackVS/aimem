@@ -768,6 +768,37 @@ function handoffText(file: string, size: number): string {
     "Read the file for the rest, and run `aimem handoff compact` to move its history to docs/SESSION-STATE-ARCHIVE.md, which is never injected.]"
 }
 
+// handoffProbe is how the context hook recognises the handoff in a
+// request: the file's own first 200 characters, trimmed, read from its
+// first HANDOFF_INJECT_LIMIT bytes. For a file within the limit that is
+// the whole file, so the probe is the one the hook always used. It is
+// taken from the file, never from handoffText's output, whose cut and note
+// are the plugin's and never in OpenCode's copy.
+function handoffProbe(file: string): string {
+  const buf = Buffer.alloc(HANDOFF_INJECT_LIMIT)
+  const fd = fs.openSync(file, "r")
+  let n = 0
+  try {
+    n = fs.readSync(fd, buf, 0, buf.length, 0)
+  } finally {
+    fs.closeSync(fd)
+  }
+  return buf.subarray(0, n).toString("utf8").replace(/^\uFEFF/, "").replace(/\uFFFD+$/, "").trim().slice(0, 200)
+}
+
+// handoffOverNote is the one line the context hook adds instead of its own
+// copy when the handoff is over HANDOFF_INJECT_LIMIT and the request already
+// carries it: OpenCode 1.x and 2.0.30 and later resolve opencode.json's
+// `instructions` themselves and put the file in whole, so the limit does
+// not hold there, and the line tells the session how to make it small.
+function handoffOverNote(size: number): string {
+  return (
+    `[aimem: ${HANDOFF_REL} is ${size} bytes, over the ${HANDOFF_INJECT_LIMIT}-byte session-start limit; ` +
+    "OpenCode puts it in whole on every request. " +
+    "Run `aimem handoff compact` to move its history to docs/SESSION-STATE-ARCHIVE.md, which is never injected.]"
+  )
+}
+
 // handoffRoot finds the project directory that opted into loading the
 // handoff through opencode.json(c) `instructions` (what `aimem doctor` and
 // install.sh wire): the nearest of `dir` and its parents, up to `stop`
@@ -1210,6 +1241,22 @@ async function setupV2(ctx: any) {
           const st = fs.statSync(file)
           if (st.isFile() && st.size > 0) {
             const body = handoffText(file, st.size)
+            if (st.size > HANDOFF_INJECT_LIMIT) {
+              // Over the limit what the request shows decides, never a
+              // version: when it already carries the handoff (OpenCode
+              // resolved `instructions` itself, as 2.0.30 and later do), the
+              // plugin adds only the note, else its cut copy. The system
+              // prompt is built anew for each request, so the note goes into
+              // each, as the copy does. A probe shorter than 200 characters
+              // (a file that opens with nearly 8 KiB of blanks) is too weak
+              // to say OpenCode carries it, and the note would then be false.
+              const probe = handoffProbe(file)
+              if (probe.length >= 200 && existing.includes(probe)) {
+                e.system.push({ type: "text", text: handoffOverNote(st.size) })
+              } else if (body.trim()) {
+                e.system.push({ type: "text", text: `Instructions from: ${file}\n${body}` })
+              }
+            } else
             // Skip when the handoff is already present, e.g. once OpenCode
             // starts honoring `instructions` itself.
             if (body.trim() && !existing.includes(body.trim().slice(0, 200))) {

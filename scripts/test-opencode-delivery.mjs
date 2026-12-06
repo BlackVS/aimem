@@ -621,6 +621,182 @@ test('N: an aimem gone between a turn\'s prompt and its end is said at the end, 
   }
 });
 
+// A project wired for the handoff (opencode.json names it in
+// `instructions`, as aimem's wiring writes), with a handoff of `body`.
+function handoffProject(body) {
+  const dir = fs.mkdtempSync(path.join(tmp, 'handoff-'));
+  fs.mkdirSync(path.join(dir, '.git'));
+  fs.mkdirSync(path.join(dir, 'docs'));
+  fs.writeFileSync(path.join(dir, 'opencode.json'), JSON.stringify({instructions: ['docs/SESSION-STATE.md']}));
+  fs.writeFileSync(path.join(dir, 'docs', 'SESSION-STATE.md'), body);
+  return dir;
+}
+const BIG_HANDOFF = '# Handoff\n\nMARKER-HEAD\n\n' + Array.from({length: 400}, (_, i) => `- item ${i}: an old line kept for the record\n`).join('') + '\nMARKER-TAIL\n';
+const OVER_NOTE = (size) => `[aimem: ${path.join('docs', 'SESSION-STATE.md')} is ${size} bytes, over the 8192-byte session-start limit; ` +
+  'OpenCode puts it in whole on every request. ' +
+  'Run `aimem handoff compact` to move its history to docs/SESSION-STATE-ARCHIVE.md, which is never injected.]';
+// openCodeCopy is the system text OpenCode 2.0.30 and later build from
+// `instructions` (instruction-discovery.ts render()): the file whole,
+// joined with the other instruction files.
+const openCodeCopy = (dir, body) => `Instructions from: ${path.join(dir, 'AGENTS.md')}\nbe brief\n\nInstructions from: ${path.join(dir, 'docs', 'SESSION-STATE.md')}\n${body}`;
+// The plugin names the handoff by the wired root, which on Windows comes
+// case-folded: the first line is compared without case there.
+const fold = (t) => (process.platform === 'win32' ? t.replace(/^[^\n]*/, (l) => l.toLowerCase()) : t);
+const pluginCopy = (dir, body) => fold(`Instructions from: ${path.join(dir, 'docs', 'SESSION-STATE.md')}\n${body}`);
+const requestWith = async (w, sid, system) => {
+  const e = {sessionID: sid, system: system.map((text) => ({type: 'text', text})), messages: [], model: undefined};
+  await w.hooks.context(e);
+  return e.system.map((p) => p.text);
+};
+
+test('H1: without OpenCode\'s copy a handoff over the limit goes in as its head and the note, never its tail', async () => {
+  // The planted copies lie outside this project: only the installed one on PATH.
+  const saved = process.env.PATH;
+  process.env.PATH = installed;
+  try {
+    const dir = handoffProject(BIG_HANDOFF);
+    const w = await world([], {launch: dir});
+    const sys = await requestWith(w, 'h1', []);
+    assert.equal(sys.length, 1);
+    assert.ok(fold(sys[0]).startsWith(pluginCopy(dir, '# Handoff')));
+    assert.ok(sys[0].includes('MARKER-HEAD') && !sys[0].includes('MARKER-TAIL'));
+    assert.ok(sys[0].includes('over the 8192-byte session-start limit; only its first'));
+    await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test('H2: with OpenCode\'s whole copy over the limit only the note goes in, at each request, and no second copy', async () => {
+  // The planted copies lie outside this project: only the installed one on PATH.
+  const saved = process.env.PATH;
+  process.env.PATH = installed;
+  try {
+    const dir = handoffProject(BIG_HANDOFF);
+    const size = Buffer.byteLength(BIG_HANDOFF);
+    const w = await world([], {launch: dir});
+    for (const sid of ['h2', 'h2']) {
+      const sys = await requestWith(w, sid, [openCodeCopy(dir, BIG_HANDOFF)]);
+      assert.deepEqual(sys, [openCodeCopy(dir, BIG_HANDOFF), OVER_NOTE(size)]);
+    }
+    await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test('H3: with OpenCode\'s copy within the limit nothing is added; without it the plugin adds the file whole', async () => {
+  // The planted copies lie outside this project: only the installed one on PATH.
+  const saved = process.env.PATH;
+  process.env.PATH = installed;
+  try {
+    const small = '# Handoff\n\nMARKER-HEAD\n\nshort.\n';
+    const dir = handoffProject(small);
+    const w = await world([], {launch: dir});
+    assert.deepEqual(await requestWith(w, 'h3', [openCodeCopy(dir, small)]), [openCodeCopy(dir, small)]);
+    assert.deepEqual((await requestWith(w, 'h3', [])).map(fold), [pluginCopy(dir, small)]);
+    await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test('H4: a first paragraph past the limit: OpenCode\'s copy is recognised by the file\'s own start, and the fallback still cuts', async () => {
+  // The external review's fixture: the cut falls right after the heading,
+  // so the plugin's own copy starts with its note, never in OpenCode's.
+  const saved = process.env.PATH;
+  process.env.PATH = installed;
+  try {
+    const long = '# Handoff\n\n' + 'x'.repeat(9000);
+    const dir = handoffProject(long);
+    const w = await world([], {launch: dir});
+    assert.deepEqual(await requestWith(w, 'h4', [openCodeCopy(dir, long)]), [openCodeCopy(dir, long), OVER_NOTE(Buffer.byteLength(long))]);
+    const own = await requestWith(w, 'h4', []);
+    assert.equal(own.length, 1);
+    assert.ok(fold(own[0]).startsWith(pluginCopy(dir, '# Handoff\n\n[aimem: ')), 'the fallback is the cut head and its note');
+    assert.ok(!own[0].includes('xxx'));
+    await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test('H5: a handoff that opens with a kilobyte of blanks is still found by its text, so a request without OpenCode\'s copy gets the plugin\'s', async () => {
+  const saved = process.env.PATH;
+  process.env.PATH = installed;
+  try {
+    const blank = ' '.repeat(1100) + '# Handoff\n\n' + 'y'.repeat(9000);
+    const dir = handoffProject(blank);
+    const w = await world([], {launch: dir});
+    const sys = await requestWith(w, 'h5', []);
+    assert.equal(sys.length, 1, 'one part: the plugin\'s copy');
+    assert.ok(fold(sys[0]).startsWith(pluginCopy(dir, '')), 'the plugin\'s copy, not the note alone');
+    await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+// The probe's table (external review 2, B2): file size by leading blanks
+// by what the request carries gives what the hook adds. Expectations first.
+// `none`: nothing; `note`: the limit note alone; `copy`: the plugin's copy
+// (over the limit: the cut head and its note).
+const LEAD = {none: '', some: ' '.repeat(1023), near: ' '.repeat(8100), all: ' '.repeat(8192)};
+const PROBE_TABLE = {
+  //              present  absent  unrelated
+  'within/none': ['none', 'copy', 'copy'],
+  'within/some': ['none', 'copy', 'copy'],
+  'within/near': ['none', 'copy', 'copy'],
+  'within/all': ['none', 'none', 'none'],
+  // External review 3, B3: a literal U+FFFD in a file within the limit is
+  // its text, matched as the base always did.
+  'within/fffd': ['none', 'copy', 'copy'],
+  'within/investigate': ['none', 'copy', 'copy'],
+  'over/none': ['note', 'copy', 'copy'],
+  'over/some': ['note', 'copy', 'copy'],
+  'over/near': ['copy', 'copy', 'copy'],
+  'over/all': ['copy', 'copy', 'copy'],
+};
+const UNRELATED = '# Project rules\nbe brief';
+// Rows whose file is not a lead of blanks before HANDOFF_TEXT, and rows
+// whose unrelated part shares more than a few characters with the file.
+const BODY_OF = {'within/fffd': '\uFFFD', 'within/investigate': 'Investigate \uFFFD'};
+const UNRELATED_OF = {'within/investigate': 'Investigate the build'};
+const HANDOFF_TEXT = '# Handoff\nResume the migration.\n';
+
+test('H6: the probe table, file size by leading blanks by what the request carries', async () => {
+  const saved = process.env.PATH;
+  process.env.PATH = installed;
+  try {
+    for (const [cell, row] of Object.entries(PROBE_TABLE)) {
+      const [size, lead] = cell.split('/');
+      let body = BODY_OF[cell] ?? (lead === 'all' && size === 'within' ? LEAD.all : LEAD[lead] + HANDOFF_TEXT);
+      if (size === 'over') body += Array.from({length: 400}, (_, i) => `- item ${i}: an old line kept for the record\n`).join('');
+      assert.equal(Buffer.byteLength(body) > 8192, size === 'over', `${cell}: the fixture's size`);
+      const dir = handoffProject(body);
+      const w = await world([], {launch: dir});
+      for (const [i, carries] of ['present', 'absent', 'unrelated'].entries()) {
+        const given = carries === 'present' ? [openCodeCopy(dir, body)] : carries === 'unrelated' ? [UNRELATED_OF[cell] ?? UNRELATED] : [];
+        const sys = await requestWith(w, 'h6', given);
+        const where = `${cell} / ${carries}`;
+        const added = sys.slice(given.length);
+        assert.deepEqual(sys.slice(0, given.length), given, `${where}: what the request carried is kept`);
+        if (row[i] === 'none') assert.deepEqual(added, [], `${where}: nothing added`);
+        if (row[i] === 'note') assert.deepEqual(added, [OVER_NOTE(Buffer.byteLength(body))], `${where}: the note alone`);
+        if (row[i] === 'copy') {
+          assert.equal(added.length, 1, `${where}: one part`);
+          assert.ok(fold(added[0]).startsWith(pluginCopy(dir, '')), `${where}: the plugin's copy`);
+          if (size === 'within') assert.equal(fold(added[0]), pluginCopy(dir, body), `${where}: the whole file, as the base delivered it`);
+          assert.equal(added[0].includes('session-start limit; only its first'), size === 'over', `${where}: cut with the note only over the limit`);
+        }
+      }
+      await w.stop();
+    }
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
 // failed shell call, then the next request: what the recall put in.
 async function recalled(w, sid) {
   w.emit('session.tool.input.started', {sessionID: sid, id: 't1', name: 'shell'});
