@@ -577,6 +577,7 @@ EOF
   fi
 
   say "user install done. Restart running OpenCode, Claude Code, and Codex sessions to activate."
+  say "OpenCode 2.x keeps a background server that holds the plugin it loaded: run \`opencode service restart\` once to load this one."
 }
 
 install_project() {

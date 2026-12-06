@@ -13,6 +13,60 @@ currently 27); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+## [0.16.0] — 2026-12-06
+
+A minor release: `messages.db` moves to schema 5, and it is one-way, since
+aimem 0.15.1 and earlier refuse to open a `messages.db` of schema 5. The
+project schema stays at 27, and the access schema at 10. A message that
+asks for a reply and is left unanswered in the turn that put it in is
+brought back once at that turn's end, which closes 0.15.1's known limit
+that such a message was not offered again.
+
+### Upgrade notes
+
+- **Clients: the one-line install for this version, then the restarts.**
+  Check that the local service (`aimem serve`) then runs this version: the
+  hook sends it a field an older service refuses. The installer stops the
+  service it manages before it replaces the binary and starts it after, in
+  the same run; a service run by hand is restarted by hand
+  (docs/MESSAGES.md, the known limits of the OpenCode delivery). Restart
+  running Claude Code, Codex and OpenCode sessions.
+- **OpenCode 2.x keeps a background server** that outlives its sessions
+  and keeps the plugin it loaded. Run `opencode service restart` once after
+  the install so that it loads this version's plugin. Until then OpenCode
+  gives no repeat at the end of a turn, and nothing else changes. The
+  installer does not restart it. The command was run on Linux; it was not
+  run on Windows or macOS before this release.
+- **The way back.** The first open by this version adds the empty table of
+  the repeat's marks to `messages.db`, which aimem 0.15.1 then refuses. The
+  way back is the state copy the installer makes before the new binary
+  first opens the state, as for 0.13.0 (docs/ADMIN-MANUAL.md, "Upgrades"):
+  stop aimem, put the 0.15.1 binary back and replace the state root with the
+  copy; messages and names written since the upgrade are not in it.
+- **Hubs** need no step beyond the upgrade.
+
+What a person sees:
+
+- A message marked "reply required" that a session was given in whole
+  during a turn and did not answer comes back at that turn's end as its
+  header and one sentence, never its text: in Claude Code and Codex as the
+  refused end of the turn, in OpenCode as a resumed turn. It comes once,
+  only to the session that was given it under its current claim of the
+  name, and not when a reply could no longer be given or reach its
+  sender.
+- The line of a message too long to show says "reply required" when it
+  asks for one.
+
+### Known limits
+
+- In the states docs/MESSAGES.md names a message can be brought back one
+  turn late: when the service missed both a turn's end and the next
+  prompt's ask, and, with an older OpenCode plugin, for a name registered
+  for another client than the session's. Either gives one header, which
+  permits only a reply.
+- A message read and unanswered before the upgrade is not brought back,
+  and a message too long to show still goes out as its line.
+
 ### Changed
 
 - **A message left unanswered in its turn is brought back once at that
@@ -28,9 +82,8 @@ currently 27); a binary refuses a database newer than it understands.
   required" and subject) and one sentence that it was put in whole earlier
   in this turn and has no reply yet; its text is not put in again, and the
   delivery's first line is unchanged. A message is brought back at most
-  once in its life, and at a later turn only in the one state
-  docs/MESSAGES.md names, where the service missed both the turn's end
-  and the next prompt; not after a reply, not while
+  once in its life, and at a later turn only in the states
+  docs/MESSAGES.md names; not after a reply, not while
   its conversation is held, and not when its sender can no longer be
   reached. The person's word still decides, as the reply rule says. No
   bound counts a repeat, and the bounds' values are unchanged. After the

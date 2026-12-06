@@ -297,8 +297,7 @@ such a message, still unanswered when that turn ends, is brought back once at th
 through the point each client already has there. The repeat is the message's header and one sentence,
 never its text. Its mark is a row in `messages.db` (schema 5) that a delivery writes when it raises
 the message to `read`, and the next end of a turn, start or person's prompt deletes; so a message comes
-back at most once, and at a later turn only when the service missed both that turn's end and the next
-prompt's ask. The mark records the generation of the name's claim, so a session that did not have the
+back at most once, and at a later turn only in the states docs/MESSAGES.md names. The mark records the generation of the name's claim, so a session that did not have the
 turn, or took the name back since, is not given it. docs/MESSAGES.md, "The repeat at the end of a turn",
 has the rules.
 
