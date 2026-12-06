@@ -13,6 +13,39 @@ currently 27); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Changed
+
+- **A message left unanswered in its turn is brought back once at that
+  turn's end.** A message that asks for a reply and arrived together with
+  a prompt of the person asking for something else was often not answered
+  by Codex and OpenCode: the session did the person's task, the message
+  was `read`, and no later point offered it again. Now a message that a
+  delivery put in whole at a start, a prompt or (in OpenCode) before a
+  model request, and that the recipient has not replied to when that turn
+  ends, is brought back once in the end of the turn's delivery: the refused
+  stop of Claude Code and Codex, OpenCode's resumed turn. The repeat is the
+  header aimem writes above the message (its address, sender, "reply
+  required" and subject) and one sentence that it was put in whole earlier
+  in this turn and has no reply yet; its text is not put in again, and the
+  delivery's first line is unchanged. A message is brought back at most
+  once in its life and never at a later turn; not after a reply, not while
+  its conversation is held, and not when its sender can no longer be
+  reached. The person's word still decides, as the reply rule says. No
+  bound counts a repeat, and the bounds' values are unchanged. After the
+  repeat, an unanswered message is found with `find` status `unanswered`.
+- **The line of a message too long to show says when it asks for a
+  reply**: "(too long to show here, reply required)".
+- **`messages.db` schema 5.** The mark of a message due for the repeat is
+  kept in one new table, so it survives a restart of the service. A store
+  from an earlier version gets the table empty: a message read and
+  unanswered before the upgrade is not brought back. aimem 0.15.1 and
+  earlier refuse to open a `messages.db` of schema 5.
+- **The OpenCode plugin's ask before a model request** adds
+  `"aimem_point": "context"` to the input it gives `aimem deliver`, so the
+  service does not take it for the person's prompt, which ends the turn's
+  marks. An older plugin with this aimem, or this plugin with an older
+  aimem, gives no repeat in OpenCode and changes nothing else.
+
 ## [0.15.1] — 2026-12-05
 
 A patch release with no schema change: the project schema stays at 27,

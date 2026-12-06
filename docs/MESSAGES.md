@@ -506,7 +506,7 @@ points and puts what waits into the context:
 | --- | --- | --- |
 | The session's start (also a resume, `/clear` and a compaction) | `SessionStart` | Everything waiting |
 | A new prompt from the person | `UserPromptSubmit` | What is still waiting |
-| The end of a turn | `Stop` | Only a message with `reply_required` or `important`: the stop is refused once, with the messages as its reason |
+| The end of a turn | `Stop` | Only a message with `reply_required` or `important`, and the one repeat of a message left unanswered in this turn (below): the stop is refused once, with the messages as its reason |
 
 What is put in, by kind of message:
 
@@ -525,8 +525,8 @@ the lines. One hook's output is at most 9,500 characters at every point
 session"), and messages that fit use all of it. Past that, the rest are lines while
 they fit, then one line with their count, for which room is kept only
 when something is counted; a message too long to fit by itself is put
-in as its line. Every text is
-read whole with `find` by its address.
+in as its line, which says "reply required" when it asks for one. Every
+text is read whole with `find` by its address.
 
 A delivery opens with fixed lines saying that what follows are messages
 from other named agents on this machine, delivered by aimem, and that
@@ -579,11 +579,64 @@ quote what it had:
 The delivery is the one text all three put in the context when a
 message arrives, which is why it carries the rule whole.
 
+### The repeat at the end of a turn
+
+A message that asks for a reply and arrives together with a prompt of
+the person that asks for something else is often left unanswered: the
+session does the person's task. So a message that asks for a reply, that
+a delivery put in whole at a start, a prompt or (in OpenCode) before a
+model request, and that the recipient has not replied to when that turn
+ends, is brought back once at the end of that same turn, in the end of
+the turn's one delivery: the refused stop of Claude Code and Codex,
+OpenCode's resumed turn. It then has a moment of its own, with no task of
+the person beside it.
+
+- **What is brought back** is the header aimem writes above the message
+  (its address, sender and time, "reply required", its subject) and one
+  sentence: "aimem put this message in whole earlier in this turn, and it
+  has no reply from you yet; its text is above." Its text is not put in
+  again. The delivery opens with the same first line as every delivery.
+- **Once in its life.** A delivery marks the message when it raises it to
+  `read`, which happens once. The end of the turn takes the mark away,
+  whether it brings the message back or not, and so do a start and the
+  person's next prompt. A turn that ends without a stop (an interrupt)
+  leaves its marks to the next prompt, which takes them away: nothing is
+  brought back at a later turn.
+- **Only while a reply can still be given and is still missing:** not
+  after this recipient replied (another recipient's reply does not
+  count), not while its conversation is held, since the reply would be
+  refused, and not when its sender is no longer a participant or its name
+  is disabled, or the recipient is no longer a participant. A message put
+  in at the end of a turn already had that moment and is not brought
+  back; nor is a message given as its line, or read with `find`.
+- **The person's word decides.** A turn in which the person said not to
+  answer messages also gets the repeat at its end, and the reply rule's
+  "unless the person has said in this session not to answer" applies
+  there as it did at the first delivery. The repeat permits nothing the
+  first delivery did not.
+- **Within the bound.** The repeats come first in the end of the turn's
+  delivery, before new messages, and a new message that then finds no
+  room for its text goes out as its line, as always. A repeat that finds
+  no room is left out. A repeat is no message: no bound counts it, and it
+  sets no status.
+- **After it,** a message still unanswered is not brought back again;
+  `find` with status `unanswered` lists it.
+- **The mark** is kept in `messages.db` (schema version 5), so it survives
+  a restart of the service. A store from before this version has none: a
+  message read and unanswered at the upgrade is not brought back.
+- **A second end of the same turn.** Claude Code and Codex do not ask at
+  the end of a turn whose stop was refused (`stop_hook_active`), and
+  nothing between the two ends puts a message in whole in those clients.
+  OpenCode asks at the end of the turn its plugin started: a message the
+  plugin put in before a model request of that turn is brought back at
+  its end, and one already brought back is not.
+
 The service sets the statuses in the same transaction as its answer: a
 full text sets `read`, a line `noticed`, a count `delivered`. Nothing is
 put in twice: a message put in whole, or given its line, is not put in
-again at a later point, also after a restart. A message that refused one
-stop is `read`, so it refuses no later stop.
+again at a later point, also after a restart; the one repeat above is its
+header, never its text. A message that refused one stop is `read`, so it
+refuses no later stop; the repeat comes in a stop refused for itself.
 
 The hook's request carries its deadline, and the service commits the
 statuses only before it: an answer that comes too late for the hook is
@@ -648,7 +701,7 @@ it in the conversation (measured on OpenCode 2.4.2):
 | Point | Plugin | Asked as | How the text goes in |
 | --- | --- | --- | --- |
 | A new prompt from the person | `prompt` hook | `UserPromptSubmit` | an inbox item that starts no turn (`ctx.session.synthetic` with `resume: false`), placed before the prompt |
-| Before each model request of a turn, also after a tool's result | `context` hook | `UserPromptSubmit` | the same; it reaches the request after the one being prepared, so the model can answer a tool's result before it sees the message, and where that request would have been the turn's last, the turn runs one more |
+| Before each model request of a turn, also after a tool's result | `context` hook | `UserPromptSubmit`, with `"aimem_point": "context"` | the same; it reaches the request after the one being prepared, so the model can answer a tool's result before it sees the message, and where that request would have been the turn's last, the turn runs one more |
 | The end of a successful turn | `session.execution.succeeded` | `Stop` | only when the stop would be refused (a message with `reply_required` or `important`): the messages as a steered prompt that resumes the session (`ctx.session.prompt` with `resume: true`); with OpenCode's background server a new turn runs with them, and in a headless run on a private server (`opencode run --standalone`) no new turn runs, see the known limits |
 
 - **The claim.** The first ask of a session that the plugin makes in its
@@ -665,8 +718,16 @@ it in the conversation (measured on OpenCode 2.4.2):
   refused, or that the session does not hold the name, in turn. Before a
   model request only a delivery is put in, never that line.
 - **No loop.** A turn the plugin started ends with another ask, and only
-  a new message that asks for a reply, or an important one, starts a
-  further turn; the bounds and holds below stop an exchange that goes on.
+  a new message that asks for a reply, or an important one, or the one
+  repeat of a message put in during that turn, starts a further turn; the
+  bounds and holds below stop an exchange that goes on.
+- **The turn.** Both the person's prompt and the ask before a model
+  request are asked as `UserPromptSubmit`; the second adds
+  `"aimem_point": "context"`, so the service does not take it for a
+  prompt, which ends the turn's marks for the repeat. The plugin adds it
+  only where it has the `prompt` hook; without that hook every ask is a
+  prompt and there is no repeat. An older plugin gives no repeat either,
+  and an older aimem ignores the field.
 - **Never in the way.** A failed or timed-out ask (the command's own
   limit is 7 seconds, the plugin's 10) puts nothing in, and the turn goes
   on. After one, the plugin asks nothing more before a model request in
@@ -698,6 +759,10 @@ Known limits of this version:
 - What OpenCode does with an item put in before a model request when the
   turn then fails or is interrupted before its next step was not
   measured; nothing is promised about it.
+- A local service still running an older version refuses the field
+  `context` that the hook sends it for that ask: until the service runs
+  this version, nothing is put in before a model request. The person's
+  prompt still delivers.
 
 ### Delivery into a Codex session
 

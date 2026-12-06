@@ -290,6 +290,16 @@ client, as the session source does, and the request is unchanged. A refused stop
 Codex's rollout as a user item that opens with `<hook_prompt `, which the journal's adapter skips; the
 continuation keeps the turn's id, so the journal holds the turn as it stood at the first stop.
 
+**As built (the repeat at the end of a turn).** A message that asks for a reply and was put in whole
+with the person's prompt was often left unanswered: Codex and OpenCode did the person's task, and the
+message, now `read`, was never offered again (measured on v0.15.1). The owner decided on 2026-12-06 that
+such a message, still unanswered when that turn ends, is brought back once at the end of the same turn,
+through the point each client already has there. The repeat is the message's header and one sentence,
+never its text. Its mark is a row in `messages.db` (schema 5) that a delivery writes when it raises
+the message to `read`, and the next end of a turn, start or person's prompt deletes; so a message comes
+back at most once and never at a later turn. docs/MESSAGES.md, "The repeat at the end of a turn", has
+the rules.
+
 **An idle session** gets its messages at its next turn. Waking it is later work (section 11) and differs per
 client; launcher-run team members are already woken by their launcher.
 

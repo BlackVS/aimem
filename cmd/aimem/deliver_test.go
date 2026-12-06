@@ -252,9 +252,48 @@ func TestDeliverHookSendsItsDeadline(t *testing.T) {
 	env := deliverEnv{call: call, root: root, dir: t.TempDir(), getenv: getenv,
 		in: strings.NewReader(`{"hook_event_name":"UserPromptSubmit","session_id":"S"}`), out: &bytes.Buffer{}, deadline: time.Now().Add(time.Minute)}
 	env.deadline = deadline
-	deliverAsk(env, "S", msgstore.PointPrompt)
+	deliverAsk(env, "S", msgstore.PointPrompt, false)
 	if got["deadline"] != deadline.Add(-deliverMargin).Format(time.RFC3339Nano) || got["point"] != "prompt" {
 		t.Fatalf("request: %v", got)
+	}
+}
+
+// The OpenCode plugin's ask before a model request says aimem_point
+// "context", and the hook sends context only then and only with a prompt;
+// without the field (an older plugin, Claude Code, Codex) it sends none,
+// so the service takes the ask as a person's prompt. An older binary does
+// not read the field, which is the same request as an older plugin's.
+func TestDeliverHookSendsContextOnlyForTheContextAsk(t *testing.T) {
+	root := t.TempDir()
+	writeKey(t, msgstore.DefaultKeyFile(root, "b"), "k")
+	getenv := func(k string) string {
+		if k == msgstore.NameEnv {
+			return "b"
+		}
+		return ""
+	}
+	for input, want := range map[string]any{
+		`{"hook_event_name":"UserPromptSubmit","session_id":"S","aimem_point":"context"}`: true,
+		`{"hook_event_name":"UserPromptSubmit","session_id":"S"}`:                         nil,
+		`{"hook_event_name":"UserPromptSubmit","session_id":"S","aimem_point":"other"}`:   nil,
+		`{"hook_event_name":"Stop","session_id":"S","aimem_point":"context"}`:             nil,
+	} {
+		var got map[string]any
+		call := func(method, path string, body any) (int, []byte, error) {
+			if path == "/v1/messages/deliver" {
+				raw, _ := json.Marshal(body)
+				json.Unmarshal(raw, &got)
+			}
+			return 200, []byte(`{"text":""}`), nil
+		}
+		env := deliverEnv{call: call, root: root, dir: t.TempDir(), getenv: getenv,
+			in: strings.NewReader(input), out: &bytes.Buffer{}, deadline: time.Now().Add(time.Minute)}
+		if err := runDeliver(env); err != nil {
+			t.Fatal(err)
+		}
+		if got == nil || got["context"] != want {
+			t.Fatalf("%s: request %v", input, got)
+		}
 	}
 }
 

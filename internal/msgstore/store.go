@@ -32,7 +32,7 @@ import (
 const timeLayout = "2006-01-02T15:04:05.000000Z"
 
 // schemaVersion is the version of messages.db this binary writes.
-const schemaVersion = 4
+const schemaVersion = 5
 
 // Dir is the directory of the store under the state root.
 func Dir(root string) string { return filepath.Join(root, "messages") }
@@ -155,6 +155,11 @@ func (s *Store) migrate() error {
 	}
 	if v < 4 {
 		if err := migrate4(tx); err != nil {
+			return err
+		}
+	}
+	if v < 5 {
+		if err := migrate5(tx); err != nil {
 			return err
 		}
 	}

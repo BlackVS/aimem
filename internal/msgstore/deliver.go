@@ -53,10 +53,14 @@ const DeliveryOpening = "aimem: messages from other agents on this machine."
 // DeliverRequest is a hook's request: the point it runs at, and the time
 // by which its answer must be committed (RFC 3339). An answer that would
 // commit later is rolled back: the hook has stopped waiting, so nothing it
-// would have put in may be marked as put in.
+// would have put in may be marked as put in. Context marks a prompt ask
+// made before a model request of a turn already begun (OpenCode's), which
+// is no person's prompt and so begins no turn. The hook sends it only when
+// it is set: a service that does not know it refuses the field.
 type DeliverRequest struct {
 	Point    string `json:"point"`
 	Deadline string `json:"deadline,omitempty"`
+	Context  bool   `json:"context,omitempty"`
 }
 
 // errLate rolls back a delivery whose hook has stopped waiting.
@@ -64,13 +68,15 @@ var errLate = errors.New("the hook's deadline passed")
 
 // Delivery is what the hook puts in: the text, or "" when nothing waits.
 // At the end of a turn Refuse says to refuse the stop with the text as
-// its reason. Read, Noticed and Counted are the addresses each form gave.
+// its reason. Read, Noticed and Counted are the addresses each form gave;
+// Repeated, those brought back once at the end of the turn.
 type Delivery struct {
-	Text    string   `json:"text"`
-	Refuse  bool     `json:"refuse,omitempty"`
-	Read    []string `json:"read,omitempty"`
-	Noticed []string `json:"noticed,omitempty"`
-	Counted []string `json:"counted,omitempty"`
+	Text     string   `json:"text"`
+	Refuse   bool     `json:"refuse,omitempty"`
+	Read     []string `json:"read,omitempty"`
+	Noticed  []string `json:"noticed,omitempty"`
+	Counted  []string `json:"counted,omitempty"`
+	Repeated []string `json:"repeated,omitempty"`
 }
 
 // waiting is one message for the name, with its recipient status.
@@ -119,6 +125,9 @@ func (s *Store) Deliver(name, session string, req DeliverRequest) (Delivery, err
 	default:
 		return Delivery{}, refuse("invalid", "point is start, prompt or stop")
 	}
+	if req.Context && req.Point != PointPrompt {
+		return Delivery{}, refuse("invalid", "context is given only with point prompt")
+	}
 	var deadline time.Time
 	if req.Deadline != "" {
 		t, err := time.Parse(time.RFC3339Nano, req.Deadline)
@@ -132,6 +141,16 @@ func (s *Store) Deliver(name, session string, req DeliverRequest) (Delivery, err
 		if err := actAs(tx, name, session); err != nil {
 			return err
 		}
+		if err := turnBegins(tx, name, req); err != nil {
+			return err
+		}
+		var repeats []Message
+		if req.Point == PointStop {
+			var err error
+			if repeats, err = dueAtEnd(tx, name); err != nil {
+				return err
+			}
+		}
 		ws, err := waitingFor(tx, name)
 		if err != nil {
 			return err
@@ -140,7 +159,7 @@ func (s *Store) Deliver(name, session string, req DeliverRequest) (Delivery, err
 		if err := tx.QueryRow(`SELECT client FROM names WHERE name = ?`, name).Scan(&client); err != nil {
 			return err
 		}
-		if out, err = s.compose(tx, name, req.Point, ws, deliveryMeasure(client)); err != nil {
+		if out, err = s.compose(tx, name, req.Point, repeats, ws, deliveryMeasure(client)); err != nil {
 			return err
 		}
 		// Checked after the statuses are set and before they commit: past
@@ -200,8 +219,10 @@ ORDER BY m.at, m.conv, m.seq`, name)
 }
 
 // compose builds the delivery within DeliveryLimit, counted by size, and
-// sets the statuses.
-func (s *Store) compose(tx *sql.Tx, name, point string, ws []waiting, size func(string) int) (Delivery, error) {
+// sets the statuses. At the end of a turn the messages brought back come
+// first: each is a few header lines, and a new message that then finds no
+// room for its text goes out as its line or is counted, as always.
+func (s *Store) compose(tx *sql.Tx, name, point string, repeats []Message, ws []waiting, size func(string) int) (Delivery, error) {
 	var picked []waiting
 	for _, w := range ws {
 		if point == PointStop && !w.stops() {
@@ -213,13 +234,13 @@ func (s *Store) compose(tx *sql.Tx, name, point string, ws []waiting, size func(
 	sort.SliceStable(picked, func(i, j int) bool { return picked[i].order() < picked[j].order() })
 	// Without a count line the whole budget is the messages'. Only when
 	// something is counted is room kept for that line, at its largest.
-	plan, err := planned(tx, name, point, picked, 0, size)
+	plan, err := planned(tx, name, point, repeats, picked, 0, size)
 	if err != nil {
 		return Delivery{}, err
 	}
 	if len(plan.set["delivered"]) > 0 {
 		reserve := 2 + size(countLine(len(picked), name))
-		if plan, err = planned(tx, name, point, picked, reserve, size); err != nil {
+		if plan, err = planned(tx, name, point, repeats, picked, reserve, size); err != nil {
 			return Delivery{}, err
 		}
 	}
@@ -229,14 +250,18 @@ func (s *Store) compose(tx *sql.Tx, name, point string, ws []waiting, size func(
 // deliveryPlan is what one delivery puts in and the status each message
 // gets for it.
 type deliveryPlan struct {
-	parts []string
-	set   map[string][]waiting
+	parts    []string
+	set      map[string][]waiting
+	repeated []Message
 }
 
-// planned fits the picked messages into DeliveryLimit less reserve, in
-// their order: each whole where its text fits, else as its line, else
-// counted. size counts every piece, the head and the separators included.
-func planned(tx *sql.Tx, name, point string, picked []waiting, reserve int, size func(string) int) (deliveryPlan, error) {
+// planned fits the messages brought back, then the picked messages, into
+// DeliveryLimit less reserve, in their order: a message brought back as its
+// header where it fits, else not at all (its mark is gone either way, and
+// find with status unanswered lists it); a picked one whole where its text
+// fits, else as its line, else counted. size counts every piece, the head
+// and the separators included.
+func planned(tx *sql.Tx, name, point string, repeats []Message, picked []waiting, reserve int, size func(string) int) (deliveryPlan, error) {
 	var parts []string
 	used := size(deliveryHead(name, point))
 	room := func(text string) bool {
@@ -245,6 +270,13 @@ func planned(tx *sql.Tx, name, point string, picked []waiting, reserve int, size
 	add := func(text string) {
 		parts = append(parts, text)
 		used += 2 + size(text)
+	}
+	var repeated []Message
+	for _, m := range repeats {
+		if text := repeatText(m); room(text) {
+			add(text)
+			repeated = append(repeated, m)
+		}
 	}
 	set := map[string][]waiting{}
 	for _, w := range picked {
@@ -273,7 +305,7 @@ func planned(tx *sql.Tx, name, point string, picked []waiting, reserve int, size
 	if n := len(set["delivered"]); n > 0 {
 		add(countLine(n, name))
 	}
-	return deliveryPlan{parts: parts, set: set}, nil
+	return deliveryPlan{parts: parts, set: set, repeated: repeated}, nil
 }
 
 // apply sets the statuses of a plan and gives its text.
@@ -286,11 +318,17 @@ func (s *Store) apply(tx *sql.Tx, name, point string, p deliveryPlan) (Delivery,
 	now := s.now()
 	for _, st := range []string{"read", "noticed", "delivered"} {
 		for _, w := range set[st] {
-			if err := raise(tx, w.m, name, st, now); err != nil {
+			raised, err := raise(tx, w.m, name, st, now)
+			if err != nil {
 				return Delivery{}, err
 			}
 			switch st {
 			case "read":
+				if raised {
+					if err := markDue(tx, w.m, name, point, now); err != nil {
+						return Delivery{}, err
+					}
+				}
 				out.Read = append(out.Read, w.m.Address)
 				if _, err := tx.Exec(`INSERT INTO cursors(conv, name, seq) VALUES(?,?,?) ON CONFLICT(conv, name) DO UPDATE SET seq = MAX(seq, excluded.seq)`, convNum(w.m), name, w.m.Seq); err != nil {
 					return Delivery{}, err
@@ -301,6 +339,9 @@ func (s *Store) apply(tx *sql.Tx, name, point string, p deliveryPlan) (Delivery,
 				out.Counted = append(out.Counted, w.m.Address)
 			}
 		}
+	}
+	for _, m := range p.repeated {
+		out.Repeated = append(out.Repeated, m.Address)
 	}
 	if err := s.step("deliver"); err != nil {
 		return Delivery{}, err
@@ -322,11 +363,16 @@ var statusBelow = map[string]string{
 	"read":      "'accepted','delivered','noticed'",
 }
 
-// raise sets the recipient's status when it is below st: statuses only rise.
-func raise(tx *sql.Tx, m Message, name, st, now string) error {
-	_, err := tx.Exec(`UPDATE recipients SET status = ?, updated_at = ? WHERE conv = ? AND seq = ? AND name = ? AND status IN (`+statusBelow[st]+`)`,
+// raise sets the recipient's status when it is below st, and reports
+// whether it rose: statuses only rise.
+func raise(tx *sql.Tx, m Message, name, st, now string) (bool, error) {
+	res, err := tx.Exec(`UPDATE recipients SET status = ?, updated_at = ? WHERE conv = ? AND seq = ? AND name = ? AND status IN (`+statusBelow[st]+`)`,
 		st, now, convNum(m), m.Seq, name)
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 func convNum(m Message) int64 {
@@ -384,6 +430,9 @@ func noticeLine(w waiting) string {
 	kind := "to all"
 	if w.whole() {
 		kind = "too long to show here"
+	}
+	if w.m.ReplyRequired {
+		kind += ", reply required"
 	}
 	return fmt.Sprintf("%s from %s (%s), subject: %s; read it with find by its address.",
 		w.m.Address, Address(w.m.From), kind, firstWords(w.m.Subject, 120))
