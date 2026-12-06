@@ -161,7 +161,7 @@ func (s *Store) Deliver(name, session string, req DeliverRequest) (Delivery, err
 		var repeats []Message
 		if req.Point == PointStop {
 			var err error
-			if repeats, err = dueAtEnd(tx, name, session); err != nil {
+			if repeats, err = dueAtEnd(tx, name); err != nil {
 				return err
 			}
 		}
@@ -173,7 +173,7 @@ func (s *Store) Deliver(name, session string, req DeliverRequest) (Delivery, err
 		if err := tx.QueryRow(`SELECT client FROM names WHERE name = ?`, name).Scan(&client); err != nil {
 			return err
 		}
-		if out, err = s.compose(tx, name, session, req, client, repeats, ws); err != nil {
+		if out, err = s.compose(tx, name, req, client, repeats, ws); err != nil {
 			return err
 		}
 		// Checked after the statuses are set and before they commit: past
@@ -236,7 +236,7 @@ ORDER BY m.at, m.conv, m.seq`, name)
 // sets the statuses. At the end of a turn the messages brought back come
 // first: each is a few header lines, and a new message that then finds no
 // room for its text goes out as its line or is counted, as always.
-func (s *Store) compose(tx *sql.Tx, name, session string, req DeliverRequest, client string, repeats []Message, ws []waiting) (Delivery, error) {
+func (s *Store) compose(tx *sql.Tx, name string, req DeliverRequest, client string, repeats []Message, ws []waiting) (Delivery, error) {
 	point, size := req.Point, deliveryMeasure(client)
 	var picked []waiting
 	for _, w := range ws {
@@ -259,7 +259,7 @@ func (s *Store) compose(tx *sql.Tx, name, session string, req DeliverRequest, cl
 			return Delivery{}, err
 		}
 	}
-	return s.apply(tx, name, session, req, client, plan)
+	return s.apply(tx, name, req, client, plan)
 }
 
 // deliveryPlan is what one delivery puts in and the status each message
@@ -324,7 +324,7 @@ func planned(tx *sql.Tx, name, point string, repeats []Message, picked []waiting
 }
 
 // apply sets the statuses of a plan and gives its text.
-func (s *Store) apply(tx *sql.Tx, name, session string, req DeliverRequest, client string, p deliveryPlan) (Delivery, error) {
+func (s *Store) apply(tx *sql.Tx, name string, req DeliverRequest, client string, p deliveryPlan) (Delivery, error) {
 	point := req.Point
 	if len(p.parts) == 0 {
 		return Delivery{}, nil
@@ -341,7 +341,7 @@ func (s *Store) apply(tx *sql.Tx, name, session string, req DeliverRequest, clie
 			switch st {
 			case "read":
 				if raised {
-					if err := markDue(tx, w.m, name, session, req, client, now); err != nil {
+					if err := markDue(tx, w.m, name, req, client, now); err != nil {
 						return Delivery{}, err
 					}
 				}

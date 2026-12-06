@@ -601,13 +601,22 @@ the person beside it.
   whether it brings the message back or not, and so do a start and the
   person's next prompt. A turn that ends without a stop (an interrupt)
   leaves its marks to the next prompt, which takes them away: nothing is
-  brought back at a later turn.
-- **Only to the session it was given to.** The mark records the session
-  the delivery put the message into, and the end of a turn brings back
-  only the marks of the session that asks. A session that takes the name
-  over, or claims it after it was released, did not have that turn, and
-  nothing is brought back to it; its first start, prompt or end of a turn
-  takes the other session's marks away.
+  brought back at a later turn, except in the state below.
+- **When the service misses a turn's boundary.** The service learns
+  where a turn ends only from the asks that reach it. When a turn ends
+  without its end reaching the service (the person interrupted it, or
+  the service was down, restarting or too slow at that moment) and the
+  next prompt's ask does not reach it either, the message can be brought
+  back once at the end of that next turn: its header and the sentence,
+  one turn late. After it the message is not brought back again.
+- **Only within the claim it was given under.** The mark records the
+  generation of the name's claim, and every claim that changes the
+  holder advances it: a take-over, a claim after the name was released,
+  and a session taking the name back. The end of a turn brings back only
+  the marks of the current generation, so nothing is brought back to a
+  session that did not have the turn in which the message was put in.
+  The holder's next start or end of a turn takes the older marks away;
+  a prompt leaves those set at a start until then.
 - **Only while a reply can still be given and is still missing:** not
   after this recipient replied (another recipient's reply does not
   count), not while its conversation is held, since the reply would be

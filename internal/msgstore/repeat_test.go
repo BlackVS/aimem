@@ -574,4 +574,30 @@ func TestRepeatOnlyToTheSessionGivenIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	repeated(t, deliver(t, s, "b", PointStop), m)
+
+	// The third external review: the name taken away and taken back
+	// inside one session. Its hooks were refused meanwhile, so nothing
+	// ended the mark; the claim it took back is a new generation, and the
+	// end of its later turn brings nothing back.
+	s = world(t, "a", "b")
+	ask(t, s, "a", "b", "q")
+	deliver(t, s, "b", PointPrompt)
+	if _, err := s.Claim("b", "k-b", "s-b2", true); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{PointStop, PointPrompt} {
+		if _, err := s.Deliver("b", "s-b", DeliverRequest{Point: p}); kind(err) != "not_holder" {
+			t.Fatalf("%s: %v", p, err)
+		}
+	}
+	if dueRows(t, s, "b") != 1 {
+		t.Fatal("a refused hook touched the mark")
+	}
+	if _, err := s.Claim("b", "k-b", "s-b", true); err != nil {
+		t.Fatal(err)
+	}
+	nothingAtEnd(t, s, "b")
+	if dueRows(t, s, "b") != 0 {
+		t.Fatal("the mark stayed")
+	}
 }

@@ -28,7 +28,9 @@ currently 27); a binary refuses a database newer than it understands.
   required" and subject) and one sentence that it was put in whole earlier
   in this turn and has no reply yet; its text is not put in again, and the
   delivery's first line is unchanged. A message is brought back at most
-  once in its life and never at a later turn; not after a reply, not while
+  once in its life, and at a later turn only in the one state
+  docs/MESSAGES.md names, where the service missed both the turn's end
+  and the next prompt; not after a reply, not while
   its conversation is held, and not when its sender can no longer be
   reached. The person's word still decides, as the reply rule says. No
   bound counts a repeat, and the bounds' values are unchanged. After the

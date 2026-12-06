@@ -23,7 +23,7 @@ CREATE TABLE due_replies(
  conv INTEGER NOT NULL,
  seq INTEGER NOT NULL,
  name TEXT NOT NULL,
- session TEXT NOT NULL,
+ generation INTEGER NOT NULL,
  point TEXT NOT NULL CHECK(point IN ('start','prompt')),
  at TEXT NOT NULL,
  PRIMARY KEY(conv, seq, name),
@@ -60,8 +60,10 @@ func turnBegins(tx *sql.Tx, name string, req DeliverRequest) error {
 // marks only an ask its plugin labelled: an older plugin's asks do not say
 // which begins a turn, so it gets no repeat. A mark is a start's only when
 // the start comes before the person's prompt, as Claude Code's and Codex's
-// do; every labelled ask is already in the person's turn.
-func markDue(tx *sql.Tx, m Message, name, session string, req DeliverRequest, client, now string) error {
+// do; every labelled ask is already in the person's turn. The mark
+// records the generation of the name's claim, which Deliver has just found
+// this session holding.
+func markDue(tx *sql.Tx, m Message, name string, req DeliverRequest, client, now string) error {
 	if req.Point == PointStop || !m.ReplyRequired || m.From == ServiceSender {
 		return nil
 	}
@@ -72,7 +74,8 @@ func markDue(tx *sql.Tx, m Message, name, session string, req DeliverRequest, cl
 	if req.Point == PointStart && req.Turn == "" {
 		point = PointStart
 	}
-	_, err := tx.Exec(`INSERT OR IGNORE INTO due_replies(conv, seq, name, session, point, at) VALUES(?,?,?,?,?,?)`, convNum(m), m.Seq, name, session, point, now)
+	_, err := tx.Exec(`INSERT OR IGNORE INTO due_replies(conv, seq, name, generation, point, at)
+SELECT ?, ?, name, generation, ?, ? FROM claims WHERE name = ?`, convNum(m), m.Seq, point, now, name)
 	return err
 }
 
@@ -83,9 +86,10 @@ func markDue(tx *sql.Tx, m Message, name, session string, req DeliverRequest, cl
 // an active name, and this recipient is a participant whose admission
 // still covers the message (the rule of waitingFor and of a reply), so
 // that a reply can be given and can reach the sender. Only the marks of
-// the session that asks are brought back: a session that took the name
-// over did not have the turn in which another session was given them.
-func dueAtEnd(tx *sql.Tx, name, session string) ([]Message, error) {
+// the claim's current generation are brought back: every claim that
+// changes the holder advances it, so a session that took the name over,
+// or took it back, did not have the turn in which the marks were written.
+func dueAtEnd(tx *sql.Tx, name string) ([]Message, error) {
 	const added = `(SELECT action FROM admissions a WHERE a.conv = d.conv AND a.name = %s ORDER BY a.id DESC LIMIT 1) = 'added'`
 	rows, err := tx.Query(`SELECT d.conv, d.seq FROM due_replies d
 JOIN recipients r ON r.conv = d.conv AND r.seq = d.seq AND r.name = d.name
@@ -93,11 +97,12 @@ JOIN messages m ON m.conv = d.conv AND m.seq = d.seq
 JOIN names n ON n.name = m.sender
 JOIN admissions a ON a.conv = d.conv AND a.name = d.name
  AND a.id = (SELECT MAX(id) FROM admissions b WHERE b.conv = a.conv AND b.name = a.name)
-WHERE d.name = ? AND d.session = ? AND r.status = 'read' AND n.state = 'active'
+WHERE d.name = ? AND d.generation = (SELECT generation FROM claims c WHERE c.name = d.name)
+ AND r.status = 'read' AND n.state = 'active'
  AND a.action = 'added' AND m.seq >= a.from_seq
  AND NOT EXISTS (SELECT 1 FROM holds h WHERE h.conv = d.conv AND h.released_at = '')
  AND `+strings.Replace(added, "%s", "m.sender", 1)+`
-ORDER BY m.at, d.conv, d.seq`, name, session)
+ORDER BY m.at, d.conv, d.seq`, name)
 	if err != nil {
 		return nil, err
 	}
