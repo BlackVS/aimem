@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -72,18 +71,8 @@ func TestGroupStopsWhenHubUnreachable(t *testing.T) {
 
 	down := httptest.NewServer(http.NotFoundHandler())
 	down.Close()
-	// The hanging hub answers nothing until the client gives up, or until
-	// the test ends (so a failed guard below can report).
-	ended := make(chan struct{})
-	hang := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-r.Context().Done():
-		case <-ended:
-		}
-	}))
-	release := sync.OnceFunc(func() { close(ended) })
+	hang := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
 	t.Cleanup(hang.Close)
-	t.Cleanup(release) // runs before hang.Close
 
 	for name, url := range map[string]string{"down": down.URL, "hanging": hang.URL} {
 		t.Run(name, func(t *testing.T) {
@@ -91,34 +80,16 @@ func TestGroupStopsWhenHubUnreachable(t *testing.T) {
 				"about": "a", "policy": "all", "chapters": chaptersA, "features": `["f1"]`,
 			})
 			for _, mode := range []string{"--publish", "--adopt"} {
-				// The hanging hub never answers: a request without the meta
-				// timeout would hold the command past the guard.
-				type result struct {
-					out string
-					err error
-				}
-				done := make(chan result, 1)
-				go func() {
-					out, _, err := captureOut(t, func() error { return groupCmd([]string{"shared", mode}) })
-					done <- result{out, err}
-				}()
-				var r result
-				select {
-				case r = <-done:
-				case <-time.After(time.Minute):
-					// Release the hub and join the command first: until
-					// it returns, it holds the redirected stdout and
-					// stderr that the next subtest would inherit.
-					release()
-					<-done
-					t.Fatalf("%s did not end within a minute", mode)
-				}
-				out, err := r.out, r.err
+				start := time.Now()
+				out, _, err := captureOut(t, func() error { return groupCmd([]string{"shared", mode}) })
 				if err == nil || !strings.Contains(err.Error(), "4 of 4 keys failed") {
 					t.Fatalf("%s: err %v\n%s", mode, err, out)
 				}
 				if strings.Count(out, "this and the remaining keys were not tried") != 1 || strings.Contains(out, "policy:") {
 					t.Fatalf("%s did not stop at the first key:\n%s", mode, out)
+				}
+				if d := time.Since(start); d > 5*time.Second {
+					t.Fatalf("%s took %v", mode, d)
 				}
 			}
 			// The push after an edit stops the same way and reports once.

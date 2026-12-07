@@ -523,6 +523,9 @@ func TestReadScopeRefusals(t *testing.T) {
 // retryable request_in_progress while the connection is still held, and
 // answers normally once it frees.
 func TestReadScopeBusyStoreRefusesWithinTheDeadline(t *testing.T) {
+	raised := identityWait
+	identityWait = identityWaitContract
+	t.Cleanup(func() { identityWait = raised })
 	g := newReadRig(t)
 	indep := g.member(t, "independent", "agent-indep", "sess-i")
 	task := g.readyTask(t, g.alpha)
@@ -545,7 +548,7 @@ func TestReadScopeBusyStoreRefusesWithinTheDeadline(t *testing.T) {
 		<-release
 	}
 	// A read that waits on the connection must fail this test, not hang it.
-	safety := time.AfterFunc(time.Minute, free)
+	safety := time.AfterFunc(15*time.Second, free)
 	defer safety.Stop()
 	t.Cleanup(func() { beforeReservationRecheck = nil })
 	parked := make(chan error, 1)
@@ -556,11 +559,6 @@ func TestReadScopeBusyStoreRefusesWithinTheDeadline(t *testing.T) {
 	<-entered
 
 	paths := []string{byProof(proof), byKey(task.ID, "claim", claimKey), holdOf(task.ID)}
-	// The contract's deadline holds for the busy reads alone; the setup
-	// before and the reads after keep the raised wait of TestMain.
-	raised := identityWait
-	identityWait = identityWaitContract
-	defer func() { identityWait = raised }()
 	answers := make([]identityResp, len(paths))
 	var wg sync.WaitGroup
 	for i, path := range paths {
@@ -571,7 +569,6 @@ func TestReadScopeBusyStoreRefusesWithinTheDeadline(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	identityWait = raised
 	select {
 	case err := <-parked:
 		t.Fatalf("the connection was released before the reads answered: %v", err)

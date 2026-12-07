@@ -194,31 +194,15 @@ func TestMessageHTTPWait(t *testing.T) {
 			f := newMessageFixture(t)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			// Every mode but the timeout acts on a wait of the route's
-			// longest, 25 s, so a slow runner still acts inside it.
-			wait := "25"
-			if mode == "timeout" {
-				wait = "2"
-			}
-			req := httptest.NewRequest("GET", f.inbox()+"&wait_seconds="+wait, nil).WithContext(ctx)
+			req := httptest.NewRequest("GET", f.inbox()+"&wait_seconds=2", nil).WithContext(ctx)
 			req.Header.Set("Authorization", "Bearer "+f.peer)
 			w := httptest.NewRecorder()
-			// The wait's own time is taken around ServeHTTP alone, so a
-			// pause of the test elsewhere neither lengthens it nor lets an
-			// early answer pass the timeout's lower bound.
 			done := make(chan struct{})
-			var took time.Duration
-			go func() {
-				start := time.Now()
-				f.h.ServeHTTP(w, req)
-				took = time.Since(start)
-				close(done)
-			}()
+			start := time.Now()
+			go func() { f.h.ServeHTTP(w, req); close(done) }()
 			select {
 			case <-done:
-				if mode != "timeout" { // its end at 2 s is checked below
-					t.Fatal("wait returned immediately", w.Code, w.Body)
-				}
+				t.Fatal("wait returned immediately", w.Code, w.Body)
 			case <-time.After(150 * time.Millisecond):
 			}
 			acc, err := f.s.openAccess(false)
@@ -263,7 +247,7 @@ func TestMessageHTTPWait(t *testing.T) {
 			}
 			select {
 			case <-done:
-			case <-time.After(time.Minute):
+			case <-time.After(4 * time.Second):
 				t.Fatal("wait did not finish")
 			}
 			switch mode {
@@ -272,13 +256,11 @@ func TestMessageHTTPWait(t *testing.T) {
 					t.Fatal("delivery missing")
 				}
 			case "timeout":
-				if len(messagePage(t, w).Messages) != 0 || took < 2*time.Second {
-					t.Fatal("timeout contract: the wait answered after", took)
+				if len(messagePage(t, w).Messages) != 0 || time.Since(start) < 2*time.Second {
+					t.Fatal("timeout contract")
 				}
 			case "cancel":
-				// A wait that ignored the cancellation would answer a page
-				// at its 25 s end.
-				if w.Body.Len() != 0 {
+				if time.Since(start) > time.Second || w.Body.Len() != 0 {
 					t.Fatal("cancellation ignored")
 				}
 			case "generation":

@@ -331,39 +331,40 @@ func TestIntrospectBudgetAndCancellation(t *testing.T) {
 	f.SetAnswer(func(w http.ResponseWriter, got introspecttest.Request) {
 		select {
 		case <-release:
-		case <-time.After(time.Minute):
+		case <-time.After(10 * time.Second):
 		}
 	})
 	c := newClient(t, f)
 	c.Budget = 0 // the production budget is what this test measures
 	start := time.Now()
 	_, err := c.Introspect(context.Background(), peerOf(f, "ca_dns"), handle(t))
-	// "timeout" proves the budget ended the call before the peer's one-minute
-	// stall did (a stall that ends gives an empty reply, not a timeout);
-	// the lower bound proves it is not shorter than the budget.
 	wantFailure(t, err, CodeUnavailable, "timeout")
-	if d := time.Since(start); d < Budget {
+	if d := time.Since(start); d < Budget || d > Budget+time.Second {
 		t.Fatalf("a silent peer was abandoned after %v; the budget is %v", d, Budget)
 	}
-	// With a budget of a minute, only the caller's cancellation can end
-	// the call before the stall does: "cancelled" proves it reached it.
-	c.Budget = time.Minute
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(150*time.Millisecond, cancel)
+	start = time.Now()
 	_, err = c.Introspect(ctx, peerOf(f, "ca_dns"), handle(t))
 	wantFailure(t, err, CodeUnavailable, "cancelled")
-	c.Budget = 0
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("cancellation took %v to end the call", d)
+	}
 	// A peer that stalls midway through its reply is bounded too.
 	f.SetAnswer(func(w http.ResponseWriter, got introspecttest.Request) {
 		w.Write([]byte(`{"nonce":`))
 		w.(http.Flusher).Flush()
 		select {
 		case <-release:
-		case <-time.After(time.Minute):
+		case <-time.After(10 * time.Second):
 		}
 	})
+	start = time.Now()
 	_, err = c.Introspect(context.Background(), peerOf(f, "ca_dns"), handle(t))
 	wantFailure(t, err, CodeUnavailable, "timeout")
+	if d := time.Since(start); d > Budget+time.Second {
+		t.Fatalf("a stalled reply held the call for %v", d)
+	}
 }
 
 func TestIntrospectTransportFailure(t *testing.T) {

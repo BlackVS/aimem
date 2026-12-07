@@ -83,7 +83,7 @@ func TestWaitEndsAtShutdown(t *testing.T) {
 	srv, s, c := wakeSocket(t)
 	done := socketWait(c, 600)
 	parked(t, s, 1)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown: %v", err)
@@ -114,7 +114,7 @@ func TestWaitOutlivesWriteTimeout(t *testing.T) {
 		if got != `200 {"waits":true}` {
 			t.Fatalf("after 31 seconds: %s", got)
 		}
-	case <-time.After(time.Minute):
+	case <-time.After(10 * time.Second):
 		t.Fatal("no answer")
 	}
 }

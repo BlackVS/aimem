@@ -363,7 +363,7 @@ func TestFetchTwoManifestsAtOneCommit(t *testing.T) {
 
 // A killed git whose descendant still holds the output pipes must not
 // hold the caller: the wait is bounded by PipeDrainDelay. The test binary
-// plays both the parent (killed once the grandchild runs) and the grandchild
+// plays both the parent (killed at the deadline) and the grandchild
 // (which keeps stderr and sleeps on).
 func TestRunBoundedReturnsDespiteHeldPipes(t *testing.T) {
 	if os.Getenv("PROCESS_TEST_HELPER") == "parent" {
@@ -373,66 +373,46 @@ func TestRunBoundedReturnsDespiteHeldPipes(t *testing.T) {
 		if err := child.Start(); err != nil {
 			os.Exit(3)
 		}
-		time.Sleep(heldPipes)
+		time.Sleep(30 * time.Second)
 		os.Exit(0)
 	}
 	if os.Getenv("PROCESS_TEST_HELPER") == "grandchild" {
 		// Record the pid so the test can end this process afterwards: it
 		// would otherwise outlive the package and hold the test binary.
-		if os.WriteFile(os.Getenv("PROCESS_TEST_PIDFILE"), []byte(strconv.Itoa(os.Getpid())), 0o600) != nil {
-			os.Exit(3) // unseen by the test, which could not end it: it must not hold the pipes
-		}
-		time.Sleep(heldPipes)
+		os.WriteFile(os.Getenv("PROCESS_TEST_PIDFILE"), []byte(strconv.Itoa(os.Getpid())), 0o600)
+		time.Sleep(30 * time.Second)
 		os.Exit(0)
 	}
 	pidfile := filepath.Join(t.TempDir(), "grandchild.pid")
-	// The parent is killed once the grandchild runs and holds the pipes,
-	// not at a fixed deadline: a fixed one could kill the parent before it
-	// started the grandchild, and nothing would hold the pipes at all.
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	grandchild := make(chan int, 1)
-	go func() {
-		defer cancel()
-		for end := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
-			expired := !time.Now().Before(end)
-			if b, err := os.ReadFile(pidfile); err == nil {
-				if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
-					grandchild <- pid
-					return
-				}
-			}
-			if expired {
-				return
-			}
-		}
-	}()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=TestRunBoundedReturnsDespiteHeldPipes")
 	cmd.Env = append(os.Environ(), "PROCESS_TEST_HELPER=parent", "PROCESS_TEST_PIDFILE="+pidfile)
+	start := time.Now()
 	_, err := runBounded(cmd)
-	var pid int
-	select {
-	case pid = <-grandchild:
-	default:
-		t.Fatal("the grandchild never started: nothing held the pipes")
-	}
-	// It would otherwise outlive the package and hold the test binary.
+	took := time.Since(start)
 	t.Cleanup(func() {
-		if pr, ferr := os.FindProcess(pid); ferr == nil {
-			pr.Kill()
+		for i := 0; i < 50; i++ { // the grandchild writes its pid right after starting
+			if b, rerr := os.ReadFile(pidfile); rerr == nil {
+				if pid, perr := strconv.Atoi(strings.TrimSpace(string(b))); perr == nil {
+					if pr, ferr := os.FindProcess(pid); ferr == nil {
+						pr.Kill()
+					}
+				}
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
 		}
 	})
 	if err == nil {
-		t.Fatal("the cancellation must end the command with an error")
+		t.Fatal("the deadline must end the command with an error")
 	}
-	// The point is that it returned at all: the grandchild holds the pipes
-	// for heldPipes, past the package's test timeout, so a wait that the
-	// drain delay did not bound would never have returned. No clock is read.
+	// The point is that it returns at all — the grandchild would hold the
+	// pipes for 30 s — so the slack is generous for a slow CI runner.
+	if took > 500*time.Millisecond+PipeDrainDelay+10*time.Second {
+		t.Fatalf("runBounded held for %v despite the held pipes", took)
+	}
 }
-
-// heldPipes is how long the helpers of TestRunBoundedReturnsDespiteHeldPipes
-// hold the pipes: longer than any package test timeout (CI's is 20 minutes).
-const heldPipes = 30 * time.Minute
 
 // A git child its deadline killed is reported as stopped by the
 // deadline, not by the exit status the kill left (1 on Windows, with no

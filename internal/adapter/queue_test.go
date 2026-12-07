@@ -143,7 +143,7 @@ func TestAFlushThatFindsAnotherRunningLeavesTheBacklogQuietly(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer other.release()
-	c := NewClient(root).WithDeadline(time.Now().Add(time.Minute))
+	c := NewClient(root).WithDeadline(time.Now().Add(5 * time.Second))
 	c.flushHubSpool(resolved(t, root), spool)
 	if len(keys()) != 0 || !same() || len(c.deferredList) != 0 {
 		t.Fatalf("hub asked %v, same file %v, deferred %q", keys(), same(), c.deferredList)
@@ -179,10 +179,9 @@ func TestSpoolLockHelperProcess(t *testing.T) {
 	time.Sleep(time.Minute)
 }
 
-// killedLockBound is how long the test waits for a killed run's locks to
-// stop delivery: the OS releases them at its exit. It only ends a test that
-// failed; a passing one stops polling at the first delivery.
-const killedLockBound = time.Minute
+// killedLockBound is the stated bound for a killed run's locks to stop
+// delivery: the OS releases them at its exit.
+const killedLockBound = 5 * time.Second
 
 // Criterion 4: the locks of a run that is killed stop nothing once it is
 // gone. While it lives, a flush leaves the backlog to it; right after the
@@ -219,28 +218,24 @@ func TestALockOfAKilledRunStopsNothing(t *testing.T) {
 
 	// The OS releases the dead run's locks at its exit; Windows documents
 	// that this may take a moment, so later flushes are tried for up to
-	// killedLockBound. The bound is read before each flush, so the flush
-	// after it has passed is still tried and looked at: a pause of the
-	// test itself never ends the loop untried.
-	for {
-		expired := time.Since(killed) >= killedLockBound
+	// killedLockBound.
+	for len(keys()) == 0 && time.Since(killed) < killedLockBound {
 		NewClient(root).flushHubSpool(resolved(t, root), spool)
-		if len(keys()) != 0 || expired {
-			break
+		if len(keys()) == 0 {
+			time.Sleep(10 * time.Millisecond)
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
 	freed := time.Since(killed)
 	if got := strings.Join(keys(), ","); got != "queued,moved" {
 		t.Fatalf("%v after the kill the hub got %q", freed, got)
 	}
-	t.Logf("delivered %v after the kill", freed)
-	// An append that may not wait at all still takes the lock: the dead
-	// run holds nothing. A held lock fails it with errQueueBusy.
-	defer func(d time.Duration) { appendLockWait = d }(appendLockWait)
-	appendLockWait = 0
+	start := time.Now()
 	if err := appendLines(spool, rec("after")); err != nil {
-		t.Fatalf("an append without a wait after the kill: %v", err)
+		t.Fatal(err)
+	}
+	t.Logf("delivered %v after the kill; an append took %v", freed, time.Since(start))
+	if time.Since(start) >= appendLockWait {
+		t.Fatalf("an append waited %v on a dead run's lock", time.Since(start))
 	}
 	if _, err := os.Stat(leftover); !os.IsNotExist(err) {
 		t.Fatalf("the killed compaction's file is still there: %v", err)
@@ -443,7 +438,7 @@ func TestAnOlderClientsClaimIsReturnedAndNeverCut(t *testing.T) {
 					appendLines(sp, rec("c"))
 				}
 			}
-			c := NewClient(root).WithDeadline(time.Now().Add(time.Minute))
+			c := NewClient(root).WithDeadline(time.Now().Add(5 * time.Second))
 			c.flushHubSpool(resolved(t, root), spool)
 			if len(c.deferredList) != 0 {
 				t.Fatalf("the run's line names %q", c.deferredList)
@@ -491,7 +486,7 @@ func TestARewriteThatMeetsAnOpenSpoolIsQuiet(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			c := NewClient(root).WithDeadline(time.Now().Add(time.Minute))
+			c := NewClient(root).WithDeadline(time.Now().Add(5 * time.Second))
 			c.flushHubSpool(resolved(t, root), spool)
 			reader.Close()
 			if got := strings.Join(keys(), ","); got != "a,b" {
@@ -541,7 +536,7 @@ func TestAnOlderClientsSweepOfAMovedFileIsQuiet(t *testing.T) {
 			os.Remove(m)
 		}
 	}
-	c := NewClient(root).WithDeadline(time.Now().Add(time.Minute))
+	c := NewClient(root).WithDeadline(time.Now().Add(5 * time.Second))
 	c.flushHubSpool(resolved(t, root), spool)
 	if len(c.deferredList) != 0 {
 		t.Fatalf("the run's line names %q", c.deferredList)

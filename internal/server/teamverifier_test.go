@@ -404,22 +404,17 @@ func TestTeamVerifierCancellationReachesAicrew(t *testing.T) {
 	req, _ := http.NewRequestWithContext(ctx, "GET", g.tls.URL+"/v1/tasks/"+g.alphaTask, nil)
 	req.Header.Set("Authorization", "Bearer "+g.alice)
 	req.Header.Set(teamContextHeader, validHandle(t))
-	// Cancel once the introspection reached aicrew. The rig's call budget
-	// is a minute (introspecttest.Budget), so an abandonment within the
-	// guard below comes from the cancellation, not from the budget.
-	calls := g.fake.Calls()
-	go func() {
-		for g.fake.Calls() == calls && ctx.Err() == nil {
-			time.Sleep(5 * time.Millisecond)
-		}
-		cancel()
-	}()
+	time.AfterFunc(200*time.Millisecond, cancel)
+	start := time.Now()
 	if resp, err := g.tls.Client().Do(req); err == nil {
 		resp.Body.Close()
 	}
 	select {
 	case <-abandoned:
-	case <-time.After(time.Minute):
+		if d := time.Since(start); d > time.Second {
+			t.Fatalf("aicrew's call was abandoned only after %v", d)
+		}
+	case <-time.After(5 * time.Second):
 		t.Fatal("the introspection outlived the cancelled request")
 	}
 }

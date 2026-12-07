@@ -847,7 +847,7 @@ func TestDropWaitsForInFlightTaskWrite(t *testing.T) {
 	// Drop holds the registry lock for its whole locked section; once we
 	// cannot take it, Drop is inside and — with our transaction open — has
 	// nowhere to go but wait.
-	deadline := time.Now().Add(time.Minute)
+	deadline := time.Now().Add(5 * time.Second)
 	for r.mu.TryLock() {
 		r.mu.Unlock()
 		if time.Now().After(deadline) {
