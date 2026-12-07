@@ -683,17 +683,16 @@ func TestTaskRoutesCASCommentsAndPermissionChanges(t *testing.T) {
 	if w := taskReq(t, h, "POST", "/v1/projects/alpha/tasks", f.alice, "k10", taskBody); w.Code != 401 {
 		t.Fatalf("revoked token: %d", w.Code)
 	}
-	// Expiry: a token issued for two seconds (the store truncates expiry
-	// to whole seconds) is refused once it has passed.
-	_, short, err := db.Issue("admin", f.aliceUser, "short", f.alphaInstance, time.Now().Add(2*time.Second))
+	// Expiry: a live token is refused once its expiry has passed.
+	expiringTok, expiring, err := db.Issue("admin", f.aliceUser, "expiring", f.alphaInstance, time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w := taskReq(t, h, "GET", "/v1/tasks/"+other.ID, short, "", ""); w.Code != 200 {
-		t.Fatalf("fresh short token: %d", w.Code)
+	if w := taskReq(t, h, "GET", "/v1/tasks/"+other.ID, expiring, "", ""); w.Code != 200 {
+		t.Fatalf("live token to expire: %d", w.Code)
 	}
-	time.Sleep(2100 * time.Millisecond)
-	if w := taskReq(t, h, "POST", "/v1/projects/alpha/tasks", short, "k11", taskBody); w.Code != 401 {
+	expireNow(t, f.s.reg.Root(), "tokens", expiringTok.ID)
+	if w := taskReq(t, h, "POST", "/v1/projects/alpha/tasks", expiring, "k11", taskBody); w.Code != 401 {
 		t.Fatalf("expired token: %d", w.Code)
 	}
 }
