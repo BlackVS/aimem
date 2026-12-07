@@ -16,13 +16,21 @@ import (
 	"aimem/internal/waitstate"
 )
 
+// processLookup reports whether procid can look up a process here; on
+// other platforms a start records no client process.
+func processLookup() bool {
+	switch runtime.GOOS {
+	case "linux", "darwin", "windows":
+		return true
+	}
+	return false
+}
+
 // clientProc starts a stand-in client process that runs until stop is
 // called, and returns how the start hook reports it.
 func clientProc(t *testing.T) (report func() (procid.Process, bool), stop func()) {
 	t.Helper()
-	switch runtime.GOOS {
-	case "linux", "darwin", "windows":
-	default:
+	if !processLookup() {
 		t.Skip("no process lookup on " + runtime.GOOS)
 	}
 	c := exec.Command(os.Args[0], "-test.run=^TestClientStandIn$")
@@ -194,6 +202,9 @@ func TestKilledClientIsReplacedAtTheNextStart(t *testing.T) {
 // recorded, the next start is refused with today's line.
 func TestLivingOrUnrecordedHolderRefused(t *testing.T) {
 	for _, recorded := range []bool{true, false} {
+		if recorded && !processLookup() {
+			continue // the repeated claim could record no process
+		}
 		w := waiterWorld(t, false) // S1's start sent no process
 		if recorded {
 			w.client = thisProcess

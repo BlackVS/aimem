@@ -440,10 +440,10 @@ func TestIdentityRoutesEndToEndWithFakeVerifier(t *testing.T) {
 func TestPeerCredentialExpiresOverTheWire(t *testing.T) {
 	g := newIdentityRig(t)
 	g.registerPeer(t, "aicrew-example")
-	_, secret := g.issueCredential(t, "aicrew-example", time.Now().Add(2*time.Second))
+	id, secret := g.issueCredential(t, "aicrew-example", time.Now().Add(time.Hour))
 	v := fakeVerifier{g: g, service: "aicrew-example", bearer: secret}
 	_, receipt := g.proof(t, g.alice, "aicrew-example", "challenge-exp")
-	time.Sleep(2500 * time.Millisecond)
+	expireNow(t, g.s.reg.Root(), "identity_peer_credentials", id)
 	if r := v.redeem(t, "challenge-exp", receipt, "k"); r.status != 401 {
 		t.Errorf("expired peer credential: %d %s", r.status, r.body)
 	}

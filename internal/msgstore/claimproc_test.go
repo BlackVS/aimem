@@ -287,8 +287,8 @@ func TestClaimNoProcessRecorded(t *testing.T) {
 }
 
 // A repeated claim by the holder's own session moves the record to the
-// process it sends (a session resumed in a new client), keeps it when it
-// sends none, and is recorded as nothing.
+// process it sends (a session resumed in a new client) and is recorded as
+// nothing.
 func TestRepeatedClaimRefreshesTheProcess(t *testing.T) {
 	s, _ := open(t)
 	register(t, s, "a", "k")
