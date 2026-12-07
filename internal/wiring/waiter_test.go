@@ -33,7 +33,7 @@ func TestWaiterEntries(t *testing.T) {
 	withClaudeVersion(t, WaiterFloor)
 	dir := t.TempDir()
 	r := Check(dir, Options{Repair: true})
-	if f := waiterFinding(t, r); f.Level != "ok" || !f.Repaired || !strings.Contains(f.Detail, "SessionStart, Stop, SessionEnd") {
+	if f := waiterFinding(t, r); f.Level != "ok" || !f.Repaired || !strings.Contains(f.Detail, "added at Stop, SessionEnd") {
 		t.Fatalf("%+v", f)
 	}
 	path := filepath.Join(dir, ".claude", "settings.json")
@@ -46,7 +46,7 @@ func TestWaiterEntries(t *testing.T) {
 	if err := json.Unmarshal([]byte(first), &s); err != nil {
 		t.Fatal(err)
 	}
-	for _, ev := range []string{"SessionStart", "Stop", "SessionEnd"} {
+	for _, ev := range []string{"Stop", "SessionEnd"} {
 		n := 0
 		for _, e := range s.Hooks[ev] {
 			if len(e.Hooks) == 1 && e.Hooks[0]["command"] == guardedWaiterCommand {
@@ -65,7 +65,7 @@ func TestWaiterEntries(t *testing.T) {
 	for ev, entries := range s.Hooks {
 		for _, e := range entries {
 			for _, h := range e.Hooks {
-				if h["command"] == guardedWaiterCommand && ev != "SessionStart" && ev != "Stop" && ev != "SessionEnd" {
+				if h["command"] == guardedWaiterCommand && ev != "Stop" && ev != "SessionEnd" {
 					t.Fatalf("a waiter entry at %s", ev)
 				}
 			}
@@ -118,7 +118,7 @@ func TestWaiterCheckOnly(t *testing.T) {
 	withClaudeVersion(t, WaiterFloor)
 	dir := t.TempDir()
 	f := waiterFinding(t, Check(dir, Options{}))
-	if f.Level != "warn" || f.Repaired || !strings.Contains(f.Detail, "missing at SessionStart, Stop, SessionEnd") {
+	if f.Level != "warn" || f.Repaired || !strings.Contains(f.Detail, "missing at Stop, SessionEnd") {
 		t.Fatalf("%+v", f)
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".claude", "settings.json")); !os.IsNotExist(err) {
@@ -134,11 +134,11 @@ func TestWaiterExactCommand(t *testing.T) {
 	own := `{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "timeout 5 aimem waiter"}]}]}}`
 	write(t, filepath.Join(dir, ".claude", "settings.json"), own)
 	f := waiterFinding(t, Check(dir, Options{Repair: true, AllowProjectStopHooks: true}))
-	if !f.Repaired || !strings.Contains(f.Detail, "SessionStart, Stop, SessionEnd") {
+	if !f.Repaired || !strings.Contains(f.Detail, "added at Stop, SessionEnd") {
 		t.Fatalf("%+v", f)
 	}
 	after := read(t, filepath.Join(dir, ".claude", "settings.json"))
-	if !strings.Contains(after, "timeout 5 aimem waiter") || strings.Count(after, guardedWaiterCommand) != 3 {
+	if !strings.Contains(after, "timeout 5 aimem waiter") || strings.Count(after, guardedWaiterCommand) != 2 {
 		t.Fatalf("%s", after)
 	}
 }

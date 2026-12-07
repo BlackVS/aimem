@@ -22,11 +22,12 @@ const guardedWaiterCommand = "command -v aimem >/dev/null 2>&1 && exec aimem wai
 const waiterTimeout = 86400
 
 // waiterArming are the events that arm a waiter, in the background with
-// asyncRewake; waiterEvents adds SessionEnd, which only removes the
-// session's state file.
+// asyncRewake: a turn's end only. Claude Code 2.1.337 holds a session's
+// start until an asyncRewake hook at SessionStart ends. waiterEvents adds
+// SessionEnd, which only removes the session's state file.
 var (
-	waiterArming = []string{"SessionStart", "Stop"}
-	waiterEvents = []string{"SessionStart", "Stop", "SessionEnd"}
+	waiterArming = []string{"Stop"}
+	waiterEvents = []string{"Stop", "SessionEnd"}
 )
 
 // WaiterFloor is the Claude Code version the waiter was observed on. The

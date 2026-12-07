@@ -23,6 +23,11 @@ import (
 
 const testSettle = 300 * time.Millisecond
 
+// refusedSettle is the settle of the tests in which a delivery's Stop
+// runs while the waiter waits it out: in the product the settle is the
+// delivery hook's timeout, which the delivery always ends within.
+const refusedSettle = 3 * time.Second
+
 // waiterWorld is a service with a, and b registered for Claude Code and
 // claimed by session S1 through the delivery's start, which also marks
 // S1 idle. Waking is on for b when on is true.
@@ -280,7 +285,11 @@ func TestWaiterAndARefusedEnd(t *testing.T) {
 	w := waiterWorld(t, true)
 	w.prompt("S1")
 	w.mail(true, "refused-end text")
-	ch := armed(w.waiter("Stop", "S1", nil)) // the message waits already: true at once
+	// The settle stands for the delivery hook's timeout: the delivery's
+	// Stop must end within it, also on a loaded machine.
+	env := w.waiter("Stop", "S1", nil)
+	env.settle = refusedSettle
+	ch := armed(env) // the message waits already: true at once
 	w.armedAt("S1", "")
 	// The delivery of the same Stop writes idle first, and running only
 	// when it refuses the end. Here it is caught between the two: the
@@ -291,7 +300,7 @@ func TestWaiterAndARefusedEnd(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	silent(t, ch, testSettle/2)
+	silent(t, ch, refusedSettle/3)
 	out := w.hook("Stop", "S1", nil) // the delivery refuses the end
 	if !strings.Contains(out, `"decision":"block"`) {
 		t.Fatalf("the end was not refused: %q", out)
@@ -301,6 +310,75 @@ func TestWaiterAndARefusedEnd(t *testing.T) {
 	}
 	if w.turn("S1") != waitstate.Running {
 		t.Fatal("a refused end did not mark the turn running")
+	}
+}
+
+// The settle also counts from the turn's idle mark (B2): an old waiter,
+// armed long before, that gets true between the delivery's idle and
+// running writes of a refused end, before the new waiter is armed, does not
+// fire into the turn the refusal continues.
+func TestWaiterOldWaiterAtARefusedEnd(t *testing.T) {
+	w := waiterWorld(t, true)
+	env := w.waiter("Stop", "S1", nil)
+	env.settle = refusedSettle
+	release := make(chan struct{})
+	env.wait = func(ctx context.Context, _ any) (int, []byte, error) {
+		select {
+		case <-release:
+			return 200, []byte(`{"waits":true}`), nil
+		case <-ctx.Done():
+			return 0, nil, ctx.Err()
+		}
+	}
+	ch := armed(env) // the previous turn's waiter
+	w.armedAt("S1", "")
+	w.prompt("S1")
+	if err := waitstate.Update(w.root, "S1", time.Second, func(s *waitstate.State, _ bool) bool {
+		s.ArmedAt = time.Now().Add(-time.Minute).UTC()      // armed at an earlier turn's end
+		s.Turn, s.TurnAt = waitstate.Idle, time.Now().UTC() // the delivery's idle write of this Stop
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	close(release) // true now, before the delivery's running write
+	silent(t, ch, refusedSettle/3)
+	w.mail(true, "old waiter text")
+	if out := w.hook("Stop", "S1", nil); !strings.Contains(out, `"decision":"block"`) {
+		t.Fatalf("the end was not refused: %q", out)
+	}
+	if answer(t, ch, 10*time.Second) {
+		t.Fatal("the old waiter fired into the turn the refused end continued")
+	}
+}
+
+// A state that cannot be read while a request is open does not end the
+// request (Q1): only a missing file does. The wake it then gets is given.
+func TestWaiterReadErrorKeepsTheRequest(t *testing.T) {
+	w := waiterWorld(t, true)
+	env := w.waiter("Stop", "S1", nil)
+	env.ask = 5
+	ch := armed(env)
+	token := w.armedAt("S1", "")
+	time.Sleep(2 * env.tick)
+	path := waitstate.Path(w.root, "S1")
+	deadline := time.Now().Add(2 * time.Second)
+	for os.WriteFile(path, []byte("{"), 0o600) != nil { // a waiter's read may hold it a moment
+		if time.Now().After(deadline) {
+			t.Fatal("cannot damage the state file")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	silent(t, ch, 5*env.tick)
+	old := time.Now().Add(-time.Minute).UTC()
+	if err := waitstate.Update(w.root, "S1", time.Second, func(s *waitstate.State, _ bool) bool {
+		*s = waitstate.State{Turn: waitstate.Idle, TurnAt: old, Token: token, ArmedAt: old}
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w.mail(true, "after the damage")
+	if !answer(t, ch, 10*time.Second) {
+		t.Fatal("the request was ended by a read error")
 	}
 }
 
@@ -462,6 +540,26 @@ func TestWaiterPrunesKilledSessions(t *testing.T) {
 	}
 	if _, ok, _ := waitstate.Read(w.root, "S-new"); !ok {
 		t.Fatal("a live session's file was removed")
+	}
+}
+
+// A start arms nothing, from any source: the waiter leaves at once, so an
+// entry at SessionStart (an earlier wiring, a hand edit) never holds a
+// session's start (B1). A compaction's start also leaves the turn.
+func TestWaiterStartArmsNothing(t *testing.T) {
+	w := waiterWorld(t, true)
+	w.mail(true, "waits at the start")
+	for _, src := range []string{"startup", "resume", "clear", "compact"} {
+		start := time.Now()
+		if runWaiter(w.waiter("SessionStart", "S1", map[string]any{"source": src})) {
+			t.Fatalf("woke at a start (%s)", src)
+		}
+		if time.Since(start) > time.Second {
+			t.Fatalf("a start (%s) waited %s", src, time.Since(start))
+		}
+	}
+	if s, _, _ := waitstate.Read(w.root, "S1"); s.Token != "" {
+		t.Fatal("a start armed a waiter")
 	}
 }
 

@@ -9,8 +9,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// dirDACL is the DACL of dir in SDDL, with the current user's SID.
-func dirDACL(t *testing.T, dir string) (dacl, me string) {
+// dirDACL is the DACL of dir in SDDL, and the DACL that grants the current
+// user alone, protected and inherited, as Windows renders it (a well-known
+// account such as the built-in Administrator is rendered by its alias).
+func dirDACL(t *testing.T, dir string) (dacl, want string) {
 	t.Helper()
 	sd, err := windows.GetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
@@ -20,5 +22,9 @@ func dirDACL(t *testing.T, dir string) (dacl, me string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return sd.String(), u.Uid
+	w, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;" + u.Uid + ")")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sd.String(), w.String()
 }

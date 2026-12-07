@@ -66,8 +66,7 @@ func TestOwnerOnly(t *testing.T) {
 	} else {
 		// Protected (P), one entry: the current user, inherited by files
 		// and directories created inside.
-		dacl, me := dirDACL(t, Dir(root))
-		if want := "D:P(A;OICI;FA;;;" + me + ")"; dacl != want {
+		if dacl, want := dirDACL(t, Dir(root)); dacl != want {
 			t.Fatalf("the directory's DACL: %s, want %s", dacl, want)
 		}
 	}
@@ -136,6 +135,52 @@ func TestLockWait(t *testing.T) {
 		t.Fatalf("%v after %s", err, time.Since(start))
 	}
 	filelock.Unlock(lf)
+}
+
+// A read and a write in parallel never meet (Q1): on Windows an open
+// during a rename fails or finds no file, and a rename fails while the file
+// is open, unless both hold the directory's lock.
+func TestReadDuringReplace(t *testing.T) {
+	root := t.TempDir()
+	if err := Update(root, "S1", time.Second, func(s *State, _ bool) bool { s.Turn = Idle; return true }); err != nil {
+		t.Fatal(err)
+	}
+	stop := time.Now().Add(2 * time.Second)
+	var readErrs, missing, writeErrs, reads, writes int
+	var firstRead, firstWrite error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; time.Now().Before(stop); i++ {
+			turn := map[bool]string{true: Idle, false: Running}[i%2 == 0]
+			err := Update(root, "S1", 100*time.Millisecond, func(s *State, _ bool) bool { s.Turn = turn; return true })
+			writes++
+			if err != nil {
+				writeErrs++
+				if firstWrite == nil {
+					firstWrite = err
+				}
+			}
+		}
+	}()
+	for time.Now().Before(stop) {
+		_, ok, err := Read(root, "S1")
+		reads++
+		switch {
+		case err != nil:
+			readErrs++
+			if firstRead == nil {
+				firstRead = err
+			}
+		case !ok:
+			missing++
+		}
+	}
+	<-done
+	t.Logf("reads %d, writes %d", reads, writes)
+	if readErrs+missing+writeErrs != 0 || reads < 100 || writes < 100 {
+		t.Fatalf("reads %d: %d errors (%v), %d missing; writes %d: %d errors (%v)", reads, readErrs, firstRead, missing, writes, writeErrs, firstWrite)
+	}
 }
 
 func TestPrune(t *testing.T) {

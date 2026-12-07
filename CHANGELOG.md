@@ -17,12 +17,13 @@ currently 27); a binary refuses a database newer than it understands.
 
 - **An idle Claude Code session is woken when a message waits for its
   name.** `aimem wire` adds the hook `aimem waiter` to a project's
-  `.claude/settings.json`, in the background (`asyncRewake`) at
-  `SessionStart` and `Stop`, plus a `SessionEnd` entry. It is added only
+  `.claude/settings.json`, in the background (`asyncRewake`) at each
+  turn's end (`Stop`), plus a `SessionEnd` entry, so a session is woken
+  after its first turn has ended. It is added only
   when `claude --version` is 2.1.286 or later. The waiter asks the local
   service again and again, and when a message that may wake the name
   waits, it wakes the session with one fixed line that carries nothing of
-  the message; the end of the woken turn delivers the message. It never
+  the message; the delivery gives the message in the woken turn. It never
   wakes a running turn: `aimem deliver` now records, in an owner-only
   state file per session, whether a turn runs. Waking stays off for every
   name until the operator runs `aimem names wake on NAME`. See

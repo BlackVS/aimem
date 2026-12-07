@@ -289,7 +289,7 @@ func TestBothHookSpellingsSatisfy(t *testing.T) {
 				// with the delivery and waiter hooks, so that only the handoff hook is in question
 				deliver := `{"hooks": [{"type": "command", "command": ` + jsonString(guardedDeliverCommand) + `}]}`
 				waiter := `{"hooks": [{"type": "command", "command": ` + jsonString(guardedWaiterCommand) + `}]}`
-				hooks = `{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": ` + jsonString(cmd) + `}]}, ` + deliver + `, ` + waiter + `],` +
+				hooks = `{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": ` + jsonString(cmd) + `}]}, ` + deliver + `],` +
 					` "UserPromptSubmit": [` + deliver + `], "Stop": [` + deliver + `, ` + waiter + `], "SessionEnd": [` + waiter + `]}}`
 			}
 			write(t, filepath.Join(dir, f), hooks)

@@ -1094,13 +1094,20 @@ In a Claude Code session the hook `aimem waiter` waits in the background
 for a message that may wake the session's name, and wakes the session
 when one does. `aimem wire` adds it to a project's
 `.claude/settings.json` beside the delivery hook, with one command at
-three events:
+two events:
 
 | Event | Entry | What the waiter does |
 | --- | --- | --- |
-| `SessionStart` (not after a compaction) | in the background, `asyncRewake`, timeout 86400 s | arms a waiter |
 | `Stop` | in the background, `asyncRewake`, timeout 86400 s | arms a waiter |
 | `SessionEnd` | plain | removes the session's state file; an armed waiter ends |
+
+A session is woken only after its first turn has ended, a resumed
+session included. What waits when a session starts is given by the
+start's own delivery. There is no waiter at `SessionStart`: Claude Code
+2.1.337 does not run an `asyncRewake` hook there in the background, and
+the session's start would wait for the waiter's whole life. An entry at
+`SessionStart` with this command, left by an earlier wiring or a hand
+edit, ends at once; delete it by hand.
 
 The command is `command -v aimem >/dev/null 2>&1 && exec aimem waiter;
 exit 0`. Unlike the delivery's guard it does not end in `|| true`, which
@@ -1121,14 +1128,15 @@ asks `POST /v1/messages/wait` with `wait_seconds` 60, again and again: <!-- doc-
 | Answer | What the waiter does |
 | --- | --- |
 | `{"waits":false}` | asks again, for up to 23 hours after it was armed; then it ends, and the next turn's end arms a new one |
-| `{"waits":true}` | wakes the session if no turn runs (below): it prints the line `aimem: a message from another agent waits for this session.` and ends with code 2, which starts a turn; that turn's end delivers the message as usual |
+| `{"waits":true}` | wakes the session if no turn runs (below): it prints the line `aimem: a message from another agent waits for this session.` and ends with code 2, which starts a turn; the delivery gives the message in that turn |
 | a refusal: the claim moved, the name is disabled, the store is unavailable, or a service without the route | ends quietly; the next turn's end arms a new one |
 | no answer: the service is not running or restarts | asks again every 2 seconds for up to 60 seconds, then ends quietly |
 
 The waking line is fixed text of aimem. It carries nothing of a message
-and asks the model for nothing; the message arrives by the delivery at
-the end of the woken turn, which refuses that end once with it, as for
-any message that asks for a reply. The waiter passes no approval or
+and asks the model for nothing. The message arrives by the delivery, at
+either of its points: at the woken turn's start, where Claude Code
+2.1.337 runs the prompt's hook for it, or at that turn's end, which is
+refused once with it, as for any message that asks for a reply. The waiter passes no approval or
 bypass flag and changes no permission of the session.
 
 The waiter never wakes a turn that runs. Whether one runs is kept in a
@@ -1142,15 +1150,29 @@ state file for each session under the state root, in the directory
 | `turn`: `running` | `aimem waiter` | when it wakes the session |
 | `token`, `armed_at` | `aimem waiter` | when it is armed |
 
-The delivery's writes never fail or delay the delivery: a state that
-cannot be written is skipped. When the service answers true, it has
-recorded the wake already, and that message never wakes again. So the
-waiter first waits until 10 seconds have passed since the latest arming
-(the delivery hook's own timeout, so the verdict on the latest turn's
-end is in). Then it reads the turn under the state's lock. If the turn
-is `idle`, it marks it `running` and wakes the session. If a turn runs,
-it ends without a line, and that turn's end delivers the message. A
-waiter that cannot read its state ends quietly.
+Every read and write of the state is made under one lock for the
+directory, held for one small file's read or replacement. On Windows a
+file cannot be opened while it is being replaced, nor replaced while it
+is open, and the lock keeps aimem's own reads and writes apart. A
+program outside aimem that holds a state file open can still make a
+write fail; that is not handled. The delivery waits at most 100 ms for
+the lock, and its writes never fail or delay the delivery: a state that
+cannot be written is skipped.
+
+When the service answers true, it has recorded the wake already, and
+that message never wakes again. So the waiter first waits until 10
+seconds have passed since the later of the latest arming and the turn's
+`idle` mark (the delivery hook's own timeout, so the delivery's verdict
+on the latest turn's end is in, even for a waiter armed at an earlier
+turn's end). Then it reads the turn again under the lock. If the turn is
+`idle`, it marks it `running` and wakes the session. If a turn runs, it
+ends without a line, and that turn's end delivers the message.
+
+A waiter that cannot read its state before a request ends quietly.
+While a request is open, it reads the state every second: a missing
+file (the session ended) ends it at once, and any other failure is read
+again at the next second, so a wake the service may have recorded is not
+dropped.
 
 Arming a new waiter ends the old one within 60 seconds: the old one
 finishes its open request and asks no more. It never wakes a running
@@ -1169,7 +1191,7 @@ turn ends. A one-shot `claude -p` exits after its answer, so it is
 never woken, and its waiter ends with it.
 
 To take the waiter out of a project, remove from `.claude/settings.json`
-the three entries whose command is exactly the one above. A later
+the entries whose command is exactly the one above. A later
 `aimem wire` adds them again.
 
 ## Not yet

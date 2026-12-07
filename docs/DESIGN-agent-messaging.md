@@ -466,13 +466,17 @@ session"):
 As built (2026-12-07, Claude Code's waiter; the guide is docs/MESSAGES.md, "The waiter in Claude
 Code"):
 
-- `aimem waiter` is armed in the background (`asyncRewake`) at `SessionStart` and `Stop`, from
+- `aimem waiter` is armed in the background (`asyncRewake`) at `Stop` only, from
   Claude Code 2.1.286, the version it was observed on. It asks the request for 60 seconds at a time
-  and wakes the session with one fixed line by exit code 2; the end of the woken turn delivers the
-  message. Its other ends are quiet.
+  and wakes the session with one fixed line by exit code 2; the delivery gives the message in the woken
+  turn, at its start or its end. Its other ends are quiet. It is not armed at `SessionStart`: Claude
+  Code 2.1.337 holds a session's start until an `asyncRewake` hook there ends (observed on the lab),
+  so a session is woken only after its first turn has ended.
 - It never wakes a running turn. `aimem deliver` writes whether a turn runs into an owner-only state
   file per session, and the waiter wakes only an idle session, after the delivery's verdict on the
-  latest turn's end is in. Since the service records the wake when it answers true, a waiter that
+  latest turn's end is in (10 seconds after the later of the latest arming and the turn's idle mark).
+  Every read and write of that state is made under one lock, because on Windows a file cannot be
+  opened while it is being replaced, nor replaced while it is open. Since the service records the wake when it answers true, a waiter that
   finds a turn running leaves, and that turn's end delivers the message.
 - A wake with nothing left to deliver still starts a turn: Claude Code starts one on every exit code
   2, so the session shows the fixed line and the model's short answer. This happens only when a

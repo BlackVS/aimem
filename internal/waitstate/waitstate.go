@@ -12,7 +12,8 @@
 //
 // The files live under the state root in a directory only the current
 // user can read, one file per session, each only the user's. Every write is
-// a whole file put in place by a rename, under one lock for the directory.
+// a whole file put in place by a rename, and every read and write is made
+// under one lock for the directory.
 package waitstate
 
 import (
@@ -59,11 +60,26 @@ func Path(root, session string) string {
 	return filepath.Join(Dir(root), hex.EncodeToString(sum[:16])+".json")
 }
 
-// Read reads the session's state without the lock: a file is only ever
-// replaced whole. ok is false when the session has no file.
+// Read reads the session's state under the directory's lock, which it
+// holds for one open and read of at most maxFile bytes. On Windows an open
+// fails, or finds no file, while the file is being replaced, and a
+// replacement fails while the file is open; under the lock neither meets
+// the other. ok is false when the session has no file. Without the
+// directory nothing is created.
 func Read(root, session string) (s State, ok bool, err error) {
-	return read(Path(root, session))
+	if !exists(Dir(root)) {
+		return State{}, false, nil
+	}
+	err = locked(root, readWait, func() error {
+		var rerr error
+		s, ok, rerr = read(Path(root, session))
+		return rerr
+	})
+	return s, ok, err
 }
+
+// readWait is how long a read waits for the lock.
+const readWait = 2 * time.Second
 
 func read(path string) (State, bool, error) {
 	f, err := os.Open(path)

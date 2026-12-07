@@ -3,8 +3,7 @@ package main
 // aimem waiter: the hook that wakes an idle Claude Code session when the
 // local service says that a message may wake its name (docs/MESSAGES.md,
 // "The waiter in Claude Code"; docs/DESIGN-agent-messaging.md, section 6a).
-// Claude Code runs it in the background (asyncRewake) at a session's start
-// and at each turn's end. It asks POST /v1/messages/wait again and again;
+// Claude Code runs it in the background (asyncRewake) at each turn's end. It asks POST /v1/messages/wait again and again;
 // on {"waits":true} it prints waiterLine and exits with code 2, which
 // starts a turn, and the ordinary delivery gives the message at that
 // turn's end. Everything else ends it quietly with code 0. At SessionEnd
@@ -98,12 +97,11 @@ func runWaiter(env waiterEnv) bool {
 	case "SessionEnd":
 		waitstate.Remove(env.root, in.Session, waiterLockWait)
 		return false
-	case "SessionStart":
-		if in.Source == "compact" {
-			return false // a compaction may come inside a turn; the waiter armed before goes on
-		}
 	case "Stop":
 	default:
+		// Only a turn's end arms a waiter. Claude Code 2.1.337 holds a
+		// session's start until an asyncRewake hook at SessionStart ends,
+		// so an entry there (an earlier wiring, a hand edit) leaves at once.
 		return false
 	}
 	if pd := env.getenv("CLAUDE_PROJECT_DIR"); pd != "" {
@@ -191,7 +189,10 @@ func watchOpen(ctx context.Context, env waiterEnv, session string, cancel func()
 			stopped <- true
 			return
 		case <-t.C:
-			if _, ok, err := waitstate.Read(env.root, session); err != nil || !ok {
+			// Only a missing file ends the waiter. Any other error, a lock
+			// not had in time included, is read again at the next tick: a
+			// cancel would lose a wake the service may have recorded.
+			if _, ok, err := waitstate.Read(env.root, session); err == nil && !ok {
 				cancel()
 				stopped <- true
 				return
@@ -204,8 +205,10 @@ func watchOpen(ctx context.Context, env waiterEnv, session string, cancel func()
 // session. The record is made: a message it covers never wakes again. So
 // the waiter leaves only while a turn runs, whose end delivers the
 // message. Until the delivery's verdict on the latest turn's end is in
-// (the settle after the latest arming) it waits; then it wakes an idle
-// session and marks it running, so no second waiter wakes it again.
+// (the settle after the latest arming, or after the turn's idle mark when
+// that is later: an older waiter is not armed at this turn's end) it waits;
+// then it wakes an idle session and marks it running, so no second waiter
+// wakes it again.
 func fire(env waiterEnv, session string) bool {
 	for {
 		var wake, leave bool
@@ -215,7 +218,11 @@ func fire(env waiterEnv, session string) bool {
 				leave = true
 				return false
 			}
-			if d := s.ArmedAt.Add(env.settle); time.Now().Before(d) {
+			from := s.ArmedAt
+			if s.Turn == waitstate.Idle && s.TurnAt.After(from) {
+				from = s.TurnAt
+			}
+			if d := from.Add(env.settle); time.Now().Before(d) {
 				due = d
 				return false
 			}
