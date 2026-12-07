@@ -1367,9 +1367,11 @@ The pause after a quick `none` keeps the waiter from spinning where the
 service answers false at once: when the claim moves while a request is
 open, and when the service stops.
 
-A name bound to the checkout after the plugin loaded gets its waiter at
-the plugin's next load (OpenCode restarted, or the plugin reloaded):
-until then the checkout had no name, and the plugin armed none. An
+A name bound to the checkout before the plugin asks for any of its
+sessions gets its waiter at the first ask. One bound after a session of
+the checkout was asked without a name gets it at the plugin's next load
+(OpenCode restarted, or the plugin reloaded): that ask ran the waiter
+once, it answered `unsupported`, and the plugin armed no more. An
 `aimem` that is missing for a moment, as during an upgrade that replaces
 it, is asked again after the pause, and the waiter goes on.
 
