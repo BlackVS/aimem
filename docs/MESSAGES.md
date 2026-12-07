@@ -1186,14 +1186,32 @@ would lose its wake there. So a waiter that leaves a running turn
 records the wake as owed when its answer came after the delivery's
 latest asking that gave a message began, which may have missed the
 message. A waiter whose answer came before such an asking began wakes
-no session, idle or not: that asking gave the message. Any later asking that began after that answer and gave a
-message clears it, since it gave every message that waited then. An
+no session, idle or not: that asking gave the message. The answer's time
+is taken when the service's answer reaches the waiter. Any later asking
+that began after that answer and gave a message clears it, since it gave
+every message that waited then. An
 empty answer changes nothing: the service answers a delivery it rolled
 back at its deadline with an empty one. The waiter armed at the next
 turn's end finds the owed wake and wakes the session when it is idle and
 the wake is still owed then; one that a delivery cleared, or another
 waiter gave, meanwhile gives none. Where the order cannot be told, the
 wake is owed: one wake too many, never one too few.
+
+Two orders give one wake too many, and both are accepted. In each, the
+woken turn's delivery asks the service and finds nothing, and no
+message is lost.
+
+- An owed wake is given without asking the service again. If a person
+  turns waking off, or the name's claim moves to another session,
+  inside the continuation, it is still given once. The service answered
+  true for it while waking was on and the claim was this session's.
+- A delivery can begin between the service's record of a wake and the
+  answer reaching the waiter, and give that message. The waiter then
+  counts its answer as after the asking and wakes the session once, at
+  most once for a message. Telling these apart exactly needs the
+  service's own order of the two in its answer, which the waiting
+  request does not carry. A stamp taken earlier, such as when the
+  request began, would err the other way, toward a lost wake.
 
 A waiter that cannot read its state before a request ends quietly.
 While a request is open, it reads the state every second: a missing

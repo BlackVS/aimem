@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"aimem/internal/filelock"
 	"aimem/internal/msgstore"
 	"aimem/internal/waitstate"
 )
@@ -448,6 +450,76 @@ func TestWaiterNotWokenAfterDelivered(t *testing.T) {
 	}
 	if fire(w.waiter("Stop", "S1", nil), "S1", answered) {
 		t.Fatal("woke an idle session for a message a later delivery gave")
+	}
+	if s, _, _ := waitstate.Read(w.root, "S1"); !s.OwedAt.IsZero() {
+		t.Fatal("a delivered message's wake was recorded as owed")
+	}
+}
+
+// holdLock holds the state directory's lock, as another hook would, until
+// the returned function is called.
+func (w *namesWorld) holdLock() func() {
+	w.t.Helper()
+	f, err := os.OpenFile(filepath.Join(waitstate.Dir(w.root), ".lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	for {
+		ok, err := filelock.TryLock(f)
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		if ok {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return func() {
+		filelock.Unlock(f)
+		f.Close()
+	}
+}
+
+// The answer's time is taken when the service answers, not after the
+// request's watch ends (EB7). The watch is held in a read by the lock;
+// meanwhile the Stop's delivery begins, gives B and is refused, and the
+// continuation ends. The waiter, which got true before that asking began,
+// wakes no session and owes nothing.
+func TestWaiterStampsTheAnswer(t *testing.T) {
+	w := waiterWorld(t, true)
+	w.prompt("S1")
+	env := w.waiter("Stop", "S1", nil)
+	release := make(chan struct{})
+	// One request held open until the answer, so the lock below meets the
+	// request's watch and not the waiter's own read between requests.
+	env.wait = func(ctx context.Context, _ any) (int, []byte, error) {
+		select {
+		case <-release:
+			return 200, []byte(`{"waits":true}`), nil
+		case <-ctx.Done():
+			return 0, nil, ctx.Err()
+		}
+	}
+	env.settle = refusedSettle
+	ch := armed(env)
+	w.armedAt("S1", "")
+	w.mail(true, "message B")
+	unlock := w.holdLock()
+	time.Sleep(4 * env.tick) // the watch is in a read, waiting for the lock
+	close(release)           // the service's true for B
+	time.Sleep(10 * time.Millisecond)
+	out := make(chan string, 1)
+	go func() { out <- w.hook("Stop", "S1", nil) }()
+	// The Stop's idle mark gives up the lock after its 100 ms, and then its
+	// asking begins; the lock is let go inside the asking's record wait.
+	time.Sleep(turnLockWait + 60*time.Millisecond)
+	unlock()
+	if o := <-out; !strings.Contains(o, "message B") {
+		t.Fatalf("the end did not deliver B: %q", o)
+	}
+	w.hook("Stop", "S1", map[string]any{"stop_hook_active": true})
+	if answer(t, ch, 3*refusedSettle) {
+		t.Fatal("woke the session for a message a later delivery gave")
 	}
 	if s, _, _ := waitstate.Read(w.root, "S1"); !s.OwedAt.IsZero() {
 		t.Fatal("a delivered message's wake was recorded as owed")

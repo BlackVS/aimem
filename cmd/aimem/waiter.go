@@ -200,6 +200,10 @@ func waitLoop(env waiterEnv, name, session, token string, end time.Time) bool {
 			watchOpen(ctx, env, session, cancel, stopped)
 		}()
 		code, data, err := env.wait(ctx, map[string]any{"name": name, "session": session, "wait_seconds": ask})
+		// The answer's time, before the watch is waited for: a read of the
+		// watch's may hold it up to the lock's wait, and a delivery that
+		// began meanwhile came after the answer (EB7).
+		answered := time.Now()
 		cancel()
 		if <-stopped {
 			return false // the session ended, or its client is gone
@@ -225,7 +229,7 @@ func waitLoop(env waiterEnv, name, session, token string, end time.Time) bool {
 			return false
 		}
 		if *a.Waits {
-			return fire(env, session, time.Now())
+			return fire(env, session, answered)
 		}
 	}
 	return false
