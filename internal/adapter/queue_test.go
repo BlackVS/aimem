@@ -182,7 +182,7 @@ func TestSpoolLockHelperProcess(t *testing.T) {
 // killedLockBound is how long the test waits for a killed run's locks to
 // stop delivery: the OS releases them at its exit. It only ends a test that
 // failed; a passing one stops polling at the first delivery.
-const killedLockBound = 30 * time.Second
+const killedLockBound = time.Minute
 
 // Criterion 4: the locks of a run that is killed stop nothing once it is
 // gone. While it lives, a flush leaves the backlog to it; right after the

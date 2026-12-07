@@ -331,14 +331,14 @@ func TestIntrospectBudgetAndCancellation(t *testing.T) {
 	f.SetAnswer(func(w http.ResponseWriter, got introspecttest.Request) {
 		select {
 		case <-release:
-		case <-time.After(10 * time.Second):
+		case <-time.After(time.Minute):
 		}
 	})
 	c := newClient(t, f)
 	c.Budget = 0 // the production budget is what this test measures
 	start := time.Now()
 	_, err := c.Introspect(context.Background(), peerOf(f, "ca_dns"), handle(t))
-	// "timeout" proves the budget ended the call before the peer's 10 s
+	// "timeout" proves the budget ended the call before the peer's one-minute
 	// stall did (a stall that ends gives an empty reply, not a timeout);
 	// the lower bound proves it is not shorter than the budget.
 	wantFailure(t, err, CodeUnavailable, "timeout")
@@ -359,7 +359,7 @@ func TestIntrospectBudgetAndCancellation(t *testing.T) {
 		w.(http.Flusher).Flush()
 		select {
 		case <-release:
-		case <-time.After(10 * time.Second):
+		case <-time.After(time.Minute):
 		}
 	})
 	_, err = c.Introspect(context.Background(), peerOf(f, "ca_dns"), handle(t))

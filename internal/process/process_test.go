@@ -379,7 +379,9 @@ func TestRunBoundedReturnsDespiteHeldPipes(t *testing.T) {
 	if os.Getenv("PROCESS_TEST_HELPER") == "grandchild" {
 		// Record the pid so the test can end this process afterwards: it
 		// would otherwise outlive the package and hold the test binary.
-		os.WriteFile(os.Getenv("PROCESS_TEST_PIDFILE"), []byte(strconv.Itoa(os.Getpid())), 0o600)
+		if os.WriteFile(os.Getenv("PROCESS_TEST_PIDFILE"), []byte(strconv.Itoa(os.Getpid())), 0o600) != nil {
+			os.Exit(3) // unseen by the test, which could not end it: it must not hold the pipes
+		}
 		time.Sleep(heldPipes)
 		os.Exit(0)
 	}

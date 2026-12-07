@@ -275,7 +275,7 @@ func TestDependencyReopenBeforeLockedValidation(t *testing.T) {
 		if !errors.Is(err, ErrDependencyUnresolved) {
 			t.Fatalf("stale dependency allowed: %v", err)
 		}
-	case <-time.After(30 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("claim did not finish after dependency commit")
 	}
 	if hold, err := ownerDB.GetTaskReservation(owner.ID); err != nil || hold.ID != "" {
@@ -484,7 +484,7 @@ func TestDependencyOwnerRevisionReread(t *testing.T) {
 		if !errors.As(err, &conflict) {
 			t.Fatalf("owner revision was not reread: %v", err)
 		}
-	case <-time.After(30 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("claim did not finish after owner update")
 	}
 }

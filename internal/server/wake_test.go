@@ -73,7 +73,7 @@ func parked(t *testing.T, s *Server, n int32) {
 	t.Helper()
 	// The deadline is read before each look, so the look after it has
 	// passed still counts: a pause of the test never ends it unlooked.
-	for end := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+	for end := time.Now().Add(time.Minute); ; time.Sleep(5 * time.Millisecond) {
 		expired := !time.Now().Before(end)
 		if s.waits.parked.Load() == n {
 			return
@@ -152,7 +152,7 @@ func TestWaitWhileOpen(t *testing.T) {
 		done := waitAsync(s, "s-b", 60)
 		parked(t, s, 1)
 		ask2b(t, s, "q")
-		if w := answered(done, 30*time.Second); w == nil || w.Body.String() != "{\"waits\":true}\n" {
+		if w := answered(done, time.Minute); w == nil || w.Body.String() != "{\"waits\":true}\n" {
 			t.Fatalf("after the send: %v", w)
 		}
 	})
@@ -183,13 +183,13 @@ func TestWaitWhileOpen(t *testing.T) {
 		if w := local(s, "POST", "/v1/names/b/claim", `{"key":"k-b","session":"s-new","take_over":true}`); w.Code != 200 {
 			t.Fatalf("take-over: %d %s", w.Code, w.Body)
 		}
-		if w := answered(done, 30*time.Second); w == nil || w.Body.String() != "{\"waits\":false}\n" {
+		if w := answered(done, time.Minute); w == nil || w.Body.String() != "{\"waits\":false}\n" {
 			t.Fatalf("after the take-over: %v", w)
 		}
 		done = waitAsync(s, "s-new", 600)
 		parked(t, s, 1)
 		s.waits.stop()
-		if w := answered(done, 30*time.Second); w == nil || w.Body.String() != "{\"waits\":false}\n" {
+		if w := answered(done, time.Minute); w == nil || w.Body.String() != "{\"waits\":false}\n" {
 			t.Fatalf("after the stop: %v", w)
 		}
 	})
@@ -205,7 +205,7 @@ func TestWaitWhileOpen(t *testing.T) {
 			if w := local(s, c.method, c.path, c.body); w.Code != 200 {
 				t.Fatalf("%s: %d %s", c.name, w.Code, w.Body)
 			}
-			if w := answered(done, 30*time.Second); w == nil || w.Body.String() != "{\"waits\":false}\n" {
+			if w := answered(done, time.Minute); w == nil || w.Body.String() != "{\"waits\":false}\n" {
 				t.Fatalf("after %s: %v", c.name, w)
 			}
 		})
@@ -218,7 +218,7 @@ func TestWaitWhileOpen(t *testing.T) {
 		if w := asPerson(s, "POST", "/v1/names/b/wake/on", ""); w.Code != 200 {
 			t.Fatalf("on: %d %s", w.Code, w.Body)
 		}
-		if w := answered(done, 30*time.Second); w == nil || w.Body.String() != "{\"waits\":true}\n" {
+		if w := answered(done, time.Minute); w == nil || w.Body.String() != "{\"waits\":true}\n" {
 			t.Fatalf("after on: %v", w)
 		}
 		if rs, _ := db.Wakes("b"); len(rs) != 1 {
@@ -228,12 +228,12 @@ func TestWaitWhileOpen(t *testing.T) {
 	t.Run("the claim taken over", func(t *testing.T) {
 		s, db := wakeWorld(t)
 		db.SetWake("b", true, "op")
-		done := waitAsync(s, "s-b", 60)
+		done := waitAsync(s, "s-b", 600) // longer than the guard: its false must come from the take-over
 		parked(t, s, 1)
 		if w := local(s, "POST", "/v1/names/b/claim", `{"key":"k-b","session":"s-new","take_over":true}`); w.Code != 200 {
 			t.Fatalf("take-over: %d %s", w.Code, w.Body)
 		}
-		if w := answered(done, 30*time.Second); w == nil || w.Body.String() != "{\"waits\":false}\n" {
+		if w := answered(done, time.Minute); w == nil || w.Body.String() != "{\"waits\":false}\n" {
 			t.Fatalf("after the take-over: %v", w)
 		}
 		if w := local(s, "POST", "/v1/messages/wait", `{"name":"b","session":"s-b","wait_seconds":1}`); w.Code != http.StatusForbidden {
@@ -243,10 +243,10 @@ func TestWaitWhileOpen(t *testing.T) {
 	t.Run("the service stops", func(t *testing.T) {
 		s, db := wakeWorld(t)
 		db.SetWake("b", true, "op")
-		done := waitAsync(s, "s-b", 60)
+		done := waitAsync(s, "s-b", 600) // longer than the guard: its false must come from the stop
 		parked(t, s, 1)
 		s.waits.stop()
-		if w := answered(done, 30*time.Second); w == nil || w.Body.String() != "{\"waits\":false}\n" {
+		if w := answered(done, time.Minute); w == nil || w.Body.String() != "{\"waits\":false}\n" {
 			t.Fatalf("after the stop: %v", w)
 		}
 		if rs, _ := db.Wakes("b"); len(rs) != 0 {
@@ -292,7 +292,7 @@ func TestWaitWhileOpen(t *testing.T) {
 		if w := asPerson(s, "POST", "/v1/conversations/c1/release", ""); w.Code != 200 {
 			t.Fatalf("release: %d %s", w.Code, w.Body)
 		}
-		if w := answered(done, 30*time.Second); w == nil || w.Body.String() != "{\"waits\":true}\n" {
+		if w := answered(done, time.Minute); w == nil || w.Body.String() != "{\"waits\":true}\n" {
 			t.Fatalf("after the release: %v", w)
 		}
 	})

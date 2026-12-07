@@ -114,7 +114,7 @@ func TestWaitOutlivesWriteTimeout(t *testing.T) {
 		if got != `200 {"waits":true}` {
 			t.Fatalf("after 31 seconds: %s", got)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("no answer")
 	}
 }

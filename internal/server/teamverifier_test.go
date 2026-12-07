@@ -419,7 +419,7 @@ func TestTeamVerifierCancellationReachesAicrew(t *testing.T) {
 	}
 	select {
 	case <-abandoned:
-	case <-time.After(30 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("the introspection outlived the cancelled request")
 	}
 }

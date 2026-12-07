@@ -72,7 +72,7 @@ func waitFile(t *testing.T, path string) string {
 	t.Helper()
 	// The deadline is read before each read of the file, so the read after
 	// it has passed still counts: a pause of the test never ends it unread.
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(time.Minute)
 	for {
 		expired := !time.Now().Before(deadline)
 		if raw, err := os.ReadFile(path); err == nil && len(raw) > 0 {

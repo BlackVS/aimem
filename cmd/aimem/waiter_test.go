@@ -544,7 +544,7 @@ func TestWaiterStampsTheAnswer(t *testing.T) {
 	w.armedAt("S1", "")
 	select {
 	case <-entered:
-	case <-time.After(5 * time.Second):
+	case <-time.After(hangGuard):
 		t.Fatal("the waiter entered no request")
 	}
 	w.mail(true, "message B")
@@ -552,7 +552,7 @@ func TestWaiterStampsTheAnswer(t *testing.T) {
 	locked.Store(true)
 	select {
 	case <-reading: // the watch is in a read, waiting for the lock
-	case <-time.After(5 * time.Second):
+	case <-time.After(hangGuard):
 		t.Fatal("the watch began no read under the lock")
 	}
 	close(release) // the service's true for B

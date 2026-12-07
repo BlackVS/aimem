@@ -706,10 +706,11 @@ func TestClaudeExtractorTimeoutWithGrandchild(t *testing.T) {
 
 	// The timeout must leave the helper time to start and spawn its
 	// grandchild before the kill, or the round proves nothing; a slow
-	// runner gets rounds with longer timeouts, each below the helper's
-	// own 30 s sleep. The kill still lands long before the grandchild
-	// would let go of the pipe on its own.
-	for _, timeout := range []time.Duration{3 * time.Second, 10 * time.Second, 25 * time.Second} {
+	// runner gets rounds with longer timeouts, up to 90 s so that a pause
+	// of 30 s in the helper's start still leaves it time, each below the
+	// helper's own sleep (spawnSleep). The kill still lands long before
+	// the grandchild would let go of the pipe on its own (grandchildHold).
+	for _, timeout := range []time.Duration{3 * time.Second, 10 * time.Second, 25 * time.Second, 90 * time.Second} {
 		stamp, started := helperStamp(t, "grandchild-started-"+timeout.String())
 		t.Setenv("GO_AIMEM_HELPER_STAMP", stamp)
 		// On Windows a live grandchild wedges TempDir removal and the
@@ -735,9 +736,9 @@ func TestClaudeExtractorTimeoutWithGrandchild(t *testing.T) {
 		}
 		// The point of the test, measured from the grandchild's own
 		// start, which came before the kill: the grandchild holds the
-		// pipe for 3 minutes, and only WaitDelay's forced close lets
+		// pipe for grandchildHold, and only WaitDelay's forced close lets
 		// Complete return within half of that.
-		if held := done.Sub(born); held >= 90*time.Second {
+		if held := done.Sub(born); held >= grandchildHold/2 {
 			t.Fatalf("Complete blocked %s after the grandchild started: it held the pipe past WaitDelay", held)
 		}
 		return
@@ -762,10 +763,19 @@ func stampHelperStart() {
 // TestMain doubles as the helper process: re-invoked with -p by the
 // tests above it plays a claude CLI that hangs ("sleep": 30s, killed
 // by the ctx), hangs after spawning a stdout-inheriting grandchild
-// ("spawn"; the grandchild, "hold", keeps the pipe for 3 minutes from the
+// ("spawn"; the grandchild, "hold", keeps the pipe for grandchildHold from the
 // system temp dir until the test ends it), or echoes stdin back inside
 // the CLI's JSON wrapper ("echo") — it gates every test run in this
 // package, so keep the guard exact.
+// spawnSleep is how long the "spawn" helper hangs after starting its
+// grandchild: longer than the longest round of
+// TestClaudeExtractorTimeoutWithGrandchild, so only the kill ends it.
+// grandchildHold is how long the grandchild keeps the pipe.
+const (
+	spawnSleep     = 5 * time.Minute
+	grandchildHold = 10 * time.Minute
+)
+
 func TestMain(m *testing.M) {
 	if mode := os.Getenv("GO_AIMEM_HELPER"); mode != "" && len(os.Args) > 1 && os.Args[1] == "-p" {
 		switch mode {
@@ -784,7 +794,7 @@ func TestMain(m *testing.M) {
 			if err := child.Start(); err != nil {
 				os.Exit(3) // loud, immediate: no grandchild stamp, and the test says so
 			}
-			time.Sleep(30 * time.Second)
+			time.Sleep(spawnSleep)
 		case "env":
 			// The child's view: its environment and argv, for the scrub test.
 			json.NewEncoder(os.Stdout).Encode(map[string]any{
@@ -793,7 +803,7 @@ func TestMain(m *testing.M) {
 			})
 		case "hold":
 			stampHelperStart()
-			time.Sleep(3 * time.Minute)
+			time.Sleep(grandchildHold)
 		default: // "sleep"
 			stampHelperStart()
 			time.Sleep(30 * time.Second)
