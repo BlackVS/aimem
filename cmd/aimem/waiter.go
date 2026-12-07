@@ -66,7 +66,11 @@ type waiterEnv struct {
 }
 
 func waiterCmd(args []string) error {
+	if len(args) == 1 && args[0] == waiterSupported {
+		return nil // the hook's guard asks this before it runs the waiter
+	}
 	if len(args) > 0 {
+		// main ends with code 1 on an error, never 2: no wake.
 		return fmt.Errorf("waiter takes no arguments: it reads the client's hook input")
 	}
 	if teamsession.Active() {
@@ -81,11 +85,41 @@ func waiterCmd(args []string) error {
 		ask: waitAsk, life: waiterLife, tick: waiterTick, settle: waiterSettle, retry: waiterRetry, retryFor: waiterRetryFor,
 	}
 	env.clientGone = watchClient()
-	if runWaiter(env) {
-		fmt.Fprintln(os.Stderr, waiterLine)
-		os.Exit(2)
-	}
+	os.Exit(waiterExit(env, os.Stderr))
 	return nil
+}
+
+// waiterSupported is the argument the hook's guard runs first: this
+// binary answers 0, and an aimem without the waiter ends with code 2 on
+// the unknown command, which the guard turns into a quiet 0 instead of a
+// wake with its usage text.
+const waiterSupported = "--supported"
+
+// waiterExit runs the waiter and gives its exit code. Code 2 wakes the
+// session, so it is given only for a wake: a panic, which the Go runtime
+// would end with code 2 and its trace on stderr, ends it with 0 here.
+func waiterExit(env waiterEnv, stderr io.Writer) (code int) {
+	defer func() {
+		if recover() != nil {
+			code = 0
+		}
+	}()
+	if runWaiter(env) {
+		fmt.Fprintln(stderr, waiterLine)
+		return 2
+	}
+	return 0
+}
+
+// waiterQuit ends the process quietly; tests replace it.
+var waiterQuit = func() { os.Exit(0) }
+
+// quietOnPanic, deferred first in every goroutine the waiter starts, ends
+// the process with code 0 on a panic there, which waiterExit cannot see.
+func quietOnPanic() {
+	if recover() != nil {
+		waiterQuit()
+	}
 }
 
 // runWaiter reports whether to wake the session. Its errors are never the
@@ -127,13 +161,21 @@ func runWaiter(env waiterEnv) bool {
 	}
 	token := uuidv7.New()
 	start := time.Now()
+	var owed time.Time
 	if waitstate.Update(env.root, in.Session, waiterLockWait, func(s *waitstate.State, _ bool) bool {
 		s.Token, s.ArmedAt = token, start.UTC()
+		owed = s.OwedAt
 		return true
 	}) != nil {
 		return false
 	}
 	waitstate.Prune(env.root, start.Add(-staleState), waiterLockWait)
+	// A wake the service recorded while a turn ran, and that no delivery
+	// has given since (the end of a refused end's continuation does not
+	// ask): this waiter gives it by the fire rule, first.
+	if !owed.IsZero() && fire(env, in.Session, owed) {
+		return true
+	}
 	return waitLoop(env, id.Name, in.Session, token, start.Add(env.life))
 }
 
@@ -153,7 +195,10 @@ func waitLoop(env waiterEnv, name, session, token string, end time.Time) bool {
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		stopped := make(chan bool, 1)
-		go watchOpen(ctx, env, session, cancel, stopped)
+		go func() {
+			defer quietOnPanic()
+			watchOpen(ctx, env, session, cancel, stopped)
+		}()
 		code, data, err := env.wait(ctx, map[string]any{"name": name, "session": session, "wait_seconds": ask})
 		cancel()
 		if <-stopped {
@@ -180,7 +225,7 @@ func waitLoop(env waiterEnv, name, session, token string, end time.Time) bool {
 			return false
 		}
 		if *a.Waits {
-			return fire(env, session)
+			return fire(env, session, time.Now())
 		}
 	}
 	return false
@@ -221,7 +266,13 @@ func watchOpen(ctx context.Context, env waiterEnv, session string, cancel func()
 // that is later: an older waiter is not armed at this turn's end) it waits;
 // then it wakes an idle session and marks it running, so no second waiter
 // wakes it again.
-func fire(env waiterEnv, session string) bool {
+//
+// A waiter that leaves a running turn records the wake as owed when its
+// answer came after the latest asking of the delivery began: that asking
+// may have missed the message, and the end of a refused end's
+// continuation does not ask again. Where it cannot tell, the wake is owed:
+// one wake too many, never one too few.
+func fire(env waiterEnv, session string, answered time.Time) bool {
 	for {
 		var wake, leave bool
 		var due time.Time
@@ -240,9 +291,13 @@ func fire(env waiterEnv, session string) bool {
 			}
 			if s.Turn != waitstate.Idle {
 				leave = true
+				if answered.After(s.AskedAt) && answered.After(s.OwedAt) {
+					s.OwedAt = answered.UTC()
+					return true
+				}
 				return false
 			}
-			s.Turn, s.TurnAt = waitstate.Running, time.Now().UTC()
+			s.Turn, s.TurnAt, s.OwedAt = waitstate.Running, time.Now().UTC(), time.Time{}
 			wake = true
 			return true
 		})
@@ -309,6 +364,36 @@ func markTurn(env deliverEnv, in hookInput, point string) {
 	case msgstore.PointStop:
 		setTurn(env, in.Session, waitstate.Idle)
 	}
+}
+
+// markAsked records, after the service answered the delivery's asking,
+// the time that asking began, and clears a wake owed from before it: the
+// asking gave every message that waited then. At a refused end it also
+// marks the turn running, in the same write, before the hook answers.
+func markAsked(env deliverEnv, session string, asked time.Time, blocked bool) {
+	if asked.IsZero() && !blocked {
+		return
+	}
+	if msgstore.ValidSession(session) != nil {
+		return
+	}
+	if _, err := msgstore.Resolve(env.root, env.dir, "", "", env.getenv); err != nil {
+		return
+	}
+	waitstate.Update(env.root, session, turnLockWait, func(s *waitstate.State, _ bool) bool {
+		if blocked {
+			s.Turn, s.TurnAt = waitstate.Running, time.Now().UTC()
+		}
+		if !asked.IsZero() {
+			if asked.After(s.AskedAt) {
+				s.AskedAt = asked.UTC()
+			}
+			if !s.OwedAt.IsZero() && s.OwedAt.Before(asked) {
+				s.OwedAt = time.Time{}
+			}
+		}
+		return true
+	})
 }
 
 // setTurn writes the session's turn for a checkout with a name. It never

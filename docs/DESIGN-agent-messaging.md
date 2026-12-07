@@ -477,6 +477,9 @@ Code"):
 - It never wakes a running turn. `aimem deliver` writes whether a turn runs into an owner-only state
   file per session, and the waiter wakes only an idle session, after the delivery's verdict on the
   latest turn's end is in (10 seconds after the later of the latest arming and the turn's idle mark).
+  A wake the service recorded while a turn ran is kept as owed when no delivery has asked since, so
+  the end of a refused end's continuation, which does not ask, does not lose it; the next waiter
+  gives it.
   Every read and write of that state is made under one lock, because on Windows a file cannot be
   opened while it is being replaced, nor replaced while it is open. Since the service records the wake when it answers true, a waiter that
   finds a turn running leaves, and that turn's end delivers the message.

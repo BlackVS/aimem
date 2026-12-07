@@ -17,6 +17,7 @@ func watchClient() <-chan struct{} {
 	}
 	gone := make(chan struct{})
 	go func() {
+		defer quietOnPanic()
 		for {
 			time.Sleep(2 * time.Second)
 			if os.Getppid() != ppid {

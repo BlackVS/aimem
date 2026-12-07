@@ -8,7 +8,13 @@
 //     session's start and at a turn's end, running at a prompt and before
 //     it refuses a turn's end), and the waiter when it wakes the session
 //     (running);
-//   - token and armed_at: the waiter, when it is armed.
+//   - token and armed_at: the waiter, when it is armed;
+//   - asked_at: `aimem deliver`, after the service answered its asking,
+//     with the time that asking began; it also clears owed_at when the
+//     wake owed is older than that asking;
+//   - owed_at: the waiter, when it got true while a turn ran and no
+//     delivery has asked since (the wake is owed), and cleared when a
+//     waiter wakes the session.
 //
 // The files live under the state root in a directory only the current
 // user can read, one file per session, each only the user's. Every write is
@@ -45,6 +51,8 @@ type State struct {
 	TurnAt  time.Time `json:"turn_at,omitzero"`
 	Token   string    `json:"token,omitempty"`
 	ArmedAt time.Time `json:"armed_at,omitzero"`
+	AskedAt time.Time `json:"asked_at,omitzero"`
+	OwedAt  time.Time `json:"owed_at,omitzero"`
 }
 
 // maxFile bounds a read: a state file is about 200 bytes.
@@ -139,6 +147,8 @@ func Remove(root, session string, wait time.Duration) error {
 // Prune removes the files of sessions that have not changed since before
 // cutoff: a session whose client was killed leaves its file, which no
 // SessionEnd removes. A live session's file changes at each of its turns.
+// It also removes a temporary file that old, left by a write that was
+// killed before its rename; a live write's is seconds old.
 func Prune(root string, cutoff time.Time, wait time.Duration) error {
 	if !exists(Dir(root)) {
 		return nil
@@ -149,7 +159,7 @@ func Prune(root string, cutoff time.Time, wait time.Duration) error {
 			return err
 		}
 		for _, e := range ents {
-			if !e.Type().IsRegular() || !strings.HasSuffix(e.Name(), ".json") {
+			if !e.Type().IsRegular() || !strings.HasSuffix(e.Name(), ".json") && !strings.HasSuffix(e.Name(), ".tmp") {
 				continue
 			}
 			if fi, err := e.Info(); err == nil && fi.ModTime().Before(cutoff) {

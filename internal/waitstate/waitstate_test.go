@@ -183,6 +183,38 @@ func TestReadDuringReplace(t *testing.T) {
 	}
 }
 
+// A temporary file left by a write killed before its rename is removed
+// once as old as a stale state file; a fresh one, a live write's, stays.
+func TestPruneTemporaryFiles(t *testing.T) {
+	root := t.TempDir()
+	if err := Update(root, "S1", time.Second, func(s *State, _ bool) bool { s.Turn = Idle; return true }); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(Dir(root), "a.json.old.tmp")
+	fresh := filepath.Join(Dir(root), "a.json.fresh.tmp")
+	for _, p := range []string{old, fresh} {
+		if err := os.WriteFile(p, []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stale := time.Now().Add(-49 * time.Hour)
+	if err := os.Chtimes(old, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	if err := Prune(root, time.Now().Add(-48*time.Hour), time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the old temporary file was kept")
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatal("a fresh temporary file was removed")
+	}
+	if _, ok, _ := Read(root, "S1"); !ok {
+		t.Fatal("a live session's file was removed")
+	}
+}
+
 func TestPrune(t *testing.T) {
 	root := t.TempDir()
 	for _, id := range []string{"old", "new"} {

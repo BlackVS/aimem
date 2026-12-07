@@ -13,9 +13,12 @@ import (
 // guardedWaiterCommand is the waiter's hook as Claude Code gets it. The
 // waiter wakes the session by its exit code 2, which the delivery's guard
 // (`|| true`) would turn into 0, so this guard execs the waiter and exits 0
-// only when aimem is not there. The exec also makes the waiter the client's
-// own child on Linux and macOS, which is how it sees the client end.
-const guardedWaiterCommand = "command -v aimem >/dev/null 2>&1 && exec aimem waiter; exit 0"
+// when it does not run it. It runs it only when the aimem on PATH answers
+// `aimem waiter --supported`: an older aimem ends that unknown command
+// with code 2 and its usage text, which as the waiter's own exit would
+// wake the session. The exec also makes the waiter the client's own child
+// on Linux and macOS, which is how it sees the client end.
+const guardedWaiterCommand = "command -v aimem >/dev/null 2>&1 && aimem waiter --supported >/dev/null 2>&1 && exec aimem waiter; exit 0"
 
 // waiterTimeout is the arming entries' timeout in seconds, a day: the
 // waiter ends itself after 23 hours. Claude Code documents no largest value.

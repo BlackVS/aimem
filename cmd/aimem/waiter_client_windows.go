@@ -36,6 +36,7 @@ func watchClient() <-chan struct{} {
 	}
 	gone := make(chan struct{})
 	go func() {
+		defer quietOnPanic()
 		windows.WaitForSingleObject(h, windows.INFINITE)
 		windows.CloseHandle(h)
 		close(gone)

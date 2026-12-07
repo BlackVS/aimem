@@ -336,6 +336,158 @@ func TestWaiterOnlyInteractive(t *testing.T) {
 	}
 }
 
+// trueOn is a service that answers true once release is closed, and false
+// every 50 ms until then; a nil release never answers true.
+func trueOn(release <-chan struct{}) func(context.Context, any) (int, []byte, error) {
+	return func(ctx context.Context, _ any) (int, []byte, error) {
+		select {
+		case <-release:
+			return 200, []byte(`{"waits":true}`), nil
+		case <-ctx.Done():
+			return 0, nil, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+			return 200, []byte(`{"waits":false}`), nil
+		}
+	}
+}
+
+// A message that arrives while a refused end's turn goes on is woken for
+// after that turn (EB2). The waiter armed at the refused end gets true and
+// leaves the running turn; the continuation's end, refused once already,
+// does not ask; so the wake is owed, and the waiter armed there gives it.
+func TestWaiterOwedAfterARefusedEnd(t *testing.T) {
+	w := waiterWorld(t, true)
+	w.prompt("S1")
+	w.mail(true, "message A")
+	if out := w.hook("Stop", "S1", nil); !strings.Contains(out, `"decision":"block"`) {
+		t.Fatalf("the end was not refused: %q", out)
+	}
+	env := w.waiter("Stop", "S1", nil)
+	release := make(chan struct{})
+	env.wait = trueOn(release)
+	ch := armed(env)
+	w.armedAt("S1", "")
+	w.mail(true, "message B")
+	close(release) // the service's true for B, recorded there, while the turn goes on
+	if answer(t, ch, 5*time.Second) {
+		t.Fatal("woke the turn a refused end continued")
+	}
+	if s, _, _ := waitstate.Read(w.root, "S1"); s.OwedAt.IsZero() {
+		t.Fatal("the wake was not recorded as owed")
+	}
+	w.hook("Stop", "S1", map[string]any{"stop_hook_active": true})
+	next := w.waiter("Stop", "S1", nil)
+	next.wait, next.life = trueOn(nil), 2*time.Second // B's wake is recorded: never true again
+	if !answer(t, armed(next), 5*time.Second) {
+		t.Fatal("the owed wake was not given")
+	}
+	if out := w.hook("UserPromptSubmit", "S1", nil); !strings.Contains(out, "message B") {
+		t.Fatalf("the woken turn did not get B: %q", out)
+	}
+	if s, _, _ := waitstate.Read(w.root, "S1"); !s.OwedAt.IsZero() {
+		t.Fatal("the wake is still owed after it was given")
+	}
+}
+
+// The opposite (EB2): a message that the refused end delivered is not
+// owed, though the waiter that got true for it reads the turn only after
+// that end: its answer came before the end's asking began. The next
+// waiter gives no wake.
+func TestWaiterNotOwedWhenDelivered(t *testing.T) {
+	w := waiterWorld(t, true)
+	w.prompt("S1")
+	answered := time.Now() // the waiter's true answer for B
+	w.mail(true, "message B")
+	if out := w.hook("Stop", "S1", nil); !strings.Contains(out, "message B") {
+		t.Fatalf("the end did not deliver B: %q", out)
+	}
+	env := w.waiter("Stop", "S1", nil)
+	if fire(env, "S1", answered) { // the waiter's late read, after its settle
+		t.Fatal("woke the turn a refused end continued")
+	}
+	if s, _, _ := waitstate.Read(w.root, "S1"); !s.OwedAt.IsZero() {
+		t.Fatal("a delivered message's wake was recorded as owed")
+	}
+	w.hook("Stop", "S1", map[string]any{"stop_hook_active": true})
+	next := w.waiter("Stop", "S1", nil)
+	next.wait, next.life = trueOn(nil), 2*time.Second
+	if answer(t, armed(next), 5*time.Second) {
+		t.Fatal("woke for a message already delivered")
+	}
+}
+
+// The delivery's asking clears a wake owed from before it began, and only
+// such a one.
+func TestDeliverClearsOwed(t *testing.T) {
+	w := waiterWorld(t, true)
+	set := func(at time.Time) {
+		t.Helper()
+		if err := waitstate.Update(w.root, "S1", time.Second, func(s *waitstate.State, _ bool) bool {
+			s.OwedAt = at
+			return true
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(time.Now().Add(-time.Second).UTC())
+	w.prompt("S1")
+	s, _, _ := waitstate.Read(w.root, "S1")
+	if !s.OwedAt.IsZero() || s.AskedAt.IsZero() {
+		t.Fatalf("an asking did not clear an older owed wake: %+v", s)
+	}
+	later := time.Now().Add(time.Minute).UTC()
+	set(later)
+	w.prompt("S1")
+	if s, _, _ := waitstate.Read(w.root, "S1"); !s.OwedAt.Equal(later) {
+		t.Fatalf("an asking cleared a wake owed after it began: %+v", s)
+	}
+}
+
+// The waiter's exit code is 2 only for a wake (EB1's class): a panic in
+// the waiter, which the Go runtime would end with code 2 and its trace,
+// ends it with 0 and nothing on stderr.
+func TestWaiterExitCodes(t *testing.T) {
+	w := waiterWorld(t, true)
+	var out bytes.Buffer
+	env := w.waiter("Stop", "S1", nil)
+	env.wait = func(context.Context, any) (int, []byte, error) { panic("a bug") }
+	if code := waiterExit(env, &out); code != 0 || out.Len() != 0 {
+		t.Fatalf("a panic: exit %d, stderr %q", code, out.String())
+	}
+	env = w.waiter("Stop", "S1", nil)
+	release := make(chan struct{})
+	close(release)
+	env.wait = trueOn(release)
+	if code := waiterExit(env, &out); code != 2 || out.String() != waiterLine+"\n" {
+		t.Fatalf("a wake: exit %d, stderr %q", code, out.String())
+	}
+	if waiterCmd([]string{waiterSupported}) != nil {
+		t.Fatal("--supported was refused")
+	}
+	for _, args := range [][]string{{"x"}, {waiterSupported, "x"}} {
+		if waiterCmd(args) == nil { // main ends an error with code 1
+			t.Fatalf("%q was accepted", args)
+		}
+	}
+}
+
+// A panic in a goroutine the waiter starts ends the process quietly too.
+func TestWaiterGoroutinePanicIsQuiet(t *testing.T) {
+	w := waiterWorld(t, true)
+	quit := make(chan struct{}, 1)
+	old := waiterQuit
+	waiterQuit = func() { quit <- struct{}{} }
+	t.Cleanup(func() { waiterQuit = old })
+	env := w.waiter("Stop", "S1", nil)
+	env.tick = 0 // time.NewTicker panics in the request's watch
+	go runWaiter(env)
+	select {
+	case <-quit:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the panic in the watch did not end the waiter quietly")
+	}
+}
+
 // The settle also counts from the turn's idle mark (B2): an old waiter,
 // armed long before, that gets true between the delivery's idle and
 // running writes of a refused end, before the new waiter is armed, does not
@@ -609,6 +761,7 @@ func TestWaiterCompactArmsNothing(t *testing.T) {
 func TestWaiterArmsNothingWithoutAName(t *testing.T) {
 	w := newNamesWorld(t)
 	w.env["CLAUDE_PROJECT_DIR"] = w.checkout
+	w.env["CLAUDE_CODE_ENTRYPOINT"] = interactiveEntrypoint // so a Stop reaches the name
 	for _, c := range []struct{ event, session string }{
 		{"Stop", "S1"}, {"SessionStart", "S1"}, {"UserPromptSubmit", "S1"}, {"SessionEnd", "S1"}, {"Stop", "bad id/.."},
 	} {

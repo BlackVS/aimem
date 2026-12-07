@@ -1109,9 +1109,15 @@ the session's start would wait for the waiter's whole life. An entry at
 `SessionStart` with this command, left by an earlier wiring or a hand
 edit, ends at once; delete it by hand.
 
-The command is `command -v aimem >/dev/null 2>&1 && exec aimem waiter;
-exit 0`. Unlike the delivery's guard it does not end in `|| true`, which
-would turn the waiter's exit code 2 into 0. `aimem wire` adds the entries
+The command is `command -v aimem >/dev/null 2>&1 && aimem waiter
+--supported >/dev/null 2>&1 && exec aimem waiter; exit 0`. Unlike the
+delivery's guard it does not end in `|| true`, which would turn the
+waiter's exit code 2 into 0. It runs the waiter only when the `aimem` on
+`PATH` answers `aimem waiter --supported`: an older `aimem`, a
+collaborator's for example, ends that unknown command with code 2 and
+its usage text, which as the hook's exit would wake the session. The
+waiter itself ends with code 2 only for a wake: a panic ends it with 0
+and nothing on stderr, and an error in its arguments with 1. `aimem wire` adds the entries
 only when `claude --version` reports 2.1.286 or later, the version the
 waiter was observed on. Claude Code documents no first version of
 `asyncRewake`, so this is an observed floor, not a documented one. With
@@ -1149,6 +1155,10 @@ state file for each session under the state root, in the directory
 | `turn`: `running` | `aimem deliver` | a new prompt, before it asks the service; a turn's end it refuses, before it answers |
 | `turn`: `running` | `aimem waiter` | when it wakes the session |
 | `token`, `armed_at` | `aimem waiter` | when it is armed |
+| `asked_at` | `aimem deliver` | after the service answered its asking, at any point, with the time that asking began |
+| `owed_at`: set | `aimem waiter` | when it gets true while a turn runs, and the answer came after the latest asking began |
+| `owed_at`: cleared | `aimem deliver` | when its asking began after the owed answer came |
+| `owed_at`: cleared | `aimem waiter` | when it wakes the session |
 
 Every read and write of the state is made under one lock for the
 directory, held for one small file's read or replacement. On Windows a
@@ -1167,6 +1177,17 @@ on the latest turn's end is in, even for a waiter armed at an earlier
 turn's end). Then it reads the turn again under the lock. If the turn is
 `idle`, it marks it `running` and wakes the session. If a turn runs, it
 ends without a line, and that turn's end delivers the message.
+
+One turn's end does not ask: the end of a turn that the delivery refused
+once and that went on. A message that arrives during that continuation
+would lose its wake there. So a waiter that leaves a running turn
+records the wake as owed when its answer came after the delivery's
+latest asking began, which may have missed the message. Any later
+asking that began after that answer clears it, since it gave every
+message that waited then. The waiter armed at the next turn's end finds
+the owed wake and, by the same rule, wakes the session when it is idle.
+Where the order cannot be told, the wake is owed: one wake too many,
+never one too few.
 
 A waiter that cannot read its state before a request ends quietly.
 While a request is open, it reads the state every second: a missing
