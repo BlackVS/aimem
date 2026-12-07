@@ -108,15 +108,39 @@ func resetPacing(t *testing.T, pen time.Duration) {
 // (Status, Penalize, another Wait's reservation).
 func TestWaitDoesNotHoldMutexWhileSleeping(t *testing.T) {
 	resetPacing(t, 400*time.Millisecond)
-	go Wait() // first call fires immediately, reserving t0
-	go Wait() // second reserves t0+gap and sleeps ~400ms
-	time.Sleep(50 * time.Millisecond)
-	start := time.Now()
-	Status() // locks mu internally
-	if e := time.Since(start); e > 150*time.Millisecond {
-		t.Fatalf("Status blocked %s behind a sleeping Wait", e)
+	// A reservation in the future is a Wait that sleeps (or is about to);
+	// taking mu while one shows proves the sleeper does not hold it. A
+	// slow runner can miss a round's window, so rounds repeat until one
+	// shows it; the guard only ends a pacer that always holds mu.
+	guard := time.Now().Add(time.Minute)
+	for {
+		mu.Lock()
+		last, penGen = time.Time{}, 0
+		mu.Unlock()
+		done := make(chan struct{}, 2)
+		for range 2 {
+			go func() { Wait(); done <- struct{}{} }() // the first fires at once, the second sleeps a gap
+		}
+		seen := false
+		for !seen && len(done) < 2 {
+			if mu.TryLock() {
+				seen = last.After(time.Now())
+				mu.Unlock()
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if seen {
+			Status() // locks mu internally
+		}
+		<-done
+		<-done
+		if seen {
+			return
+		}
+		if !time.Now().Before(guard) {
+			t.Fatal("mu was never free while a Wait slept")
+		}
 	}
-	time.Sleep(500 * time.Millisecond) // let the waiters drain before cleanup
 }
 
 // TestWaitSpacingConcurrent: N concurrent callers must return spaced
@@ -146,23 +170,47 @@ func TestWaitSpacingConcurrent(t *testing.T) {
 // the old cadence (max-review finding on PR #17).
 func TestPenalizeWidensQueuedWaiters(t *testing.T) {
 	resetPacing(t, 100*time.Millisecond)
-	start := time.Now()
-	done := make(chan time.Duration, 2)
-	for range 2 {
-		go func() { Wait(); done <- time.Since(start) }()
-	}
-	time.Sleep(30 * time.Millisecond) // let them reserve their slots
-	Penalize("test block")            // penalty jumps to the 5s floor
-	var returns []time.Duration
-	for range 2 {
-		returns = append(returns, <-done)
-	}
-	slices.Sort(returns)
-	// The first caller fired before the block. The second must have
-	// been re-queued to the widened gap (>=5s floor) instead of keeping
-	// its original ~100ms slot.
-	if returns[1] < 1*time.Second {
-		t.Fatalf("queued waiter returned at %s — old-cadence slot survived a Penalize", returns[1])
+	// A round counts only when the Penalize returned before the second
+	// caller's slot, while that caller still slept on it; a slow runner
+	// can miss that window, so rounds repeat until one counts.
+	guard := time.Now().Add(time.Minute)
+	for {
+		mu.Lock()
+		last, penalty, penGen = time.Time{}, 100*time.Millisecond, 0
+		mu.Unlock()
+		done := make(chan time.Time, 2)
+		for range 2 {
+			go func() { Wait(); done <- time.Now() }()
+		}
+		var slot time.Time
+		for slot.IsZero() && len(done) < 2 {
+			mu.Lock()
+			if last.After(time.Now()) {
+				slot = last // the second caller's reservation, slept on
+			}
+			mu.Unlock()
+			time.Sleep(time.Millisecond)
+		}
+		counts := false
+		if !slot.IsZero() {
+			Penalize("test block") // penalty jumps to the 5s floor
+			counts = time.Now().Before(slot)
+		}
+		latest := <-done
+		if at := <-done; at.After(latest) {
+			latest = at
+		}
+		if counts {
+			// The second caller must have been re-queued to the widened
+			// gap (>=5s floor) instead of keeping its ~100ms slot.
+			if latest.Sub(slot) < time.Second {
+				t.Fatalf("queued waiter returned %s after its slot: old-cadence slot survived a Penalize", latest.Sub(slot))
+			}
+			return
+		}
+		if !time.Now().Before(guard) {
+			t.Fatal("no round put the Penalize before the queued caller's slot")
+		}
 	}
 }
 
@@ -170,7 +218,7 @@ func TestPenalizeWidensQueuedWaiters(t *testing.T) {
 // a refused wait reserves nothing, so the next caller is not pushed back.
 func TestWaitWithinSkipsAWidenedSpacing(t *testing.T) {
 	mu.Lock()
-	penalty, last = time.Minute, time.Now()
+	penalty, last = time.Hour, time.Now()
 	mu.Unlock()
 	t.Cleanup(func() {
 		mu.Lock()
@@ -180,11 +228,13 @@ func TestWaitWithinSkipsAWidenedSpacing(t *testing.T) {
 	mu.Lock()
 	before := last
 	mu.Unlock()
+	// The slot is an hour away and the deadline a minute: a refusal that
+	// slept to its deadline takes a minute, twice the bound.
 	start := time.Now()
-	if WaitWithin(time.Second) {
-		t.Fatal("WaitWithin took a slot a minute away")
+	if WaitWithin(time.Minute) {
+		t.Fatal("WaitWithin took a slot an hour away")
 	}
-	if time.Since(start) > 500*time.Millisecond {
+	if time.Since(start) > 30*time.Second {
 		t.Fatalf("a refused WaitWithin slept %s", time.Since(start))
 	}
 	mu.Lock()

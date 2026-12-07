@@ -229,6 +229,9 @@ func TestDependencyClaimDuplicateSelfAndUnavailable(t *testing.T) {
 
 func TestDependencyReopenBeforeLockedValidation(t *testing.T) {
 	r, ownerDB, depDB, owner, dep := dependencyFixture(t)
+	// The claim waits on the held lock within its budget; a minute keeps a
+	// slow runner's pause before the commit from ending it first.
+	r.ClaimBudget = time.Minute
 	peer, err := NewRegistry(r.Root())
 	if err != nil {
 		t.Fatal(err)
@@ -272,7 +275,7 @@ func TestDependencyReopenBeforeLockedValidation(t *testing.T) {
 		if !errors.Is(err, ErrDependencyUnresolved) {
 			t.Fatalf("stale dependency allowed: %v", err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("claim did not finish after dependency commit")
 	}
 	if hold, err := ownerDB.GetTaskReservation(owner.ID); err != nil || hold.ID != "" {
@@ -380,12 +383,17 @@ func TestDependencyLocksSurviveCancellationDuringOwnerCommit(t *testing.T) {
 	go func() { commitResult <- ownerTx.Commit() }()
 	<-entered
 	cancel()
-	peerResult := make(chan error, 1)
-	go func() { peerResult <- peerDB.SetMeta("c3_peer", "written") }()
-	select {
-	case err := <-peerResult:
-		t.Fatalf("dependency lock released during owner commit: %v", err)
-	case <-time.After(150 * time.Millisecond):
+	// A peer that does not wait (busy_timeout 0) probes the dependency's
+	// write lock: a lock released by the cancellation, at once or a little
+	// later, lets its write through.
+	probe, err := sql.Open("sqlite", "file:"+peerDB.path+"?_pragma=busy_timeout(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Close()
+	time.Sleep(150 * time.Millisecond)
+	if _, err := probe.Exec(`INSERT INTO meta(key,value) VALUES('c3_peer','written')`); err == nil {
+		t.Fatal("dependency lock released during owner commit")
 	}
 	close(release)
 	if err := <-commitResult; err != nil {
@@ -394,13 +402,8 @@ func TestDependencyLocksSurviveCancellationDuringOwnerCommit(t *testing.T) {
 	if err := depTx.Rollback(); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case err := <-peerResult:
-		if err != nil {
-			t.Fatalf("peer write after owner commit: %v", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("dependency peer stayed blocked after rollback")
+	if _, err := probe.Exec(`INSERT INTO meta(key,value) VALUES('c3_peer','written')`); err != nil {
+		t.Fatalf("peer write after rollback: %v", err)
 	}
 }
 
@@ -436,6 +439,7 @@ func TestDependencyClaimPrecommitVerifierRollback(t *testing.T) {
 
 func TestDependencyOwnerRevisionReread(t *testing.T) {
 	r, _, _, owner, _ := dependencyFixture(t)
+	r.ClaimBudget = time.Minute // as in TestDependencyReopenBeforeLockedValidation
 	peer, err := NewRegistry(r.Root())
 	if err != nil {
 		t.Fatal(err)
@@ -480,7 +484,7 @@ func TestDependencyOwnerRevisionReread(t *testing.T) {
 		if !errors.As(err, &conflict) {
 			t.Fatalf("owner revision was not reread: %v", err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("claim did not finish after owner update")
 	}
 }

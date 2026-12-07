@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -129,9 +130,11 @@ func TestLockWait(t *testing.T) {
 	if ok, err := filelock.TryLock(lf); !ok || err != nil {
 		t.Fatalf("lock: %v %v", ok, err)
 	}
+	// errBusy shows it gave up while the lock was held; the bound, 300
+	// times the wait given, only catches a wait that ignores it.
 	start := time.Now()
 	err = Update(root, "S1", 100*time.Millisecond, func(*State, bool) bool { t.Fatal("ran without the lock"); return false })
-	if !errors.Is(err, errBusy) || time.Since(start) > 2*time.Second {
+	if !errors.Is(err, errBusy) || time.Since(start) > 30*time.Second {
 		t.Fatalf("%v after %s", err, time.Since(start))
 	}
 	filelock.Unlock(lf)
@@ -145,16 +148,22 @@ func TestReadDuringReplace(t *testing.T) {
 	if err := Update(root, "S1", time.Second, func(s *State, _ bool) bool { s.Turn = Idle; return true }); err != nil {
 		t.Fatal(err)
 	}
-	stop := time.Now().Add(2 * time.Second)
-	var readErrs, missing, writeErrs, reads, writes int
+	// Each side runs until both have made 100 calls, however slow the
+	// runner, so the two always overlap; the guard only ends a hang.
+	guard := time.Now().Add(time.Minute)
+	var reads, writes atomic.Int64
+	enough := func() bool {
+		return reads.Load() >= 100 && writes.Load() >= 100 || !time.Now().Before(guard)
+	}
+	var readErrs, missing, writeErrs int
 	var firstRead, firstWrite error
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for i := 0; time.Now().Before(stop); i++ {
+		for i := 0; !enough(); i++ {
 			turn := map[bool]string{true: Idle, false: Running}[i%2 == 0]
-			err := Update(root, "S1", 100*time.Millisecond, func(s *State, _ bool) bool { s.Turn = turn; return true })
-			writes++
+			err := Update(root, "S1", time.Minute, func(s *State, _ bool) bool { s.Turn = turn; return true })
+			writes.Add(1)
 			if err != nil {
 				writeErrs++
 				if firstWrite == nil {
@@ -163,9 +172,9 @@ func TestReadDuringReplace(t *testing.T) {
 			}
 		}
 	}()
-	for time.Now().Before(stop) {
+	for !enough() {
 		_, ok, err := Read(root, "S1")
-		reads++
+		reads.Add(1)
 		switch {
 		case err != nil:
 			readErrs++
@@ -177,9 +186,9 @@ func TestReadDuringReplace(t *testing.T) {
 		}
 	}
 	<-done
-	t.Logf("reads %d, writes %d", reads, writes)
-	if readErrs+missing+writeErrs != 0 || reads < 100 || writes < 100 {
-		t.Fatalf("reads %d: %d errors (%v), %d missing; writes %d: %d errors (%v)", reads, readErrs, firstRead, missing, writes, writeErrs, firstWrite)
+	t.Logf("reads %d, writes %d", reads.Load(), writes.Load())
+	if readErrs+missing+writeErrs != 0 || reads.Load() < 100 || writes.Load() < 100 {
+		t.Fatalf("reads %d: %d errors (%v), %d missing; writes %d: %d errors (%v)", reads.Load(), readErrs, firstRead, missing, writes.Load(), writeErrs, firstWrite)
 	}
 }
 

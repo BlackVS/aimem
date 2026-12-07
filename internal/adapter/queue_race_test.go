@@ -41,7 +41,7 @@ func TestConcurrentSweepsQueueAPendingRecordOnce(t *testing.T) {
 				spool = NewClient(root).spoolPath()
 			}
 			sweep := func() {
-				c := NewClient(root).WithDeadline(time.Now().Add(5 * time.Second))
+				c := NewClient(root).WithDeadline(time.Now().Add(time.Minute))
 				if local {
 					c.ReplaySpool() // no service here: the record is moved in and kept
 				} else {
@@ -114,7 +114,7 @@ func TestAnAppendMovedAwayTwiceKeepsTheRecord(t *testing.T) {
 					renameErr = err
 				}
 			}
-			c := NewClient(root).WithDeadline(time.Now().Add(5 * time.Second))
+			c := NewClient(root).WithDeadline(time.Now().Add(time.Minute))
 			var err error
 			if path == "queue" {
 				err = c.queue(spool, rec("mine"))
@@ -171,7 +171,7 @@ func TestASweepNeverTakesAPendingFileItsWriterHolds(t *testing.T) {
 	pendingStale = 0 // every file looks stale: only the lock keeps the sweep off
 	root := t.TempDir()
 	spool := filepath.Join(root, "spool", "hub.jsonl")
-	sweep := func() { NewClient(root).WithDeadline(time.Now().Add(5 * time.Second)).sweepPending(spool) }
+	sweep := func() { NewClient(root).WithDeadline(time.Now().Add(time.Minute)).sweepPending(spool) }
 	var stages []bool
 	duringPendingWrite = func(path string, written bool) {
 		stages = append(stages, written)
@@ -248,7 +248,7 @@ func TestAHungPendingWriterHoldsOffOnlyTheSweep(t *testing.T) {
 	}
 	defer hung.release()
 
-	c := NewClient(root).WithDeadline(time.Now().Add(5 * time.Second))
+	c := NewClient(root).WithDeadline(time.Now().Add(time.Minute))
 	swept := make(chan struct{})
 	go func() {
 		defer close(swept)
@@ -380,7 +380,7 @@ func TestAPendingFileOnALocklessFilesystemIsWritten(t *testing.T) {
 func TestAReplayOnALocklessFilesystemLeavesTheLineForItsCaller(t *testing.T) {
 	defer func(f func(*os.File) (bool, error)) { tryLock = f }(tryLock)
 	tryLock = func(*os.File) (bool, error) { return false, errors.New("locks refused here") }
-	c := NewClient(t.TempDir()).WithDeadline(time.Now().Add(5 * time.Second))
+	c := NewClient(t.TempDir()).WithDeadline(time.Now().Add(time.Minute))
 	if err := os.MkdirAll(filepath.Dir(c.spoolPath()), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +400,7 @@ func TestAnImportOnALocklessFilesystemSaysSoOnce(t *testing.T) {
 	defer func(f func(*os.File) (bool, error)) { tryLock = f }(tryLock)
 	tryLock = func(*os.File) (bool, error) { return false, errors.New("locks refused here") }
 	root := t.TempDir()
-	c := NewClient(root).WithDeadline(time.Now().Add(5 * time.Second))
+	c := NewClient(root).WithDeadline(time.Now().Add(time.Minute))
 	p := &Payload{ProjectID: "proj-b"}
 	p.Event.Client, p.Event.SessionID, p.Event.Kind = "codex", "s1", "turn"
 	for _, turn := range []string{"t1", "t2", "t3"} {
@@ -425,7 +425,7 @@ func TestARunOnALocklessFilesystemSaysSoOnce(t *testing.T) {
 	defer func(f func(*os.File) (bool, error)) { tryLock = f }(tryLock)
 	tryLock = func(*os.File) (bool, error) { return false, errors.New("locks refused here") }
 	root, p := hubRoot(t, downURL(t))
-	c := NewClient(root).WithDeadline(time.Now().Add(5 * time.Second))
+	c := NewClient(root).WithDeadline(time.Now().Add(time.Minute))
 	c.Submit(p) // the local post fails: the local spool, then the hub's
 	c.spool(rec("second"))
 	notes, _ := os.ReadFile(filepath.Join(root, "adapter.log"))
@@ -462,7 +462,7 @@ func writePending(spool string, body []byte) (string, error) {
 func TestASubmitBesideTwoHeldLocksKeepsItsRecord(t *testing.T) {
 	defer func(d time.Duration) { pendingStale = d }(pendingStale)
 	root := t.TempDir()
-	c := NewClient(root).WithDeadline(time.Now().Add(5 * time.Second))
+	c := NewClient(root).WithDeadline(time.Now().Add(time.Minute))
 	spool := c.spoolPath()
 	appender, err := lockSpool(spool, "append", 0)
 	if err != nil {
@@ -493,12 +493,12 @@ func TestASubmitBesideTwoHeldLocksKeepsItsRecord(t *testing.T) {
 	sweeper.release()
 	appender.release()
 	pendingStale = time.Hour
-	NewClient(root).WithDeadline(time.Now().Add(5 * time.Second)).sweepPending(spool)
+	NewClient(root).WithDeadline(time.Now().Add(time.Minute)).sweepPending(spool)
 	if q := queued(t, spool); len(q) != 0 {
 		t.Fatalf("a fresh pending file was swept: %q", q)
 	}
 	pendingStale = 0
-	NewClient(root).WithDeadline(time.Now().Add(5 * time.Second)).sweepPending(spool)
+	NewClient(root).WithDeadline(time.Now().Add(time.Minute)).sweepPending(spool)
 	if b, _ := os.ReadFile(spool); bytes.Count(b, []byte(`"codex:s1:t1"`)) != 1 {
 		t.Fatalf("the spool holds %q, want the record once", b)
 	}

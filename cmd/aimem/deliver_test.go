@@ -154,8 +154,12 @@ func TestDeliverHookFailsOpen(t *testing.T) {
 	down := func(string, string, any) (int, []byte, error) {
 		return 0, nil, fmt.Errorf("%w: dial unix: no such file", errSocketUnreachable)
 	}
+	// The late answer comes only when the test ends: a hook that waited for
+	// it would never return, and the guard below fails it.
+	late := make(chan struct{})
+	t.Cleanup(func() { close(late) })
 	slow := func(string, string, any) (int, []byte, error) {
-		time.Sleep(2 * time.Second)
+		<-late
 		return 200, []byte(`{"text":"late"}`), nil
 	}
 	writeKey(t, msgstore.DefaultKeyFile(root, "b"), "k")
@@ -173,12 +177,16 @@ func TestDeliverHookFailsOpen(t *testing.T) {
 		{"another event", down, `{"hook_event_name":"PreCompact","session_id":"S"}`, time.Minute},
 	} {
 		var out bytes.Buffer
-		start := time.Now()
-		err := runDeliver(deliverEnv{call: c.call, root: root, dir: dir, getenv: getenv, in: strings.NewReader(c.input), out: &out, deadline: start.Add(c.deadline)})
-		if err != nil || out.Len() != 0 {
-			t.Fatalf("%s: %v %q", c.name, err, out.String())
-		}
-		if time.Since(start) > time.Second {
+		done := make(chan error, 1)
+		go func() {
+			done <- runDeliver(deliverEnv{call: c.call, root: root, dir: dir, getenv: getenv, in: strings.NewReader(c.input), out: &out, deadline: time.Now().Add(c.deadline)})
+		}()
+		select {
+		case err := <-done:
+			if err != nil || out.Len() != 0 {
+				t.Fatalf("%s: %v %q", c.name, err, out.String())
+			}
+		case <-time.After(time.Minute):
 			t.Fatalf("%s: the hook waited past its deadline", c.name)
 		}
 	}

@@ -603,11 +603,13 @@ func helperStamp(t *testing.T, name string) (string, func() (time.Time, int, boo
 // the helper-process pattern: the test binary re-runs itself as a
 // "claude" that sleeps 30 s, past the (shrunk) timeout.
 //
-// The bound is measured from when the helper began running, not from
-// before Complete: creating the process is the OS's time, not the kill's,
-// and on a loaded Windows machine it once pushed a wall-clock measure to
-// 8.5 s (task 01a0e686). A helper that never ran was killed at start,
-// which bounds it too; returning before its 30 s sleep is the proof.
+// No clock is read: a helper that is not killed exits 0 with no output
+// after its sleep, which Complete reports as an empty reply, not as
+// "timed out". So "timed out" proves the 300 ms bound killed it before
+// its own 30 s ended, and that the bound given was used: the default,
+// 5 minutes, would let the helper exit first. A loaded Windows machine
+// once took 8.5 s to start the helper (task 01a0e686), and a wall-clock
+// measure of the kill failed there.
 func TestClaudeExtractorTimeout(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -615,25 +617,13 @@ func TestClaudeExtractorTimeout(t *testing.T) {
 	}
 	t.Setenv("AIMEM_LLM_INTERVAL", "0") // keep llmrate.Wait out of the measured window
 	t.Setenv("GO_AIMEM_HELPER", "sleep")
-	stamp, started := helperStamp(t, "helper-started")
-	t.Setenv("GO_AIMEM_HELPER_STAMP", stamp)
 	c := &ClaudeExtractor{WorkDir: t.TempDir(), Bin: exe, Timeout: 300 * time.Millisecond}
-	begin := time.Now()
 	_, _, err = c.Complete("prompt")
-	done := time.Now()
 	if err == nil || !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("want timeout error, got %v", err)
 	}
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("timeout must wrap context.DeadlineExceeded for callers: %v", err)
-	}
-	if total := done.Sub(begin); total >= 30*time.Second {
-		t.Fatalf("Complete took %s: the hung helper ran to its own exit, it was never killed", total)
-	}
-	if at, _, ok := started(); ok {
-		if ran := done.Sub(at); ran > 5*time.Second {
-			t.Fatalf("kill took %s after the helper started (process start took %s): process not bounded", ran, at.Sub(begin))
-		}
 	}
 }
 
@@ -714,40 +704,47 @@ func TestClaudeExtractorTimeoutWithGrandchild(t *testing.T) {
 	claudeWaitDelay = 1 * time.Second
 	defer func() { claudeWaitDelay = old }()
 
-	stamp, started := helperStamp(t, "grandchild-started")
-	t.Setenv("GO_AIMEM_HELPER_STAMP", stamp)
-	// The timeout leaves the helper ample time to start and spawn its
-	// grandchild before the kill; the kill still lands long before the
-	// grandchild would let go of the pipe on its own.
-	c := &ClaudeExtractor{WorkDir: t.TempDir(), Bin: exe, Timeout: 3 * time.Second}
-	_, _, err = c.Complete("prompt")
-	done := time.Now()
-	born, pid, ok := started()
-	if ok {
-		// On Windows a live grandchild wedges TempDir removal and the test
-		// binary's deletion; it is ended here rather than slept out.
+	// The timeout must leave the helper time to start and spawn its
+	// grandchild before the kill, or the round proves nothing; a slow
+	// runner gets rounds with longer timeouts, each below the helper's
+	// own 30 s sleep. The kill still lands long before the grandchild
+	// would let go of the pipe on its own.
+	for _, timeout := range []time.Duration{3 * time.Second, 10 * time.Second, 25 * time.Second} {
+		stamp, started := helperStamp(t, "grandchild-started-"+timeout.String())
+		t.Setenv("GO_AIMEM_HELPER_STAMP", stamp)
+		// On Windows a live grandchild wedges TempDir removal and the
+		// test binary's deletion; it is ended here rather than slept out,
+		// also one that started after its round was given up.
 		t.Cleanup(func() {
-			if p, err := os.FindProcess(pid); err == nil {
-				p.Kill()
-				p.Wait()
+			if _, pid, ok := started(); ok {
+				if p, err := os.FindProcess(pid); err == nil {
+					p.Kill()
+					p.Wait()
+				}
 			}
 		})
-	}
-	if err == nil {
-		t.Fatal("want an error from the killed CLI")
+		c := &ClaudeExtractor{WorkDir: t.TempDir(), Bin: exe, Timeout: timeout}
+		_, _, err = c.Complete("prompt")
+		done := time.Now()
+		if err == nil {
+			t.Fatal("want an error from the killed CLI")
+		}
+		born, _, ok := started()
+		if !ok {
+			continue // killed before it spawned: a longer timeout
+		}
+		// The point of the test, measured from the grandchild's own
+		// start, which came before the kill: the grandchild holds the
+		// pipe for 3 minutes, and only WaitDelay's forced close lets
+		// Complete return within half of that.
+		if held := done.Sub(born); held >= 90*time.Second {
+			t.Fatalf("Complete blocked %s after the grandchild started: it held the pipe past WaitDelay", held)
+		}
+		return
 	}
 	// The anti-vacuous check: the grandchild really started and held the
 	// pipe, or this test proved nothing about WaitDelay.
-	if !ok {
-		t.Fatal("the grandchild never started: the helper's spawn failed, and nothing held the pipe")
-	}
-	// The point of the test, measured from the grandchild's own start so
-	// the OS's process-creation time is outside it: the grandchild holds
-	// the pipe for 60 s, and only WaitDelay's forced close lets Complete
-	// return within half of that.
-	if held := done.Sub(born); held >= 30*time.Second {
-		t.Fatalf("Complete blocked %s after the grandchild started: it held the pipe past WaitDelay", held)
-	}
+	t.Fatal("the grandchild never started: the helper's spawn failed, and nothing held the pipe")
 }
 
 // stampHelperStart records, for the timeout tests, when the sleeping helper
@@ -765,7 +762,7 @@ func stampHelperStart() {
 // TestMain doubles as the helper process: re-invoked with -p by the
 // tests above it plays a claude CLI that hangs ("sleep": 30s, killed
 // by the ctx), hangs after spawning a stdout-inheriting grandchild
-// ("spawn"; the grandchild, "hold", keeps the pipe for 60s from the
+// ("spawn"; the grandchild, "hold", keeps the pipe for 3 minutes from the
 // system temp dir until the test ends it), or echoes stdin back inside
 // the CLI's JSON wrapper ("echo") — it gates every test run in this
 // package, so keep the guard exact.
@@ -796,7 +793,7 @@ func TestMain(m *testing.M) {
 			})
 		case "hold":
 			stampHelperStart()
-			time.Sleep(60 * time.Second)
+			time.Sleep(3 * time.Minute)
 		default: // "sleep"
 			stampHelperStart()
 			time.Sleep(30 * time.Second)

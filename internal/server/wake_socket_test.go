@@ -83,7 +83,7 @@ func TestWaitEndsAtShutdown(t *testing.T) {
 	srv, s, c := wakeSocket(t)
 	done := socketWait(c, 600)
 	parked(t, s, 1)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown: %v", err)

@@ -24,7 +24,7 @@ func TestSpoolFlushNamesWhatItLeftOnStderr(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	c := adapter.NewClient(root).WithDeadline(time.Now().Add(5 * time.Second))
+	c := adapter.NewClient(root).WithDeadline(time.Now().Add(time.Minute))
 	if err := spoolFlush(c, &stdout, &stderr); err != nil {
 		t.Fatalf("spool-flush with the service down: %v", err)
 	}

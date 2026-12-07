@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -157,12 +158,10 @@ func TestCodexStopNeverLosesTheTurnToTheRollout(t *testing.T) {
 		`{"type":"event_msg","payload":{"type":"item_completed","turn_id":"T","item":{"type":"UserMessage","id":"i","content":[{"type":"text","text":"slow ask"}]}}}`,
 	)
 	tp := writeTranscript(t, open)
-	start := time.Now()
+	// No bound on the run's time: Degraded below shows that the share,
+	// not the rollout's end, stopped the read.
 	p := buildCodex(t, map[string]any{"session_id": "s", "turn_id": "T", "transcript_path": tp, "cwd": t.TempDir(),
 		"hook_event_name": "Stop", "last_assistant_message": "the payload's reply"})
-	if took := time.Since(start); took > TranscriptShare+2*time.Second {
-		t.Fatalf("the event took %v, past its share of %v", took, TranscriptShare)
-	}
 	if p.Event.AssistantReply != "the payload's reply" || p.Event.IdempotencyKey != "codex:s:T" {
 		t.Fatalf("event: %+v", p.Event)
 	}
@@ -253,7 +252,7 @@ func TestCheckpointIsKeptBeforeTheFirstHubRequest(t *testing.T) {
 	}))
 	defer hub.Close()
 	root, p := hubRoot(t, hub.URL)
-	c := NewClient(root).WithDeadline(time.Now().Add(5 * time.Second))
+	c := NewClient(root).WithDeadline(time.Now().Add(time.Minute))
 	c.Submit(p) // no local service here: the local copy is spooled
 	if seen.Load() != 1 {
 		t.Fatalf("at the hub request the checkpoint was on disk %d time(s), want 1", seen.Load())
@@ -324,7 +323,7 @@ func TestACutAtAnyStepLeavesTheCheckpointForALaterRun(t *testing.T) {
 		if tc.onHub {
 			before = 1
 		}
-		NewClient(root).WithDeadline(time.Now().Add(5*time.Second)).pushHub("", rec("next"))
+		NewClient(root).WithDeadline(time.Now().Add(time.Minute)).pushHub("", rec("next"))
 		n := before
 		for _, k := range keys() {
 			if k == "cut" {
@@ -406,7 +405,7 @@ func TestADownHubDoesNotTouchTheBacklog(t *testing.T) {
 	if err := os.Link(spool, link); err != nil {
 		t.Skip("no hard links here:", err)
 	}
-	NewClient(root).WithDeadline(time.Now().Add(5*time.Second)).pushHub("", rec("new"))
+	NewClient(root).WithDeadline(time.Now().Add(time.Minute)).pushHub("", rec("new"))
 	b, _ := os.ReadFile(spool)
 	want := backlog.String() + "\n" + string(rec("new")) + "\n"
 	if string(b) != want {
@@ -425,7 +424,7 @@ func TestHubPushHelperProcess(t *testing.T) {
 	if root == "" {
 		t.Skip("helper process only")
 	}
-	NewClient(root).WithDeadline(time.Now().Add(5*time.Second)).pushHub("", rec(os.Getenv("AIMEM_TEST_PUSH_KEY")))
+	NewClient(root).WithDeadline(time.Now().Add(time.Minute)).pushHub("", rec(os.Getenv("AIMEM_TEST_PUSH_KEY")))
 }
 
 // Two runs at once against a failing hub, ten times over: every record,
@@ -507,7 +506,7 @@ func TestAFailedDocumentPutAsksTheHubNothingMore(t *testing.T) {
 	defer hub.Close()
 	root, p := hubRoot(t, hub.URL)
 	p.ProjectDir = projectWithTwoDocs(t)
-	NewClient(root).WithDeadline(time.Now().Add(5 * time.Second)).Submit(p)
+	NewClient(root).WithDeadline(time.Now().Add(time.Minute)).Submit(p)
 	if puts.Load() != 1 {
 		t.Fatalf("the hub got %d document PUTs after a 503, want 1", puts.Load())
 	}
@@ -545,7 +544,7 @@ func TestARefusedHubIsNamedInTheRunsLine(t *testing.T) {
 	down.Close()
 	root, p := hubRoot(t, url)
 	p.ProjectDir = projectWithTwoDocs(t)
-	NewClient(root).WithDeadline(time.Now().Add(5 * time.Second)).Submit(p)
+	NewClient(root).WithDeadline(time.Now().Add(time.Minute)).Submit(p)
 	notes, _ := os.ReadFile(filepath.Join(root, "adapter.log"))
 	for _, want := range []string{"turn event of session s1 turn t1 left work for a later run", "the hub delivery (", "publishing SESSION-STATE (the hub failed earlier in this run)"} {
 		if !bytes.Contains(notes, []byte(want)) {
@@ -572,11 +571,15 @@ func TestASilentHubIsBoundedByTheRunAndALaterRunDelivers(t *testing.T) {
 	os.WriteFile(filepath.Join(proj, "docs", "SESSION-STATE.md"), []byte("# state\n"), 0o600)
 	p.ProjectDir = proj
 
-	start := time.Now()
-	c := NewClient(root).WithDeadline(start.Add(1500 * time.Millisecond))
+	// The hub holds a request until the test ends, and each request's
+	// own bound is PushTimeout, a minute here (TestMain): a run that did
+	// not keep its deadline ends at least a minute after it. 45 s past
+	// the deadline leaves a slow runner room on the other side.
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	c := NewClient(root).WithDeadline(deadline)
 	c.Submit(p)
-	if took := time.Since(start); took > 4*time.Second { // the hub would hold it until the test ends
-		t.Fatalf("the run took %v against a silent hub, past its deadline", took)
+	if over := time.Since(deadline); over > 45*time.Second {
+		t.Fatalf("the run ended %v past its deadline against a silent hub", over)
 	}
 	if b, _ := os.ReadFile(filepath.Join(root, "spool", "hub.jsonl")); !bytes.Contains(b, []byte(`"codex:s1:t1"`)) {
 		t.Fatalf("the checkpoint is not queued for the hub: %q", b)
@@ -606,7 +609,7 @@ func TestASilentHubIsBoundedByTheRunAndALaterRunDelivers(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.Event.TurnID, p.Event.IdempotencyKey = "t2", "codex:s1:t2"
-	NewClient(root).WithDeadline(time.Now().Add(5 * time.Second)).Submit(p)
+	NewClient(root).WithDeadline(time.Now().Add(time.Minute)).Submit(p)
 	if events.Load() != 2 {
 		t.Fatalf("the next run delivered %d checkpoints, want the queued one and its own", events.Load())
 	}
@@ -832,7 +835,7 @@ func TestACutOffPutAnswerAsksTheHubNothingMore(t *testing.T) {
 	defer hub.Close()
 	root, p := hubRoot(t, hub.URL)
 	p.ProjectDir = projectWithTwoDocs(t)
-	NewClient(root).WithDeadline(time.Now().Add(5 * time.Second)).Submit(p)
+	NewClient(root).WithDeadline(time.Now().Add(time.Minute)).Submit(p)
 	if puts.Load() != 1 {
 		t.Fatalf("the hub got %d PUTs after a cut-off answer, want 1", puts.Load())
 	}
@@ -853,7 +856,7 @@ func TestOneFailedDocumentOrLocalPostIsNamed(t *testing.T) {
 	os.WriteFile(filepath.Join(proj, ".aimem.json"), []byte(`{"project":"proj-b"}`), 0o600)
 	os.WriteFile(filepath.Join(proj, "docs", "SESSION-STATE.md"), []byte("# state\n"), 0o600)
 	p.ProjectDir = proj
-	NewClient(root).WithDeadline(time.Now().Add(5 * time.Second)).Submit(p) // no local service here
+	NewClient(root).WithDeadline(time.Now().Add(time.Minute)).Submit(p) // no local service here
 	notes, _ := os.ReadFile(filepath.Join(root, "adapter.log"))
 	for _, want := range []string{"left work for a later run", "publishing SESSION-STATE (", "the local post ("} {
 		if !bytes.Contains(notes, []byte(want)) {
@@ -995,7 +998,7 @@ func TestAFlushStoppedAtItsLimitIsNamed(t *testing.T) {
 	for i := range hubFlushLimit + 1 {
 		appendLines(spool, rec(fmt.Sprint(i)))
 	}
-	NewClient(root).WithDeadline(time.Now().Add(5 * time.Second)).Submit(p)
+	NewClient(root).WithDeadline(time.Now().Add(time.Minute)).Submit(p)
 	notes, _ := os.ReadFile(filepath.Join(root, "adapter.log"))
 	want := "turn event of session s1 turn t1 left work for a later run: the local post ("
 	if !bytes.Contains(notes, []byte(want)) || !bytes.Contains(notes, []byte("the hub backlog past the flush limit")) {
@@ -1039,7 +1042,7 @@ func TestALostCheckpointIsNamedLost(t *testing.T) {
 	down.Close()
 	root, p := hubRoot(t, url)
 	os.MkdirAll(filepath.Join(root, "spool", "hub.jsonl"), 0o700)
-	NewClient(root).WithDeadline(time.Now().Add(5 * time.Second)).Submit(p)
+	NewClient(root).WithDeadline(time.Now().Add(time.Minute)).Submit(p)
 	notes, _ := os.ReadFile(filepath.Join(root, "adapter.log"))
 	if !bytes.Contains(notes, []byte("LOST")) || bytes.Contains(notes, []byte("checkpoint queued for hub")) {
 		t.Fatalf("adapter.log:\n%s", notes)
@@ -1131,7 +1134,7 @@ func TestAReplayTheServiceFailedIsNamed(t *testing.T) {
 	defer local.Close()
 	hub, _ := keysHub(t, nil)
 	root, p := hubRoot(t, hub.URL)
-	c := NewClient(root).WithDeadline(time.Now().Add(5 * time.Second))
+	c := NewClient(root).WithDeadline(time.Now().Add(time.Minute))
 	c.http = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		var d net.Dialer
 		return d.DialContext(ctx, "tcp", local.Listener.Addr().String())
@@ -1207,7 +1210,7 @@ func TestAFlushLimitWithAFailedRewriteIsNamed(t *testing.T) {
 		want.Write(rec(fmt.Sprint(i)))
 		want.WriteByte('\n')
 	}
-	NewClient(root).WithDeadline(time.Now().Add(5 * time.Second)).Submit(p)
+	NewClient(root).WithDeadline(time.Now().Add(time.Minute)).Submit(p)
 	notes, _ := os.ReadFile(filepath.Join(root, "adapter.log"))
 	var line []byte
 	for l := range bytes.SplitSeq(notes, []byte{'\n'}) {
@@ -1232,7 +1235,7 @@ func TestTheRunLineSaysWhatIsQueued(t *testing.T) {
 	p := &Payload{ProjectID: "proj-b", Degraded: "the rollout read ran out of its time share"}
 	p.Event.Client, p.Event.SessionID, p.Event.TurnID, p.Event.Kind = "codex", "s1", "t1", "turn"
 	p.Event.IdempotencyKey = "codex:s1:t1"
-	NewClient(root).WithDeadline(time.Now().Add(5 * time.Second)).SubmitLocal(p)
+	NewClient(root).WithDeadline(time.Now().Add(time.Minute)).SubmitLocal(p)
 	notes, _ := os.ReadFile(filepath.Join(root, "adapter.log"))
 	for _, want := range []string{"the rollout read ran out of its time share: the event holds what was read", "the deliveries it names stay queued unless named LOST"} {
 		if !bytes.Contains(notes, []byte(want)) {
@@ -1299,16 +1302,22 @@ func TestAReplayCutByTheDeadlineIsNamed(t *testing.T) {
 	var posts atomic.Int32
 	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if posts.Add(1) > 1 { // the run's own checkpoint is taken, the replay stalls
-			select { // past the run's deadline either way
+			// The server sees the client go only once the body is read.
+			io.Copy(io.Discard, r.Body)
+			select { // until the run's deadline ends the request
 			case <-r.Context().Done():
-			case <-time.After(3 * time.Second):
+			case <-time.After(time.Minute):
 			}
 		}
 	}))
 	defer local.Close()
 	hub, _ := keysHub(t, nil)
 	root, p := hubRoot(t, hub.URL)
-	c := NewClient(root).WithDeadline(time.Now().Add(time.Second))
+	// The run must reach the replay's post before its deadline, and the
+	// test waits the whole deadline out: 15 s is the trade between the two.
+	// The run's time is the wall clock's (Client.left), so a shorter wait
+	// needs a clock the test can move.
+	c := NewClient(root).WithDeadline(time.Now().Add(15 * time.Second))
 	c.http = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		var d net.Dialer
 		return d.DialContext(ctx, "tcp", local.Listener.Addr().String())

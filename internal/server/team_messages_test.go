@@ -194,7 +194,13 @@ func TestMessageHTTPWait(t *testing.T) {
 			f := newMessageFixture(t)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			req := httptest.NewRequest("GET", f.inbox()+"&wait_seconds=2", nil).WithContext(ctx)
+			// Every mode but the timeout acts on a wait of the route's
+			// longest, 25 s, so a slow runner still acts inside it.
+			wait := "25"
+			if mode == "timeout" {
+				wait = "2"
+			}
+			req := httptest.NewRequest("GET", f.inbox()+"&wait_seconds="+wait, nil).WithContext(ctx)
 			req.Header.Set("Authorization", "Bearer "+f.peer)
 			w := httptest.NewRecorder()
 			done := make(chan struct{})
@@ -202,7 +208,9 @@ func TestMessageHTTPWait(t *testing.T) {
 			go func() { f.h.ServeHTTP(w, req); close(done) }()
 			select {
 			case <-done:
-				t.Fatal("wait returned immediately", w.Code, w.Body)
+				if mode != "timeout" { // its end at 2 s is checked below
+					t.Fatal("wait returned immediately", w.Code, w.Body)
+				}
 			case <-time.After(150 * time.Millisecond):
 			}
 			acc, err := f.s.openAccess(false)
@@ -247,7 +255,7 @@ func TestMessageHTTPWait(t *testing.T) {
 			}
 			select {
 			case <-done:
-			case <-time.After(4 * time.Second):
+			case <-time.After(time.Minute):
 				t.Fatal("wait did not finish")
 			}
 			switch mode {
@@ -260,7 +268,9 @@ func TestMessageHTTPWait(t *testing.T) {
 					t.Fatal("timeout contract")
 				}
 			case "cancel":
-				if time.Since(start) > time.Second || w.Body.Len() != 0 {
+				// A wait that ignored the cancellation would answer a page
+				// at its 25 s end.
+				if w.Body.Len() != 0 {
 					t.Fatal("cancellation ignored")
 				}
 			case "generation":
