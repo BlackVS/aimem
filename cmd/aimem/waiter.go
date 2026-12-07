@@ -172,8 +172,8 @@ func runWaiter(env waiterEnv) bool {
 	waitstate.Prune(env.root, start.Add(-staleState), waiterLockWait)
 	// A wake the service recorded while a turn ran, and that no delivery
 	// has given since (the end of a refused end's continuation does not
-	// ask): this waiter gives it by the fire rule, first.
-	if !owed.IsZero() && fire(env, in.Session, owed) {
+	// ask): this waiter gives it first, if it is still owed then.
+	if !owed.IsZero() && giveOwed(env, in.Session, owed) {
 		return true
 	}
 	return waitLoop(env, id.Name, in.Session, token, start.Add(env.life))
@@ -267,12 +267,41 @@ func watchOpen(ctx context.Context, env waiterEnv, session string, cancel func()
 // then it wakes an idle session and marks it running, so no second waiter
 // wakes it again.
 //
-// A waiter that leaves a running turn records the wake as owed when its
-// answer came after the latest asking of the delivery began: that asking
-// may have missed the message, and the end of a refused end's
-// continuation does not ask again. Where it cannot tell, the wake is owed:
-// one wake too many, never one too few.
+// A waiter that leaves a running turn records
+// the wake as owed when its answer came after the latest asking of the
+// delivery that carried a message began: that asking may have missed the
+// message, and the end of a refused end's continuation does not ask again.
+// Where it cannot tell, the wake is owed: one wake too many, never one too
+// few.
 func fire(env waiterEnv, session string, answered time.Time) bool {
+	return settled(env, session, func(s *waitstate.State) (wake, write bool) {
+		if s.Turn == waitstate.Idle {
+			return true, false
+		}
+		if answered.After(s.AskedAt) && answered.After(s.OwedAt) {
+			s.OwedAt = answered.UTC()
+			return false, true
+		}
+		return false, false
+	})
+}
+
+// giveOwed gives a wake owed since owed, the value read at arming, by the
+// same rule. The decision is made from the owed time as the state holds it
+// then: one that a delivery cleared, a later waiter replaced or another
+// waiter gave is no longer this one, and gives no wake here.
+func giveOwed(env waiterEnv, session string, owed time.Time) bool {
+	return settled(env, session, func(s *waitstate.State) (wake, write bool) {
+		return s.Turn == waitstate.Idle && s.OwedAt.Equal(owed), false
+	})
+}
+
+// settled waits until 10 seconds have passed since the later of the
+// latest arming and the turn's idle mark, and then lets decide judge the
+// state under the lock. A wake marks the turn running and clears an owed
+// wake in the same write; otherwise the waiter leaves, keeping decide's
+// own change when write is set. A missing state file leaves at once.
+func settled(env waiterEnv, session string, decide func(*waitstate.State) (wake, write bool)) bool {
 	for {
 		var wake, leave bool
 		var due time.Time
@@ -289,16 +318,12 @@ func fire(env waiterEnv, session string, answered time.Time) bool {
 				due = d
 				return false
 			}
-			if s.Turn != waitstate.Idle {
+			var write bool
+			if wake, write = decide(s); !wake {
 				leave = true
-				if answered.After(s.AskedAt) && answered.After(s.OwedAt) {
-					s.OwedAt = answered.UTC()
-					return true
-				}
-				return false
+				return write
 			}
 			s.Turn, s.TurnAt, s.OwedAt = waitstate.Running, time.Now().UTC(), time.Time{}
-			wake = true
 			return true
 		})
 		if err != nil || leave {
@@ -366,10 +391,12 @@ func markTurn(env deliverEnv, in hookInput, point string) {
 	}
 }
 
-// markAsked records, after the service answered the delivery's asking,
-// the time that asking began, and clears a wake owed from before it: the
-// asking gave every message that waited then. At a refused end it also
-// marks the turn running, in the same write, before the hook answers.
+// markAsked records, after an asking of the delivery that carried a
+// message, the time that asking began, and clears a wake owed from before
+// it: the asking gave every message that waited then. An empty answer,
+// in time or rolled back at the service's deadline, records nothing. At a
+// refused end it also marks the turn running, in the same write, before
+// the hook answers.
 func markAsked(env deliverEnv, session string, asked time.Time, blocked bool) {
 	if asked.IsZero() && !blocked {
 		return

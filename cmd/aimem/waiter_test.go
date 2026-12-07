@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -416,30 +417,102 @@ func TestWaiterNotOwedWhenDelivered(t *testing.T) {
 	}
 }
 
-// The delivery's asking clears a wake owed from before it began, and only
-// such a one.
+// setOwed records a wake as owed at at, as a waiter that left a running
+// turn does.
+func (w *namesWorld) setOwed(session string, at time.Time) {
+	w.t.Helper()
+	if err := waitstate.Update(w.root, session, time.Second, func(s *waitstate.State, _ bool) bool {
+		s.OwedAt = at
+		return true
+	}); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// The delivery's asking that carried a message clears a wake owed from
+// before it began, and only such a one. An empty answer, which may be a
+// delivery the service rolled back at its deadline (EB5), changes
+// nothing.
 func TestDeliverClearsOwed(t *testing.T) {
 	w := waiterWorld(t, true)
-	set := func(at time.Time) {
-		t.Helper()
-		if err := waitstate.Update(w.root, "S1", time.Second, func(s *waitstate.State, _ bool) bool {
-			s.OwedAt = at
-			return true
-		}); err != nil {
-			t.Fatal(err)
-		}
+	past := time.Now().Add(-time.Second).UTC()
+	w.setOwed("S1", past)
+	w.prompt("S1") // nothing waits: an empty answer
+	if s, _, _ := waitstate.Read(w.root, "S1"); !s.OwedAt.Equal(past) || !s.AskedAt.IsZero() {
+		t.Fatalf("an empty answer changed the owed wake or the asking: %+v", s)
 	}
-	set(time.Now().Add(-time.Second).UTC())
-	w.prompt("S1")
-	s, _, _ := waitstate.Read(w.root, "S1")
-	if !s.OwedAt.IsZero() || s.AskedAt.IsZero() {
-		t.Fatalf("an asking did not clear an older owed wake: %+v", s)
+	w.mail(true, "message A")
+	if out := w.prompt("S1"); !strings.Contains(out, "message A") {
+		t.Fatalf("the prompt did not get A: %q", out)
+	}
+	if s, _, _ := waitstate.Read(w.root, "S1"); !s.OwedAt.IsZero() || s.AskedAt.IsZero() {
+		t.Fatalf("an asking that gave a message did not clear an older owed wake: %+v", s)
 	}
 	later := time.Now().Add(time.Minute).UTC()
-	set(later)
+	w.setOwed("S1", later)
+	w.mail(true, "message C")
 	w.prompt("S1")
 	if s, _, _ := waitstate.Read(w.root, "S1"); !s.OwedAt.Equal(later) {
 		t.Fatalf("an asking cleared a wake owed after it began: %+v", s)
+	}
+}
+
+// An owed wake that a delivery gave after the waiter read it at arming
+// is not given again (EB4). B's wake is owed; a Stop arms X, which reads
+// it, and the Stop's delivery gives B and refuses the end; the
+// continuation ends at once and the session is idle when X decides. X
+// and the waiter armed at the continuation's end stay quiet.
+func TestWaiterOwedClearedAfterArming(t *testing.T) {
+	w := waiterWorld(t, true)
+	w.prompt("S1")
+	w.setOwed("S1", time.Now().UTC()) // an earlier waiter's true for B
+	w.mail(true, "message B")
+	x := w.waiter("Stop", "S1", nil)
+	x.wait, x.settle = trueOn(nil), refusedSettle // X decides after the continuation's end
+	chX := armed(x)
+	token := w.armedAt("S1", "")
+	if out := w.hook("Stop", "S1", nil); !strings.Contains(out, "message B") {
+		t.Fatalf("the end did not deliver B: %q", out)
+	}
+	w.hook("Stop", "S1", map[string]any{"stop_hook_active": true})
+	y := w.waiter("Stop", "S1", nil)
+	y.wait, y.life = trueOn(nil), 2*time.Second
+	chY := armed(y)
+	w.armedAt("S1", token)
+	if answer(t, chX, 3*refusedSettle) {
+		t.Fatal("the waiter armed before the delivery gave B's wake again")
+	}
+	if answer(t, chY, 3*refusedSettle) {
+		t.Fatal("the waiter armed after the delivery woke for B")
+	}
+}
+
+// Two waiters that read the same owed wake give it once: the first to
+// give it clears it, and the other finds it gone.
+func TestWaiterOwedGivenOnce(t *testing.T) {
+	w := waiterWorld(t, true)
+	w.prompt("S1")
+	w.hook("Stop", "S1", nil) // nothing waits: the session is idle
+	w.setOwed("S1", time.Now().UTC())
+	var chs []<-chan bool
+	before := ""
+	for range 2 {
+		env := w.waiter("Stop", "S1", nil)
+		env.wait, env.life = trueOn(nil), time.Second
+		chs = append(chs, armed(env))
+		before = w.armedAt("S1", before)
+	}
+	wakes := 0
+	for _, ch := range chs {
+		if answer(t, ch, 5*time.Second) {
+			wakes++
+		}
+	}
+	if wakes != 1 {
+		t.Fatalf("%d wakes for one owed wake", wakes)
+	}
+	if s, _, _ := waitstate.Read(w.root, "S1"); !s.OwedAt.IsZero() {
+		t.Fatal("the wake is still owed after it was given")
 	}
 }
 
@@ -471,20 +544,24 @@ func TestWaiterExitCodes(t *testing.T) {
 	}
 }
 
-// A panic in a goroutine the waiter starts ends the process quietly too.
+// A panic in a goroutine the waiter starts ends the process quietly too:
+// the test runs a waiter whose request watch panics in a process of its
+// own, and reads that process's exit code and stderr.
 func TestWaiterGoroutinePanicIsQuiet(t *testing.T) {
-	w := waiterWorld(t, true)
-	quit := make(chan struct{}, 1)
-	old := waiterQuit
-	waiterQuit = func() { quit <- struct{}{} }
-	t.Cleanup(func() { waiterQuit = old })
-	env := w.waiter("Stop", "S1", nil)
-	env.tick = 0 // time.NewTicker panics in the request's watch
-	go runWaiter(env)
-	select {
-	case <-quit:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the panic in the watch did not end the waiter quietly")
+	if os.Getenv("AIMEM_TEST_WAITER_PANIC") == "1" {
+		w := waiterWorld(t, true)
+		env := w.waiter("Stop", "S1", nil)
+		env.tick = 0 // time.NewTicker panics in the request's watch
+		os.Exit(waiterExit(env, os.Stderr))
+	}
+	tmp := t.TempDir() // the child's temporary files, which its exit leaves
+	cmd := exec.Command(os.Args[0], "-test.run=^TestWaiterGoroutinePanicIsQuiet$", "-test.count=1")
+	cmd.Env = append(os.Environ(), "AIMEM_TEST_WAITER_PANIC=1", "TMPDIR="+tmp, "TMP="+tmp, "TEMP="+tmp)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err != nil || stderr.Len() != 0 {
+		t.Fatalf("the waiter whose watch panicked: %v, stderr %q", err, stderr.String())
 	}
 }
 

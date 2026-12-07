@@ -212,6 +212,11 @@ func deliverAsk(env deliverEnv, session, point, turn string) (string, bool, time
 	if json.Unmarshal(data, &d) != nil {
 		return "", false, time.Time{}
 	}
+	if d.Text == "" {
+		// Nothing given: an empty answer may be a delivery the service
+		// rolled back at its deadline, so it records no asking (EB5).
+		return "", d.Refuse, time.Time{}
+	}
 	return d.Text, d.Refuse, began
 }
 
