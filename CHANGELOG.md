@@ -19,8 +19,9 @@ currently 27); a binary refuses a database newer than it understands.
   name.** `aimem wire` adds the hook `aimem waiter` to a project's
   `.claude/settings.json`, in the background (`asyncRewake`) at each
   turn's end (`Stop`), plus a `SessionEnd` entry, so a session is woken
-  after its first turn has ended. It is added only
-  when `claude --version` is 2.1.286 or later. The waiter asks the local
+  after its first turn has ended. Only an interactive session is woken;
+  a headless `claude -p` session is not. The hook is added only when
+  `claude --version` is 2.1.286 or later. The waiter asks the local
   service again and again, and when a message that may wake the name
   waits, it wakes the session with one fixed line that carries nothing of
   the message; the delivery gives the message in the woken turn. It never

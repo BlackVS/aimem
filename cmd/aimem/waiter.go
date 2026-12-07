@@ -29,6 +29,12 @@ import (
 // carries nothing of a message and asks the model for nothing.
 const waiterLine = "aimem: a message from another agent waits for this session."
 
+// interactiveEntrypoint is CLAUDE_CODE_ENTRYPOINT in an interactive
+// Claude Code session, as observed on 2.1.337 (the variable is not
+// documented); a headless session, one-shot or long-lived, has `sdk-cli`.
+// Any other value, or none, arms no waiter.
+const interactiveEntrypoint = "cli"
+
 // The waiter's times.
 const (
 	waitAsk        = 60                     // wait_seconds of one request
@@ -98,6 +104,12 @@ func runWaiter(env waiterEnv) bool {
 		waitstate.Remove(env.root, in.Session, waiterLockWait)
 		return false
 	case "Stop":
+		if env.getenv("CLAUDE_CODE_ENTRYPOINT") != interactiveEntrypoint {
+			// Only an interactive session is armed: a print-mode client
+			// (`claude -p`) waits for a background hook before it exits, so
+			// a waiter would hold every one-shot for its life.
+			return false
+		}
 	default:
 		// Only a turn's end arms a waiter. Claude Code 2.1.337 holds a
 		// session's start until an asyncRewake hook at SessionStart ends,

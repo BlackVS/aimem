@@ -38,6 +38,7 @@ func waiterWorld(t *testing.T, on bool) *namesWorld {
 	w.ok("register", "b", "--client", "claude-code", "--role", "test b")
 	w.env[msgstore.NameEnv] = "b"
 	w.env["CLAUDE_PROJECT_DIR"] = w.checkout
+	w.env["CLAUDE_CODE_ENTRYPOINT"] = interactiveEntrypoint
 	w.hook("SessionStart", "S1", map[string]any{"source": "startup"})
 	if !strings.Contains(w.ok("status", "b", "--session", "S1"), "holds local:b") {
 		t.Fatal("the start did not claim b for S1")
@@ -310,6 +311,28 @@ func TestWaiterAndARefusedEnd(t *testing.T) {
 	}
 	if w.turn("S1") != waitstate.Running {
 		t.Fatal("a refused end did not mark the turn running")
+	}
+}
+
+// Only an interactive session arms a waiter (B4): a headless client
+// (`claude -p`, one-shot or long-lived) or an unknown entry point ends it
+// at once, before it writes anything, even with a message waiting.
+func TestWaiterOnlyInteractive(t *testing.T) {
+	w := waiterWorld(t, true)
+	w.mail(true, "waits for a headless session")
+	before, _, _ := waitstate.Read(w.root, "S1")
+	for _, ep := range []string{"", "sdk-cli", "claude-vscode", "CLI", " cli"} {
+		w.env["CLAUDE_CODE_ENTRYPOINT"] = ep
+		start := time.Now()
+		if runWaiter(w.waiter("Stop", "S1", nil)) {
+			t.Fatalf("woke a session with entry point %q", ep)
+		}
+		if time.Since(start) > time.Second {
+			t.Fatalf("entry point %q waited %s", ep, time.Since(start))
+		}
+		if s, _, _ := waitstate.Read(w.root, "S1"); s != before {
+			t.Fatalf("entry point %q wrote the state: %+v", ep, s)
+		}
 	}
 }
 

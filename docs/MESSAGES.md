@@ -1187,8 +1187,18 @@ waiter once it has not changed for 48 hours.
 A session that stays idle longer than 23 hours is not woken until its
 next turn ends. After a turn that ended in an API error (`StopFailure`,
 whose exit code Claude Code ignores) no waiter is armed until the next
-turn ends. A one-shot `claude -p` exits after its answer, so it is
-never woken, and its waiter ends with it.
+turn ends.
+
+Only an interactive session is woken. A headless session (`claude -p`,
+one-shot or kept open with stream-json input) is not: Claude Code
+2.1.337 does not let a print-mode client exit while a background hook
+runs, so a waiter would hold every one-shot for its whole life. The
+waiter is armed only when `CLAUDE_CODE_ENTRYPOINT` is exactly `cli`,
+the value an interactive session had on 2.1.337; a headless one had
+`sdk-cli`. The variable is not documented by Claude Code. With any other
+value, or none, the waiter ends at once and writes nothing, so a
+session started another way, an IDE extension's for example, is not
+woken either.
 
 To take the waiter out of a project, remove from `.claude/settings.json`
 the entries whose command is exactly the one above. A later

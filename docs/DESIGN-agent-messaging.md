@@ -471,7 +471,9 @@ Code"):
   and wakes the session with one fixed line by exit code 2; the delivery gives the message in the woken
   turn, at its start or its end. Its other ends are quiet. It is not armed at `SessionStart`: Claude
   Code 2.1.337 holds a session's start until an `asyncRewake` hook there ends (observed on the lab),
-  so a session is woken only after its first turn has ended.
+  so a session is woken only after its first turn has ended. It is armed only in an interactive
+  session (`CLAUDE_CODE_ENTRYPOINT` is `cli`, observed on 2.1.337 and not documented): a print-mode
+  client does not exit while a background hook runs, so a headless session is not woken.
 - It never wakes a running turn. `aimem deliver` writes whether a turn runs into an owner-only state
   file per session, and the waiter wakes only an idle session, after the delivery's verdict on the
   latest turn's end is in (10 seconds after the later of the latest arming and the turn's idle mark).
