@@ -1359,13 +1359,19 @@ word:
 | --- | --- | --- |
 | `waits` | the service answered true and recorded the wake | wakes the session (below), then asks again |
 | `none` | the service answered false | asks again; after an answer within 3 seconds, only after a pause |
-| `refused` | 400 or 403: the session does not hold the name (taken over, the name disabled, its key changed), or the request was refused; also a checkout whose name could not be resolved | ends; the session's next ask answered as the name arms it again (a checkout without a name never has one) |
-| `unsupported` | 404 or an answer that is not the route's (a service without the request), a team conversation, or an `aimem` without `--once` | ends, and the plugin arms no waiter until it is loaded again |
-| `unavailable` | no service, a 5xx, a 429, any other status, or a run past 75 seconds | asks again after a pause of 2 seconds, doubling up to 30, for as long as the plugin runs |
+| `refused` | 400 or 403: the session does not hold the name (taken over, the name disabled, its key changed), or the request was refused; also a name (`AIMEM_NAME` or the checkout's binding) that could not be read | ends; the session's next ask answered as the name arms it again |
+| `unsupported` | 404 or an answer that is not the route's (a service without the request), no name in the checkout, a team conversation, or an `aimem` without `--once` | ends, and the plugin arms no waiter until it is loaded again |
+| `unavailable` | no service, a 5xx, a 429, any other status, a run past 75 seconds, or no `aimem` found | asks again after a pause of 2 seconds, doubling up to 30, for as long as the plugin runs |
 
 The pause after a quick `none` keeps the waiter from spinning where the
 service answers false at once: when the claim moves while a request is
 open, and when the service stops.
+
+A name bound to the checkout after the plugin loaded gets its waiter at
+the plugin's next load (OpenCode restarted, or the plugin reloaded):
+until then the checkout had no name, and the plugin armed none. An
+`aimem` that is missing for a moment, as during an upgrade that replaces
+it, is asked again after the pause, and the waiter goes on.
 
 The waiter wakes the session by OpenCode's call that puts an item into
 a session, with `resume`: the item is the fixed line `aimem: a message

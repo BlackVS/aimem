@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"aimem/internal/msgstore"
 )
 
 // onceRun is one `aimem waiter --once` run against the world's service.
@@ -132,7 +134,9 @@ func TestWaiterOnceClaim(t *testing.T) {
 		t.Fatalf("not the holder: %q", word)
 	}
 	run.close()
-	for _, lead := range []time.Duration{300 * time.Millisecond, 3 * time.Second, 30 * time.Second, 90 * time.Second} {
+	// The last lead stays below the client's own request timeout of 90 s
+	// (socketWait), so the request is still open at the take-over.
+	for _, lead := range []time.Duration{300 * time.Millisecond, 3 * time.Second, 30 * time.Second, 55 * time.Second} {
 		w.ok("claim", "b", "--session", "S1", "--take-over")
 		run := w.once("S1", 600)
 		<-run.asked
@@ -175,7 +179,8 @@ func TestWaiterOnceStdinEnds(t *testing.T) {
 }
 
 // Bad input ends with code 2 and no word; a checkout without a name is
-// refused, and no request is made for either.
+// unsupported, one whose name cannot be read is refused, and no request is
+// made for any of them.
 func TestWaiterOnceInput(t *testing.T) {
 	asked := false
 	env := onceEnv{
@@ -195,8 +200,21 @@ func TestWaiterOnceInput(t *testing.T) {
 	defer pw.Close()
 	go pw.Write([]byte(`{"session_id":"S1","cwd":` + jsonString(t.TempDir()) + "}\n"))
 	env.in = r
-	if word, code := runWaiterOnce(env); word != onceRefused || code != 0 {
+	if word, code := runWaiterOnce(env); word != onceUnsupported || code != 0 {
 		t.Errorf("no name: %q %d", word, code)
+	}
+	r2, pw2 := io.Pipe()
+	defer pw2.Close()
+	go pw2.Write([]byte(`{"session_id":"S1","cwd":` + jsonString(t.TempDir()) + "}\n"))
+	env.in = r2
+	env.getenv = func(k string) string {
+		if k == msgstore.NameEnv {
+			return "not a name!"
+		}
+		return ""
+	}
+	if word, code := runWaiterOnce(env); word != onceRefused || code != 0 {
+		t.Errorf("a name that cannot be read: %q %d", word, code)
 	}
 	if asked {
 		t.Error("a request was made")
@@ -215,7 +233,7 @@ func TestWaiterOnceLongPath(t *testing.T) {
 	defer pw.Close()
 	go pw.Write([]byte(`{"session_id":"S1","cwd":"/` + strings.Repeat("d/", 4000) + `x"}` + "\n"))
 	env.in = r
-	if word, code := runWaiterOnce(env); word != onceRefused || code != 0 {
+	if word, code := runWaiterOnce(env); word != onceUnsupported || code != 0 {
 		t.Errorf("a long path: %q %d, want the no-name answer", word, code)
 	}
 }

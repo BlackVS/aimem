@@ -9,10 +9,11 @@ package main
 //	none         the service answered false
 //	refused      the service refused the request (the claim, the name,
 //	             the request itself), or the checkout's name could not be
-//	             resolved; the plugin arms again at the next ask answered
-//	             as the name
-//	unsupported  no such route, an answer that is not the route's, or a
-//	             team conversation; the plugin arms no more
+//	             read; the plugin arms again at the next ask answered as
+//	             the name
+//	unsupported  no such route, an answer that is not the route's, no name
+//	             in this checkout, or a team conversation; the plugin arms
+//	             no more
 //	unavailable  no service, a 5xx, a 429 or a timeout; the plugin asks
 //	             again after a backoff
 //
@@ -90,10 +91,16 @@ func runWaiterOnce(env onceEnv) (word string, code int) {
 		return onceUnsupported, 0 // messages are not offered in a team conversation
 	}
 	id, err := msgstore.Resolve(env.root, req.Cwd, "", "", env.getenv)
+	if errors.Is(err, msgstore.ErrNoName) {
+		// The checkout configures no name, so messaging is not used here.
+		// The delivery's ask answers such a checkout with nothing, which
+		// arms the waiter at every ask: only unsupported stops that.
+		return onceUnsupported, 0
+	}
 	if err != nil {
-		// No name here, or a binding that could not be read this time. A
-		// checkout without a name never claims, so its waiter is never
-		// armed again; one whose read failed is armed at its next ask.
+		// AIMEM_NAME or the binding could not be read this time; the
+		// delivery's ask answers with a line meanwhile, which arms
+		// nothing, and the next ask answered as the name arms it again.
 		return onceRefused, 0
 	}
 	ctx, cancel := context.WithCancel(context.Background())

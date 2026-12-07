@@ -1014,6 +1014,36 @@ test('waiter: unsupported, or an aimem without the mode, ends it for the instanc
   }
 });
 
+// An upgrade replaces the executable; on Windows the old one is moved aside
+// before the new one is copied in, so for a moment there is none. The
+// waiter asks again after the pause and wakes the same session, with no
+// new prompt.
+test('waiter: no aimem for a moment (an upgrade) is asked again after the pause, not the end', async () => {
+  const bin = path.join(installed, 'aimem' + exe);
+  const parked = bin + '.old';
+  // Only the harness's own directories: with the fake moved aside, an aimem
+  // elsewhere on the machine's PATH must not be found and run instead.
+  const saved = process.env.PATH;
+  process.env.PATH = pathWith(installed);
+  try {
+    const w = await world([{out: ''}], {waits: [{out: 'none\n'}, {out: 'waits\n'}]});
+    await w.prompt('w11');
+    await waitFor(() => waiterRuns().length === 1, 'the first request');
+    fs.renameSync(bin, parked); // the quick none's pause of 2 s ends with no aimem in place
+    try {
+      await new Promise((r) => setTimeout(r, 3000));
+    } finally {
+      fs.renameSync(parked, bin);
+    }
+    assert.equal(waiterRuns().length, 1, 'nothing ran while the executable was missing');
+    await waitFor(() => wakes(w).length === 1, 'the wake after the executable came back', 10000);
+    assert.equal(w.prompts.length, 0, 'no prompt was needed');
+    await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
 test('waiter: a quick none, and a run without a word, are asked again only after a backoff', async () => {
   const w = await world([{out: ''}], {waits: [{out: 'none\n'}, {out: ''}, {out: 'none\n'}]});
   await w.prompt('w7');

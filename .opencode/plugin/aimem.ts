@@ -443,8 +443,9 @@ type WaitWord = "waits" | "none" | "refused" | "unsupported" | "unavailable"
 // open while the request runs: the child ends its request when stdin
 // ends, which is how a stop, the plugin's teardown or the host's death
 // reach it. A run that exits non-zero without a word is an aimem without
-// this mode (unsupported); any other run without one of the words, or one
-// past WAIT_RUN_MS, is unavailable.
+// this mode (unsupported); any other run without one of the words, one
+// past WAIT_RUN_MS, and no aimem found at all (an upgrade replaces the
+// file, and Windows has none in place for a moment) are unavailable.
 function askWait(directory: string, sessionID: string, signal: AbortSignal): Promise<{ word: WaitWord; ms: number } | undefined> {
   return new Promise((resolve) => {
     const started = Date.now()
@@ -478,7 +479,7 @@ function askWait(directory: string, sessionID: string, signal: AbortSignal): Pro
       const env: NodeJS.ProcessEnv = { ...process.env }
       delete env.CLAUDE_PROJECT_DIR
       const bin = aimemBin(directory)
-      if (!bin) return finish("unsupported")
+      if (!bin) return finish("unavailable")
       child = spawn(bin, ["waiter", "--once"], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true, cwd: directory, env })
       child.on("error", () => finish("unavailable"))
       const output = readOutput(child)
