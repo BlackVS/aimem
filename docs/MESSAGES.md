@@ -713,7 +713,9 @@ three points.
 The journal records a turn's request. A refused stop's reason reaches
 Claude Code as a user turn whose first line is `Stop hook feedback:`;
 when the delivery's first line opens the next line, the journal does not
-take that turn as a request. A person's own prompt is skipped the same
+take that turn as a request. A person sees the delivery at a turn's end
+under the client's own label for a refused end, "Stop hook reported a
+problem", followed by aimem's text. A person's own prompt is skipped the same
 way only when it opens with both lines exactly, each on its own line. The text put in at a start or a prompt never
 reaches the journal: the client records a hook's added context apart
 from the turns.
@@ -1183,7 +1185,8 @@ once and that went on. A message that arrives during that continuation
 would lose its wake there. So a waiter that leaves a running turn
 records the wake as owed when its answer came after the delivery's
 latest asking that gave a message began, which may have missed the
-message. Any later asking that began after that answer and gave a
+message. A waiter whose answer came before such an asking began wakes
+no session, idle or not: that asking gave the message. Any later asking that began after that answer and gave a
 message clears it, since it gave every message that waited then. An
 empty answer changes nothing: the service answers a delivery it rolled
 back at its deadline with an empty one. The waiter armed at the next

@@ -267,18 +267,23 @@ func watchOpen(ctx context.Context, env waiterEnv, session string, cancel func()
 // then it wakes an idle session and marks it running, so no second waiter
 // wakes it again.
 //
-// A waiter that leaves a running turn records
-// the wake as owed when its answer came after the latest asking of the
-// delivery that carried a message began: that asking may have missed the
-// message, and the end of a refused end's continuation does not ask again.
-// Where it cannot tell, the wake is owed: one wake too many, never one too
-// few.
+// An asking of the delivery that carried a message and began after the
+// answer gave every message that waited then, this one included: the
+// waiter leaves, idle or not, and records nothing (EB6). Otherwise an idle
+// session is woken, and a waiter that leaves a running turn records the
+// wake as owed: the latest asking may have missed the message, and the
+// end of a refused end's continuation does not ask again. Equal times
+// count as an answer after the asking, toward a wake: one wake too many,
+// never one too few.
 func fire(env waiterEnv, session string, answered time.Time) bool {
 	return settled(env, session, func(s *waitstate.State) (wake, write bool) {
+		if s.AskedAt.After(answered) {
+			return false, false
+		}
 		if s.Turn == waitstate.Idle {
 			return true, false
 		}
-		if answered.After(s.AskedAt) && answered.After(s.OwedAt) {
+		if answered.After(s.OwedAt) {
 			s.OwedAt = answered.UTC()
 			return false, true
 		}

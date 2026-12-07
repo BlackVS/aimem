@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"regexp"
@@ -136,7 +137,7 @@ var nextKey atomic.Int64
 
 func (w *namesWorld) mail(important bool, text string) {
 	w.t.Helper()
-	req := map[string]any{"to": []string{"b"}, "subject": "subject " + text, "text": text, "idempotency_key": "k" + strings.Repeat("x", int(nextKey.Add(1)))}
+	req := map[string]any{"to": []string{"b"}, "subject": "subject " + text, "text": text, "idempotency_key": fmt.Sprintf("k%d", nextKey.Add(1))}
 	if important {
 		req["important"] = true
 	}
@@ -426,6 +427,46 @@ func (w *namesWorld) setOwed(session string, at time.Time) {
 		return true
 	}); err != nil {
 		w.t.Fatal(err)
+	}
+}
+
+// The review's row of return 3 (EB6): the waiter's true answer for B
+// comes before the Stop's delivery begins, which gives B and is refused;
+// the continuation's Stop marks the session idle before the waiter
+// decides. The waiter leaves without a wake, and nothing is owed.
+func TestWaiterNotWokenAfterDelivered(t *testing.T) {
+	w := waiterWorld(t, true)
+	w.prompt("S1")
+	w.mail(true, "message B")
+	answered := time.Now() // the waiter's true answer for B
+	if out := w.hook("Stop", "S1", nil); !strings.Contains(out, "message B") {
+		t.Fatalf("the end did not deliver B: %q", out)
+	}
+	w.hook("Stop", "S1", map[string]any{"stop_hook_active": true})
+	if s, _, _ := waitstate.Read(w.root, "S1"); s.Turn != waitstate.Idle {
+		t.Fatalf("the continuation's end did not mark the session idle: %+v", s)
+	}
+	if fire(w.waiter("Stop", "S1", nil), "S1", answered) {
+		t.Fatal("woke an idle session for a message a later delivery gave")
+	}
+	if s, _, _ := waitstate.Read(w.root, "S1"); !s.OwedAt.IsZero() {
+		t.Fatal("a delivered message's wake was recorded as owed")
+	}
+}
+
+// An answer at the very time an asking began counts as after it: an idle
+// session is woken.
+func TestWaiterEqualTimesWake(t *testing.T) {
+	w := waiterWorld(t, true)
+	at := time.Now().Add(-time.Second).UTC()
+	if err := waitstate.Update(w.root, "S1", time.Second, func(s *waitstate.State, _ bool) bool {
+		s.Turn, s.TurnAt, s.AskedAt = waitstate.Idle, at, at
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !fire(w.waiter("Stop", "S1", nil), "S1", at) {
+		t.Fatal("an answer at the asking's own time did not wake an idle session")
 	}
 }
 
