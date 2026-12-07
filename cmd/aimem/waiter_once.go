@@ -8,9 +8,11 @@ package main
 //	waits        the service answered true and recorded the wake
 //	none         the service answered false
 //	refused      the service refused the request (the claim, the name,
-//	             the request itself); the plugin arms again at the next ask
-//	unsupported  no such route, an answer that is not the route's, or no
-//	             name in this checkout; the plugin arms no more
+//	             the request itself), or the checkout's name could not be
+//	             resolved; the plugin arms again at the next ask answered
+//	             as the name
+//	unsupported  no such route, an answer that is not the route's, or a
+//	             team conversation; the plugin arms no more
 //	unavailable  no service, a 5xx, a 429 or a timeout; the plugin asks
 //	             again after a backoff
 //
@@ -89,7 +91,10 @@ func runWaiterOnce(env onceEnv) (word string, code int) {
 	}
 	id, err := msgstore.Resolve(env.root, req.Cwd, "", "", env.getenv)
 	if err != nil {
-		return onceUnsupported, 0 // no name here, or one that cannot be read
+		// No name here, or a binding that could not be read this time. A
+		// checkout without a name never claims, so its waiter is never
+		// armed again; one whose read failed is armed at its next ask.
+		return onceRefused, 0
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

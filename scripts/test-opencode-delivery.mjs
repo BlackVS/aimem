@@ -1056,6 +1056,25 @@ test('waiter: two wakes queued before either is delivered are both the plugin\'s
   await w.stop();
 });
 
+// The order in a woken turn as it is (the lab, OpenCode 2.4.2): a wake
+// fires no prompt hook, so the context hook is the first ask, and its
+// delivery goes in as an item without a turn, for the step after. Nothing
+// goes into the request itself. A change of this order is a decision of
+// the owner (section 6a's threat model), not an accident of a refactor.
+test('waiter: in a woken turn the delivery goes in as an item, never into the request\'s system parts', async () => {
+  const w = await world([{out: ''}, {out: context(delivery('mail'))}], {waits: [{out: 'waits\n'}]});
+  await w.prompt('w10');
+  await waitFor(() => wakes(w).length === 1, 'the wake');
+  const e = await w.request('w10'); // the woken turn's first model request
+  assert.deepEqual(w.synthetic, [
+    {sessionID: 'w10', text: WAKE_LINE, resume: true},
+    {sessionID: 'w10', text: delivery('mail'), resume: false},
+  ], 'the wake, then the delivery as an item');
+  assert.ok(!e.system.some((p) => p.text.includes('mail')), 'nothing of the delivery in the request');
+  assert.equal(w.prompts.length, 0, 'no prompt');
+  await w.stop();
+});
+
 let failed = 0;
 for (const [name, fn] of tests) {
   unhandled.length = 0;

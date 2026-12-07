@@ -22,11 +22,12 @@ currently 27); a binary refuses a database newer than it understands.
   waits, the plugin puts one fixed line into the session with OpenCode's
   `resume`: an idle session starts one turn, a running turn takes it in
   without a second turn, and the plugin's ordinary delivery gives the
-  message. A session on OpenCode's background server is woken with or
-  without a terminal attached. A reload of the plugin or a restart of the
-  server leaves sessions without a waiter until their next prompt; the
-  client install no longer rewrites an unchanged plugin file, which
-  reloaded it. Waking stays off until the operator turns it on for the
+  message one step later (the woken turn's first model request sees only
+  the line, so a wake costs one model request more). A session on
+  OpenCode's background server is woken with or without a terminal
+  attached. A reload of the plugin or a restart of the server leaves
+  sessions without a waiter until their next prompt; the client install
+  no longer rewrites an unchanged plugin file, which reloaded it. Waking stays off until the operator turns it on for the
   name. See docs/MESSAGES.md, "The waiter in OpenCode".
 
 - **An idle Claude Code session is woken when a message waits for its

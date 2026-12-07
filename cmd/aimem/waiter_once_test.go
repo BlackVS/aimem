@@ -175,7 +175,7 @@ func TestWaiterOnceStdinEnds(t *testing.T) {
 }
 
 // Bad input ends with code 2 and no word; a checkout without a name is
-// unsupported, and no request is made for either.
+// refused, and no request is made for either.
 func TestWaiterOnceInput(t *testing.T) {
 	asked := false
 	env := onceEnv{
@@ -195,7 +195,7 @@ func TestWaiterOnceInput(t *testing.T) {
 	defer pw.Close()
 	go pw.Write([]byte(`{"session_id":"S1","cwd":` + jsonString(t.TempDir()) + "}\n"))
 	env.in = r
-	if word, code := runWaiterOnce(env); word != onceUnsupported || code != 0 {
+	if word, code := runWaiterOnce(env); word != onceRefused || code != 0 {
 		t.Errorf("no name: %q %d", word, code)
 	}
 	if asked {
@@ -215,7 +215,7 @@ func TestWaiterOnceLongPath(t *testing.T) {
 	defer pw.Close()
 	go pw.Write([]byte(`{"session_id":"S1","cwd":"/` + strings.Repeat("d/", 4000) + `x"}` + "\n"))
 	env.in = r
-	if word, code := runWaiterOnce(env); word != onceUnsupported || code != 0 {
+	if word, code := runWaiterOnce(env); word != onceRefused || code != 0 {
 		t.Errorf("a long path: %q %d, want the no-name answer", word, code)
 	}
 }

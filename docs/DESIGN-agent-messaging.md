@@ -497,17 +497,28 @@ As built (2026-12-07, OpenCode's waiter; the guide is docs/MESSAGES.md, "The wai
   of five words (`waits`, `none`, `refused`, `unsupported`, `unavailable`); it ends its request when
   its standard input ends.
 - The wake is the synthetic call with `resume` and the fixed line. Observed on OpenCode 2.4.2: an idle
-  session starts one turn, and in a running turn the item joins that turn and starts no second one.
-  So the waiter keeps no state of the turn, and no wake is owed: the plugin's delivery before the next
-  model request gives the message either way. The terminal shows the model's answer, not the line;
-  unsent input stays.
+  session starts one turn, and in a running turn the item joins that turn at its step's end and starts
+  no second one. So the waiter keeps no state of the turn, and no wake is owed. The terminal shows the
+  model's answer, not the line; unsent input stays.
+- The order in a woken turn (the lab, 2.4.2, all five wakes): a wake fires no prompt hook, and the
+  step's inbox is taken before the context hook runs (`inbox.delivered`, `hook.context`,
+  `step.started`). So the first model request sees only the line and the model answers it alone; the
+  context hook's delivery goes in as an item (synthetic, `resume` false) at that step's end, and the
+  next step has the message. A wake costs one model request more than the message needs. Any delivery
+  the context hook makes is one step late for the same reason. Putting the delivery into the request's
+  system parts, or waking with the delivery itself, would remove the extra request; both change this
+  section's threat model or the task's non-goals and are the owner's to open. The plugin's harness pins
+  the order as it is.
+- A turn interrupted after the line joined it (the lab, 2.4.2): the line starts a new turn about 20 ms
+  after the interrupted one ends, and that turn gets the message. Nothing is lost or doubled; waking off
+  for the name is how a person keeps a session stopped.
 - The owner decided on 2026-12-07 that a session on OpenCode's background server is woken with or
   without a terminal attached, after `opencode run` too. Waking off for the name or a disabled name
   stops it.
 - A reload of the plugin or a restart of the server leaves every session without a waiter until its
   next prompt. The client install does not rewrite an unchanged plugin file, which would reload it.
-- Not observed: the item's fate when a person interrupts the turn it joined before that turn's next
-  step, and a child's end on Windows under OpenCode's own runtime.
+- Not observed: a session deleted while it holds the name (2.4.2's terminal client has no delete), and a
+  child's end on Windows under OpenCode's own runtime.
 
 **What the probes showed.** The architect ran them on the lab container on 2026-12-06, on aimem
 v0.16.0 and builds of its main branch after it.

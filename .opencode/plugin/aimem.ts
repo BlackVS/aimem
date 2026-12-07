@@ -1109,9 +1109,12 @@ async function setupV2(ctx: any) {
   // The waiter: one per session, a loop of `aimem waiter --once` runs. On
   // `waits` the session is woken with WAKE_LINE by the synthetic call with
   // resume: an idle session starts one turn, and a running turn takes the
-  // line into its next step and starts no second one (OpenCode 2.4.2, lab).
-  // Either way the context hook delivers the message before the model's
-  // request. The waiter ends on `refused` or a wake call that failed (the
+  // line in at its step's end and starts no second one (OpenCode 2.4.2,
+  // lab). A wake fires no prompt hook, so the context hook is the first
+  // ask, and the step's items are taken before it runs: the first request
+  // sees only the line, the delivery goes in as an item at that step's
+  // end, and the next step has the message (the lab, 2.4.2; pinned by the
+  // harness). The waiter ends on `refused` or a wake call that failed (the
   // next ask answered as the name arms it again), and on `unsupported`,
   // after which this instance arms none. Teardown stops every waiter.
   const waiters = new Map<string, AbortController>()

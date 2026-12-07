@@ -1359,8 +1359,8 @@ word:
 | --- | --- | --- |
 | `waits` | the service answered true and recorded the wake | wakes the session (below), then asks again |
 | `none` | the service answered false | asks again; after an answer within 3 seconds, only after a pause |
-| `refused` | 400 or 403: the session does not hold the name (taken over, the name disabled, its key changed), or the request was refused | ends; the session's next ask answered as the name arms it again |
-| `unsupported` | 404 or an answer that is not the route's (a service without the request), no name in the checkout, a team conversation, or an `aimem` without `--once` | ends, and the plugin arms no waiter until it is loaded again |
+| `refused` | 400 or 403: the session does not hold the name (taken over, the name disabled, its key changed), or the request was refused; also a checkout whose name could not be resolved | ends; the session's next ask answered as the name arms it again (a checkout without a name never has one) |
+| `unsupported` | 404 or an answer that is not the route's (a service without the request), a team conversation, or an `aimem` without `--once` | ends, and the plugin arms no waiter until it is loaded again |
 | `unavailable` | no service, a 5xx, a 429, any other status, or a run past 75 seconds | asks again after a pause of 2 seconds, doubling up to 30, for as long as the plugin runs |
 
 The pause after a quick `none` keeps the waiter from spinning where the
@@ -1373,13 +1373,24 @@ from another agent waits for this session.`, which carries nothing of a
 message and asks the model for nothing. On OpenCode 2.4.2, observed on
 the lab:
 
-- an idle session starts one turn; the plugin's delivery before its
-  model request gives the message, and the terminal shows the model's
-  answer, not the line;
-- in a turn that runs, the item joins that turn: nothing is interrupted
-  and no second turn starts, and the turn's next step gets the message;
+- an idle session starts one turn, and the terminal shows the model's
+  answers, not the line;
+- in a turn that runs, the item joins that turn at its step's end:
+  nothing is interrupted and no second turn starts;
 - text standing unsent in the terminal's input stays as it was, and the
   woken turn runs above it.
+
+In both cases the message comes one step after the line. A wake starts
+no prompt, so the plugin's first chance to deliver is its ask before
+the model request, and OpenCode has by then taken the items waiting for
+that step. So the first model request of a woken turn sees only the
+line, and the model answers it alone (a sentence or two). The plugin's
+delivery goes in as an item at that step's end, and the next step has
+the message. One wake therefore costs one model request more than the
+message needs. The same holds for any delivery the plugin makes before a
+model request in any turn: it comes one step late, which is why its text
+says that it arrived before your next step. (Observed on the lab with
+OpenCode 2.4.2, in all five wakes of the run.)
 
 The plugin does not record the line as the person's request in the
 journal, also when two wakes wait to be taken into the session.
@@ -1420,9 +1431,19 @@ was killed saw its input end at once (observed on the lab). On Windows
 this was not observed with OpenCode's own runtime; there the bound is
 the request itself: one `--once` run asks once, for at most 60 seconds.
 
-Not observed: what happens to the item when the person interrupts a turn
-after the item joined it and before that turn's next step. The message
-stays deliverable either way and comes at the next ordinary point.
+When the person interrupts a turn (Esc) after a wake's line joined it,
+the line is not lost: about 20 ms after the turn ends as interrupted, the
+line starts a new turn, which gets the message, and the model may go on
+with the work that was interrupted (observed on the lab with OpenCode
+2.4.2). Nothing is lost or delivered twice. It is the same rule as
+everywhere else: an idle session whose name has waking on is woken. To
+keep a session stopped, turn waking off for its name
+(`aimem names wake off`).
+
+Not observed: a session deleted while it holds the name. OpenCode 2.4.2's
+terminal client has no command that deletes a session. The plugin's wake
+call for such a session would fail, which ends its waiter, and the
+message stays where it was.
 
 An earlier plugin with this service has no waiter and delivers as
 before. This plugin with an `aimem` or a service without the waiting
