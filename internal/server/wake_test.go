@@ -71,9 +71,15 @@ func ask2b(t *testing.T, s *Server, subject string) {
 // on an open wait rather than after a guessed delay.
 func parked(t *testing.T, s *Server, n int32) {
 	t.Helper()
-	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+	// The deadline is read before each look, so the look after it has
+	// passed still counts: a pause of the test never ends it unlooked.
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		expired := !time.Now().Before(end)
 		if s.waits.parked.Load() == n {
 			return
+		}
+		if expired {
+			break
 		}
 	}
 	t.Fatalf("%d waits open, want %d", s.waits.parked.Load(), n)

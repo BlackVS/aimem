@@ -228,14 +228,11 @@ func TestWaitWithinSkipsAWidenedSpacing(t *testing.T) {
 	mu.Lock()
 	before := last
 	mu.Unlock()
-	// The slot is an hour away and the deadline a minute: a refusal that
-	// slept to its deadline takes a minute, twice the bound.
-	start := time.Now()
-	if WaitWithin(time.Minute) {
+	// The slot is an hour away and the deadline 30 minutes, past the
+	// package's test timeout: a WaitWithin that slept to its deadline, or
+	// to the slot, would never return here. No clock is read.
+	if WaitWithin(30 * time.Minute) {
 		t.Fatal("WaitWithin took a slot an hour away")
-	}
-	if time.Since(start) > 30*time.Second {
-		t.Fatalf("a refused WaitWithin slept %s", time.Since(start))
 	}
 	mu.Lock()
 	after := last

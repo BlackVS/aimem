@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -80,8 +81,9 @@ func TestGroupStopsWhenHubUnreachable(t *testing.T) {
 		case <-ended:
 		}
 	}))
+	release := sync.OnceFunc(func() { close(ended) })
 	t.Cleanup(hang.Close)
-	t.Cleanup(func() { close(ended) }) // runs before hang.Close
+	t.Cleanup(release) // runs before hang.Close
 
 	for name, url := range map[string]string{"down": down.URL, "hanging": hang.URL} {
 		t.Run(name, func(t *testing.T) {
@@ -104,6 +106,11 @@ func TestGroupStopsWhenHubUnreachable(t *testing.T) {
 				select {
 				case r = <-done:
 				case <-time.After(time.Minute):
+					// Release the hub and join the command first: until
+					// it returns, it holds the redirected stdout and
+					// stderr that the next subtest would inherit.
+					release()
+					<-done
 					t.Fatalf("%s did not end within a minute", mode)
 				}
 				out, err := r.out, r.err

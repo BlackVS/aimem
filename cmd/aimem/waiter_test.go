@@ -111,9 +111,13 @@ func armed(env waiterEnv) <-chan bool {
 func (w *namesWorld) armedAt(session, before string) string {
 	w.t.Helper()
 	deadline := time.Now().Add(hangGuard)
-	for time.Now().Before(deadline) {
+	for {
+		expired := !time.Now().Before(deadline) // read before the look: the look after it still counts
 		if s, ok, _ := waitstate.Read(w.root, session); ok && s.Token != "" && s.Token != before {
 			return s.Token
+		}
+		if expired {
+			break
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

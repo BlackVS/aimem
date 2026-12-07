@@ -130,12 +130,11 @@ func TestLockWait(t *testing.T) {
 	if ok, err := filelock.TryLock(lf); !ok || err != nil {
 		t.Fatalf("lock: %v %v", ok, err)
 	}
-	// errBusy shows it gave up while the lock was held; the bound, 300
-	// times the wait given, only catches a wait that ignores it.
-	start := time.Now()
+	// errBusy shows it gave up while the lock was held: an Update that
+	// ignored its wait would never return, and the test would time out.
 	err = Update(root, "S1", 100*time.Millisecond, func(*State, bool) bool { t.Fatal("ran without the lock"); return false })
-	if !errors.Is(err, errBusy) || time.Since(start) > 30*time.Second {
-		t.Fatalf("%v after %s", err, time.Since(start))
+	if !errors.Is(err, errBusy) {
+		t.Fatalf("want errBusy, got %v", err)
 	}
 	filelock.Unlock(lf)
 }

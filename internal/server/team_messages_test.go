@@ -203,9 +203,17 @@ func TestMessageHTTPWait(t *testing.T) {
 			req := httptest.NewRequest("GET", f.inbox()+"&wait_seconds="+wait, nil).WithContext(ctx)
 			req.Header.Set("Authorization", "Bearer "+f.peer)
 			w := httptest.NewRecorder()
+			// The wait's own time is taken around ServeHTTP alone, so a
+			// pause of the test elsewhere neither lengthens it nor lets an
+			// early answer pass the timeout's lower bound.
 			done := make(chan struct{})
-			start := time.Now()
-			go func() { f.h.ServeHTTP(w, req); close(done) }()
+			var took time.Duration
+			go func() {
+				start := time.Now()
+				f.h.ServeHTTP(w, req)
+				took = time.Since(start)
+				close(done)
+			}()
 			select {
 			case <-done:
 				if mode != "timeout" { // its end at 2 s is checked below
@@ -264,8 +272,8 @@ func TestMessageHTTPWait(t *testing.T) {
 					t.Fatal("delivery missing")
 				}
 			case "timeout":
-				if len(messagePage(t, w).Messages) != 0 || time.Since(start) < 2*time.Second {
-					t.Fatal("timeout contract")
+				if len(messagePage(t, w).Messages) != 0 || took < 2*time.Second {
+					t.Fatal("timeout contract: the wait answered after", took)
 				}
 			case "cancel":
 				// A wait that ignored the cancellation would answer a page

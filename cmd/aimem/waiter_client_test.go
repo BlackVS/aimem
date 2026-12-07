@@ -70,10 +70,16 @@ func TestWatchClientHelper(t *testing.T) {
 
 func waitFile(t *testing.T, path string) string {
 	t.Helper()
+	// The deadline is read before each read of the file, so the read after
+	// it has passed still counts: a pause of the test never ends it unread.
 	deadline := time.Now().Add(20 * time.Second)
-	for time.Now().Before(deadline) {
+	for {
+		expired := !time.Now().Before(deadline)
 		if raw, err := os.ReadFile(path); err == nil && len(raw) > 0 {
 			return string(raw)
+		}
+		if expired {
+			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

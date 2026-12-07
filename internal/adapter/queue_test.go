@@ -219,12 +219,16 @@ func TestALockOfAKilledRunStopsNothing(t *testing.T) {
 
 	// The OS releases the dead run's locks at its exit; Windows documents
 	// that this may take a moment, so later flushes are tried for up to
-	// killedLockBound.
-	for len(keys()) == 0 && time.Since(killed) < killedLockBound {
+	// killedLockBound. The bound is read before each flush, so the flush
+	// after it has passed is still tried and looked at: a pause of the
+	// test itself never ends the loop untried.
+	for {
+		expired := time.Since(killed) >= killedLockBound
 		NewClient(root).flushHubSpool(resolved(t, root), spool)
-		if len(keys()) == 0 {
-			time.Sleep(10 * time.Millisecond)
+		if len(keys()) != 0 || expired {
+			break
 		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	freed := time.Since(killed)
 	if got := strings.Join(keys(), ","); got != "queued,moved" {
