@@ -463,6 +463,32 @@ session"):
   wakes` are open to a session, and a setting records the OS user, with the sign of an agent's
   session when one turned it off.
 
+As built (2026-12-07, Claude Code's waiter; the guide is docs/MESSAGES.md, "The waiter in Claude
+Code"):
+
+- `aimem waiter` is armed in the background (`asyncRewake`) at `Stop` only, from
+  Claude Code 2.1.286, the version it was observed on. It asks the request for 60 seconds at a time
+  and wakes the session with one fixed line by exit code 2; the delivery gives the message in the woken
+  turn, at its start or its end. Its other ends are quiet. It is not armed at `SessionStart`: Claude
+  Code 2.1.337 holds a session's start until an `asyncRewake` hook there ends (observed on the lab),
+  so a session is woken only after its first turn has ended. It is armed only in an interactive
+  session (`CLAUDE_CODE_ENTRYPOINT` is `cli`, observed on 2.1.337 and not documented): a print-mode
+  client does not exit while a background hook runs, so a headless session is not woken.
+- It never wakes a running turn. `aimem deliver` writes whether a turn runs into an owner-only state
+  file per session, and the waiter wakes only an idle session, after the delivery's verdict on the
+  latest turn's end is in (10 seconds after the later of the latest arming and the turn's idle mark).
+  A wake the service recorded while a turn ran is kept as owed when no delivery has asked since, so
+  the end of a refused end's continuation, which does not ask, does not lose it; the next waiter
+  gives it.
+  Every read and write of that state is made under one lock, because on Windows a file cannot be
+  opened while it is being replaced, nor replaced while it is open. Since the service records the wake when it answers true, a waiter that
+  finds a turn running leaves, and that turn's end delivers the message.
+- A wake with nothing left to deliver still starts a turn: Claude Code starts one on every exit code
+  2, so the session shows the fixed line and the model's short answer. This happens only when a
+  delivery point gives the message between the service's answer and the turn.
+- One waiter per session: arming a new one makes the old one finish its open request and ask no more.
+  `SessionEnd`, or the end of the client's process, ends a waiter at once.
+
 **What the probes showed.** The architect ran them on the lab container on 2026-12-06, on aimem
 v0.16.0 and builds of its main branch after it.
 Each client has a way to wake an idle session, and none of them needs a flag that the client marks

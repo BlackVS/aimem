@@ -48,7 +48,7 @@ func TestEmptyCheckoutIsWiredAndIdempotent(t *testing.T) {
 			repaired++
 		}
 	}
-	if repaired != 7 { // handoff, two handoff hooks, the delivery hooks, .mcp.json, two opencode entries
+	if repaired != 8 { // handoff, two handoff hooks, the delivery hooks, the waiter hooks, .mcp.json, two opencode entries
 		t.Fatalf("repaired %d: %+v", repaired, r.Findings)
 	}
 	// The written files have the installers' shapes, no BOM, a trailing newline.
@@ -114,7 +114,7 @@ func TestInstallerShapesAndForeignKeysSurvive(t *testing.T) {
 		t.Fatalf("%+v", r.Findings)
 	}
 	by := findingsByFile(r)
-	if f := by[".claude/settings.json"]; len(f) != 2 || f[0].Level != "ok" || f[0].Repaired || f[1].Level != "ok" || !f[1].Repaired {
+	if f := by[".claude/settings.json"]; len(f) != 3 || f[0].Level != "ok" || f[0].Repaired || f[1].Level != "ok" || !f[1].Repaired || f[2].Level != "ok" || !f[2].Repaired {
 		t.Fatalf("claude settings: %+v", f)
 	}
 	s := read(t, filepath.Join(dir, ".claude", "settings.json"))
@@ -163,7 +163,7 @@ func TestInvalidJSONIsNeverOverwritten(t *testing.T) {
 		fs := by[f]
 		want := 1
 		if f == ".claude/settings.json" {
-			want = 2 // the handoff hook and the delivery hooks
+			want = 3 // the handoff hook, the delivery hooks and the waiter hooks
 		}
 		if len(fs) != want || slices.ContainsFunc(fs, func(f Finding) bool { return f.Level != "fail" }) {
 			t.Fatalf("%s: %+v", f, fs)
@@ -286,13 +286,15 @@ func TestBothHookSpellingsSatisfy(t *testing.T) {
 			dir := t.TempDir()
 			hooks := `{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": ` + jsonString(cmd) + `}]}]}}`
 			if f == ".claude/settings.json" {
-				// with the delivery hooks, so that only the handoff hook is in question
-				hooks = `{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": ` + jsonString(cmd) + `}]}, {"hooks": [{"type": "command", "command": ` + jsonString(guardedDeliverCommand) + `}]}],` +
-					` "UserPromptSubmit": [{"hooks": [{"type": "command", "command": ` + jsonString(guardedDeliverCommand) + `}]}], "Stop": [{"hooks": [{"type": "command", "command": ` + jsonString(guardedDeliverCommand) + `}]}]}}`
+				// with the delivery and waiter hooks, so that only the handoff hook is in question
+				deliver := `{"hooks": [{"type": "command", "command": ` + jsonString(guardedDeliverCommand) + `}]}`
+				waiter := `{"hooks": [{"type": "command", "command": ` + jsonString(guardedWaiterCommand) + `}]}`
+				hooks = `{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": ` + jsonString(cmd) + `}]}, ` + deliver + `],` +
+					` "UserPromptSubmit": [` + deliver + `], "Stop": [` + deliver + `, ` + waiter + `], "SessionEnd": [` + waiter + `]}}`
 			}
 			write(t, filepath.Join(dir, f), hooks)
 			r := Check(dir, Options{Repair: true})
-			if got := findingsByFile(r)[f]; len(got) != 1+b2i(f == ".claude/settings.json") || slices.ContainsFunc(got, func(f Finding) bool { return f.Level != "ok" || f.Repaired }) {
+			if got := findingsByFile(r)[f]; len(got) != 1+2*b2i(f == ".claude/settings.json") || slices.ContainsFunc(got, func(f Finding) bool { return f.Level != "ok" || f.Repaired }) {
 				t.Fatalf("%s %q: %+v", f, cmd, got)
 			}
 			if after := read(t, filepath.Join(dir, f)); after != hooks {

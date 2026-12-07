@@ -1,0 +1,1032 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"aimem/internal/filelock"
+	"aimem/internal/msgstore"
+	"aimem/internal/waitstate"
+)
+
+// The waiter's tests run `aimem waiter` (runWaiter) against a real local
+// service, with the delivery hook (runDeliver) writing the turn as Claude
+// Code's hooks would, and with short times: a request of 1 s, a settle of
+// 300 ms, the state read every 20 ms.
+
+const testSettle = 300 * time.Millisecond
+
+// refusedSettle is the settle of the tests in which a delivery's Stop
+// runs while the waiter waits it out: in the product the settle is the
+// delivery hook's timeout, which the delivery always ends within.
+const refusedSettle = 3 * time.Second
+
+// waiterWorld is a service with a, and b registered for Claude Code and
+// claimed by session S1 through the delivery's start, which also marks
+// S1 idle. Waking is on for b when on is true.
+func waiterWorld(t *testing.T, on bool) *namesWorld {
+	t.Helper()
+	w := newNamesWorld(t)
+	w.agent("a")
+	w.ok("register", "b", "--client", "claude-code", "--role", "test b")
+	w.env[msgstore.NameEnv] = "b"
+	w.env["CLAUDE_PROJECT_DIR"] = w.checkout
+	w.env["CLAUDE_CODE_ENTRYPOINT"] = interactiveEntrypoint
+	w.hook("SessionStart", "S1", map[string]any{"source": "startup"})
+	if !strings.Contains(w.ok("status", "b", "--session", "S1"), "holds local:b") {
+		t.Fatal("the start did not claim b for S1")
+	}
+	w.setWake(on)
+	return w
+}
+
+// setWake sets b's waking in the store: `aimem names wake on` is the
+// operator's command, refused from a test run inside an agent's session.
+// It is set before a waiter is armed, so no open request misses it.
+func (w *namesWorld) setWake(on bool) {
+	w.t.Helper()
+	db, err := msgstore.Open(w.root)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.SetWake("b", on, "test"); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *namesWorld) wakes() []msgstore.WakeRecord {
+	w.t.Helper()
+	db, err := msgstore.Open(w.root)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	defer db.Close()
+	r, err := db.Wakes("b")
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return r
+}
+
+// waiter is the waiter's environment for one hook event of session.
+func (w *namesWorld) waiter(event, session string, extra map[string]any) waiterEnv {
+	in := map[string]any{"hook_event_name": event, "session_id": session}
+	for k, v := range extra {
+		in[k] = v
+	}
+	raw, _ := json.Marshal(in)
+	return waiterEnv{
+		wait: socketWait, root: w.root, dir: w.checkout, getenv: func(k string) string { return w.env[k] },
+		in: bytes.NewReader(raw), ask: 1, life: 20 * time.Second, tick: 20 * time.Millisecond,
+		settle: testSettle, retry: 20 * time.Millisecond, retryFor: 300 * time.Millisecond,
+	}
+}
+
+// armed runs a waiter in the background; its answer arrives on the channel.
+func armed(env waiterEnv) <-chan bool {
+	ch := make(chan bool, 1)
+	go func() { ch <- runWaiter(env) }()
+	return ch
+}
+
+// armedAt waits until the session's state holds a token other than before.
+func (w *namesWorld) armedAt(session, before string) string {
+	w.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if s, ok, _ := waitstate.Read(w.root, session); ok && s.Token != "" && s.Token != before {
+			return s.Token
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	w.t.Fatal("the waiter was not armed")
+	return ""
+}
+
+func answer(t *testing.T, ch <-chan bool, within time.Duration) bool {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(within):
+		t.Fatalf("the waiter gave no answer within %s", within)
+		return false
+	}
+}
+
+func silent(t *testing.T, ch <-chan bool, for_ time.Duration) {
+	t.Helper()
+	select {
+	case v := <-ch:
+		t.Fatalf("the waiter ended (%v) within %s", v, for_)
+	case <-time.After(for_):
+	}
+}
+
+var nextKey atomic.Int64
+
+func (w *namesWorld) mail(important bool, text string) {
+	w.t.Helper()
+	req := map[string]any{"to": []string{"b"}, "subject": "subject " + text, "text": text, "idempotency_key": fmt.Sprintf("k%d", nextKey.Add(1))}
+	if important {
+		req["important"] = true
+	}
+	if code, body := w.send("a", req); code != 200 {
+		w.t.Fatalf("send: %d %s", code, body)
+	}
+}
+
+func (w *namesWorld) turn(session string) string {
+	w.t.Helper()
+	s, ok, err := waitstate.Read(w.root, session)
+	if err != nil || !ok {
+		w.t.Fatalf("state of %s: %v %v", session, ok, err)
+	}
+	return s.Turn
+}
+
+// TestWaiterLine: the line that wakes is fixed text that says only that
+// mail waits; it names no message and asks the model for nothing.
+func TestWaiterLine(t *testing.T) {
+	if waiterLine != "aimem: a message from another agent waits for this session." {
+		t.Fatalf("the waking line changed: %q", waiterLine)
+	}
+	low := strings.ToLower(waiterLine)
+	for _, word := range []string{"please", "reply", "answer", "read", "run", "call", "use", "check", "respond", "must", "should", "?", "`", "\n"} {
+		if strings.Contains(low, word) {
+			t.Fatalf("the waking line holds %q: %q", word, waiterLine)
+		}
+	}
+}
+
+// Row: waking off. An important message waits and the waiter never fires:
+// its requests stay open to their time and answer false; nothing is
+// recorded.
+func TestWaiterOff(t *testing.T) {
+	w := waiterWorld(t, false)
+	w.mail(true, "off text")
+	env := w.waiter("Stop", "S1", nil)
+	env.life = 2500 * time.Millisecond
+	start := time.Now()
+	if answer(t, armed(env), 10*time.Second) {
+		t.Fatal("woke with waking off")
+	}
+	if took := time.Since(start); took < 2*time.Second {
+		t.Fatalf("ended after %s, before its time: a waiter with waking off spun", took)
+	}
+	if r := w.wakes(); len(r) != 0 {
+		t.Fatalf("recorded with waking off: %+v", r)
+	}
+}
+
+// Row: waking on, an important message to an idle session: one wake,
+// recorded once, and the session marked running.
+func TestWaiterWakesAnIdleSession(t *testing.T) {
+	w := waiterWorld(t, true)
+	ch := armed(w.waiter("Stop", "S1", nil))
+	w.armedAt("S1", "")
+	time.Sleep(testSettle) // the settle after arming has passed: the session is idle
+	w.mail(true, "wake text")
+	if !answer(t, ch, 10*time.Second) {
+		t.Fatal("the waiter did not wake the session")
+	}
+	if r := w.wakes(); len(r) != 1 || r[0].Over {
+		t.Fatalf("wakes: %+v", r)
+	}
+	if w.turn("S1") != waitstate.Running {
+		t.Fatal("a woken session is not marked running")
+	}
+	// The woken turn's end delivers the message, and the next waiter is
+	// not woken again for it.
+	out := w.hook("Stop", "S1", nil)
+	if !strings.Contains(out, `"decision":"block"`) || !strings.Contains(out, "wake text") {
+		t.Fatalf("the woken turn's end: %q", out)
+	}
+	env := w.waiter("Stop", "S1", map[string]any{"stop_hook_active": true})
+	env.life = 1500 * time.Millisecond
+	if answer(t, armed(env), 10*time.Second) {
+		t.Fatal("woken twice for one message")
+	}
+	if r := w.wakes(); len(r) != 1 {
+		t.Fatalf("wakes after the turn: %+v", r)
+	}
+}
+
+// Row: waking on, an ordinary message: no wake.
+func TestWaiterOrdinaryMessage(t *testing.T) {
+	w := waiterWorld(t, true)
+	env := w.waiter("Stop", "S1", nil)
+	env.life = 2 * time.Second
+	ch := armed(env)
+	w.armedAt("S1", "")
+	w.mail(false, "ordinary text")
+	if answer(t, ch, 10*time.Second) {
+		t.Fatal("an ordinary message woke the session")
+	}
+	if r := w.wakes(); len(r) != 0 {
+		t.Fatalf("wakes: %+v", r)
+	}
+}
+
+// Row: a message arrives while a turn runs. The waiter armed at the last
+// turn's end leaves without a line; the running turn's end delivers it.
+func TestWaiterLeavesARunningTurn(t *testing.T) {
+	w := waiterWorld(t, true)
+	ch := armed(w.waiter("Stop", "S1", nil))
+	w.armedAt("S1", "")
+	time.Sleep(testSettle)
+	w.prompt("S1") // a turn starts: the delivery marks it running
+	if w.turn("S1") != waitstate.Running {
+		t.Fatal("the prompt did not mark the turn running")
+	}
+	w.mail(true, "mid-turn text")
+	if answer(t, ch, 10*time.Second) {
+		t.Fatal("the waiter put a line into a running turn")
+	}
+	out := w.hook("Stop", "S1", nil)
+	if !strings.Contains(out, `"decision":"block"`) || !strings.Contains(out, "mid-turn text") {
+		t.Fatalf("the turn's end did not deliver the message: %q", out)
+	}
+}
+
+// Row (the architect's correction): true 3 s after arming, scaled here to
+// a third of the settle, with the session idle: the waiter waits out the
+// settle and wakes it once.
+func TestWaiterTrueWithinTheSettle(t *testing.T) {
+	w := waiterWorld(t, true)
+	w.hook("Stop", "S1", nil) // the turn's end: idle
+	ch := armed(w.waiter("Stop", "S1", nil))
+	w.armedAt("S1", "")
+	s, _, _ := waitstate.Read(w.root, "S1")
+	time.Sleep(testSettle / 3)
+	w.mail(true, "early text")
+	if !answer(t, ch, 10*time.Second) {
+		t.Fatal("a message within the settle was never woken for")
+	}
+	if since := time.Since(s.ArmedAt); since < testSettle {
+		t.Fatalf("woke %s after arming, before the settle", since)
+	}
+	if r := w.wakes(); len(r) != 1 {
+		t.Fatalf("wakes: %+v", r)
+	}
+}
+
+// Row: the end of a turn that the delivery refuses. The waiter armed by
+// the same Stop gets true before the delivery's verdict is in; the
+// delivery refuses the end, so the turn goes on and the waiter leaves.
+func TestWaiterAndARefusedEnd(t *testing.T) {
+	w := waiterWorld(t, true)
+	w.prompt("S1")
+	w.mail(true, "refused-end text")
+	// The settle stands for the delivery hook's timeout: the delivery's
+	// Stop must end within it, also on a loaded machine.
+	env := w.waiter("Stop", "S1", nil)
+	env.settle = refusedSettle
+	ch := armed(env) // the message waits already: true at once
+	w.armedAt("S1", "")
+	// The delivery of the same Stop writes idle first, and running only
+	// when it refuses the end. Here it is caught between the two: the
+	// waiter must not take that idle as the verdict.
+	if err := waitstate.Update(w.root, "S1", time.Second, func(s *waitstate.State, _ bool) bool {
+		s.Turn = waitstate.Idle
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	silent(t, ch, refusedSettle/3)
+	out := w.hook("Stop", "S1", nil) // the delivery refuses the end
+	if !strings.Contains(out, `"decision":"block"`) {
+		t.Fatalf("the end was not refused: %q", out)
+	}
+	if answer(t, ch, 10*time.Second) {
+		t.Fatal("the waiter fired into the turn the refused end continued")
+	}
+	if w.turn("S1") != waitstate.Running {
+		t.Fatal("a refused end did not mark the turn running")
+	}
+}
+
+// Only an interactive session arms a waiter (B4): a headless client
+// (`claude -p`, one-shot or long-lived) or an unknown entry point ends it
+// at once, before it writes anything, even with a message waiting.
+func TestWaiterOnlyInteractive(t *testing.T) {
+	w := waiterWorld(t, true)
+	w.mail(true, "waits for a headless session")
+	before, _, _ := waitstate.Read(w.root, "S1")
+	for _, ep := range []string{"", "sdk-cli", "claude-vscode", "CLI", " cli"} {
+		w.env["CLAUDE_CODE_ENTRYPOINT"] = ep
+		start := time.Now()
+		if runWaiter(w.waiter("Stop", "S1", nil)) {
+			t.Fatalf("woke a session with entry point %q", ep)
+		}
+		if time.Since(start) > time.Second {
+			t.Fatalf("entry point %q waited %s", ep, time.Since(start))
+		}
+		if s, _, _ := waitstate.Read(w.root, "S1"); s != before {
+			t.Fatalf("entry point %q wrote the state: %+v", ep, s)
+		}
+	}
+}
+
+// trueOn is a service that answers true once release is closed, and false
+// every 50 ms until then; a nil release never answers true.
+func trueOn(release <-chan struct{}) func(context.Context, any) (int, []byte, error) {
+	return func(ctx context.Context, _ any) (int, []byte, error) {
+		select {
+		case <-release:
+			return 200, []byte(`{"waits":true}`), nil
+		case <-ctx.Done():
+			return 0, nil, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+			return 200, []byte(`{"waits":false}`), nil
+		}
+	}
+}
+
+// A message that arrives while a refused end's turn goes on is woken for
+// after that turn (EB2). The waiter armed at the refused end gets true and
+// leaves the running turn; the continuation's end, refused once already,
+// does not ask; so the wake is owed, and the waiter armed there gives it.
+func TestWaiterOwedAfterARefusedEnd(t *testing.T) {
+	w := waiterWorld(t, true)
+	w.prompt("S1")
+	w.mail(true, "message A")
+	if out := w.hook("Stop", "S1", nil); !strings.Contains(out, `"decision":"block"`) {
+		t.Fatalf("the end was not refused: %q", out)
+	}
+	env := w.waiter("Stop", "S1", nil)
+	release := make(chan struct{})
+	env.wait = trueOn(release)
+	ch := armed(env)
+	w.armedAt("S1", "")
+	w.mail(true, "message B")
+	close(release) // the service's true for B, recorded there, while the turn goes on
+	if answer(t, ch, 5*time.Second) {
+		t.Fatal("woke the turn a refused end continued")
+	}
+	if s, _, _ := waitstate.Read(w.root, "S1"); s.OwedAt.IsZero() {
+		t.Fatal("the wake was not recorded as owed")
+	}
+	w.hook("Stop", "S1", map[string]any{"stop_hook_active": true})
+	next := w.waiter("Stop", "S1", nil)
+	next.wait, next.life = trueOn(nil), 2*time.Second // B's wake is recorded: never true again
+	if !answer(t, armed(next), 5*time.Second) {
+		t.Fatal("the owed wake was not given")
+	}
+	if out := w.hook("UserPromptSubmit", "S1", nil); !strings.Contains(out, "message B") {
+		t.Fatalf("the woken turn did not get B: %q", out)
+	}
+	if s, _, _ := waitstate.Read(w.root, "S1"); !s.OwedAt.IsZero() {
+		t.Fatal("the wake is still owed after it was given")
+	}
+}
+
+// The opposite (EB2): a message that the refused end delivered is not
+// owed, though the waiter that got true for it reads the turn only after
+// that end: its answer came before the end's asking began. The next
+// waiter gives no wake.
+func TestWaiterNotOwedWhenDelivered(t *testing.T) {
+	w := waiterWorld(t, true)
+	w.prompt("S1")
+	answered := time.Now() // the waiter's true answer for B
+	w.mail(true, "message B")
+	if out := w.hook("Stop", "S1", nil); !strings.Contains(out, "message B") {
+		t.Fatalf("the end did not deliver B: %q", out)
+	}
+	env := w.waiter("Stop", "S1", nil)
+	if fire(env, "S1", answered) { // the waiter's late read, after its settle
+		t.Fatal("woke the turn a refused end continued")
+	}
+	if s, _, _ := waitstate.Read(w.root, "S1"); !s.OwedAt.IsZero() {
+		t.Fatal("a delivered message's wake was recorded as owed")
+	}
+	w.hook("Stop", "S1", map[string]any{"stop_hook_active": true})
+	next := w.waiter("Stop", "S1", nil)
+	next.wait, next.life = trueOn(nil), 2*time.Second
+	if answer(t, armed(next), 5*time.Second) {
+		t.Fatal("woke for a message already delivered")
+	}
+}
+
+// setOwed records a wake as owed at at, as a waiter that left a running
+// turn does.
+func (w *namesWorld) setOwed(session string, at time.Time) {
+	w.t.Helper()
+	if err := waitstate.Update(w.root, session, time.Second, func(s *waitstate.State, _ bool) bool {
+		s.OwedAt = at
+		return true
+	}); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// The review's row of return 3 (EB6): the waiter's true answer for B
+// comes before the Stop's delivery begins, which gives B and is refused;
+// the continuation's Stop marks the session idle before the waiter
+// decides. The waiter leaves without a wake, and nothing is owed.
+func TestWaiterNotWokenAfterDelivered(t *testing.T) {
+	w := waiterWorld(t, true)
+	w.prompt("S1")
+	w.mail(true, "message B")
+	answered := time.Now() // the waiter's true answer for B
+	if out := w.hook("Stop", "S1", nil); !strings.Contains(out, "message B") {
+		t.Fatalf("the end did not deliver B: %q", out)
+	}
+	w.hook("Stop", "S1", map[string]any{"stop_hook_active": true})
+	if s, _, _ := waitstate.Read(w.root, "S1"); s.Turn != waitstate.Idle {
+		t.Fatalf("the continuation's end did not mark the session idle: %+v", s)
+	}
+	if fire(w.waiter("Stop", "S1", nil), "S1", answered) {
+		t.Fatal("woke an idle session for a message a later delivery gave")
+	}
+	if s, _, _ := waitstate.Read(w.root, "S1"); !s.OwedAt.IsZero() {
+		t.Fatal("a delivered message's wake was recorded as owed")
+	}
+}
+
+// holdLock holds the state directory's lock, as another hook would, until
+// the returned function is called.
+func (w *namesWorld) holdLock() func() {
+	w.t.Helper()
+	f, err := os.OpenFile(filepath.Join(waitstate.Dir(w.root), ".lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	for {
+		ok, err := filelock.TryLock(f)
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		if ok {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return func() {
+		filelock.Unlock(f)
+		f.Close()
+	}
+}
+
+// The answer's time is taken when the service answers, not after the
+// request's watch ends (EB7). The watch is held in a read by the lock;
+// meanwhile the Stop's delivery begins, gives B and is refused, and the
+// continuation ends. The waiter, which got true before that asking began,
+// wakes no session and owes nothing.
+func TestWaiterStampsTheAnswer(t *testing.T) {
+	w := waiterWorld(t, true)
+	w.prompt("S1")
+	env := w.waiter("Stop", "S1", nil)
+	release := make(chan struct{})
+	// One request held open until the answer, so the lock below meets the
+	// request's watch and not the waiter's own read between requests.
+	env.wait = func(ctx context.Context, _ any) (int, []byte, error) {
+		select {
+		case <-release:
+			return 200, []byte(`{"waits":true}`), nil
+		case <-ctx.Done():
+			return 0, nil, ctx.Err()
+		}
+	}
+	env.settle = refusedSettle
+	ch := armed(env)
+	w.armedAt("S1", "")
+	w.mail(true, "message B")
+	unlock := w.holdLock()
+	time.Sleep(4 * env.tick) // the watch is in a read, waiting for the lock
+	close(release)           // the service's true for B
+	time.Sleep(10 * time.Millisecond)
+	out := make(chan string, 1)
+	go func() { out <- w.hook("Stop", "S1", nil) }()
+	// The Stop's idle mark gives up the lock after its 100 ms, and then its
+	// asking begins; the lock is let go inside the asking's record wait.
+	time.Sleep(turnLockWait + 60*time.Millisecond)
+	unlock()
+	if o := <-out; !strings.Contains(o, "message B") {
+		t.Fatalf("the end did not deliver B: %q", o)
+	}
+	w.hook("Stop", "S1", map[string]any{"stop_hook_active": true})
+	if answer(t, ch, 3*refusedSettle) {
+		t.Fatal("woke the session for a message a later delivery gave")
+	}
+	if s, _, _ := waitstate.Read(w.root, "S1"); !s.OwedAt.IsZero() {
+		t.Fatal("a delivered message's wake was recorded as owed")
+	}
+}
+
+// An answer at the very time an asking began counts as after it: an idle
+// session is woken.
+func TestWaiterEqualTimesWake(t *testing.T) {
+	w := waiterWorld(t, true)
+	at := time.Now().Add(-time.Second).UTC()
+	if err := waitstate.Update(w.root, "S1", time.Second, func(s *waitstate.State, _ bool) bool {
+		s.Turn, s.TurnAt, s.AskedAt = waitstate.Idle, at, at
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !fire(w.waiter("Stop", "S1", nil), "S1", at) {
+		t.Fatal("an answer at the asking's own time did not wake an idle session")
+	}
+}
+
+// The delivery's asking that carried a message clears a wake owed from
+// before it began, and only such a one. An empty answer, which may be a
+// delivery the service rolled back at its deadline (EB5), changes
+// nothing.
+func TestDeliverClearsOwed(t *testing.T) {
+	w := waiterWorld(t, true)
+	past := time.Now().Add(-time.Second).UTC()
+	w.setOwed("S1", past)
+	w.prompt("S1") // nothing waits: an empty answer
+	if s, _, _ := waitstate.Read(w.root, "S1"); !s.OwedAt.Equal(past) || !s.AskedAt.IsZero() {
+		t.Fatalf("an empty answer changed the owed wake or the asking: %+v", s)
+	}
+	w.mail(true, "message A")
+	if out := w.prompt("S1"); !strings.Contains(out, "message A") {
+		t.Fatalf("the prompt did not get A: %q", out)
+	}
+	if s, _, _ := waitstate.Read(w.root, "S1"); !s.OwedAt.IsZero() || s.AskedAt.IsZero() {
+		t.Fatalf("an asking that gave a message did not clear an older owed wake: %+v", s)
+	}
+	later := time.Now().Add(time.Minute).UTC()
+	w.setOwed("S1", later)
+	w.mail(true, "message C")
+	w.prompt("S1")
+	if s, _, _ := waitstate.Read(w.root, "S1"); !s.OwedAt.Equal(later) {
+		t.Fatalf("an asking cleared a wake owed after it began: %+v", s)
+	}
+}
+
+// An owed wake that a delivery gave after the waiter read it at arming
+// is not given again (EB4). B's wake is owed; a Stop arms X, which reads
+// it, and the Stop's delivery gives B and refuses the end; the
+// continuation ends at once and the session is idle when X decides. X
+// and the waiter armed at the continuation's end stay quiet.
+func TestWaiterOwedClearedAfterArming(t *testing.T) {
+	w := waiterWorld(t, true)
+	w.prompt("S1")
+	w.setOwed("S1", time.Now().UTC()) // an earlier waiter's true for B
+	w.mail(true, "message B")
+	x := w.waiter("Stop", "S1", nil)
+	x.wait, x.settle = trueOn(nil), refusedSettle // X decides after the continuation's end
+	chX := armed(x)
+	token := w.armedAt("S1", "")
+	if out := w.hook("Stop", "S1", nil); !strings.Contains(out, "message B") {
+		t.Fatalf("the end did not deliver B: %q", out)
+	}
+	w.hook("Stop", "S1", map[string]any{"stop_hook_active": true})
+	y := w.waiter("Stop", "S1", nil)
+	y.wait, y.life = trueOn(nil), 2*time.Second
+	chY := armed(y)
+	w.armedAt("S1", token)
+	if answer(t, chX, 3*refusedSettle) {
+		t.Fatal("the waiter armed before the delivery gave B's wake again")
+	}
+	if answer(t, chY, 3*refusedSettle) {
+		t.Fatal("the waiter armed after the delivery woke for B")
+	}
+}
+
+// Two waiters that read the same owed wake give it once: the first to
+// give it clears it, and the other finds it gone.
+func TestWaiterOwedGivenOnce(t *testing.T) {
+	w := waiterWorld(t, true)
+	w.prompt("S1")
+	w.hook("Stop", "S1", nil) // nothing waits: the session is idle
+	w.setOwed("S1", time.Now().UTC())
+	var chs []<-chan bool
+	before := ""
+	for range 2 {
+		env := w.waiter("Stop", "S1", nil)
+		env.wait, env.life = trueOn(nil), time.Second
+		chs = append(chs, armed(env))
+		before = w.armedAt("S1", before)
+	}
+	wakes := 0
+	for _, ch := range chs {
+		if answer(t, ch, 5*time.Second) {
+			wakes++
+		}
+	}
+	if wakes != 1 {
+		t.Fatalf("%d wakes for one owed wake", wakes)
+	}
+	if s, _, _ := waitstate.Read(w.root, "S1"); !s.OwedAt.IsZero() {
+		t.Fatal("the wake is still owed after it was given")
+	}
+}
+
+// The waiter's exit code is 2 only for a wake (EB1's class): a panic in
+// the waiter, which the Go runtime would end with code 2 and its trace,
+// ends it with 0 and nothing on stderr.
+func TestWaiterExitCodes(t *testing.T) {
+	w := waiterWorld(t, true)
+	var out bytes.Buffer
+	env := w.waiter("Stop", "S1", nil)
+	env.wait = func(context.Context, any) (int, []byte, error) { panic("a bug") }
+	if code := waiterExit(env, &out); code != 0 || out.Len() != 0 {
+		t.Fatalf("a panic: exit %d, stderr %q", code, out.String())
+	}
+	env = w.waiter("Stop", "S1", nil)
+	release := make(chan struct{})
+	close(release)
+	env.wait = trueOn(release)
+	if code := waiterExit(env, &out); code != 2 || out.String() != waiterLine+"\n" {
+		t.Fatalf("a wake: exit %d, stderr %q", code, out.String())
+	}
+	if waiterCmd([]string{waiterSupported}) != nil {
+		t.Fatal("--supported was refused")
+	}
+	for _, args := range [][]string{{"x"}, {waiterSupported, "x"}} {
+		if waiterCmd(args) == nil { // main ends an error with code 1
+			t.Fatalf("%q was accepted", args)
+		}
+	}
+}
+
+// A panic in a goroutine the waiter starts ends the process quietly too:
+// the test runs a waiter whose request watch panics in a process of its
+// own, and reads that process's exit code and stderr.
+func TestWaiterGoroutinePanicIsQuiet(t *testing.T) {
+	if os.Getenv("AIMEM_TEST_WAITER_PANIC") == "1" {
+		w := waiterWorld(t, true)
+		env := w.waiter("Stop", "S1", nil)
+		env.tick = 0 // time.NewTicker panics in the request's watch
+		os.Exit(waiterExit(env, os.Stderr))
+	}
+	tmp := t.TempDir() // the child's temporary files, which its exit leaves
+	cmd := exec.Command(os.Args[0], "-test.run=^TestWaiterGoroutinePanicIsQuiet$", "-test.count=1")
+	cmd.Env = append(os.Environ(), "AIMEM_TEST_WAITER_PANIC=1", "TMPDIR="+tmp, "TMP="+tmp, "TEMP="+tmp)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err != nil || stderr.Len() != 0 {
+		t.Fatalf("the waiter whose watch panicked: %v, stderr %q", err, stderr.String())
+	}
+}
+
+// The settle also counts from the turn's idle mark (B2): an old waiter,
+// armed long before, that gets true between the delivery's idle and
+// running writes of a refused end, before the new waiter is armed, does not
+// fire into the turn the refusal continues.
+func TestWaiterOldWaiterAtARefusedEnd(t *testing.T) {
+	w := waiterWorld(t, true)
+	env := w.waiter("Stop", "S1", nil)
+	env.settle = refusedSettle
+	release := make(chan struct{})
+	env.wait = func(ctx context.Context, _ any) (int, []byte, error) {
+		select {
+		case <-release:
+			return 200, []byte(`{"waits":true}`), nil
+		case <-ctx.Done():
+			return 0, nil, ctx.Err()
+		}
+	}
+	ch := armed(env) // the previous turn's waiter
+	w.armedAt("S1", "")
+	w.prompt("S1")
+	if err := waitstate.Update(w.root, "S1", time.Second, func(s *waitstate.State, _ bool) bool {
+		s.ArmedAt = time.Now().Add(-time.Minute).UTC()      // armed at an earlier turn's end
+		s.Turn, s.TurnAt = waitstate.Idle, time.Now().UTC() // the delivery's idle write of this Stop
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	close(release) // true now, before the delivery's running write
+	silent(t, ch, refusedSettle/3)
+	w.mail(true, "old waiter text")
+	if out := w.hook("Stop", "S1", nil); !strings.Contains(out, `"decision":"block"`) {
+		t.Fatalf("the end was not refused: %q", out)
+	}
+	if answer(t, ch, 10*time.Second) {
+		t.Fatal("the old waiter fired into the turn the refused end continued")
+	}
+}
+
+// A state that cannot be read while a request is open does not end the
+// request (Q1): only a missing file does. The wake it then gets is given.
+func TestWaiterReadErrorKeepsTheRequest(t *testing.T) {
+	w := waiterWorld(t, true)
+	env := w.waiter("Stop", "S1", nil)
+	env.ask = 5
+	ch := armed(env)
+	token := w.armedAt("S1", "")
+	time.Sleep(2 * env.tick)
+	path := waitstate.Path(w.root, "S1")
+	deadline := time.Now().Add(2 * time.Second)
+	for os.WriteFile(path, []byte("{"), 0o600) != nil { // a waiter's read may hold it a moment
+		if time.Now().After(deadline) {
+			t.Fatal("cannot damage the state file")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	silent(t, ch, 5*env.tick)
+	old := time.Now().Add(-time.Minute).UTC()
+	if err := waitstate.Update(w.root, "S1", time.Second, func(s *waitstate.State, _ bool) bool {
+		*s = waitstate.State{Turn: waitstate.Idle, TurnAt: old, Token: token, ArmedAt: old}
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w.mail(true, "after the damage")
+	if !answer(t, ch, 10*time.Second) {
+		t.Fatal("the request was ended by a read error")
+	}
+}
+
+// One waiter per session: arming a new one makes the old one finish its
+// open request and ask no more. Of the two, only one wakes the session.
+func TestWaiterReplaced(t *testing.T) {
+	w := waiterWorld(t, true)
+	first := armed(w.waiter("Stop", "S1", nil))
+	t1 := w.armedAt("S1", "")
+	second := armed(w.waiter("Stop", "S1", nil))
+	w.armedAt("S1", t1)
+	if answer(t, first, 5*time.Second) {
+		t.Fatal("the replaced waiter woke the session")
+	}
+	silent(t, second, 1500*time.Millisecond)
+	w.mail(true, "after the hand-over")
+	if !answer(t, second, 10*time.Second) {
+		t.Fatal("the current waiter did not wake the session")
+	}
+}
+
+// Two waiters open at once (a replaced one still in its request): one
+// message wakes the session once, whichever of them gets the answer.
+func TestWaiterTwoOpenWakeOnce(t *testing.T) {
+	w := waiterWorld(t, true)
+	env := w.waiter("Stop", "S1", nil)
+	env.ask = 5 // the replaced waiter stays in its request while the message arrives
+	first := armed(env)
+	t1 := w.armedAt("S1", "")
+	second := armed(w.waiter("Stop", "S1", nil))
+	w.armedAt("S1", t1)
+	time.Sleep(testSettle)
+	w.mail(true, "two waiters")
+	a, b := answer(t, first, 10*time.Second), answer(t, second, 10*time.Second)
+	if a == b {
+		t.Fatalf("first %v, second %v: want exactly one wake", a, b)
+	}
+	if r := w.wakes(); len(r) != 1 {
+		t.Fatalf("wakes: %+v", r)
+	}
+}
+
+// Row: the claim is lost. The service refuses the waiter's request and
+// the waiter ends quietly.
+func TestWaiterClaimLost(t *testing.T) {
+	w := waiterWorld(t, true)
+	ch := armed(w.waiter("Stop", "S1", nil))
+	w.armedAt("S1", "")
+	w.ok("claim", "b", "--session", "S2", "--take-over")
+	if answer(t, ch, 10*time.Second) {
+		t.Fatal("woke after the claim moved")
+	}
+	w.mail(true, "after the claim moved")
+	if r := w.wakes(); len(r) != 0 {
+		t.Fatalf("wakes: %+v", r)
+	}
+}
+
+// Row: the service restarts. Failed requests are asked again; a service
+// back within the retry time is asked on, one that stays away ends the
+// waiter quietly.
+func TestWaiterServiceRestarts(t *testing.T) {
+	w := waiterWorld(t, true)
+	var calls atomic.Int32
+	env := w.waiter("Stop", "S1", nil)
+	env.wait = func(ctx context.Context, body any) (int, []byte, error) {
+		switch n := calls.Add(1); {
+		case n <= 3:
+			return 0, nil, errors.New("dial: connection refused")
+		case n == 4:
+			return 503, []byte(`{"error":"starting"}`), nil
+		case n == 5:
+			return 200, []byte(`{"waits":false}`), nil
+		}
+		return 200, []byte(`{"waits":true}`), nil
+	}
+	if !answer(t, armed(env), 10*time.Second) || calls.Load() != 6 {
+		t.Fatalf("after a restart: %d calls", calls.Load())
+	}
+	env = w.waiter("Stop", "S1", nil)
+	calls.Store(0)
+	env.wait = func(context.Context, any) (int, []byte, error) {
+		calls.Add(1)
+		return 0, nil, errors.New("dial: connection refused")
+	}
+	start := time.Now()
+	if answer(t, armed(env), 10*time.Second) {
+		t.Fatal("woke with no service")
+	}
+	if took := time.Since(start); took < env.retryFor || calls.Load() < 2 {
+		t.Fatalf("gave up after %s and %d calls", took, calls.Load())
+	}
+}
+
+// A refusal or an older service without the route ends the waiter at once.
+func TestWaiterRefusalsEndIt(t *testing.T) {
+	w := waiterWorld(t, true)
+	for _, c := range []struct {
+		code int
+		body string
+	}{{409, `{"error":"x","code":"not_holder"}`}, {404, `404 page not found`}, {200, `{"other":1}`}, {200, `not json`}} {
+		calls := 0
+		env := w.waiter("Stop", "S1", nil)
+		env.wait = func(context.Context, any) (int, []byte, error) { calls++; return c.code, []byte(c.body), nil }
+		if answer(t, armed(env), 5*time.Second) || calls != 1 {
+			t.Fatalf("%d %s: %d calls", c.code, c.body, calls)
+		}
+	}
+}
+
+// Row: the session ends. SessionEnd removes the state file, and an armed
+// waiter's open request is cancelled; a client that is gone (killed, no
+// SessionEnd) ends it the same way.
+func TestWaiterSessionEnds(t *testing.T) {
+	w := waiterWorld(t, true)
+	env := w.waiter("Stop", "S1", nil)
+	env.ask = 30
+	ch := armed(env)
+	w.armedAt("S1", "")
+	start := time.Now()
+	if runWaiter(w.waiter("SessionEnd", "S1", map[string]any{"reason": "prompt_input_exit"})) {
+		t.Fatal("SessionEnd woke")
+	}
+	if _, ok, _ := waitstate.Read(w.root, "S1"); ok {
+		t.Fatal("SessionEnd left the state file")
+	}
+	if answer(t, ch, 5*time.Second) || time.Since(start) > 3*time.Second {
+		t.Fatal("the waiter outlived its session")
+	}
+
+	w.hook("SessionStart", "S1", map[string]any{"source": "resume"})
+	gone := make(chan struct{})
+	env = w.waiter("Stop", "S1", nil)
+	env.ask, env.clientGone = 30, gone
+	ch = armed(env)
+	w.armedAt("S1", "")
+	start = time.Now()
+	close(gone)
+	if answer(t, ch, 5*time.Second) || time.Since(start) > 3*time.Second {
+		t.Fatal("the waiter outlived its client")
+	}
+}
+
+// A state file a killed session left (no SessionEnd) is removed at the
+// next arming once it is older than staleState; a fresh one stays.
+func TestWaiterPrunesKilledSessions(t *testing.T) {
+	w := waiterWorld(t, true)
+	w.hook("SessionStart", "S-old", map[string]any{"source": "startup"})
+	w.hook("SessionStart", "S-new", map[string]any{"source": "startup"})
+	stale := time.Now().Add(-staleState - time.Hour)
+	if err := os.Chtimes(waitstate.Path(w.root, "S-old"), stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	env := w.waiter("Stop", "S1", nil)
+	env.life = time.Second
+	answer(t, armed(env), 5*time.Second)
+	if _, ok, _ := waitstate.Read(w.root, "S-old"); ok {
+		t.Fatal("the killed session's file was kept")
+	}
+	if _, ok, _ := waitstate.Read(w.root, "S-new"); !ok {
+		t.Fatal("a live session's file was removed")
+	}
+}
+
+// A start arms nothing, from any source: the waiter leaves at once, so an
+// entry at SessionStart (an earlier wiring, a hand edit) never holds a
+// session's start (B1). A compaction's start also leaves the turn.
+func TestWaiterStartArmsNothing(t *testing.T) {
+	w := waiterWorld(t, true)
+	w.mail(true, "waits at the start")
+	for _, src := range []string{"startup", "resume", "clear", "compact"} {
+		start := time.Now()
+		if runWaiter(w.waiter("SessionStart", "S1", map[string]any{"source": src})) {
+			t.Fatalf("woke at a start (%s)", src)
+		}
+		if time.Since(start) > time.Second {
+			t.Fatalf("a start (%s) waited %s", src, time.Since(start))
+		}
+	}
+	if s, _, _ := waitstate.Read(w.root, "S1"); s.Token != "" {
+		t.Fatal("a start armed a waiter")
+	}
+}
+
+// A start after a compaction arms nothing and leaves the turn: an
+// automatic compaction may come inside a turn.
+func TestWaiterCompactArmsNothing(t *testing.T) {
+	w := waiterWorld(t, true)
+	w.prompt("S1")
+	w.hook("SessionStart", "S1", map[string]any{"source": "compact"})
+	if w.turn("S1") != waitstate.Running {
+		t.Fatal("a compaction's start marked the turn idle")
+	}
+	if runWaiter(w.waiter("SessionStart", "S1", map[string]any{"source": "compact"})) {
+		t.Fatal("woke at a compaction")
+	}
+	if s, _, _ := waitstate.Read(w.root, "S1"); s.Token != "" {
+		t.Fatal("a compaction's start armed a waiter")
+	}
+}
+
+// Nothing is armed or written where there is nothing to wait for: a
+// checkout without a name, an event that is not an arming one, a session
+// id the store refuses.
+func TestWaiterArmsNothingWithoutAName(t *testing.T) {
+	w := newNamesWorld(t)
+	w.env["CLAUDE_PROJECT_DIR"] = w.checkout
+	w.env["CLAUDE_CODE_ENTRYPOINT"] = interactiveEntrypoint // so a Stop reaches the name
+	for _, c := range []struct{ event, session string }{
+		{"Stop", "S1"}, {"SessionStart", "S1"}, {"UserPromptSubmit", "S1"}, {"SessionEnd", "S1"}, {"Stop", "bad id/.."},
+	} {
+		if runWaiter(w.waiter(c.event, c.session, nil)) {
+			t.Fatalf("%s %q woke", c.event, c.session)
+		}
+	}
+	w.hook("SessionStart", "S1", map[string]any{"source": "startup"})
+	w.hook("UserPromptSubmit", "S1", nil)
+	if _, err := os.Stat(waitstate.Dir(w.root)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("state written in a checkout with no name: %v", err)
+	}
+}
+
+// The delivery writes the turn at each point for Claude Code only, and
+// prints byte for byte the same whether or not the state can be written.
+func TestDeliverTurnMarks(t *testing.T) {
+	w := waiterWorld(t, true)
+	if w.turn("S1") != waitstate.Idle {
+		t.Fatal("the start did not mark idle")
+	}
+	w.prompt("S1")
+	if w.turn("S1") != waitstate.Running {
+		t.Fatal("the prompt did not mark running")
+	}
+	w.hook("Stop", "S1", nil)
+	if w.turn("S1") != waitstate.Idle {
+		t.Fatal("the end did not mark idle")
+	}
+	// Codex gives no CLAUDE_PROJECT_DIR: no state for its session.
+	delete(w.env, "CLAUDE_PROJECT_DIR")
+	w.hook("SessionStart", "C1", map[string]any{"source": "startup", "cwd": w.checkout})
+	if _, ok, _ := waitstate.Read(w.root, "C1"); ok {
+		t.Fatal("a session without CLAUDE_PROJECT_DIR got a state file")
+	}
+}
+
+var timesRE = regexp.MustCompile(`\d{4}-\d\d-\d\dT[0-9:.]+Z|\d\d:\d\d(:\d\d)?`)
+
+func TestDeliverOutputWithoutState(t *testing.T) {
+	run := func(blocked bool) []string {
+		w := newNamesWorld(t)
+		w.agent("a")
+		w.ok("register", "b", "--client", "claude-code", "--role", "test b")
+		w.env[msgstore.NameEnv] = "b"
+		w.env["CLAUDE_PROJECT_DIR"] = w.checkout
+		if blocked {
+			// A file where the state's directory goes: every write fails.
+			if err := os.WriteFile(waitstate.Dir(w.root), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var out []string
+		out = append(out, w.hook("SessionStart", "S1", map[string]any{"source": "startup"}))
+		w.mail(true, "first")
+		out = append(out, w.hook("UserPromptSubmit", "S1", nil))
+		w.mail(true, "second")
+		out = append(out, w.hook("Stop", "S1", nil), w.hook("Stop", "S1", map[string]any{"stop_hook_active": true}))
+		w.mail(false, "third")
+		out = append(out, w.hook("SessionStart", "S1", map[string]any{"source": "compact"}))
+		for i := range out {
+			out[i] = timesRE.ReplaceAllString(out[i], "T")
+		}
+		if _, ok, err := waitstate.Read(w.root, "S1"); blocked == (ok && err == nil) {
+			t.Fatalf("blocked %v: state ok %v err %v", blocked, ok, err)
+		}
+		return out
+	}
+	with, without := run(false), run(true)
+	for i := range with {
+		if with[i] != without[i] {
+			t.Fatalf("output %d differs:\nwith state:    %q\nwithout state: %q", i, with[i], without[i])
+		}
+	}
+	if !strings.Contains(with[2], "second") || !strings.Contains(with[1], "first") {
+		t.Fatalf("the scenario delivered nothing: %q", with)
+	}
+}

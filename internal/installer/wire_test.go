@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"aimem/internal/wiring"
 )
 
 // wireSandbox is a home directory and two directories beside it: a project
@@ -39,7 +41,31 @@ func newWireSandbox(t *testing.T) *wireSandbox {
 		w.env = append(w.env, kv)
 	}
 	w.env = append(w.env, "HOME="+w.home, "USERPROFILE="+w.home, "LOCALAPPDATA="+filepath.Join(dir, "localappdata"))
+	fakeClaude(t, w)
 	return w
+}
+
+// fakeClaude puts a Claude Code of the waiter's floor ahead of any real one
+// on the sandbox's PATH: the waiter's entries are written, and no real
+// client runs.
+func fakeClaude(t *testing.T, w *wireSandbox) {
+	t.Helper()
+	bin := filepath.Join(w.dir, "fake-claude")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fake, script := filepath.Join(bin, "claude"), "#!/bin/sh\necho '"+wiring.WaiterFloor+" (Claude Code)'\n"
+	if runtime.GOOS == "windows" {
+		fake, script = fake+".cmd", "@echo "+wiring.WaiterFloor+" (Claude Code)\r\n"
+	}
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i, kv := range w.env {
+		if k, v, _ := strings.Cut(kv, "="); strings.EqualFold(k, "PATH") {
+			w.env[i] = k + "=" + bin + string(os.PathListSeparator) + v
+		}
+	}
 }
 
 // wireCase is one bootstrap situation and whether it wires the directory.

@@ -33,6 +33,7 @@ type hookInput struct {
 	Cwd            string `json:"cwd"`
 	StopHookActive bool   `json:"stop_hook_active"`
 	AimemPoint     string `json:"aimem_point"`
+	Source         string `json:"source"`
 }
 
 // deliverEnv is what the delivery reads from its surroundings, so a test
@@ -87,24 +88,40 @@ func runDeliver(env deliverEnv) error {
 		return nil
 	}
 	point, ok := hookPoints[in.Event]
-	if !ok || (point == msgstore.PointStop && in.StopHookActive) {
-		// The end of a turn already refused once goes on: a turn is
-		// refused at most once.
+	if !ok {
 		return nil
 	}
 	// The checkout whose name the session uses: the project directory the
 	// client gives its hooks, as the MCP server's working directory is.
 	// The input's cwd follows the session's shell, so it is the fallback.
-	if pd := env.getenv("CLAUDE_PROJECT_DIR"); pd != "" {
+	pd := env.getenv("CLAUDE_PROJECT_DIR")
+	if pd != "" {
 		env.dir = pd
 	} else if in.Cwd != "" {
 		env.dir = in.Cwd
+	}
+	// Only Claude Code gives CLAUDE_PROJECT_DIR, and only Claude Code has
+	// the waiter that reads the turn.
+	claude := pd != ""
+	if claude {
+		markTurn(env, in, point)
+	}
+	if point == msgstore.PointStop && in.StopHookActive {
+		// The end of a turn already refused once goes on: a turn is
+		// refused at most once.
+		return nil
 	}
 	turn := ""
 	if point != msgstore.PointStop && (in.AimemPoint == msgstore.TurnPrompt || in.AimemPoint == msgstore.TurnContext) {
 		turn = in.AimemPoint
 	}
-	text, refuse := deliverText(env, in.Session, point, turn)
+	text, refuse, asked := deliverText(env, in.Session, point, turn)
+	blocked := point == msgstore.PointStop && text != "" && refuse
+	if claude {
+		// Before the hook answers: when the asking began, and at a refused
+		// end that the turn goes on, so no waiter wakes it.
+		markAsked(env, in.Session, asked, blocked)
+	}
 	if text == "" {
 		return nil
 	}
@@ -123,46 +140,49 @@ func runDeliver(env deliverEnv) error {
 }
 
 // deliverText is what the hook puts in, within the hook's deadline: the
-// delivery, one line on why there is none, or "".
-func deliverText(env deliverEnv, session, point, turn string) (string, bool) {
+// delivery, one line on why there is none, or "". asked is when the
+// asking that the service answered began, zero when none was answered in
+// time.
+func deliverText(env deliverEnv, session, point, turn string) (string, bool, time.Time) {
 	type answer struct {
 		text   string
 		refuse bool
+		asked  time.Time
 	}
 	done := make(chan answer, 1)
 	go func() {
-		t, r := deliverAsk(env, session, point, turn)
-		done <- answer{t, r}
+		t, r, at := deliverAsk(env, session, point, turn)
+		done <- answer{t, r, at}
 	}()
 	wait := time.Until(env.deadline)
 	if wait <= 0 {
-		return "", false
+		return "", false, time.Time{}
 	}
 	select {
 	case a := <-done:
-		return a.text, a.refuse
+		return a.text, a.refuse, a.asked
 	case <-time.After(wait):
-		return "", false
+		return "", false, time.Time{}
 	}
 }
 
-func deliverAsk(env deliverEnv, session, point, turn string) (string, bool) {
+func deliverAsk(env deliverEnv, session, point, turn string) (string, bool, time.Time) {
 	id, err := msgstore.Resolve(env.root, env.dir, "", "", env.getenv)
 	if errors.Is(err, msgstore.ErrNoName) {
-		return "", false // the checkout configures no name: messaging is not used here
+		return "", false, time.Time{} // the checkout configures no name: messaging is not used here
 	}
 	if err != nil {
 		// AIMEM_NAME or the checkout's binding cannot be read. The reason
 		// carries paths and values from outside the service; the line
 		// carries none of them.
-		return noMessages(point, "this checkout's name (AIMEM_NAME or its name binding) cannot be read. "+helpLine), false
+		return noMessages(point, "this checkout's name (AIMEM_NAME or its name binding) cannot be read. "+helpLine), false, time.Time{}
 	}
 	if msgstore.ValidSession(session) != nil {
-		return noMessages(point, "the client gave this session an id that aimem does not accept, so it cannot hold a name. "+helpLine), false
+		return noMessages(point, "the client gave this session an id that aimem does not accept, so it cannot hold a name. "+helpLine), false, time.Time{}
 	}
 	if point == msgstore.PointStart {
 		if line, ok := claimAtStart(env, id, session); !ok {
-			return line, false
+			return line, false, time.Time{}
 		}
 	}
 	// The service commits only before this time, so an answer the hook
@@ -173,25 +193,31 @@ func deliverAsk(env deliverEnv, session, point, turn string) (string, bool) {
 		// Only when set: a service older than the field refuses it.
 		req["turn"] = turn
 	}
+	began := time.Now()
 	code, data, err := env.call(http.MethodPost, "/v1/messages/deliver", req)
 	if err != nil {
-		return "", false // the service is not running: fail open
+		return "", false, time.Time{} // the service is not running: fail open
 	}
 	if code < 200 || code > 299 {
 		e, ok := refusalOf(data)
 		if !ok || code == http.StatusNotFound {
-			return "", false // an older service without delivery
+			return "", false, time.Time{} // an older service without delivery
 		}
 		if e.Code == "not_holder" {
-			return advise(env, id, point), false
+			return advise(env, id, point), false, time.Time{}
 		}
-		return noMessages(point, refusedLine(e.Code)), false
+		return noMessages(point, refusedLine(e.Code)), false, time.Time{}
 	}
 	var d msgstore.Delivery
 	if json.Unmarshal(data, &d) != nil {
-		return "", false
+		return "", false, time.Time{}
 	}
-	return d.Text, d.Refuse
+	if d.Text == "" {
+		// Nothing given: an empty answer may be a delivery the service
+		// rolled back at its deadline, so it records no asking (EB5).
+		return "", d.Refuse, time.Time{}
+	}
+	return d.Text, d.Refuse, began
 }
 
 type refusal struct {

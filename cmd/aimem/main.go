@@ -116,6 +116,8 @@ func main() {
 		err = sessionStartCmd(args)
 	case "deliver":
 		err = deliverCmd(args)
+	case "waiter":
+		err = waiterCmd(args)
 	case "handoff":
 		err = handoffCmd(args)
 	case "state-root":
@@ -281,6 +283,10 @@ const mainUsage = `usage: aimem <command> [flags]
                              UserPromptSubmit, Stop): puts the waiting
                              messages of the session's name into its
                              context; silent where no name is configured
+  waiter                     Claude Code's background hook (SessionStart,
+                             Stop, SessionEnd) that wakes an idle session
+                             when a message may wake its name; silent
+                             where no name is configured
   handoff compact [--summarize] [--dry-run]
                              keep the current state in docs/SESSION-STATE.md
                              (above the line <!-- aimem: history below -->,
