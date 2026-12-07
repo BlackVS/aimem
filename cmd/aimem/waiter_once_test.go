@@ -9,30 +9,55 @@ import (
 	"time"
 )
 
-// once runs `aimem waiter --once` for session S1 against the world's
-// service, with stdin left open until the returned close is called.
-func (w *namesWorld) once(session string, ask int) (result <-chan [2]any, closeIn func()) {
+// onceRun is one `aimem waiter --once` run against the world's service.
+type onceRun struct {
+	result <-chan [2]any // the word and the code
+	asked  chan struct{} // closed when the request is about to be sent
+	ended  chan bool     // when the request returned: was it cancelled before?
+	close  func()        // ends stdin, after the input line was read
+}
+
+// once starts a run for a session, with stdin left open until close. The
+// close waits until the input line was read (an io.Pipe write returns only
+// then), so it never cuts the line.
+func (w *namesWorld) once(session string, ask int) onceRun {
 	r, pw := io.Pipe()
 	ch := make(chan [2]any, 1)
-	env := onceEnv{wait: socketWait, root: w.root, getenv: func(k string) string { return w.env[k] }, in: r, ask: ask}
+	run := onceRun{result: ch, asked: make(chan struct{}), ended: make(chan bool, 1)}
+	written := make(chan struct{})
+	wait := func(ctx context.Context, body any) (int, []byte, error) {
+		close(run.asked)
+		status, data, err := socketWait(ctx, body)
+		run.ended <- ctx.Err() != nil
+		return status, data, err
+	}
+	env := onceEnv{wait: wait, root: w.root, getenv: func(k string) string { return w.env[k] }, in: r, ask: ask}
 	go func() {
 		word, code := runWaiterOnce(env)
 		ch <- [2]any{word, code}
 	}()
-	go pw.Write([]byte(`{"session_id":"` + session + `","cwd":` + jsonString(w.checkout) + "}\n"))
-	return ch, func() { pw.Close() }
+	go func() {
+		pw.Write([]byte(`{"session_id":"` + session + `","cwd":` + jsonString(w.checkout) + "}\n"))
+		close(written)
+	}()
+	run.close = func() { <-written; pw.Close() }
+	return run
 }
 
 func jsonString(s string) string {
 	return `"` + strings.ReplaceAll(strings.ReplaceAll(s, `\`, `\\`), `"`, `\"`) + `"`
 }
 
-func onceResult(t *testing.T, ch <-chan [2]any, within time.Duration) (string, int) {
+// onceGuard bounds the wait for an answer: it only ends a test that
+// failed, so a slow runner never fails a correct run.
+const onceGuard = 2 * time.Minute
+
+func onceResult(t *testing.T, run onceRun) (string, int) {
 	t.Helper()
 	select {
-	case r := <-ch:
+	case r := <-run.result:
 		return r[0].(string), r[1].(int)
-	case <-time.After(within):
+	case <-time.After(onceGuard):
 		t.Fatal("no answer from waiter --once")
 	}
 	return "", 0
@@ -73,62 +98,79 @@ func TestWaiterOnceWords(t *testing.T) {
 func TestWaiterOnceWaitsThenNotAgain(t *testing.T) {
 	w := waiterWorld(t, true)
 	w.mail(true, "wake me")
-	ch, closeIn := w.once("S1", 2)
-	if word, code := onceResult(t, ch, 10*time.Second); word != onceWaits || code != 0 {
+	run := w.once("S1", 2)
+	if word, code := onceResult(t, run); word != onceWaits || code != 0 {
 		t.Fatalf("first: %q %d", word, code)
 	}
-	closeIn()
-	ch, closeIn = w.once("S1", 1)
-	defer closeIn()
-	if word, _ := onceResult(t, ch, 10*time.Second); word != onceNone {
+	run.close()
+	run = w.once("S1", 1)
+	defer run.close()
+	if word, _ := onceResult(t, run); word != onceNone {
 		t.Fatalf("again for the same message: %q", word)
 	}
 	if r := w.wakes(); len(r) != 1 {
 		t.Fatalf("wakes: %+v", r)
 	}
 	w.mail(false, "ordinary")
-	ch2, close2 := w.once("S1", 1)
-	defer close2()
-	if word, _ := onceResult(t, ch2, 10*time.Second); word != onceNone {
+	run2 := w.once("S1", 1)
+	defer run2.close()
+	if word, _ := onceResult(t, run2); word != onceNone {
 		t.Fatalf("ordinary: %q", word)
 	}
 }
 
 // A session that does not hold the name is refused; one taken over while
 // its request is open gets none at once, and refused at the next request.
+// The request asks for 600 s, so a none that is not the take-over's comes
+// after the guard. The test cannot see the service open the wait: a
+// take-over that came first gives refused, and the round is run again with
+// a longer lead.
 func TestWaiterOnceClaim(t *testing.T) {
 	w := waiterWorld(t, true)
-	ch, closeIn := w.once("S2", 1)
-	if word, _ := onceResult(t, ch, 10*time.Second); word != onceRefused {
+	run := w.once("S2", 1)
+	if word, _ := onceResult(t, run); word != onceRefused {
 		t.Fatalf("not the holder: %q", word)
 	}
-	closeIn()
-	ch, closeIn = w.once("S1", 30)
-	defer closeIn()
-	time.Sleep(300 * time.Millisecond)
-	w.ok("claim", "b", "--session", "S2", "--take-over")
-	if word, _ := onceResult(t, ch, 15*time.Second); word != onceNone {
-		t.Fatalf("taken over while open: %q", word)
+	run.close()
+	for _, lead := range []time.Duration{300 * time.Millisecond, 3 * time.Second, 30 * time.Second, 90 * time.Second} {
+		w.ok("claim", "b", "--session", "S1", "--take-over")
+		run := w.once("S1", 600)
+		<-run.asked
+		time.Sleep(lead)
+		w.ok("claim", "b", "--session", "S2", "--take-over")
+		word, _ := onceResult(t, run)
+		run.close()
+		if word == onceRefused {
+			continue // the take-over came before the request: nothing proved
+		}
+		if word != onceNone {
+			t.Fatalf("taken over while open: %q", word)
+		}
+		next := w.once("S1", 1)
+		defer next.close()
+		if word, _ := onceResult(t, next); word != onceRefused {
+			t.Fatalf("after the take-over: %q", word)
+		}
+		return
 	}
-	ch, closeIn2 := w.once("S1", 1)
-	defer closeIn2()
-	if word, _ := onceResult(t, ch, 10*time.Second); word != onceRefused {
-		t.Fatalf("after the take-over: %q", word)
-	}
+	t.Fatal("every take-over came before the request: the open wait was never taken over")
 }
 
-// stdin's end cancels the open request at once and prints nothing.
+// stdin's end cancels the open request and prints nothing. The proof is
+// the order, not the time: the request returned with its context already
+// cancelled. A request that was not cancelled would end on its own
+// timeout, with nothing printed either, so the word alone proves nothing.
 func TestWaiterOnceStdinEnds(t *testing.T) {
 	w := waiterWorld(t, true)
-	ch, closeIn := w.once("S1", 30)
-	time.Sleep(300 * time.Millisecond)
-	start := time.Now()
-	closeIn()
-	if word, code := onceResult(t, ch, 5*time.Second); word != "" || code != 0 {
+	run := w.once("S1", 600)
+	<-run.asked
+	time.Sleep(300 * time.Millisecond) // most runs: the wait is open on the service
+	run.close()
+	if word, code := onceResult(t, run); word != "" || code != 0 {
 		t.Fatalf("after stdin ended: %q %d", word, code)
 	}
-	if took := time.Since(start); took > 3*time.Second {
-		t.Fatalf("took %s", took)
+	if !<-run.ended {
+		t.Fatal("the request ended without being cancelled: stdin's end did not reach it")
 	}
 }
 
@@ -158,5 +200,22 @@ func TestWaiterOnceInput(t *testing.T) {
 	}
 	if asked {
 		t.Error("a request was made")
+	}
+}
+
+// A long checkout path is read whole: a line past bufio's default 4 KiB
+// would end with code 2, which the plugin reads as an aimem without this
+// mode, ending the waiter of every session in the instance.
+func TestWaiterOnceLongPath(t *testing.T) {
+	env := onceEnv{
+		wait: func(context.Context, any) (int, []byte, error) { return 200, []byte(`{"waits":true}`), nil },
+		root: t.TempDir(), getenv: func(string) string { return "" }, ask: 1,
+	}
+	r, pw := io.Pipe()
+	defer pw.Close()
+	go pw.Write([]byte(`{"session_id":"S1","cwd":"/` + strings.Repeat("d/", 4000) + `x"}` + "\n"))
+	env.in = r
+	if word, code := runWaiterOnce(env); word != onceUnsupported || code != 0 {
+		t.Errorf("a long path: %q %d, want the no-name answer", word, code)
 	}
 }

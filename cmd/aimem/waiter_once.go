@@ -34,6 +34,9 @@ import (
 
 const waiterOnce = "--once"
 
+// onceInputMax bounds the input line: a session id and a checkout path.
+const onceInputMax = 64 << 10
+
 // The words of `aimem waiter --once`.
 const (
 	onceWaits       = "waits"
@@ -69,7 +72,7 @@ func runWaiterOnce(env onceEnv) (word string, code int) {
 			word, code = onceUnavailable, 0
 		}
 	}()
-	in := bufio.NewReader(env.in)
+	in := bufio.NewReaderSize(env.in, onceInputMax) // the line holds a checkout path, which may pass 4 KiB
 	line, err := in.ReadSlice('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return "", 2
