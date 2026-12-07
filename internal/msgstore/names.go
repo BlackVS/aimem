@@ -463,8 +463,9 @@ func (s *Store) Claim(name, key, session string, takeOver bool) (Name, error) {
 // ClaimAs makes session the live holder of name, when key is the name's
 // key, and records proc as the holder's client process (none when its PID
 // is 0). A claim by the session that already holds the name changes
-// nothing but the recorded process, so a repeated claim is safe and a
-// session resumed in a new client keeps its own process on record. The
+// nothing but the recorded process, which becomes proc (none when proc
+// has none), so a repeated claim is safe and a session resumed in a new
+// client keeps its own process on record. The
 // session whose end released the claim takes it back with the same
 // generation. A claim while another session holds the name is refused,
 // unless takeOver, which replaces the holder, or the holder's recorded
@@ -513,10 +514,12 @@ func (s *Store) ClaimAs(name, key, session string, takeOver bool, proc procid.Pr
 		case subtle.ConstantTimeCompare([]byte(Digest(key)), []byte(digest)) != 1:
 			refusal = refuse("key", "the key does not match the name %s", name)
 		case holder == session:
-			if proc.PID > 0 {
-				if _, err := tx.Exec(`UPDATE claims SET holder_pid = ?, holder_start = ?, holder_exe = ? WHERE name = ?`, proc.PID, proc.Start, proc.Exe, name); err != nil {
-					return err
-				}
+			// The process this claim brings replaces the record, and a
+			// claim that brings none clears it: a session resumed where its
+			// client cannot be found must not keep an earlier client's
+			// process, which could read as gone while the session lives.
+			if _, err := tx.Exec(`UPDATE claims SET holder_pid = ?, holder_start = ?, holder_exe = ? WHERE name = ?`, proc.PID, proc.Start, proc.Exe, name); err != nil {
+				return err
 			}
 			out, err = get(tx, name)
 			return err

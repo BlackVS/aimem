@@ -230,7 +230,9 @@ other clients.
   holds it is refused, unless that session's client process is gone
   (below). `--take-over` replaces the holder in every case, and is
   recorded. A repeated claim by the session that holds the name changes
-  nothing but the client process on record.
+  nothing but the client process on record: the one this claim found, or
+  none when it found none (a person's command records none), so that a
+  holder whose process is not known is never replaced automatically.
 - A disabled name, or one whose key was revoked, cannot be claimed.
 - A second session started anywhere in the checkout, a subdirectory
   included, finds the same name, and is refused while the first one holds
@@ -253,7 +255,7 @@ other clients.
   either released the name or left it held, and a service that is not
   running leaves it held; the exit stays quiet in every case. At `/exit`
   a name left held is replaced at the next session's start, since its
-  client is gone. At `/clear` the client goes on, so the new session id's
+  client is gone, when the service recorded that client's process. At `/clear` the client goes on, so the new session id's
   start is refused as held while the old id still holds the name, and
   the session has no name until its next start or a `--take-over`.
 - **The same session comes back.** A session that ended and comes back
@@ -309,10 +311,11 @@ until `aimem wire` is run there again, which adds it beside the waiter's own
 removes the session's waiting state, the delivery's releases the claim,
 and each works without the other. An aimem 0.16 or earlier run by the new
 entry ignores `SessionEnd`. In a checkout not yet wired again, the new
-aimem's start hook still records the client's process, so once such a
-session's client has exited, the next session replaces it as a holder
-whose client is gone (`replaced`, not `released`), and the name is not
-left held.
+aimem's start hook still records the client's process where it finds
+it, so once such a session's client has exited, the next session
+replaces it as a holder whose client is gone (`replaced`, not
+`released`). Where the start found no client process, the name stays
+held until a `--take-over`.
 
 A session **holds** its name only while its own session id is the one the
 claim recorded. The MCP tools `send` and `find` act under a name only for

@@ -293,15 +293,17 @@ func releaseAtEnd(env deliverEnv, session string) {
 	if err != nil {
 		return
 	}
+	// Reads that took the whole budget send nothing: a request begun so
+	// late would be killed with the client in any case.
+	wait := time.Until(env.releaseBy)
+	if wait <= 0 {
+		return
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		env.call(http.MethodPost, namePath(id.Name, "/release"), map[string]any{"key": key, "session": session})
 	}()
-	wait := time.Until(env.releaseBy)
-	if wait <= 0 {
-		return
-	}
 	select {
 	case <-done:
 	case <-time.After(wait):

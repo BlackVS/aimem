@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,11 @@ import (
 // called, and returns how the start hook reports it.
 func clientProc(t *testing.T) (report func() (procid.Process, bool), stop func()) {
 	t.Helper()
+	switch runtime.GOOS {
+	case "linux", "darwin", "windows":
+	default:
+		t.Skip("no process lookup on " + runtime.GOOS)
+	}
 	c := exec.Command(os.Args[0], "-test.run=^TestClientStandIn$")
 	c.Env = append(os.Environ(), "AIMEM_TEST_CLIENT=wait")
 	in, err := c.StdinPipe()
@@ -256,6 +262,28 @@ func TestReleaseWithinItsBudget(t *testing.T) {
 	}
 	if !strings.Contains(w.ok("status", "b", "--session", "S1"), "holds local:b") {
 		t.Fatal("a failed release changed the claim")
+	}
+}
+
+// Reads that took the whole budget send no release at all.
+func TestReleaseNotSentAfterItsBudget(t *testing.T) {
+	w := waiterWorld(t, false)
+	raw, _ := json.Marshal(map[string]any{"hook_event_name": "SessionEnd", "session_id": "S1"})
+	called := make(chan struct{}, 1)
+	call := func(string, string, any) (int, []byte, error) {
+		called <- struct{}{}
+		return 0, nil, errSocketUnreachable
+	}
+	err := runDeliver(deliverEnv{call: call, root: w.root, dir: w.checkout, getenv: func(k string) string { return w.env[k] },
+		in: bytes.NewReader(raw), out: io.Discard, deadline: time.Now().Add(time.Minute), releaseBy: time.Now().Add(-time.Millisecond)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A request begun in the background would arrive within this time.
+	select {
+	case <-called:
+		t.Fatal("a release past its budget was sent")
+	case <-time.After(500 * time.Millisecond):
 	}
 }
 

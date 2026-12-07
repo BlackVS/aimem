@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -297,10 +298,6 @@ func TestRepeatedClaimRefreshesTheProcess(t *testing.T) {
 	if err != nil || n.HolderProcess != "node, process 9" || n.Claim != gen {
 		t.Fatalf("%+v %v", n, err)
 	}
-	n, err = s.Claim("a", "k", "s1", false)
-	if err != nil || n.HolderProcess != "node, process 9" {
-		t.Fatalf("%+v %v", n, err)
-	}
 	if got := actions(t, s, "a"); got != before {
 		t.Fatalf("recorded %s", got)
 	}
@@ -313,9 +310,44 @@ func TestRepeatedClaimRefreshesTheProcess(t *testing.T) {
 	}
 }
 
+// A repeated claim that brings no process clears the record: a session
+// resumed where its client cannot be found keeps its claim, and no earlier
+// client's process can read as gone and hand the name to another session.
+func TestRepeatedClaimWithoutProcessClearsTheRecord(t *testing.T) {
+	s, _ := open(t)
+	register(t, s, "a", "k")
+	s.ClaimAs("a", "k", "s1", false, client)
+	s.checkProcess = func(procid.Process) procid.State { return procid.Gone }
+	gen := claimGen(t, s, "a")
+	for _, how := range []string{"a start that found no client", "a person's command"} {
+		var n Name
+		var err error
+		if how == "a person's command" {
+			s.ClaimAs("a", "k", "s1", false, client)
+			n, err = s.Claim("a", "k", "s1", false)
+		} else {
+			n, err = s.ClaimAs("a", "k", "s1", false, procid.Process{})
+		}
+		if err != nil || n.HolderProcess != "" || n.Claim != gen {
+			t.Fatalf("%s: %+v %v", how, n, err)
+		}
+		if _, err := s.ClaimAs("a", "k", "s2", false, client); kind(err) != "held" {
+			t.Fatalf("%s: another session's claim: %v", how, err)
+		}
+		if n, _ := s.Get("a"); n.Holder != "s1" || n.Claim != gen {
+			t.Fatalf("%s: the claim moved: %+v", how, n)
+		}
+	}
+}
+
 // The store's own look, without a fake: a holder whose recorded process
 // is this test is alive; one whose process exited is replaced.
 func TestClaimRealProcessLook(t *testing.T) {
+	switch runtime.GOOS {
+	case "linux", "darwin", "windows":
+	default:
+		t.Skip("no process lookup on " + runtime.GOOS)
+	}
 	self, st := procid.Lookup(int64(os.Getpid()))
 	if st != procid.Alive {
 		t.Fatalf("this process reads as %v", st)

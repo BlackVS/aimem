@@ -493,8 +493,15 @@ func TestWaiterStampsTheAnswer(t *testing.T) {
 	env := w.waiter("Stop", "S1", nil)
 	release := make(chan struct{})
 	// One request held open until the answer, so the lock below meets the
-	// request's watch and not the waiter's own read between requests.
+	// request's watch and not the waiter's own read between requests. The
+	// request is entered only after the waiter's first read, so a lock
+	// taken after the entered signal meets the watch and not that read.
+	entered := make(chan struct{}, 1)
 	env.wait = func(ctx context.Context, _ any) (int, []byte, error) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
 		select {
 		case <-release:
 			return 200, []byte(`{"waits":true}`), nil
@@ -518,6 +525,11 @@ func TestWaiterStampsTheAnswer(t *testing.T) {
 	}
 	ch := armed(env)
 	w.armedAt("S1", "")
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the waiter entered no request")
+	}
 	w.mail(true, "message B")
 	unlock := w.holdLock()
 	locked.Store(true)

@@ -11,7 +11,19 @@ import (
 	"testing"
 )
 
+// live skips a test that reads real processes on a platform without a
+// lookup, where every look answers Unknown (procid_other.go and its test).
+func live(t *testing.T) {
+	t.Helper()
+	switch runtime.GOOS {
+	case "linux", "darwin", "windows":
+	default:
+		t.Skip("no process lookup on " + runtime.GOOS)
+	}
+}
+
 func TestLookupSelf(t *testing.T) {
+	live(t)
 	p, st := Lookup(int64(os.Getpid()))
 	if st != Alive || p.Start == "" || p.Exe == "" {
 		t.Fatalf("this process reads as %v %+v", st, p)
@@ -31,6 +43,7 @@ func TestLookupSelf(t *testing.T) {
 }
 
 func TestLookupExited(t *testing.T) {
+	live(t)
 	c := exec.Command(os.Args[0], "-test.run=^TestHelper$")
 	c.Env = append(os.Environ(), "AIMEM_PROCID_HELPER=exit")
 	if err := c.Start(); err != nil {
@@ -62,6 +75,7 @@ func TestCheckWithoutRecord(t *testing.T) {
 // TestClientThroughAShell runs a helper through a shell, as a client runs
 // a hook's command; the helper's walk finds this test process.
 func TestClientThroughAShell(t *testing.T) {
+	live(t)
 	dir := t.TempDir()
 	out := filepath.Join(dir, "client")
 	var c *exec.Cmd
