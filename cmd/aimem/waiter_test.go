@@ -484,15 +484,24 @@ func (w *namesWorld) holdLock() func() {
 // request's watch ends (EB7). The watch is held in a read by the lock;
 // meanwhile the Stop's delivery begins, gives B and is refused, and the
 // continuation ends. The waiter, which got true before that asking began,
-// wakes no session and owes nothing.
+// wakes no session and owes nothing. The watch reports its read, so the
+// test proves that the read began while the lock was held and ended after
+// the delivery's asking began: the order the test is for.
 func TestWaiterStampsTheAnswer(t *testing.T) {
 	w := waiterWorld(t, true)
 	w.prompt("S1")
 	env := w.waiter("Stop", "S1", nil)
 	release := make(chan struct{})
 	// One request held open until the answer, so the lock below meets the
-	// request's watch and not the waiter's own read between requests.
+	// request's watch and not the waiter's own read between requests. The
+	// request is entered only after the waiter's first read, so a lock
+	// taken after the entered signal meets the watch and not that read.
+	entered := make(chan struct{}, 1)
 	env.wait = func(ctx context.Context, _ any) (int, []byte, error) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
 		select {
 		case <-release:
 			return 200, []byte(`{"waits":true}`), nil
@@ -501,12 +510,35 @@ func TestWaiterStampsTheAnswer(t *testing.T) {
 		}
 	}
 	env.settle = refusedSettle
+	var locked atomic.Bool
+	var inRead atomic.Bool
+	var readEnded atomic.Int64 // the end of the first read begun under the lock
+	reading := make(chan struct{}, 1)
+	env.watchRead = func(begins bool) {
+		switch {
+		case !locked.Load():
+		case begins && inRead.CompareAndSwap(false, true):
+			reading <- struct{}{}
+		case !begins && inRead.Load():
+			readEnded.CompareAndSwap(0, time.Now().UnixNano())
+		}
+	}
 	ch := armed(env)
 	w.armedAt("S1", "")
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the waiter entered no request")
+	}
 	w.mail(true, "message B")
 	unlock := w.holdLock()
-	time.Sleep(4 * env.tick) // the watch is in a read, waiting for the lock
-	close(release)           // the service's true for B
+	locked.Store(true)
+	select {
+	case <-reading: // the watch is in a read, waiting for the lock
+	case <-time.After(5 * time.Second):
+		t.Fatal("the watch began no read under the lock")
+	}
+	close(release) // the service's true for B
 	time.Sleep(10 * time.Millisecond)
 	out := make(chan string, 1)
 	go func() { out <- w.hook("Stop", "S1", nil) }()
@@ -521,8 +553,12 @@ func TestWaiterStampsTheAnswer(t *testing.T) {
 	if answer(t, ch, 3*refusedSettle) {
 		t.Fatal("woke the session for a message a later delivery gave")
 	}
-	if s, _, _ := waitstate.Read(w.root, "S1"); !s.OwedAt.IsZero() {
+	s, _, _ := waitstate.Read(w.root, "S1")
+	if !s.OwedAt.IsZero() {
 		t.Fatal("a delivered message's wake was recorded as owed")
+	}
+	if ended := readEnded.Load(); ended == 0 || !time.Unix(0, ended).After(s.AskedAt) {
+		t.Fatalf("the watch's read ended at %v, not after the asking began at %v", time.Unix(0, ended), s.AskedAt)
 	}
 }
 

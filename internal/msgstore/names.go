@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+
+	"aimem/internal/procid"
 )
 
 // Registry is the one registry of this goal: the machine's local service.
@@ -114,8 +116,15 @@ type Name struct {
 	Holder        string `json:"holder"`
 	Claim         int64  `json:"claim_generation"`
 	ClaimedAt     string `json:"claimed_at,omitempty"`
-	CreatedAt     string `json:"created_at"`
-	UpdatedAt     string `json:"updated_at"`
+	// HolderProcess names the holder's client process as its claim recorded
+	// it ("claude, process 4242"); empty when none is recorded.
+	HolderProcess string `json:"holder_process,omitempty"`
+	// ReleasedBy is the session whose end released the claim, while no
+	// claim followed; that session takes the claim back unchanged.
+	ReleasedBy string `json:"released_by,omitempty"`
+	ReleasedAt string `json:"released_at,omitempty"`
+	CreatedAt  string `json:"created_at"`
+	UpdatedAt  string `json:"updated_at"`
 }
 
 // Event is one record of a name's history.
@@ -198,7 +207,7 @@ func (s *Store) write(fn func(tx *sql.Tx) error) error {
 	return tx.Commit()
 }
 
-const nameColumns = `n.name, n.registry, n.owner, n.client, n.host, n.checkout, n.role, n.state, n.key_digest != '', n.key_generation, c.holder, c.generation, c.claimed_at, n.created_at, n.updated_at`
+const nameColumns = `n.name, n.registry, n.owner, n.client, n.host, n.checkout, n.role, n.state, n.key_digest != '', n.key_generation, c.holder, c.generation, c.claimed_at, c.holder_pid, c.holder_exe, c.released_by, c.released_at, n.created_at, n.updated_at`
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -210,13 +219,20 @@ type querier interface {
 
 func scanName(r scanner) (Name, error) {
 	var n Name
+	var pid int64
+	var exe string
 	if err := r.Scan(&n.Name, &n.Registry, &n.Owner, &n.Client, &n.Host, &n.Checkout, &n.Role, &n.State, &n.HasKey,
-		&n.KeyGeneration, &n.Holder, &n.Claim, &n.ClaimedAt, &n.CreatedAt, &n.UpdatedAt); err != nil {
+		&n.KeyGeneration, &n.Holder, &n.Claim, &n.ClaimedAt, &pid, &exe, &n.ReleasedBy, &n.ReleasedAt, &n.CreatedAt, &n.UpdatedAt); err != nil {
 		return Name{}, err
 	}
 	n.Address = Address(n.Name)
 	if n.Holder == "" {
 		n.ClaimedAt = ""
+	} else if pid > 0 {
+		n.HolderProcess = fmt.Sprintf("%s, process %d", exe, pid)
+	}
+	if n.ReleasedBy == "" {
+		n.ReleasedAt = ""
 	}
 	return n, nil
 }
@@ -271,10 +287,62 @@ func (s *Store) Events(name string) ([]Event, error) {
 	return out, rows.Err()
 }
 
-// release ends the name's live claim inside tx; the generation stays.
+// release ends the name's live claim inside tx for an operator's command;
+// the generation stays, and no session takes this claim back unchanged.
 func release(tx *sql.Tx, name string) error {
-	_, err := tx.Exec(`UPDATE claims SET holder = '', claimed_at = '' WHERE name = ?`, name)
+	_, err := tx.Exec(`UPDATE claims SET holder = '', claimed_at = '', `+noProcess+`, released_by = '', released_at = '' WHERE name = ?`, name)
 	return err
+}
+
+// noProcess clears the recorded holder process.
+const noProcess = `holder_pid = 0, holder_start = '', holder_exe = ''`
+
+// EndClaim ends the claim at the end of the session that holds it, when key
+// is the name's key. The generation stays and the session is kept as the
+// one that released it: the same session id claiming again, with no other
+// claim between, takes the claim back with its generation, so the marks
+// of its turns (repeat.go) are not lost by a client that ends and resumes
+// it (`claude -p`). A session that does not hold the name releases
+// nothing, and nothing is recorded.
+func (s *Store) EndClaim(name, key, session string) (Name, error) {
+	if err := ValidName(name); err != nil {
+		return Name{}, err
+	}
+	if err := ValidSession(session); err != nil {
+		return Name{}, err
+	}
+	var out Name
+	err := s.write(func(tx *sql.Tx) error {
+		var digest, holder string
+		err := tx.QueryRow(`SELECT n.key_digest, c.holder FROM names n JOIN claims c USING(name) WHERE n.name = ?`, name).Scan(&digest, &holder)
+		if errors.Is(err, sql.ErrNoRows) {
+			return refuse("not_found", "no name %s is registered", name)
+		} else if err != nil {
+			return err
+		}
+		switch {
+		case digest == "" || subtle.ConstantTimeCompare([]byte(Digest(key)), []byte(digest)) != 1:
+			return refuse("key", "the key does not match the name %s", name)
+		case holder != session:
+			return refuse("not_holder", "this session does not hold the name %s; nothing was released", name)
+		}
+		now := s.now()
+		if _, err := tx.Exec(`UPDATE claims SET holder = '', claimed_at = '', `+noProcess+`, released_by = ?, released_at = ? WHERE name = ?`, session, now, name); err != nil {
+			return err
+		}
+		if err := s.step("release"); err != nil {
+			return err
+		}
+		if err := s.event(tx, name, name, "released", "session "+session+" ended"); err != nil {
+			return err
+		}
+		out, err = get(tx, name)
+		return err
+	})
+	if err != nil {
+		return Name{}, err
+	}
+	return out, nil
 }
 
 // SetState disables or enables a name. Disabling ends its live claim; a
@@ -386,12 +454,26 @@ func (s *Store) ReissueKey(name, digest string, replaces *string) (Name, error) 
 	return out, nil
 }
 
-// Claim makes session the live holder of name, when key is the name's key.
-// A claim by the session that already holds the name changes nothing, so a
-// repeated claim is safe. A claim while another session holds the name is
-// refused, unless takeOver, which replaces the holder and is recorded.
-// Every refusal of a registered name is recorded too.
+// Claim is ClaimAs with no client process: the claim a person's command
+// makes, which a later claim never replaces automatically.
 func (s *Store) Claim(name, key, session string, takeOver bool) (Name, error) {
+	return s.ClaimAs(name, key, session, takeOver, procid.Process{})
+}
+
+// ClaimAs makes session the live holder of name, when key is the name's
+// key, and records proc as the holder's client process (none when its PID
+// is 0). A claim by the session that already holds the name changes
+// nothing but the recorded process, which becomes proc (none when proc
+// has none), so a repeated claim is safe and a session resumed in a new
+// client keeps its own process on record. The
+// session whose end released the claim takes it back with the same
+// generation. A claim while another session holds the name is refused,
+// unless takeOver, which replaces the holder, or the holder's recorded
+// client process is gone, which replaces it automatically; both are
+// recorded. Where the process cannot be told gone (none recorded, or the
+// look fails) the claim is refused. Every refusal of a registered name is
+// recorded too.
+func (s *Store) ClaimAs(name, key, session string, takeOver bool, proc procid.Process) (Name, error) {
 	if err := ValidName(name); err != nil {
 		return Name{}, err
 	}
@@ -414,10 +496,11 @@ func (s *Store) Claim(name, key, session string, takeOver bool) (Name, error) {
 	var refusal error
 	var out Name
 	err := s.write(func(tx *sql.Tx) error {
-		var state, digest, holder string
+		var state, digest, holder, releasedBy string
 		var gen int64
-		err := tx.QueryRow(`SELECT n.state, n.key_digest, c.holder, c.generation FROM names n JOIN claims c USING(name) WHERE n.name = ?`, name).
-			Scan(&state, &digest, &holder, &gen)
+		var rec procid.Process
+		err := tx.QueryRow(`SELECT n.state, n.key_digest, c.holder, c.generation, c.released_by, c.holder_pid, c.holder_start, c.holder_exe FROM names n JOIN claims c USING(name) WHERE n.name = ?`, name).
+			Scan(&state, &digest, &holder, &gen, &releasedBy, &rec.PID, &rec.Start, &rec.Exe)
 		if errors.Is(err, sql.ErrNoRows) {
 			return refuse("not_found", "no name %s is registered", name)
 		} else if err != nil {
@@ -431,23 +514,42 @@ func (s *Store) Claim(name, key, session string, takeOver bool) (Name, error) {
 		case subtle.ConstantTimeCompare([]byte(Digest(key)), []byte(digest)) != 1:
 			refusal = refuse("key", "the key does not match the name %s", name)
 		case holder == session:
+			// The process this claim brings replaces the record, and a
+			// claim that brings none clears it: a session resumed where its
+			// client cannot be found must not keep an earlier client's
+			// process, which could read as gone while the session lives.
+			if _, err := tx.Exec(`UPDATE claims SET holder_pid = ?, holder_start = ?, holder_exe = ? WHERE name = ?`, proc.PID, proc.Start, proc.Exe, name); err != nil {
+				return err
+			}
 			out, err = get(tx, name)
 			return err
-		case holder != "" && !takeOver:
+		case holder != "" && !takeOver && s.holderState(rec) != procid.Gone:
 			refusal = refuse("held", "the name %s is held by another session; claim it with --take-over to take it over", name)
 		}
 		if refusal != nil {
 			return s.event(tx, name, name, "claim_refused", refusal.Error())
 		}
-		if _, err := tx.Exec(`UPDATE claims SET holder = ?, generation = ?, claimed_at = ? WHERE name = ?`, session, gen+1, s.now(), name); err != nil {
+		action, detail := "claimed", "session "+session
+		switch {
+		case holder == "" && releasedBy == session:
+			// The session whose end released the claim takes it back: no
+			// other claim came between, so its generation stays.
+			detail = "session " + session + " takes back the claim it released"
+		case holder != "" && takeOver:
+			gen++
+			action, detail = "taken_over", fmt.Sprintf("session %s replaces session %s", session, holder)
+		case holder != "":
+			gen++
+			action, detail = "replaced", fmt.Sprintf("session %s replaces session %s, whose client process %s (%d) is gone", session, holder, rec.Exe, rec.PID)
+		default:
+			gen++
+		}
+		if _, err := tx.Exec(`UPDATE claims SET holder = ?, generation = ?, claimed_at = ?, holder_pid = ?, holder_start = ?, holder_exe = ?, released_by = '', released_at = '' WHERE name = ?`,
+			session, gen, s.now(), proc.PID, proc.Start, proc.Exe, name); err != nil {
 			return err
 		}
 		if err := s.step("claim"); err != nil {
 			return err
-		}
-		action, detail := "claimed", "session "+session
-		if holder != "" {
-			action, detail = "taken_over", fmt.Sprintf("session %s replaces session %s", session, holder)
 		}
 		if err := s.event(tx, name, name, action, detail); err != nil {
 			return err

@@ -63,6 +63,9 @@ type waiterEnv struct {
 	settle     time.Duration
 	retry      time.Duration
 	retryFor   time.Duration
+	// watchRead, set only by tests, is told when the request's watch
+	// begins (true) and ends (false) a read of the session's state.
+	watchRead func(begins bool)
 }
 
 func waiterCmd(args []string) error {
@@ -253,7 +256,14 @@ func watchOpen(ctx context.Context, env waiterEnv, session string, cancel func()
 			// Only a missing file ends the waiter. Any other error, a lock
 			// not had in time included, is read again at the next tick: a
 			// cancel would lose a wake the service may have recorded.
-			if _, ok, err := waitstate.Read(env.root, session); err == nil && !ok {
+			if env.watchRead != nil {
+				env.watchRead(true)
+			}
+			_, ok, err := waitstate.Read(env.root, session)
+			if env.watchRead != nil {
+				env.watchRead(false)
+			}
+			if err == nil && !ok {
 				cancel()
 				stopped <- true
 				return

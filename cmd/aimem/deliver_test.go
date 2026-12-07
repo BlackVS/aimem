@@ -24,7 +24,8 @@ func (w *namesWorld) hook(event, session string, extra map[string]any) string {
 	raw, _ := json.Marshal(in)
 	var out bytes.Buffer
 	err := runDeliver(deliverEnv{call: namesSocket, root: w.root, dir: w.checkout, getenv: func(k string) string { return w.env[k] },
-		in: bytes.NewReader(raw), out: &out, deadline: time.Now().Add(time.Minute)})
+		in: bytes.NewReader(raw), out: &out, deadline: time.Now().Add(time.Minute), releaseBy: time.Now().Add(releaseBudget),
+		client: w.client})
 	if err != nil {
 		w.t.Fatalf("deliver: %v", err)
 	}
