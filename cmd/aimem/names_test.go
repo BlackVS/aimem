@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"aimem/internal/msgstore"
+	"aimem/internal/procid"
 	"aimem/internal/server"
 	"aimem/internal/store"
 )
@@ -51,6 +52,8 @@ type namesWorld struct {
 	env      map[string]string
 	log      *syncBuffer
 	srv      *server.Server
+	// client is the client process the start hook reports, nil for none.
+	client func() (procid.Process, bool)
 	// transcript holds every command's output and error, to prove that no
 	// key appears in any of them.
 	transcript strings.Builder

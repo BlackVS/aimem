@@ -401,9 +401,19 @@ func printName(w io.Writer, n msgstore.Name) {
 		fmt.Fprintf(w, "checkout: %s\n", n.Checkout)
 	}
 	fmt.Fprintf(w, "key:      %s\n", keyState(n))
-	if n.Holder != "" {
+	switch {
+	case n.Holder != "":
 		fmt.Fprintf(w, "claim:    session %s, claim %d, since %s\n", n.Holder, n.Claim, n.ClaimedAt)
-	} else {
+		// The process a later claim looks at to see whether this holder's
+		// client is gone; with none, only a take-over replaces the holder.
+		proc := n.HolderProcess
+		if proc == "" {
+			proc = "none recorded: only --take-over replaces this holder"
+		}
+		fmt.Fprintf(w, "process:  %s\n", proc)
+	case n.ReleasedBy != "":
+		fmt.Fprintf(w, "claim:    none; released at %s by the end of session %s, which takes it back as claim %d\n", n.ReleasedAt, n.ReleasedBy, n.Claim)
+	default:
 		fmt.Fprintln(w, "claim:    none")
 	}
 }

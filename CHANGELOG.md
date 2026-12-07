@@ -45,8 +45,32 @@ currently 27); a binary refuses a database newer than it understands.
   is the entry above; OpenCode's and Codex's come in later releases. See
   docs/MESSAGES.md, "Waking an idle session".
 
+- **A name is free for the next session in its checkout after its holder
+  ended.** A Claude Code session's clean end (`/exit`, `/clear`, the end
+  of a `claude -p` run, any `SessionEnd`) now releases its claim of the
+  checkout's name: `aimem wire` adds the delivery command at
+  `SessionEnd`, beside the waiter's entry, and the next session claims the
+  name at its start. A session that ends and resumes with its own id
+  takes its claim back unchanged. The start hook now gives the service
+  its client's process, and the service records it with the process's
+  start time; when a later claim finds the name held and that process
+  gone, it replaces the holder without `--take-over`, recorded as
+  `replaced`. Where the service cannot tell (no process recorded, a look
+  that fails, a platform other than Linux, macOS and Windows), the claim
+  is refused as before. `aimem names show` prints the recorded process.
+  Run `aimem wire` again in a wired checkout to add the `SessionEnd`
+  entry. docs/MESSAGES.md, "The claim and the session link".
+
 ### Data integrity
 
+- **The messages store moves to schema 7** for the holder's client
+  process and the session whose end released a claim. The migration adds
+  five columns to `claims` and rebuilds `name_events` with its rows and
+  its index, for the new records `released` and `replaced`, in one
+  transaction; an interrupted one leaves schema 6 whole and is completed
+  at the next open. A claim made before it has no process recorded and is
+  replaced only by `--take-over`. aimem 0.16.0 and earlier refuse to open
+  the migrated store, as below.
 - **The messages store moves to schema 6** for the waking settings and
   the record of wakes. The migration runs in one transaction when
   the service first opens the store, and an interrupted one is completed

@@ -221,15 +221,85 @@ in the directory bound to that name, or give `--key-file`.
 
 A session **claims** its name at its start, with the key, for its client's
 session id. For Claude Code the delivery hook (below) claims the
-checkout's name at every session start, never with `--take-over`; the
-command is for a take-over and for other clients.
+checkout's name at every session start, never with `--take-over`, and
+releases it at the session's end; the command is for a take-over and for
+other clients.
 
 - Without the right key, the claim is refused.
 - One live session holds a name at a time. A claim while another session
-  holds it is refused. `--take-over` replaces the holder, which is the way
-  after a session ended without a word, and is recorded. A repeated claim
-  by the session that holds the name changes nothing.
+  holds it is refused, unless that session's client process is gone
+  (below). `--take-over` replaces the holder in every case, and is
+  recorded. A repeated claim by the session that holds the name changes
+  nothing but the client process on record.
 - A disabled name, or one whose key was revoked, cannot be claimed.
+
+**When a claim ends.** A claim ends in one of these ways:
+
+- **A clean end.** Claude Code's `SessionEnd` hook runs the delivery
+  command, which asks the service to release the claim. The service
+  releases it only when this session id holds the name and the key
+  matches, and records `released`. It happens at `/exit`, at `/clear`
+  (which starts a new session id), at the end of every `claude -p` run,
+  and at every other reason the client gives. The next session started in
+  the checkout claims the name at its start, as a first session does.
+  The release waits at most one second for the service, since the client
+  ends a `SessionEnd` hook soon after it starts (about 1.25 to 1.5
+  seconds on Claude Code 2.1.337). A release the client cuts off has
+  either released the name or left it held, and a service that is not
+  running leaves it held; the exit stays quiet in every case.
+- **The same session comes back.** A session that ended and comes back
+  with its own id, with no other claim between, takes its claim back with
+  the same claim number, recorded as `claimed` ("takes back the claim it
+  released"). This is `claude -p --resume`, which ends and resumes one
+  session id at every run, and `claude --resume` after `/exit`. Keeping
+  the number matters only for a turn whose end did not run: the marks of
+  replies due (below) are written and ended within one turn. Between a
+  headless session's runs, `aimem names list` shows the name as not
+  claimed, which is true; messages sent meanwhile wait, as for any name.
+- **A holder whose client is gone.** The start hook gives the service
+  its client's process: the nearest process above the hook that is not
+  a shell, and only when it runs Claude Code's program (`claude`, or
+  `node` for an install that runs it as a script). The service reads that
+  process's start time itself and records both. When a later claim finds
+  the name held, and the holder's recorded process no longer runs, or
+  its process id now belongs to a process with another start time, the
+  claim replaces the holder without `--take-over`, recorded as
+  `replaced`. So a session whose client was killed, or whose terminal
+  closed, keeps its name until the next session in the checkout claims
+  it. A dead holder is found only then: there is no expiry and no
+  sweep. `aimem names claim` without `--take-over` replaces such a holder
+  too; it records no process of its own, so a claim made by that
+  command is replaced only by `--take-over`.
+- **Where the service cannot tell, the claim is refused.** No process
+  recorded (a person's claim, a client host that is not Claude Code's
+  program, or a claim made by aimem 0.16 or earlier), a process the service
+  may not look at, or any error of the look: the claim is refused as
+  before, and `--take-over` is the way. A host process that runs several
+  sessions and outlives them only makes the look find it alive. The look
+  is made on Linux (`/proc`), macOS (`kern.proc.pid`) and Windows (the
+  process's creation time); on any other platform every such claim is
+  refused.
+- **An operator's command.** Disabling a name and reissuing or revoking
+  its key end its claim, as before; the next claim gets a new claim
+  number.
+
+A session's end never releases a claim another session holds: after a
+take-over or a replacement, the old session's end changes nothing. One
+session id open in two clients at once (a session resumed in a second
+terminal while the first still runs) moves the recorded process to the
+second client, and either client's clean end releases the name; the other
+client's next prompt then says that the name is not claimed, and nothing
+sent is lost. `aimem names show` prints the recorded process (`process:
+claude, process 4242`) or that none is recorded, and after a release,
+which session released it.
+
+A checkout wired by aimem 0.16 or earlier has no `SessionEnd` entry for the delivery
+command: its claims are not released at a session's end until `aimem
+wire` is run there again, which adds it beside the waiter's own
+`SessionEnd` entry. The two entries are separate commands: the waiter's
+removes the session's waiting state, the delivery's releases the claim,
+and each works without the other. An aimem 0.16 or earlier run by the new
+entry ignores `SessionEnd`.
 - A second session started anywhere in the checkout, a subdirectory
   included, finds the same name, and is refused while the first one holds
   it: its hook prints that the name is held by another session, and its
@@ -1197,18 +1267,22 @@ the wake is still owed then; one that a delivery cleared, or another
 waiter gave, meanwhile gives none. Where the order cannot be told, the
 wake is owed: one wake too many, never one too few.
 
-Two orders give one wake too many, and both are accepted. In each, the
-woken turn's delivery asks the service and finds nothing, and no
-message is lost.
+Two orders give one wake too many, and both are accepted. In neither is
+a message lost; whether the woken turn has a message to give differs.
 
 - An owed wake is given without asking the service again. If a person
   turns waking off, or the name's claim moves to another session,
   inside the continuation, it is still given once. The service answered
   true for it while waking was on and the claim was this session's.
+  After waking was turned off, the message may still be unread, and
+  then the woken turn's delivery gives it. After the claim moved, the
+  woken turn's delivery is refused, since this session no longer acts
+  as the name, and gives nothing; the message waits for the new holder.
 - A delivery can begin between the service's record of a wake and the
   answer reaching the waiter, and give that message. The waiter then
   counts its answer as after the asking and wakes the session once, at
-  most once for a message. Telling these apart exactly needs the
+  most once for a message. The woken turn's delivery finds nothing: the
+  earlier delivery gave the message. Telling these apart exactly needs the
   service's own order of the two in its answer, which the waiting
   request does not carry. A stamp taken earlier, such as when the
   request began, would err the other way, toward a lost wake.

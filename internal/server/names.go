@@ -16,6 +16,7 @@ import (
 	"os/user"
 
 	"aimem/internal/msgstore"
+	"aimem/internal/procid"
 )
 
 // localRoutes are the routes of the socket listener alone.
@@ -28,6 +29,7 @@ func (s *Server) localRoutes() []Route {
 		{"PUT", "/v1/names/{name}/key", s.reissueNameKey, false},
 		{"DELETE", "/v1/names/{name}/key", s.revokeNameKey, false},
 		{"POST", "/v1/names/{name}/claim", s.claimName, false},
+		{"POST", "/v1/names/{name}/release", s.releaseName, false},
 		{"GET", "/v1/names/{name}/holder", s.nameHolder, false},
 		{"GET", "/v1/names/{name}/events", s.nameEvents, false},
 	}
@@ -241,17 +243,53 @@ func (s *Server) claimName(w http.ResponseWriter, r *http.Request) {
 		Key      string `json:"key"`
 		Session  string `json:"session"`
 		TakeOver bool   `json:"take_over"`
+		// PID is the claiming session's client process, as its start hook
+		// found it; 0 from a person's command.
+		PID int64 `json:"pid"`
 	}
 	if err := decodeName(w, r, &req); err != nil {
 		s.nameError(w, err)
 		return
 	}
-	n, err := db.Claim(r.PathValue("name"), req.Key, req.Session, req.TakeOver)
+	// The service reads the process itself, its start time included; one
+	// it cannot read is not recorded, and such a claim is never replaced
+	// automatically.
+	var proc procid.Process
+	if req.PID > 0 {
+		if p, st := procid.Lookup(req.PID); st == procid.Alive {
+			proc = p
+		}
+	}
+	n, err := db.ClaimAs(r.PathValue("name"), req.Key, req.Session, req.TakeOver, proc)
 	if err != nil {
 		s.nameError(w, err)
 		return
 	}
 	s.log.Info("name claimed", "name", n.Name, "claim_generation", n.Claim)
+	s.waits.signal()
+	s.ok(w, n)
+}
+
+// releaseName ends a claim at the end of the session that holds it.
+func (s *Server) releaseName(w http.ResponseWriter, r *http.Request) {
+	db, ok := s.messages(w)
+	if !ok {
+		return
+	}
+	var req struct {
+		Key     string `json:"key"`
+		Session string `json:"session"`
+	}
+	if err := decodeName(w, r, &req); err != nil {
+		s.nameError(w, err)
+		return
+	}
+	n, err := db.EndClaim(r.PathValue("name"), req.Key, req.Session)
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	s.log.Info("name released", "name", n.Name, "claim_generation", n.Claim)
 	s.waits.signal()
 	s.ok(w, n)
 }

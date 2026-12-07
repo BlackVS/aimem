@@ -24,6 +24,8 @@ import (
 	"strings"
 	"time"
 
+	"aimem/internal/procid"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -32,7 +34,7 @@ import (
 const timeLayout = "2006-01-02T15:04:05.000000Z"
 
 // schemaVersion is the version of messages.db this binary writes.
-const schemaVersion = 6
+const schemaVersion = 7
 
 // Dir is the directory of the store under the state root.
 func Dir(root string) string { return filepath.Join(root, "messages") }
@@ -48,6 +50,9 @@ type Store struct {
 	// unbounded, set only by tests that are not about the flood control,
 	// lifts the bounds of bounds.go; their own tests keep them.
 	unbounded bool
+	// checkProcess, set only by tests, replaces the look at a holder's
+	// recorded client process.
+	checkProcess func(procid.Process) procid.State
 }
 
 // Open opens (creating and migrating when needed) the store under root:
@@ -165,6 +170,11 @@ func (s *Store) migrate() error {
 	}
 	if v < 6 {
 		if err := migrate6(tx); err != nil {
+			return err
+		}
+	}
+	if v < 7 {
+		if err := migrate7(tx); err != nil {
 			return err
 		}
 	}

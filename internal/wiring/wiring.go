@@ -111,8 +111,10 @@ var stopHooks = []string{"Stop", "StopFailure", "PreCompact"}
 const guardedDeliverCommand = "command -v aimem >/dev/null 2>&1 && aimem deliver || true"
 
 // deliverEvents are the points of delivery (docs/DESIGN-agent-messaging.md,
-// section 5): a session's start, a new prompt and the end of a turn.
-var deliverEvents = []string{"SessionStart", "UserPromptSubmit", "Stop"}
+// section 5): a session's start, a new prompt and the end of a turn; and
+// the session's end, where the same command releases the session's claim
+// of the name (docs/MESSAGES.md, "The claim and the session link").
+var deliverEvents = []string{"SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"}
 
 const handoffTemplate = `# Session State
 

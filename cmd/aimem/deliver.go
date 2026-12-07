@@ -19,6 +19,7 @@ import (
 
 	"aimem/internal/adapter"
 	"aimem/internal/msgstore"
+	"aimem/internal/procid"
 	"aimem/internal/teamsession"
 )
 
@@ -46,7 +47,18 @@ type deliverEnv struct {
 	in       io.Reader
 	out      io.Writer
 	deadline time.Time
+	// releaseBy is when the release at a session's end stops waiting for
+	// the service: the client kills a SessionEnd hook soon (1.25 to 1.5 s
+	// after its start, seen on Claude Code 2.1.337).
+	releaseBy time.Time
+	// client finds the client process that ran the hook, for the claim's
+	// record.
+	client func() (procid.Process, bool)
 }
+
+// releaseBudget is the release's whole time from the hook's start,
+// connect included.
+const releaseBudget = time.Second
 
 func deliverCmd(args []string) error {
 	if len(args) > 0 {
@@ -62,6 +74,8 @@ func deliverCmd(args []string) error {
 	return runDeliver(deliverEnv{
 		call: namesSocket, root: stateRoot(), dir: dir, getenv: os.Getenv,
 		in: os.Stdin, out: os.Stdout, deadline: adapter.HookDeadline(),
+		releaseBy: adapter.HookDeadline().Add(releaseBudget - adapter.HookBudget),
+		client:    procid.Client,
 	})
 }
 
@@ -88,7 +102,7 @@ func runDeliver(env deliverEnv) error {
 		return nil
 	}
 	point, ok := hookPoints[in.Event]
-	if !ok {
+	if !ok && in.Event != "SessionEnd" {
 		return nil
 	}
 	// The checkout whose name the session uses: the project directory the
@@ -99,6 +113,10 @@ func runDeliver(env deliverEnv) error {
 		env.dir = pd
 	} else if in.Cwd != "" {
 		env.dir = in.Cwd
+	}
+	if in.Event == "SessionEnd" {
+		releaseAtEnd(env, in.Session)
+		return nil
 	}
 	// Only Claude Code gives CLAUDE_PROJECT_DIR, and only Claude Code has
 	// the waiter that reads the turn.
@@ -255,6 +273,39 @@ func refusedLine(code string) string {
 // safe depends on whose key a file holds, which the hook cannot know.
 const helpLine = "`aimem names help` lists the commands that register, bind and claim a name"
 
+// releaseAtEnd ends this session's claim of the checkout's name at the
+// session's end, so the next session in the checkout claims it at its
+// start. It prints nothing and waits for the service until releaseBy at
+// most: a request the client kills meanwhile has released the name or
+// left it held, both of which are safe. The service releases only a claim
+// this session id holds.
+func releaseAtEnd(env deliverEnv, session string) {
+	if msgstore.ValidSession(session) != nil {
+		return
+	}
+	id, err := msgstore.Resolve(env.root, env.dir, "", "", env.getenv)
+	if err != nil {
+		return
+	}
+	key, err := msgstore.ReadKey(id.KeyFile)
+	if err != nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		env.call(http.MethodPost, namePath(id.Name, "/release"), map[string]any{"key": key, "session": session})
+	}()
+	wait := time.Until(env.releaseBy)
+	if wait <= 0 {
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(wait):
+	}
+}
+
 // claimAtStart claims the checkout's name for this session, never taking
 // it from another session. A session that holds it already changes
 // nothing. When the claim is refused it gives the one line to print.
@@ -274,9 +325,21 @@ func claimAtStart(env deliverEnv, id msgstore.Identity, session string) (string,
 		return noMessages(msgstore.PointStart, fmt.Sprintf("the name %s cannot be claimed: %s. %s",
 			msgstore.Address(id.Name), keyFileState(id), helpLine)), false
 	}
-	code, data, err := env.call(http.MethodPost, namePath(id.Name, "/claim"), map[string]any{
-		"key": key, "session": session, "take_over": false,
-	})
+	req := map[string]any{"key": key, "session": session, "take_over": false}
+	if env.client != nil {
+		// The client's process, which the service records so that a later
+		// session can take the name once this one's client is gone.
+		if p, ok := env.client(); ok {
+			req["pid"] = p.PID
+		}
+	}
+	code, data, err := env.call(http.MethodPost, namePath(id.Name, "/claim"), req)
+	if _, sent := req["pid"]; sent && err == nil && code == http.StatusBadRequest {
+		// A service older than the field refuses it as unknown (it runs
+		// until restarted after an upgrade): the claim as it knows it.
+		delete(req, "pid")
+		code, data, err = env.call(http.MethodPost, namePath(id.Name, "/claim"), req)
+	}
 	if err != nil {
 		return "", false // the service is not running: no claim, nothing printed
 	}
