@@ -20,6 +20,7 @@ import (
 	"aimem/internal/adapter"
 	"aimem/internal/msgstore"
 	"aimem/internal/teamsession"
+	"aimem/internal/waitstate"
 )
 
 // hookInput is the part of a Claude Code or Codex hook's input the
@@ -33,6 +34,7 @@ type hookInput struct {
 	Cwd            string `json:"cwd"`
 	StopHookActive bool   `json:"stop_hook_active"`
 	AimemPoint     string `json:"aimem_point"`
+	Source         string `json:"source"`
 }
 
 // deliverEnv is what the delivery reads from its surroundings, so a test
@@ -87,18 +89,28 @@ func runDeliver(env deliverEnv) error {
 		return nil
 	}
 	point, ok := hookPoints[in.Event]
-	if !ok || (point == msgstore.PointStop && in.StopHookActive) {
-		// The end of a turn already refused once goes on: a turn is
-		// refused at most once.
+	if !ok {
 		return nil
 	}
 	// The checkout whose name the session uses: the project directory the
 	// client gives its hooks, as the MCP server's working directory is.
 	// The input's cwd follows the session's shell, so it is the fallback.
-	if pd := env.getenv("CLAUDE_PROJECT_DIR"); pd != "" {
+	pd := env.getenv("CLAUDE_PROJECT_DIR")
+	if pd != "" {
 		env.dir = pd
 	} else if in.Cwd != "" {
 		env.dir = in.Cwd
+	}
+	// Only Claude Code gives CLAUDE_PROJECT_DIR, and only Claude Code has
+	// the waiter that reads the turn.
+	claude := pd != ""
+	if claude {
+		markTurn(env, in, point)
+	}
+	if point == msgstore.PointStop && in.StopHookActive {
+		// The end of a turn already refused once goes on: a turn is
+		// refused at most once.
+		return nil
 	}
 	turn := ""
 	if point != msgstore.PointStop && (in.AimemPoint == msgstore.TurnPrompt || in.AimemPoint == msgstore.TurnContext) {
@@ -111,6 +123,10 @@ func runDeliver(env deliverEnv) error {
 	if point == msgstore.PointStop {
 		if !refuse {
 			return nil
+		}
+		if claude {
+			// The refused end goes on as a turn: no waiter may wake it.
+			setTurn(env, in.Session, waitstate.Running)
 		}
 		return json.NewEncoder(env.out).Encode(map[string]any{"decision": "block", "reason": text})
 	}

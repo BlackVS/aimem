@@ -1074,9 +1074,9 @@ an agent's session turns waking off, it reads
 The request a waiter sends is `POST /v1/messages/wait` on the local <!-- doc-check: skip -->
 socket with `name`, `session` and `wait_seconds` (1 to 600). The session
 must hold the name's claim, and is refused as delivery refuses
-otherwise. The request stays open until a message may wake the name, the
-claim moves to another session, its time ends or the service stops; it
-answers only `{"waits":true}` or `{"waits":false}`. While waking is off
+otherwise. The request stays open until a message may wake the name,
+until a check finds that the session no longer holds the claim, until its
+time ends or until the service stops; it answers only `{"waits":true}` or `{"waits":false}`. While waking is off
 for the name, the request stays open to its time and then answers
 false, so a waiter that asks again does not spin; turning waking on
 takes effect in a request already open, and turning it off does not end
@@ -1088,14 +1088,98 @@ messages database has schema 6, newer than this binary's 5", and every
 command on names, conversations and messages answers "the messages store
 is unavailable" until the service is upgraded again.
 
+### The waiter in Claude Code
+
+In a Claude Code session the hook `aimem waiter` waits in the background
+for a message that may wake the session's name, and wakes the session
+when one does. `aimem wire` adds it to a project's
+`.claude/settings.json` beside the delivery hook, with one command at
+three events:
+
+| Event | Entry | What the waiter does |
+| --- | --- | --- |
+| `SessionStart` (not after a compaction) | in the background, `asyncRewake`, timeout 86400 s | arms a waiter |
+| `Stop` | in the background, `asyncRewake`, timeout 86400 s | arms a waiter |
+| `SessionEnd` | plain | removes the session's state file; an armed waiter ends |
+
+The command is `command -v aimem >/dev/null 2>&1 && exec aimem waiter;
+exit 0`. Unlike the delivery's guard it does not end in `|| true`, which
+would turn the waiter's exit code 2 into 0. `aimem wire` adds the entries
+only when `claude --version` reports 2.1.286 or later, the version the
+waiter was observed on. Claude Code documents no first version of
+`asyncRewake`, so this is an observed floor, not a documented one. With
+no `claude` on `PATH`, or with an older one, the wiring writes nothing
+for the waiter and says why. The floor is checked on the machine that
+runs `aimem wire`, and `.claude/settings.json` is committed, so a
+collaborator's own Claude Code is not checked. What a Claude Code older
+than 2.1.286 does with the entries has not been observed.
+
+An armed waiter resolves the checkout's name as the delivery does, and
+does nothing in a checkout with no name or in a team conversation. It
+asks `POST /v1/messages/wait` with `wait_seconds` 60, again and again: <!-- doc-check: skip -->
+
+| Answer | What the waiter does |
+| --- | --- |
+| `{"waits":false}` | asks again, for up to 23 hours after it was armed; then it ends, and the next turn's end arms a new one |
+| `{"waits":true}` | wakes the session if no turn runs (below): it prints the line `aimem: a message from another agent waits for this session.` and ends with code 2, which starts a turn; that turn's end delivers the message as usual |
+| a refusal: the claim moved, the name is disabled, the store is unavailable, or a service without the route | ends quietly; the next turn's end arms a new one |
+| no answer: the service is not running or restarts | asks again every 2 seconds for up to 60 seconds, then ends quietly |
+
+The waking line is fixed text of aimem. It carries nothing of a message
+and asks the model for nothing; the message arrives by the delivery at
+the end of the woken turn, which refuses that end once with it, as for
+any message that asks for a reply. The waiter passes no approval or
+bypass flag and changes no permission of the session.
+
+The waiter never wakes a turn that runs. Whether one runs is kept in a
+state file for each session under the state root, in the directory
+`waiters`, which only the user can read:
+
+| Field | Written by | At |
+| --- | --- | --- |
+| `turn`: `idle` | `aimem deliver` | a session's start (not after a compaction, which may come inside a turn), and every turn's end |
+| `turn`: `running` | `aimem deliver` | a new prompt, before it asks the service; a turn's end it refuses, before it answers |
+| `turn`: `running` | `aimem waiter` | when it wakes the session |
+| `token`, `armed_at` | `aimem waiter` | when it is armed |
+
+The delivery's writes never fail or delay the delivery: a state that
+cannot be written is skipped. When the service answers true, it has
+recorded the wake already, and that message never wakes again. So the
+waiter first waits until 10 seconds have passed since the latest arming
+(the delivery hook's own timeout, so the verdict on the latest turn's
+end is in). Then it reads the turn under the state's lock. If the turn
+is `idle`, it marks it `running` and wakes the session. If a turn runs,
+it ends without a line, and that turn's end delivers the message. A
+waiter that cannot read its state ends quietly.
+
+Arming a new waiter ends the old one within 60 seconds: the old one
+finishes its open request and asks no more. It never wakes a running
+turn, and of two waiters open at once only one wakes the session.
+
+When the session ends, `SessionEnd` removes the state file and the
+waiter ends at once. A session whose client is killed gives no
+`SessionEnd`: the waiter watches the client's process and ends with it.
+Its state file, about 200 bytes, is removed at the next arming of any
+waiter once it has not changed for 48 hours.
+
+A session that stays idle longer than 23 hours is not woken until its
+next turn ends. After a turn that ended in an API error (`StopFailure`,
+whose exit code Claude Code ignores) no waiter is armed until the next
+turn ends. A one-shot `claude -p` exits after its answer, so it is
+never woken, and its waiter ends with it.
+
+To take the waiter out of a project, remove from `.claude/settings.json`
+the three entries whose command is exactly the one above. A later
+`aimem wire` adds them again.
+
 ## Not yet
 
 - The status `expired`, and a search for it: it comes with `reply_by`
   and retention.
 - Listing the messages further up a thread by pages: they are read with
   `find` `thread` on the message the notice names.
-- Delivery after a tool call in Claude Code, and the waiters in the
-  clients that wake an idle session (the service's part is above).
+- Delivery after a tool call in Claude Code, and the waiters of
+  OpenCode and Codex that wake an idle session (Claude Code's is above).
 - Telling a sender that a recipient's name is disabled
   (`undeliverable`), which comes with `expired`.
 - The rest of the flood control: repeated texts, a bound on

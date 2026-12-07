@@ -1,0 +1,308 @@
+package main
+
+// aimem waiter: the hook that wakes an idle Claude Code session when the
+// local service says that a message may wake its name (docs/MESSAGES.md,
+// "The waiter in Claude Code"; docs/DESIGN-agent-messaging.md, section 6a).
+// Claude Code runs it in the background (asyncRewake) at a session's start
+// and at each turn's end. It asks POST /v1/messages/wait again and again;
+// on {"waits":true} it prints waiterLine and exits with code 2, which
+// starts a turn, and the ordinary delivery gives the message at that
+// turn's end. Everything else ends it quietly with code 0. At SessionEnd
+// it removes the session's state file and ends at once.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"time"
+
+	"aimem/internal/msgstore"
+	"aimem/internal/teamsession"
+	"aimem/internal/uuidv7"
+	"aimem/internal/waitstate"
+)
+
+// waiterLine is the one line that wakes a session. It is fixed text: it
+// carries nothing of a message and asks the model for nothing.
+const waiterLine = "aimem: a message from another agent waits for this session."
+
+// The waiter's times.
+const (
+	waitAsk        = 60                     // wait_seconds of one request
+	waiterLife     = 23 * time.Hour         // under the entry's timeout of 24 h
+	waiterTick     = time.Second            // how often an open request reads the state
+	waiterSettle   = 10 * time.Second       // the delivery hook's timeout: its verdict on the turn is in by then
+	waiterRetry    = 2 * time.Second        // between asks while the service does not answer
+	waiterRetryFor = 60 * time.Second       // then the waiter ends; the next turn's end arms a new one
+	waiterLockWait = 2 * time.Second        // the waiter's wait for the state's lock
+	turnLockWait   = 100 * time.Millisecond // the delivery's: it never waits longer for the state
+	staleState     = 48 * time.Hour         // a state file unchanged this long is a killed session's
+)
+
+// waiterEnv is what the waiter reads from its surroundings, so a test runs
+// it against a real service with short times.
+type waiterEnv struct {
+	wait       func(ctx context.Context, body any) (int, []byte, error)
+	root       string
+	dir        string
+	getenv     func(string) string
+	in         io.Reader
+	clientGone <-chan struct{} // closed when the client process is gone; nil: never
+	ask        int             // wait_seconds of one request
+	life       time.Duration
+	tick       time.Duration
+	settle     time.Duration
+	retry      time.Duration
+	retryFor   time.Duration
+}
+
+func waiterCmd(args []string) error {
+	if len(args) > 0 {
+		return fmt.Errorf("waiter takes no arguments: it reads the client's hook input")
+	}
+	if teamsession.Active() {
+		return nil // messages are not offered in a team conversation
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return nil
+	}
+	env := waiterEnv{
+		wait: socketWait, root: stateRoot(), dir: dir, getenv: os.Getenv, in: os.Stdin,
+		ask: waitAsk, life: waiterLife, tick: waiterTick, settle: waiterSettle, retry: waiterRetry, retryFor: waiterRetryFor,
+	}
+	env.clientGone = watchClient()
+	if runWaiter(env) {
+		fmt.Fprintln(os.Stderr, waiterLine)
+		os.Exit(2)
+	}
+	return nil
+}
+
+// runWaiter reports whether to wake the session. Its errors are never the
+// session's: every failure ends it quietly.
+func runWaiter(env waiterEnv) bool {
+	raw, err := io.ReadAll(io.LimitReader(env.in, 1<<20))
+	if err != nil {
+		return false
+	}
+	var in hookInput
+	if json.Unmarshal(raw, &in) != nil || msgstore.ValidSession(in.Session) != nil {
+		return false
+	}
+	switch in.Event {
+	case "SessionEnd":
+		waitstate.Remove(env.root, in.Session, waiterLockWait)
+		return false
+	case "SessionStart":
+		if in.Source == "compact" {
+			return false // a compaction may come inside a turn; the waiter armed before goes on
+		}
+	case "Stop":
+	default:
+		return false
+	}
+	if pd := env.getenv("CLAUDE_PROJECT_DIR"); pd != "" {
+		env.dir = pd
+	} else if in.Cwd != "" {
+		env.dir = in.Cwd
+	}
+	id, err := msgstore.Resolve(env.root, env.dir, "", "", env.getenv)
+	if err != nil {
+		return false // no name here, or one that cannot be read: nothing to wait for
+	}
+	token := uuidv7.New()
+	start := time.Now()
+	if waitstate.Update(env.root, in.Session, waiterLockWait, func(s *waitstate.State, _ bool) bool {
+		s.Token, s.ArmedAt = token, start.UTC()
+		return true
+	}) != nil {
+		return false
+	}
+	waitstate.Prune(env.root, start.Add(-staleState), waiterLockWait)
+	return waitLoop(env, id.Name, in.Session, token, start.Add(env.life))
+}
+
+// waitLoop asks until a message may wake the name, and then decides by
+// the turn. A waiter whose token was replaced finishes its open request
+// and asks no more.
+func waitLoop(env waiterEnv, name, session, token string, end time.Time) bool {
+	var failing time.Time
+	for time.Now().Before(end) {
+		s, ok, err := waitstate.Read(env.root, session)
+		if err != nil || !ok || s.Token != token {
+			return false
+		}
+		ask := min(env.ask, int(time.Until(end)/time.Second))
+		if ask < 1 {
+			return false
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		stopped := make(chan bool, 1)
+		go watchOpen(ctx, env, session, cancel, stopped)
+		code, data, err := env.wait(ctx, map[string]any{"name": name, "session": session, "wait_seconds": ask})
+		cancel()
+		if <-stopped {
+			return false // the session ended, or its client is gone
+		}
+		if err != nil || code >= 500 {
+			// The service restarts or is not running: ask again for a while.
+			if failing.IsZero() {
+				failing = time.Now()
+			}
+			if time.Since(failing) >= env.retryFor || !env.sleep(env.retry) {
+				return false
+			}
+			continue
+		}
+		failing = time.Time{}
+		if code != http.StatusOK {
+			return false // refused (the claim, the name, the store) or a service without the route
+		}
+		var a struct {
+			Waits *bool `json:"waits"`
+		}
+		if json.Unmarshal(data, &a) != nil || a.Waits == nil {
+			return false
+		}
+		if *a.Waits {
+			return fire(env, session)
+		}
+	}
+	return false
+}
+
+// watchOpen cancels the open request when the session's file is gone or
+// the client is, and reports which happened on stopped once ctx ends.
+func watchOpen(ctx context.Context, env waiterEnv, session string, cancel func(), stopped chan<- bool) {
+	t := time.NewTicker(env.tick)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			stopped <- false
+			return
+		case <-env.clientGone:
+			cancel()
+			stopped <- true
+			return
+		case <-t.C:
+			if _, ok, err := waitstate.Read(env.root, session); err != nil || !ok {
+				cancel()
+				stopped <- true
+				return
+			}
+		}
+	}
+}
+
+// fire decides, after the service recorded a wake, whether to wake the
+// session. The record is made: a message it covers never wakes again. So
+// the waiter leaves only while a turn runs, whose end delivers the
+// message. Until the delivery's verdict on the latest turn's end is in
+// (the settle after the latest arming) it waits; then it wakes an idle
+// session and marks it running, so no second waiter wakes it again.
+func fire(env waiterEnv, session string) bool {
+	for {
+		var wake, leave bool
+		var due time.Time
+		err := waitstate.Update(env.root, session, waiterLockWait, func(s *waitstate.State, ok bool) bool {
+			if !ok {
+				leave = true
+				return false
+			}
+			if d := s.ArmedAt.Add(env.settle); time.Now().Before(d) {
+				due = d
+				return false
+			}
+			if s.Turn != waitstate.Idle {
+				leave = true
+				return false
+			}
+			s.Turn, s.TurnAt = waitstate.Running, time.Now().UTC()
+			wake = true
+			return true
+		})
+		if err != nil || leave {
+			return false
+		}
+		if wake {
+			return true
+		}
+		if !env.sleep(time.Until(due)) {
+			return false
+		}
+	}
+}
+
+// sleep waits d; false when the client went away meanwhile.
+func (env waiterEnv) sleep(d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-env.clientGone:
+		return false
+	}
+}
+
+// socketWait is the waiter's request to the local service. The client's
+// usual 30 s bound would end a request of 60 s, so this one is bounded by
+// the request's own time and a margin.
+func socketWait(ctx context.Context, body any) (int, []byte, error) {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return 0, nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, (waitAsk+30)*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://aimem/v1/messages/wait", bytes.NewReader(raw))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	c := client()
+	c.Timeout = 0
+	resp, err := c.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	return resp.StatusCode, data, err
+}
+
+// markTurn records, for the waiter, what the delivery's point says of the
+// turn. A start after a compaction says nothing: it may come inside a turn.
+func markTurn(env deliverEnv, in hookInput, point string) {
+	switch point {
+	case msgstore.PointStart:
+		if in.Source != "compact" {
+			setTurn(env, in.Session, waitstate.Idle)
+		}
+	case msgstore.PointPrompt:
+		setTurn(env, in.Session, waitstate.Running)
+	case msgstore.PointStop:
+		setTurn(env, in.Session, waitstate.Idle)
+	}
+}
+
+// setTurn writes the session's turn for a checkout with a name. It never
+// fails the delivery and waits for the lock at most turnLockWait.
+func setTurn(env deliverEnv, session, turn string) {
+	if msgstore.ValidSession(session) != nil {
+		return
+	}
+	if _, err := msgstore.Resolve(env.root, env.dir, "", "", env.getenv); err != nil {
+		return
+	}
+	waitstate.Update(env.root, session, turnLockWait, func(s *waitstate.State, _ bool) bool {
+		s.Turn, s.TurnAt = turn, time.Now().UTC()
+		return true
+	})
+}

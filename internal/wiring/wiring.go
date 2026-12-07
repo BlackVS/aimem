@@ -137,6 +137,7 @@ func Check(dir string, o Options) Report {
 	r.Findings = append(r.Findings, checkHandoff(dir, o.Repair))
 	r.Findings = append(r.Findings, checkHooks(dir, filepath.Join(dir, ".claude", "settings.json"), "Claude Code", o)...)
 	r.Findings = append(r.Findings, checkDeliverHooks(dir, filepath.Join(dir, ".claude", "settings.json"), o.Repair))
+	r.Findings = append(r.Findings, checkWaiterHooks(dir, filepath.Join(dir, ".claude", "settings.json"), o.Repair))
 	r.Findings = append(r.Findings, checkHooks(dir, filepath.Join(dir, ".codex", "hooks.json"), "Codex", o)...)
 	r.Findings = append(r.Findings, checkMCPJSON(dir, filepath.Join(dir, ".mcp.json"), o.Repair))
 	r.Findings = append(r.Findings, checkOpenCode(dir, filepath.Join(dir, "opencode.json"), o.Repair)...)
@@ -279,9 +280,10 @@ func checkHooks(root, path, client string, o Options) []Finding {
 			continue
 		}
 		// Decoded, not text-matched: `[ ]`, a multi-line empty array and
-		// null hold no hook. The delivery's entry journals nothing.
+		// null hold no hook. The delivery's and the waiter's entries
+		// journal nothing.
 		var list []hookEntry
-		if json.Unmarshal(raw, &list) != nil || slices.ContainsFunc(list, func(e hookEntry) bool { return ev != "Stop" || !isDeliverEntry(e) }) {
+		if json.Unmarshal(raw, &list) != nil || slices.ContainsFunc(list, func(e hookEntry) bool { return ev != "Stop" || !isDeliverEntry(e) && !isWaiterEntry(e) }) {
 			present = append(present, ev)
 		}
 	}

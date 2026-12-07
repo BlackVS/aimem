@@ -15,6 +15,19 @@ currently 27); a binary refuses a database newer than it understands.
 
 ### Added
 
+- **An idle Claude Code session is woken when a message waits for its
+  name.** `aimem wire` adds the hook `aimem waiter` to a project's
+  `.claude/settings.json`, in the background (`asyncRewake`) at
+  `SessionStart` and `Stop`, plus a `SessionEnd` entry. It is added only
+  when `claude --version` is 2.1.286 or later. The waiter asks the local
+  service again and again, and when a message that may wake the name
+  waits, it wakes the session with one fixed line that carries nothing of
+  the message; the end of the woken turn delivers the message. It never
+  wakes a running turn: `aimem deliver` now records, in an owner-only
+  state file per session, whether a turn runs. Waking stays off for every
+  name until the operator runs `aimem names wake on NAME`. See
+  docs/MESSAGES.md, "The waiter in Claude Code".
+
 - **The local service can tell a waiter that a message may wake its
   session (rules W1 to W3).** `POST /v1/messages/wait` on the socket
   holds the request until a message that asks for a reply or is marked
@@ -26,9 +39,9 @@ currently 27); a binary refuses a database newer than it understands.
   bound are a person's commands, refused from an agent's session as the
   release of a hold is (W4); off is open to any caller. Every wake, and
   every message that stayed over the bound, is recorded once and listed
-  by `aimem names wakes`, without any message text. No client waits yet:
-  the waiters come in later releases. See docs/MESSAGES.md, "Waking an
-  idle session".
+  by `aimem names wakes`, without any message text. Claude Code's waiter
+  is the entry above; OpenCode's and Codex's come in later releases. See
+  docs/MESSAGES.md, "Waking an idle session".
 
 ### Data integrity
 

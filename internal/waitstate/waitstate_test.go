@@ -1,0 +1,164 @@
+package waitstate
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+
+	"aimem/internal/filelock"
+	"aimem/internal/privatefile"
+)
+
+func TestUpdateReadRemove(t *testing.T) {
+	root := t.TempDir()
+	if _, ok, err := Read(root, "S1"); ok || err != nil {
+		t.Fatalf("before any write: %v %v", ok, err)
+	}
+	at := time.Now().UTC().Truncate(time.Millisecond)
+	if err := Update(root, "S1", time.Second, func(s *State, ok bool) bool {
+		if ok {
+			t.Fatal("a first write found a file")
+		}
+		s.Turn, s.TurnAt = Idle, at
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// fn returning false writes nothing.
+	if err := Update(root, "S1", time.Second, func(s *State, ok bool) bool {
+		s.Turn = Running
+		return false
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s, ok, err := Read(root, "S1")
+	if err != nil || !ok || s.Turn != Idle || !s.TurnAt.Equal(at) || s.Token != "" {
+		t.Fatalf("%+v %v %v", s, ok, err)
+	}
+	if err := Remove(root, "S1", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := Remove(root, "S1", time.Second); err != nil {
+		t.Fatalf("a second remove: %v", err)
+	}
+	if _, ok, _ := Read(root, "S1"); ok {
+		t.Fatal("removed file still read")
+	}
+}
+
+// The directory and every file are the current user's alone.
+func TestOwnerOnly(t *testing.T) {
+	root := t.TempDir()
+	if err := Update(root, "S1", time.Second, func(s *State, _ bool) bool { s.Turn = Idle; return true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := privatefile.Check(Path(root, "S1")); err != nil {
+		t.Fatalf("the state file: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		fi, err := os.Stat(Dir(root))
+		if err != nil || fi.Mode().Perm() != 0o700 {
+			t.Fatalf("the directory: %v %v", fi.Mode(), err)
+		}
+	} else {
+		// Protected (P), one entry: the current user, inherited by files
+		// and directories created inside.
+		dacl, me := dirDACL(t, Dir(root))
+		if want := "D:P(A;OICI;FA;;;" + me + ")"; dacl != want {
+			t.Fatalf("the directory's DACL: %s, want %s", dacl, want)
+		}
+	}
+}
+
+// Session ids with characters a file name cannot hold, or "." and "..",
+// each get their own file inside the directory.
+func TestPathOfAnySession(t *testing.T) {
+	root := t.TempDir()
+	seen := map[string]bool{}
+	for _, id := range []string{".", "..", "a:b", "A", "a"} {
+		p := Path(root, id)
+		if filepath.Dir(p) != Dir(root) || seen[p] {
+			t.Fatalf("%q: %s", id, p)
+		}
+		seen[p] = true
+	}
+}
+
+// A damaged file is an error to Read (the waiter ends quietly) and is
+// replaced by the next Update.
+func TestDamagedFile(t *testing.T) {
+	root := t.TempDir()
+	if err := Update(root, "S1", time.Second, func(s *State, _ bool) bool { s.Turn = Idle; return true }); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range [][]byte{[]byte("{"), make([]byte, maxFile+10)} {
+		if err := os.WriteFile(Path(root, "S1"), bad, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := Read(root, "S1"); !errors.Is(err, ErrDamaged) {
+			t.Fatalf("damaged read: %v", err)
+		}
+		if err := Update(root, "S1", time.Second, func(s *State, ok bool) bool {
+			if ok {
+				t.Fatal("a damaged file counted as a state")
+			}
+			s.Turn = Running
+			return true
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if s, ok, err := Read(root, "S1"); err != nil || !ok || s.Turn != Running {
+			t.Fatalf("after the repair: %+v %v %v", s, ok, err)
+		}
+	}
+}
+
+// The lock is waited for at most the given time.
+func TestLockWait(t *testing.T) {
+	root := t.TempDir()
+	if err := Update(root, "S1", time.Second, func(*State, bool) bool { return false }); err != nil {
+		t.Fatal(err)
+	}
+	lf, err := os.OpenFile(filepath.Join(Dir(root), ".lock"), os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lf.Close()
+	if ok, err := filelock.TryLock(lf); !ok || err != nil {
+		t.Fatalf("lock: %v %v", ok, err)
+	}
+	start := time.Now()
+	err = Update(root, "S1", 100*time.Millisecond, func(*State, bool) bool { t.Fatal("ran without the lock"); return false })
+	if !errors.Is(err, errBusy) || time.Since(start) > 2*time.Second {
+		t.Fatalf("%v after %s", err, time.Since(start))
+	}
+	filelock.Unlock(lf)
+}
+
+func TestPrune(t *testing.T) {
+	root := t.TempDir()
+	for _, id := range []string{"old", "new"} {
+		if err := Update(root, id, time.Second, func(s *State, _ bool) bool { s.Turn = Idle; return true }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-49 * time.Hour)
+	if err := os.Chtimes(Path(root, "old"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := Prune(root, time.Now().Add(-48*time.Hour), time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := Read(root, "old"); ok {
+		t.Fatal("the stale file was kept")
+	}
+	if _, ok, _ := Read(root, "new"); !ok {
+		t.Fatal("a fresh file was removed")
+	}
+	if _, err := os.Stat(filepath.Join(Dir(root), ".lock")); err != nil {
+		t.Fatalf("the lock file: %v", err)
+	}
+}
