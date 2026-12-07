@@ -638,9 +638,20 @@ function Install-User {
       "(before 1.14 it would stop OpenCode at startup), so $OcPluginDir\aimem.ts was not installed or updated. " +
       'Upgrade OpenCode, then re-run this install.')
   } else {
-    Say "OpenCode global plugin -> $OcPluginDir\aimem.ts"
-    New-Item -ItemType Directory -Force $OcPluginDir | Out-Null
-    Copy-Item (Join-Path $RepoDir '.opencode\plugin\aimem.ts') (Join-Path $OcPluginDir 'aimem.ts') -Force
+    # An unchanged plugin is not written again: OpenCode reloads the plugin
+    # when its file is replaced, which ends every waiter of a running
+    # OpenCode until each session's next prompt (docs/MESSAGES.md).
+    $ocSrc = Join-Path $RepoDir '.opencode\plugin\aimem.ts'
+    $ocDst = Join-Path $OcPluginDir 'aimem.ts'
+    $ocSame = (Test-Path -LiteralPath $ocDst -PathType Leaf) -and
+      ((Get-FileHash -LiteralPath $ocSrc -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $ocDst -Algorithm SHA256).Hash)
+    if ($ocSame) {
+      Say "OpenCode global plugin unchanged: $ocDst"
+    } else {
+      Say "OpenCode global plugin -> $ocDst"
+      New-Item -ItemType Directory -Force $OcPluginDir | Out-Null
+      Copy-Item $ocSrc $ocDst -Force
+    }
   }
 
   # Codex CLI: same checkpoint hooks, user-level (loads regardless of

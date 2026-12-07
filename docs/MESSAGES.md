@@ -1097,8 +1097,8 @@ the operator's service, as a team's headless member sessions do.
 A session that is open and idle can be woken when a message that may
 wake it waits for the name it holds (rules W1 to W4 of
 docs/DESIGN-agent-messaging.md, section 6a). The local service answers
-the question "does such a message wait?"; the waiters in the clients that
-ask it come in later releases. A wake is a hint and never the carrier:
+the question "does such a message wait?"; the waiters of Claude Code and
+OpenCode ask it (below), and Codex's comes in a later release. A wake is a hint and never the carrier:
 the woken turn gets the message by the ordinary delivery above, and a
 wake that is lost changes nothing.
 
@@ -1334,14 +1334,108 @@ To take the waiter out of a project, remove from `.claude/settings.json`
 the entries whose command is exactly the one above. A later
 `aimem wire` adds them again.
 
+### The waiter in OpenCode
+
+In an OpenCode 2.x session, aimem's OpenCode plugin (the one the client
+install puts at `~/.config/opencode/plugins/aimem.ts`, "Delivery into an
+OpenCode session" above) holds the waiter itself. Nothing is wired for
+it, and waking stays off until the operator turns it on for the name.
+The plugin for OpenCode 1.x has no waiter.
+
+The plugin arms one waiter per session. It arms it at the first ask
+that the service answers as the session's name: an ask that gives
+nothing or a delivery, at a prompt, before a model request or at a
+turn's end. An ask that gets a line instead (the name held by another
+session, not claimed by this one) arms nothing. A session is woken only
+after its first prompt in a running plugin, since that prompt's ask
+takes the name's claim and a wait needs it.
+
+The waiter runs `aimem waiter --once` again and again. That command
+resolves the checkout's name as the delivery does, asks
+`POST /v1/messages/wait` once with `wait_seconds` 60 and prints one <!-- doc-check: skip -->
+word:
+
+| Word | When | What the waiter does |
+| --- | --- | --- |
+| `waits` | the service answered true and recorded the wake | wakes the session (below), then asks again |
+| `none` | the service answered false | asks again; after an answer within 3 seconds, only after a pause |
+| `refused` | 400 or 403: the session does not hold the name (taken over, the name disabled, its key changed), or the request was refused | ends; the session's next ask answered as the name arms it again |
+| `unsupported` | 404 or an answer that is not the route's (a service without the request), no name in the checkout, a team conversation, or an `aimem` without `--once` | ends, and the plugin arms no waiter until it is loaded again |
+| `unavailable` | no service, a 5xx, a 429, any other status, or a run past 75 seconds | asks again after a pause of 2 seconds, doubling up to 30, for as long as the plugin runs |
+
+The pause after a quick `none` keeps the waiter from spinning where the
+service answers false at once: when the claim moves while a request is
+open, and when the service stops.
+
+The waiter wakes the session by OpenCode's call that puts an item into
+a session, with `resume`: the item is the fixed line `aimem: a message
+from another agent waits for this session.`, which carries nothing of a
+message and asks the model for nothing. On OpenCode 2.4.2, observed on
+the lab:
+
+- an idle session starts one turn; the plugin's delivery before its
+  model request gives the message, and the terminal shows the model's
+  answer, not the line;
+- in a turn that runs, the item joins that turn: nothing is interrupted
+  and no second turn starts, and the turn's next step gets the message;
+- text standing unsent in the terminal's input stays as it was, and the
+  woken turn runs above it.
+
+The plugin does not record the line as the person's request in the
+journal, also when two wakes wait to be taken into the session.
+
+The service records a wake when it answers true, and a message with a
+record never wakes again. A woken turn that does not deliver the message
+(its delivery failed) starts no second one: the message comes at the
+next ordinary point. If a delivery point gives the message between the
+service's answer and the wake, the woken turn has nothing to deliver,
+and the model answers the line alone. Claude Code's waiter has the same
+case.
+
+Where the session lives decides how long it can be woken:
+
+- **OpenCode's background server** (the default): the plugin runs in
+  the server, which outlives every terminal. A session there is woken
+  while it holds the name, with or without a terminal attached, and also
+  after an `opencode run` has ended. Turning waking off for the name
+  (`aimem names wake off`), or disabling the name, stops it. The server
+  reports no session's end to the plugin, so a session's waiter stays
+  until the claim moves or the server stops.
+- **A private server** (`--standalone`): the plugin runs in the client's
+  process, and its waiters end with it.
+
+A waiter does not survive the plugin. When the plugin is loaded again
+(its file replaced, as an install or an upgrade that changes it does)
+or OpenCode's server restarts, every session there has no waiter until
+its next prompt, and a session with no terminal until someone prompts
+it. To have it woken again, send the session a prompt. The client
+install does not rewrite a plugin file whose content is unchanged, so an
+install or upgrade that leaves the plugin as it was leaves the waiters
+running.
+
+A running request ends when the plugin stops it or goes away: the
+command ends its request when its standard input ends, and the plugin
+kills one still running 2 seconds later. On Linux a child whose OpenCode
+was killed saw its input end at once (observed on the lab). On Windows
+this was not observed with OpenCode's own runtime; there the bound is
+the request itself: one `--once` run asks once, for at most 60 seconds.
+
+Not observed: what happens to the item when the person interrupts a turn
+after the item joined it and before that turn's next step. The message
+stays deliverable either way and comes at the next ordinary point.
+
+An earlier plugin with this service has no waiter and delivers as
+before. This plugin with an `aimem` or a service without the waiting
+request arms no waiter (`unsupported`), and delivers as before.
+
 ## Not yet
 
 - The status `expired`, and a search for it: it comes with `reply_by`
   and retention.
 - Listing the messages further up a thread by pages: they are read with
   `find` `thread` on the message the notice names.
-- Delivery after a tool call in Claude Code, and the waiters of
-  OpenCode and Codex that wake an idle session (Claude Code's is above).
+- Delivery after a tool call in Claude Code, and the waiter of Codex
+  that wakes an idle session (Claude Code's and OpenCode's are above).
 - Telling a sender that a recipient's name is disabled
   (`undeliverable`), which comes with `expired`.
 - The rest of the flood control: repeated texts, a bound on

@@ -421,6 +421,80 @@ function askDeliver(directory: string, event: string, sessionID: string, label?:
   })
 }
 
+// The waiter (docs/MESSAGES.md, "The waiter in OpenCode"). WAKE_LINE is
+// the service's fixed line (cmd/aimem waiterLine): it carries nothing of a
+// message and asks the model for nothing. A run of `aimem waiter --once`
+// asks the service for at most 60 s; WAIT_RUN_MS kills one that runs on.
+// An answer of `none` sooner than WAIT_FAST_MS counts as `unavailable`, so
+// a service that answers false at once (the claim lost while a request was
+// open, the service stopping) is asked after a backoff, never in a loop.
+const WAKE_LINE = "aimem: a message from another agent waits for this session."
+const WAIT_RUN_MS = 75_000
+const WAIT_FAST_MS = 3_000
+const WAIT_KILL_MS = 2_000
+const WAIT_BACKOFF_MIN_MS = 2_000
+const WAIT_BACKOFF_MAX_MS = 30_000
+const WAIT_WORDS = new Set(["waits", "none", "refused", "unsupported", "unavailable"])
+
+type WaitWord = "waits" | "none" | "refused" | "unsupported" | "unavailable"
+
+// askWait runs `aimem waiter --once` for one session and gives its word
+// and how long it ran, or undefined when signal stopped it. stdin stays
+// open while the request runs: the child ends its request when stdin
+// ends, which is how a stop, the plugin's teardown or the host's death
+// reach it. A run that exits non-zero without a word is an aimem without
+// this mode (unsupported); any other run without one of the words, or one
+// past WAIT_RUN_MS, is unavailable.
+function askWait(directory: string, sessionID: string, signal: AbortSignal): Promise<{ word: WaitWord; ms: number } | undefined> {
+  return new Promise((resolve) => {
+    const started = Date.now()
+    let done = false
+    let child: any
+    // Ending stdin lets the child cancel its request and exit by itself; a
+    // child still running WAIT_KILL_MS later is killed.
+    const finish = (word: WaitWord | undefined) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      signal.removeEventListener("abort", onAbort)
+      try {
+        child?.stdin?.end()
+        if (child && child.exitCode === null && child.signalCode === null) {
+          const t = setTimeout(() => {
+            try {
+              if (child.exitCode === null && child.signalCode === null) child.kill()
+            } catch {}
+          }, WAIT_KILL_MS) as any
+          t.unref?.()
+        }
+      } catch {}
+      resolve(word === undefined || signal.aborted ? undefined : { word, ms: Date.now() - started })
+    }
+    const onAbort = () => finish(undefined)
+    const timer = setTimeout(() => finish("unavailable"), WAIT_RUN_MS)
+    if (signal.aborted) return finish(undefined)
+    signal.addEventListener("abort", onAbort, { once: true })
+    try {
+      const env: NodeJS.ProcessEnv = { ...process.env }
+      delete env.CLAUDE_PROJECT_DIR
+      const bin = aimemBin(directory)
+      if (!bin) return finish("unsupported")
+      child = spawn(bin, ["waiter", "--once"], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true, cwd: directory, env })
+      child.on("error", () => finish("unavailable"))
+      const output = readOutput(child)
+      child.on("close", (code: number | null) => {
+        const word = (output() ?? "").trim()
+        if (WAIT_WORDS.has(word)) return finish(word as WaitWord)
+        finish(code !== 0 && code !== null ? "unsupported" : "unavailable")
+      })
+      child.stdin.on("error", () => {})
+      child.stdin.write(JSON.stringify({ session_id: sessionID, cwd: directory }) + "\n")
+    } catch {
+      finish("unavailable")
+    }
+  })
+}
+
 // recallFailure runs `aimem failure-recall`, the Claude Code hook (#219),
 // with the failure as that hook's payload, and returns the context it
 // prints, or "" when it prints nothing, fails or times out. The query,
@@ -957,6 +1031,9 @@ async function setupV2(ctx: any) {
   // 2.4.2): without them nothing is asked, since the service records what
   // it answers as put in.
   const canDeliver = typeof ctx.session.synthetic === "function" && typeof ctx.session.prompt === "function"
+  // Aborted at teardown (the host's end, or a reload of this file): it ends
+  // the event stream and every waiter, whose child sees its stdin end.
+  const controller = new AbortController()
   const claimed = new Set<string>() // sessions whose first ask (a start) completed in this process
   const reclaim = new Set<string>() // sessions whose next prompt asks as the start again
   const quiet = new Set<string>() // sessions whose ask failed in the running turn: no more asks before a request
@@ -981,15 +1058,21 @@ async function setupV2(ctx: any) {
     const event = point === "stop" ? "Stop" : start ? "SessionStart" : "UserPromptSubmit"
     const a = await askDeliver(directory, event, sid, promptHooked && point !== "stop" ? point : undefined)
     if (a.missing) await noAimem(sid)
-    if (point === "stop") return { ...a, start }
-    if (!a.ok) {
-      quiet.add(sid)
-      bounded(quiet)
-    } else if (start) {
-      claimed.add(sid)
-      bounded(claimed)
-      if (point === "prompt") reclaim.delete(sid)
+    if (point !== "stop") {
+      if (!a.ok) {
+        quiet.add(sid)
+        bounded(quiet)
+      } else if (start) {
+        claimed.add(sid)
+        bounded(claimed)
+        if (point === "prompt") reclaim.delete(sid)
+      }
     }
+    // An ask the service answered as the session's name (nothing, or a
+    // delivery; a line says the session does not act as it) arms the
+    // session's waiter when it has none: at the start, and again after a
+    // waiter ended (a refusal, a failed wake) at any later point.
+    if (a.ok && claimed.has(sid) && (!a.text || isDelivery(a.text))) arm(sid)
     return { ...a, start }
   }
   const remember = (sid: string, text: string) => {
@@ -1023,6 +1106,77 @@ async function setupV2(ctx: any) {
       console.error("aimem delivery:", err)
     }
   }
+  // The waiter: one per session, a loop of `aimem waiter --once` runs. On
+  // `waits` the session is woken with WAKE_LINE by the synthetic call with
+  // resume: an idle session starts one turn, and a running turn takes the
+  // line into its next step and starts no second one (OpenCode 2.4.2, lab).
+  // Either way the context hook delivers the message before the model's
+  // request. The waiter ends on `refused` or a wake call that failed (the
+  // next ask answered as the name arms it again), and on `unsupported`,
+  // after which this instance arms none. Teardown stops every waiter.
+  const waiters = new Map<string, AbortController>()
+  let waitUnsupported = false
+  const pause = (ms: number, signal: AbortSignal) =>
+    new Promise<void>((r) => {
+      const t = setTimeout(done, ms) as any
+      t.unref?.()
+      signal.addEventListener("abort", done, { once: true })
+      function done() {
+        clearTimeout(t)
+        signal.removeEventListener("abort", done)
+        r()
+      }
+    })
+  const wake = async (sid: string): Promise<boolean> => {
+    remember(sid, WAKE_LINE) // before the call: its item may be enqueued before it returns
+    try {
+      await ctx.session.synthetic({ sessionID: sid, text: WAKE_LINE, resume: true })
+      return true
+    } catch (err) {
+      usedUp(sid, WAKE_LINE)
+      console.error("aimem waiter:", err)
+      return false
+    }
+  }
+  const arm = (sid: string) => {
+    if (!canDeliver || waitUnsupported || controller.signal.aborted || waiters.has(sid)) return
+    const stop = new AbortController()
+    const onTeardown = () => stop.abort()
+    controller.signal.addEventListener("abort", onTeardown, { once: true })
+    waiters.set(sid, stop)
+    void (async () => {
+      let backoff = 0
+      try {
+        while (!stop.signal.aborted) {
+          if (backoff) await pause(backoff, stop.signal)
+          if (stop.signal.aborted) return
+          const r = await askWait(directory, sid, stop.signal)
+          if (!r) return
+          if (r.word === "refused") return
+          if (r.word === "unsupported") {
+            waitUnsupported = true
+            return
+          }
+          if (r.word === "waits") {
+            backoff = 0
+            if (!(await wake(sid))) return
+            continue
+          }
+          if (r.word === "none" && r.ms >= WAIT_FAST_MS) {
+            backoff = 0
+            continue
+          }
+          backoff = Math.min(Math.max(backoff * 2, WAIT_BACKOFF_MIN_MS), WAIT_BACKOFF_MAX_MS)
+        }
+      } catch (err) {
+        console.error("aimem waiter:", err)
+      } finally {
+        controller.signal.removeEventListener("abort", onTeardown)
+        if (waiters.get(sid) === stop) waiters.delete(sid)
+      }
+    })()
+  }
+
   // atTurnEnd asks at the end of a successful turn. Only a message that
   // refuses the end (one asking for a reply, or important) resumes the
   // session; that turn's own end asks again, and only a new such message
@@ -1295,7 +1449,6 @@ async function setupV2(ctx: any) {
     }
   })
 
-  const controller = new AbortController()
   const handle = async (ev: any) => {
     const d: any = ev?.data
     const sid: string | undefined = d?.sessionID

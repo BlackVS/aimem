@@ -75,14 +75,16 @@ const waitFor = async (cond, what, ms = 5000) => {
 };
 
 // world starts the plugin with a fake OpenCode 2.x context.
-async function world(script, {launch = project, owner = launch, channels = true, reject = false, promptHook = true, recall = {}} = {}) {
+async function world(script, {launch = project, owner = launch, channels = true, reject = false, promptHook = true, recall = {}, waits = []} = {}) {
   const dir = fs.mkdtempSync(path.join(tmp, 'case-'));
   logFile = path.join(dir, 'calls.jsonl');
   process.env.FAKE_AIMEM_LOG = logFile;
   process.env.FAKE_AIMEM_SCRIPT = path.join(dir, 'script.json');
   process.env.FAKE_AIMEM_RECALL = path.join(dir, 'recall.json');
+  process.env.FAKE_AIMEM_WAIT = path.join(dir, 'wait.json');
   fs.writeFileSync(process.env.FAKE_AIMEM_SCRIPT, JSON.stringify(script));
   fs.writeFileSync(process.env.FAKE_AIMEM_RECALL, JSON.stringify(recall));
+  fs.writeFileSync(process.env.FAKE_AIMEM_WAIT, JSON.stringify(waits));
   const hooks = {};
   const synthetic = [];
   const prompts = [];
@@ -141,7 +143,7 @@ async function world(script, {launch = project, owner = launch, channels = true,
     await hooks.context(e);
     return e;
   };
-  return {hooks, synthetic, prompts, emit, prompt, request, stop};
+  return {hooks, synthetic, prompts, emit, prompt, request, stop, abort};
 }
 
 const tests = [];
@@ -923,6 +925,135 @@ test('X3: the 1.x submit passes the binary and the payload as arguments, never i
   } finally {
     process.env.PATH = saved;
   }
+});
+
+// The waiter (docs/MESSAGES.md, "The waiter in OpenCode"): the rows of the
+// waiter task's table 2. The fake answers `aimem waiter --once` from the
+// case's `waits` list; past its end a run holds until its stdin ends.
+const WAKE_LINE = 'aimem: a message from another agent waits for this session.';
+const waiterRuns = () => calls().filter((c) => c.args[0] === 'waiter');
+const waiterEnded = () => calls().filter((c) => c.args[0] === 'waiter-stdin-ended');
+const wakes = (w) => w.synthetic.filter((s) => s.text === WAKE_LINE);
+
+test('waiter R3: armed at the first ask; waits wakes with the fixed line and resume, then it asks again', async () => {
+  const w = await world([{out: ''}], {waits: [{out: 'waits\n'}]});
+  await w.prompt('w1');
+  await waitFor(() => waiterRuns().length === 2, 'the second request after the wake');
+  const runs = waiterRuns();
+  assert.deepEqual(runs[0].args, ['waiter', '--once']);
+  assert.deepEqual(JSON.parse(runs[0].stdin), {session_id: 'w1', cwd: project});
+  assert.equal(runs[0].claude_project_dir, '', 'CLAUDE_PROJECT_DIR is not passed on');
+  assert.deepEqual(wakes(w), [{sessionID: 'w1', text: WAKE_LINE, resume: true}]);
+  assert.equal(w.prompts.length, 0, 'the wake is never a prompt');
+  await w.stop();
+  await waitFor(() => waiterEnded().length === 1, 'the held request ended with its stdin');
+});
+
+test('waiter: one waiter per session, whatever the number of asks', async () => {
+  const w = await world([{out: ''}, {out: ''}, {out: context(delivery('d'))}, {out: ''}]);
+  await w.prompt('w2');
+  await w.request('w2');
+  await w.prompt('w2');
+  await w.request('w2');
+  await waitFor(() => waiterRuns().length >= 1, 'the waiter');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(waiterRuns().length, 1);
+  await w.prompt('w2b'); // another session has its own
+  await waitFor(() => waiterRuns().length === 2, 'the second session\'s waiter');
+  assert.deepEqual(waiterRuns().map((c) => JSON.parse(c.stdin).session_id), ['w2', 'w2b']);
+  await w.stop();
+  await waitFor(() => waiterEnded().length === 2, 'both ended at teardown');
+});
+
+test('waiter: a line instead of a delivery arms nothing; the ask after the claim came back arms', async () => {
+  const held = 'aimem: this session gets no messages from other agents: the name local:b is held by another session.';
+  const w = await world([{out: context(held)}, {out: context(notHolderLine)}, {out: context(delivery('mine again'))}]);
+  await w.prompt('w3'); // the start finds the name held
+  await w.prompt('w3'); // still not the name's
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(waiterRuns().length, 0);
+  await w.prompt('w3'); // the start again: claimed, and a delivery
+  await waitFor(() => waiterRuns().length === 1, 'the waiter after the claim');
+  await w.stop();
+});
+
+test('waiter: refused ends it; the next ask answered as the name arms it again (disable and enable, a take-over that came back)', async () => {
+  const w = await world([{out: ''}, {out: ''}], {waits: [{out: 'refused\n'}]});
+  await w.prompt('w4');
+  await waitFor(() => waiterRuns().length === 1, 'the first request');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(waiterRuns().length, 1, 'refused: no second request by itself');
+  await w.request('w4'); // an ordinary ask, answered as the name
+  await waitFor(() => waiterRuns().length === 2, 'armed again');
+  await w.stop();
+});
+
+test('waiter: a wake call that throws ends it; the next ask arms it again', async () => {
+  const w = await world([{out: ''}, {out: ''}], {waits: [{out: 'waits\n'}], reject: true});
+  await w.prompt('w5');
+  await waitFor(() => wakes(w).length === 1, 'the wake call');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(waiterRuns().length, 1, 'no request after the failed call');
+  await w.request('w5');
+  await waitFor(() => waiterRuns().length === 2, 'armed again');
+  await w.stop();
+});
+
+test('waiter: unsupported, or an aimem without the mode, ends it for the instance', async () => {
+  for (const [i, answer] of [{out: 'unsupported\n'}, {out: 'waiter takes no arguments\n', exit: 1}].entries()) {
+    const sid = `w6${i}`;
+    const w = await world([{out: ''}, {out: ''}, {out: ''}], {waits: [answer]});
+    await w.prompt(sid);
+    await waitFor(() => waiterRuns().length === 1, 'the request');
+    await new Promise((r) => setTimeout(r, 200));
+    await w.request(sid);
+    await w.prompt(`${sid}b`);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(waiterRuns().length, 1, `${JSON.stringify(answer)}: no request after it`);
+    await w.stop();
+  }
+});
+
+test('waiter: a quick none, and a run without a word, are asked again only after a backoff', async () => {
+  const w = await world([{out: ''}], {waits: [{out: 'none\n'}, {out: ''}, {out: 'none\n'}]});
+  await w.prompt('w7');
+  await waitFor(() => waiterRuns().length === 1, 'the first request');
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.equal(waiterRuns().length, 1, 'no second request within the first backoff of 2 s');
+  await waitFor(() => waiterRuns().length === 2, 'the second request after 2 s', 4000);
+  await waitFor(() => waiterRuns().length === 3, 'the third after 4 s', 6000);
+  assert.equal(wakes(w).length, 0);
+  await w.stop();
+});
+
+test('waiter R7: teardown (a reload, the host\'s end) ends the open request; the new instance arms only at an ask', async () => {
+  const w = await world([{out: ''}]);
+  await w.prompt('w8');
+  await waitFor(() => waiterRuns().length === 1, 'the request');
+  w.abort();
+  await waitFor(() => waiterEnded().length === 1, 'the request ended with its stdin');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(waiterRuns().length, 1, 'no request after the teardown');
+  const v = await world([{out: ''}]);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(waiterRuns().length, 0, 'the new instance waits for an ask');
+  await v.prompt('w8');
+  await waitFor(() => waiterRuns().length === 1, 'armed at the ask');
+  await v.stop();
+});
+
+test('waiter: two wakes queued before either is delivered are both the plugin\'s, never the person\'s request', async () => {
+  const w = await world([{out: ''}], {waits: [{out: 'waits\n'}, {out: 'waits\n'}]});
+  await w.prompt('w9');
+  await waitFor(() => wakes(w).length === 2, 'two wakes');
+  for (const id of ['x1', 'x2']) w.emit('session.inbox.enqueued', {sessionID: 'w9', inboxID: id, item: {type: 'user', payload: {text: WAKE_LINE}}});
+  for (const id of ['x1', 'x2']) w.emit('session.inbox.delivered', {sessionID: 'w9', inboxID: id});
+  w.emit('session.text.ended', {sessionID: 'w9', text: 'read the mail', assistantMessageID: 'a9'});
+  w.emit('session.execution.succeeded', {sessionID: 'w9'});
+  await waitFor(() => calls().some((c) => c.args[0] === 'submit'), 'the journal submit');
+  const payload = JSON.parse(calls().find((c) => c.args[0] === 'submit').stdin);
+  assert.equal(payload.event.user_request, '', 'the line is not the person\'s request');
+  await w.stop();
 });
 
 let failed = 0;

@@ -489,6 +489,26 @@ Code"):
 - One waiter per session: arming a new one makes the old one finish its open request and ask no more.
   `SessionEnd`, or the end of the client's process, ends a waiter at once.
 
+As built (2026-12-07, OpenCode's waiter; the guide is docs/MESSAGES.md, "The waiter in OpenCode"):
+
+- The OpenCode 2.x plugin holds one waiter per session in its own memory. It is armed at an ask the
+  service answers as the session's name, so a session is woken only after its first prompt in a running
+  plugin. Each request is a child, `aimem waiter --once`, that asks once for 60 seconds and prints one
+  of five words (`waits`, `none`, `refused`, `unsupported`, `unavailable`); it ends its request when
+  its standard input ends.
+- The wake is the synthetic call with `resume` and the fixed line. Observed on OpenCode 2.4.2: an idle
+  session starts one turn, and in a running turn the item joins that turn and starts no second one.
+  So the waiter keeps no state of the turn, and no wake is owed: the plugin's delivery before the next
+  model request gives the message either way. The terminal shows the model's answer, not the line;
+  unsent input stays.
+- The owner decided on 2026-12-07 that a session on OpenCode's background server is woken with or
+  without a terminal attached, after `opencode run` too. Waking off for the name or a disabled name
+  stops it.
+- A reload of the plugin or a restart of the server leaves every session without a waiter until its
+  next prompt. The client install does not rewrite an unchanged plugin file, which would reload it.
+- Not observed: the item's fate when a person interrupts the turn it joined before that turn's next
+  step, and a child's end on Windows under OpenCode's own runtime.
+
 **What the probes showed.** The architect ran them on the lab container on 2026-12-06, on aimem
 v0.16.0 and builds of its main branch after it.
 Each client has a way to wake an idle session, and none of them needs a flag that the client marks
@@ -513,7 +533,8 @@ dangerous.
 Not shown yet, and said so:
 
 - a wait of hours;
-- what happens to a long unsent prompt in Codex and in OpenCode when a wake arrives.
+- what happens to a long unsent prompt in Codex when a wake arrives (in OpenCode 2.4.2 it stays, as
+  in Claude Code).
 
 **Outside this section:** waking through the hub, a session whose client is not running, and the signs
 of W4 on Windows.

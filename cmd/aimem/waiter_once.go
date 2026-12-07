@@ -1,0 +1,140 @@
+package main
+
+// aimem waiter --once: one wait request for the OpenCode plugin's waiter
+// (docs/MESSAGES.md, "The waiter in OpenCode"). The plugin runs it as a
+// child, gives it one JSON line {"session_id","cwd"} on stdin and keeps
+// stdin open. It asks POST /v1/messages/wait once and prints one word:
+//
+//	waits        the service answered true and recorded the wake
+//	none         the service answered false
+//	refused      the service refused the request (the claim, the name,
+//	             the request itself); the plugin arms again at the next ask
+//	unsupported  no such route, an answer that is not the route's, or no
+//	             name in this checkout; the plugin arms no more
+//	unavailable  no service, a 5xx, a 429 or a timeout; the plugin asks
+//	             again after a backoff
+//
+// When stdin ends or fails, the plugin is gone or stopped the waiter: the
+// request is cancelled and nothing is printed. Bad input ends with code 2
+// and prints nothing. Every other end is code 0 with one word.
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+
+	"aimem/internal/msgstore"
+	"aimem/internal/teamsession"
+)
+
+const waiterOnce = "--once"
+
+// The words of `aimem waiter --once`.
+const (
+	onceWaits       = "waits"
+	onceNone        = "none"
+	onceRefused     = "refused"
+	onceUnsupported = "unsupported"
+	onceUnavailable = "unavailable"
+)
+
+// onceEnv is what one request reads from its surroundings.
+type onceEnv struct {
+	wait   func(ctx context.Context, body any) (int, []byte, error)
+	root   string
+	getenv func(string) string
+	in     io.Reader
+	ask    int // wait_seconds
+}
+
+func waiterOnceCmd() error {
+	env := onceEnv{wait: socketWait, root: stateRoot(), getenv: os.Getenv, in: os.Stdin, ask: waitAsk}
+	word, code := runWaiterOnce(env)
+	if word != "" {
+		fmt.Println(word)
+	}
+	os.Exit(code)
+	return nil
+}
+
+// runWaiterOnce gives the word to print ("" for none) and the exit code.
+func runWaiterOnce(env onceEnv) (word string, code int) {
+	defer func() {
+		if recover() != nil {
+			word, code = onceUnavailable, 0
+		}
+	}()
+	in := bufio.NewReader(env.in)
+	line, err := in.ReadSlice('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", 2
+	}
+	var req struct {
+		Session string `json:"session_id"`
+		Cwd     string `json:"cwd"`
+	}
+	if json.Unmarshal(line, &req) != nil || msgstore.ValidSession(req.Session) != nil || req.Cwd == "" {
+		return "", 2
+	}
+	if teamsession.Active() {
+		return onceUnsupported, 0 // messages are not offered in a team conversation
+	}
+	id, err := msgstore.Resolve(env.root, req.Cwd, "", "", env.getenv)
+	if err != nil {
+		return onceUnsupported, 0 // no name here, or one that cannot be read
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	gone := make(chan struct{})
+	go func() {
+		defer quietOnPanic()
+		io.Copy(io.Discard, in) // until stdin ends or fails: the plugin let go
+		close(gone)
+		cancel()
+	}()
+	status, data, err := env.wait(ctx, map[string]any{"name": id.Name, "session": req.Session, "wait_seconds": env.ask})
+	select {
+	case <-gone:
+		return "", 0
+	default:
+	}
+	return onceWord(status, data, err), 0
+}
+
+// onceWord maps the wait route's answer to a word. The route answers 200
+// with {"waits":bool}; 400 for a request it does not accept and 403 for a
+// session that does not hold the name (not_holder, also a disabled name or
+// a changed key), both from nameError; 503 while the service stops and 500
+// for a store that failed. A service without the route answers 404, and a
+// service with the route never does. 429 is not an answer of this route
+// today; it is asked again, so a later bound on the route never ends the
+// waiter.
+func onceWord(status int, data []byte, err error) string {
+	switch {
+	case err != nil, status >= 500, status == http.StatusTooManyRequests:
+		return onceUnavailable
+	case status == http.StatusOK:
+		var a struct {
+			Waits *bool `json:"waits"`
+		}
+		if json.Unmarshal(data, &a) != nil || a.Waits == nil {
+			return onceUnsupported
+		}
+		if *a.Waits {
+			return onceWaits
+		}
+		return onceNone
+	case status == http.StatusNotFound:
+		return onceUnsupported
+	case status == http.StatusBadRequest, status == http.StatusForbidden:
+		return onceRefused
+	}
+	// Any other status is not one this route gives: asked again after the
+	// backoff, never the end of the waiter.
+	return onceUnavailable
+}
