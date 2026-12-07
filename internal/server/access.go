@@ -50,6 +50,7 @@ func (s *Server) openAccess(create bool) (*access.Store, error) {
 
 // Close releases server-owned storage after its HTTP listeners have stopped.
 func (s *Server) Close() error {
+	s.waits.stop()
 	merr := s.closeMessages()
 	if err := s.closeAccess(); err != nil {
 		return err

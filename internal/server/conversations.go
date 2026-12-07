@@ -81,6 +81,7 @@ func (s *Server) releaseConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("conversation released", "conversation", h.Conversation, "bound", h.Bound, "refused", h.Refused)
+	s.waits.signal()
 	s.ok(w, h)
 }
 
@@ -206,6 +207,7 @@ func (s *Server) addParticipant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("participant added", "conversation", c.Address, "name", req.Name, "history", req.History)
+	s.waits.signal()
 	s.ok(w, c)
 }
 
@@ -244,6 +246,7 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) {
 	if !m.Repeated {
 		s.log.Info("message sent", "message", m.Address, "from", m.From, "recipients", len(m.Recipients), "undeliverable", len(m.Undeliverable()))
 	}
+	s.waits.signal()
 	s.ok(w, m)
 }
 

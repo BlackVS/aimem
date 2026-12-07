@@ -64,9 +64,12 @@ type Server struct {
 	accessClosed bool
 	// msgDB is the messages store (names.go), opened on first use by a
 	// local-only route.
-	msgMu        sync.Mutex
-	msgDB        *msgstore.Store
-	msgClosed    bool
+	msgMu     sync.Mutex
+	msgDB     *msgstore.Store
+	msgClosed bool
+	// waits tells the open wake requests that something changed or that
+	// the service stops (wake.go).
+	waits        waitBoard
 	muxOnce      sync.Once
 	mux          http.Handler // route-table handler for in-process task dispatch
 	ordOnce      sync.Once
@@ -641,6 +644,8 @@ func (s *Server) ListenAndServe(root string) (*http.Server, net.Listener, error)
 		return nil, nil, err
 	}
 	srv := &http.Server{Handler: s.localTeamGate(s.LocalHandler()), ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, ConnContext: withConn}
+	// A stop ends the open wake requests, which Shutdown would wait for.
+	srv.RegisterOnShutdown(s.waits.stop)
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			s.log.Error("serve", "err", err)

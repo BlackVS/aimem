@@ -389,7 +389,7 @@ func TestMigrationToVersion5(t *testing.T) {
 		before[k] = v
 	}
 	rows.Close()
-	if _, err := s.db.Exec(rollBack5 + `PRAGMA user_version = 4`); err != nil {
+	if _, err := s.db.Exec(rollBack6 + rollBack5 + `PRAGMA user_version = 4`); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -400,7 +400,7 @@ func TestMigrationToVersion5(t *testing.T) {
 	t.Cleanup(func() { s.Close() })
 	var v int
 	s.db.QueryRow("PRAGMA user_version").Scan(&v)
-	if v != 5 || count(t, s, "due_replies") != 0 {
+	if v != schemaVersion || count(t, s, "due_replies") != 0 {
 		t.Fatalf("version %d, %d marks", v, count(t, s, "due_replies"))
 	}
 	after := map[string]string{}

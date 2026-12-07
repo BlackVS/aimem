@@ -13,6 +13,34 @@ currently 27); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Added
+
+- **The local service can tell a waiter that a message may wake its
+  session (rules W1 to W3).** `POST /v1/messages/wait` on the socket
+  holds the request until a message that asks for a reply or is marked
+  important, and that no delivery point has given to the name yet, waits
+  for the name, and answers only `{"waits":true}` or `{"waits":false}`.
+  Waking is off for every name until the operator runs `aimem names wake
+  on NAME`; `aimem names wake bound NAME N` sets the wakes allowed in an
+  hour (default 20), and `aimem names wake off NAME` stops it. On and
+  bound are a person's commands, refused from an agent's session as the
+  release of a hold is (W4); off is open to any caller. Every wake, and
+  every message that stayed over the bound, is recorded once and listed
+  by `aimem names wakes`, without any message text. No client waits yet:
+  the waiters come in later releases. See docs/MESSAGES.md, "Waking an
+  idle session".
+
+### Data integrity
+
+- **The messages store moves to schema 6** for the waking settings and
+  the record of wakes. The migration runs in one transaction when
+  the service first opens the store, and an interrupted one is completed
+  at the next open.
+  aimem 0.16.0 and earlier refuse to open the migrated store: their
+  service logs "the messages database has schema 6, newer than this
+  binary's 5", and the names, conversations and messages commands answer
+  "the messages store is unavailable" until the service is upgraded again.
+
 ### Changed
 
 - **An agent's session can no longer release a held conversation

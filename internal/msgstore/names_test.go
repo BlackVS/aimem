@@ -27,6 +27,9 @@ func open(t *testing.T) (*Store, string) {
 
 // rollBack5 takes out what version 5 added; a test rolling a file back to
 // an older version runs it before the older ones.
+// rollBack6 undoes migrate6.
+const rollBack6 = `DROP TABLE wakes; DROP TABLE wake_settings; `
+
 const rollBack5 = `DROP TABLE due_replies; `
 
 // rollBack4 takes out what version 4 added, so a test can roll a file

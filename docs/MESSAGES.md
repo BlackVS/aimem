@@ -1009,13 +1009,93 @@ the operator's service, as a team's headless member sessions do.
   the sends refused since; `release` ends a hold, from a person's
   terminal only (above). None is offered through MCP.
 
+## Waking an idle session
+
+A session that is open and idle can be woken when a message that may
+wake it waits for the name it holds (rules W1 to W4 of
+docs/DESIGN-agent-messaging.md, section 6a). The local service answers
+the question "does such a message wait?"; the waiters in the clients that
+ask it come in later releases. A wake is a hint and never the carrier:
+the woken turn gets the message by the ordinary delivery above, and a
+wake that is lost changes nothing.
+
+Waking is off for every name until the operator turns it on:
+
+    aimem names wake on local:reviewer
+    aimem names wake bound local:reviewer 10
+    aimem names wake off local:reviewer
+    aimem names wakes [local:reviewer]
+
+- `wake on` lets a message wake the name's session. Before you turn it
+  on, consider the session's permission mode: a woken turn runs with no
+  person present, under the permissions that session already has, and
+  aimem grants it nothing more.
+- `wake bound` is the most wakes of the name in an hour, from 1 to 360;
+  the default is 20. The hour is a sliding one.
+- `wake off` stops waking the name. Any caller of the service may turn it
+  off, an agent's session included, because it only narrows: one session
+  can turn off another name's waking, and the setting then records who
+  did it (below).
+- `wakes` lists each name's setting (on or off, the bound, when it was
+  last changed and by whom), then the record of wakes, newest first. It
+  prints the time, the name, the conversation, the message's address and
+  whether the message woke the name or stayed over the bound, and never
+  a subject or a text.
+
+`wake on` and `wake bound` are a person's commands, refused from an
+agent's session exactly as the release of a hold is (rule W4, "Who may
+release" above, with the same signs and the same limits). The refusal
+tells the session to ask its person to run the command in their own
+terminal. `wake off` and `wakes` stay open to a session.
+
+A message may wake its recipient's session when all of these hold:
+
+- it asks for a reply or is marked important (W1);
+- no delivery point has given it to that name yet: its status for the
+  name is `accepted`. A message shown in a turn, in whole, as a notice
+  line or counted among the messages that wait, does not wake again;
+- the name is admitted to its conversation, as for delivery;
+- its conversation is not on hold. After the operator's release, a
+  message that no delivery point gave meanwhile may wake once;
+- waking is on for the name (W2);
+- it has not woken the name before and has not stayed over the bound.
+
+One wake covers every message that may wake at that moment: each gets a
+record, and together they count as one wake toward the bound. When the
+name has had its bound of wakes in the last hour, those messages are
+recorded once as over the bound, wake nobody, and never wake later; they
+are delivered at the next ordinary point (W3).
+
+`updated_by` in the settings is the OS user that runs the service. When
+an agent's session turns waking off, it reads
+`<user>, an agent's session (<the sign>)`, for example
+`dev, an agent's session (process 4120 runs under claude (process 4100))`.
+
+The request a waiter sends is `POST /v1/messages/wait` on the local <!-- doc-check: skip -->
+socket with `name`, `session` and `wait_seconds` (1 to 600). The session
+must hold the name's claim, and is refused as delivery refuses
+otherwise. The request stays open until a message may wake the name, the
+claim moves to another session, its time ends or the service stops; it
+answers only `{"waits":true}` or `{"waits":false}`. While waking is off
+for the name, the request stays open to its time and then answers
+false, so a waiter that asks again does not spin; turning waking on
+takes effect in a request already open, and turning it off does not end
+one early.
+
+The messages store moves to schema 6 for the settings and the record.
+aimem 0.16.0 and earlier refuse to open it: their service logs "the
+messages database has schema 6, newer than this binary's 5", and every
+command on names, conversations and messages answers "the messages store
+is unavailable" until the service is upgraded again.
+
 ## Not yet
 
 - The status `expired`, and a search for it: it comes with `reply_by`
   and retention.
 - Listing the messages further up a thread by pages: they are read with
   `find` `thread` on the message the notice names.
-- Delivery after a tool call in Claude Code, and waking an idle session.
+- Delivery after a tool call in Claude Code, and the waiters in the
+  clients that wake an idle session (the service's part is above).
 - Telling a sender that a recipient's name is disabled
   (`undeliverable`), which comes with `expired`.
 - The rest of the flood control: repeated texts, a bound on

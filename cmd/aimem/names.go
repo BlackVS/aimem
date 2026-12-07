@@ -63,6 +63,14 @@ read the key file (docs/MESSAGES.md).
                           whether this session holds the name, and if not,
                           why; the session id is --session, else the one the
                           name's client gives its processes
+  wake on NAME            let a message that asks for a reply or is marked
+                          important wake NAME's idle session (an operator's
+                          command: refused from an agent's session)
+  wake off NAME           stop waking NAME's session; any caller may
+  wake bound NAME N       at most N wakes of NAME in an hour, 1 to 360
+                          (default 20; an operator's command)
+  wakes [NAME]            the waking settings and the record of wakes,
+                          newest first, without any message text
 `
 
 // namesEnv is what the names commands read from their surroundings, so a
@@ -113,6 +121,10 @@ func runNames(args []string, env namesEnv) error {
 		return namesClaim(rest, env)
 	case "status":
 		return namesStatus(rest, env)
+	case "wake":
+		return namesWake(rest, env)
+	case "wakes":
+		return namesWakes(rest, env)
 	}
 	return fmt.Errorf("unknown names command %q (aimem names help)", cmd)
 }

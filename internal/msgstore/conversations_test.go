@@ -355,7 +355,7 @@ func TestMigrationFromVersion1(t *testing.T) {
 	register(t, s, "arch", "k-arch")
 	// Roll the file back to what version 1 wrote: the names, no
 	// conversation tables, user_version 1.
-	if _, err := s.db.Exec(rollBack5 + rollBack4 + `DROP TABLE messages_text; DROP TABLE cursors; DROP TABLE recipients; DROP TABLE messages; DROP TABLE admissions;
+	if _, err := s.db.Exec(rollBack6 + rollBack5 + rollBack4 + `DROP TABLE messages_text; DROP TABLE cursors; DROP TABLE recipients; DROP TABLE messages; DROP TABLE admissions;
 DROP TABLE conversations; DELETE FROM sqlite_sequence WHERE name IN ('conversations','admissions'); PRAGMA user_version = 1`); err != nil {
 		t.Fatal(err)
 	}
