@@ -232,6 +232,11 @@ other clients.
   recorded. A repeated claim by the session that holds the name changes
   nothing but the client process on record.
 - A disabled name, or one whose key was revoked, cannot be claimed.
+- A second session started anywhere in the checkout, a subdirectory
+  included, finds the same name, and is refused while the first one holds
+  it: its hook prints that the name is held by another session, and its
+  tools answer that it does not act as the name. To give a subdirectory a
+  name of its own, bind it.
 
 **When a claim ends.** A claim ends in one of these ways:
 
@@ -246,7 +251,11 @@ other clients.
   ends a `SessionEnd` hook soon after it starts (about 1.25 to 1.5
   seconds on Claude Code 2.1.337). A release the client cuts off has
   either released the name or left it held, and a service that is not
-  running leaves it held; the exit stays quiet in every case.
+  running leaves it held; the exit stays quiet in every case. At `/exit`
+  a name left held is replaced at the next session's start, since its
+  client is gone. At `/clear` the client goes on, so the new session id's
+  start is refused as held while the old id still holds the name, and
+  the session has no name until its next start or a `--take-over`.
 - **The same session comes back.** A session that ended and comes back
   with its own id, with no other claim between, takes its claim back with
   the same claim number, recorded as `claimed` ("takes back the claim it
@@ -293,18 +302,17 @@ sent is lost. `aimem names show` prints the recorded process (`process:
 claude, process 4242`) or that none is recorded, and after a release,
 which session released it.
 
-A checkout wired by aimem 0.16 or earlier has no `SessionEnd` entry for the delivery
-command: its claims are not released at a session's end until `aimem
-wire` is run there again, which adds it beside the waiter's own
+A checkout wired by aimem 0.16 or earlier has no `SessionEnd` entry for
+the delivery command: its claims are not released at a session's end
+until `aimem wire` is run there again, which adds it beside the waiter's own
 `SessionEnd` entry. The two entries are separate commands: the waiter's
 removes the session's waiting state, the delivery's releases the claim,
 and each works without the other. An aimem 0.16 or earlier run by the new
-entry ignores `SessionEnd`.
-- A second session started anywhere in the checkout, a subdirectory
-  included, finds the same name, and is refused while the first one holds
-  it: its hook prints that the name is held by another session, and its
-  tools answer that it does not act as the name. To give a subdirectory a
-  name of its own, bind it.
+entry ignores `SessionEnd`. In a checkout not yet wired again, the new
+aimem's start hook still records the client's process, so once such a
+session's client has exited, the next session replaces it as a holder
+whose client is gone (`replaced`, not `released`), and the name is not
+left held.
 
 A session **holds** its name only while its own session id is the one the
 claim recorded. The MCP tools `send` and `find` act under a name only for

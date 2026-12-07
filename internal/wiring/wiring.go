@@ -348,7 +348,7 @@ func isDeliverHook(h hookCommand) bool {
 }
 
 // checkDeliverHooks verifies the message delivery hook in Claude Code's
-// settings.json at its three points and adds what is missing. The hook
+// settings.json at its four points and adds what is missing. The hook
 // prints nothing in a checkout that configures no name.
 func checkDeliverHooks(root, path string, repair bool) Finding {
 	rel := relName(path)
