@@ -6,7 +6,9 @@ package main
 // the end of each turn, with the same input and output forms;
 // it reads the hook's input, asks the local service once, and prints what
 // the service answers. It never blocks a session: where the service does
-// not answer in time, or is not running, it prints nothing.
+// not answer in time, or is not running, it prints nothing. Claude Code's
+// SessionEnd runs it too, where it releases the session's claim of the
+// name and prints nothing.
 
 import (
 	"encoding/json"
