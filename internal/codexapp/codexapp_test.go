@@ -79,19 +79,34 @@ func TestUnknownForms(t *testing.T) {
 		{"an unknown status type", `{"thread":{"id":"T","status":{"type":"sleeping"}}}`},
 		{"a status that is not an object", `{"thread":{"id":"T","status":"idle"}}`},
 		{"a result that is not an object", `[1]`},
+		{"a lone renamed type", `{"thread":{"id":"T","status":{"Type":"idle"}}}`},
+		{"a renamed thread", `{"Thread":{"id":"T","status":{"type":"idle"}}}`},
+		{"a renamed id", `{"thread":{"ID":"T","status":{"type":"idle"}}}`},
 	} {
 		s.SetRaw("thread/read", c.raw)
 		if st, err := dial(t, s).ThreadStatus("T"); !errors.Is(err, codexapp.ErrForm) {
 			t.Errorf("%s: %q %v", c.name, st, err)
 		}
 	}
+	// Keys are read by their exact spelling: a renamed "Type" beside the
+	// known "type" is an extra field, and cannot turn active into idle.
+	s.SetRaw("thread/read", `{"thread":{"id":"T","status":{"type":"active","Type":"idle"}}}`)
+	if st, err := dial(t, s).ThreadStatus("T"); err != nil || st != codexapp.Active {
+		t.Errorf("the pair of spellings: %q %v", st, err)
+	}
 	s.SetRaw("thread/read", `{"thread":{"id":"T","extra":1,"status":{"type":"idle","activeFlags":[]}},"more":true}`)
 	if st, err := dial(t, s).ThreadStatus("T"); err != nil || st != codexapp.Idle {
 		t.Errorf("extra fields: %q %v", st, err)
 	}
-	s.SetRaw("turn/start", `{"started":true}`)
-	if err := dial(t, s).StartTurn("T", "x"); !errors.Is(err, codexapp.ErrForm) {
-		t.Errorf("no turn: %v", err)
+	for _, raw := range []string{`{"started":true}`, `{"turn":false}`, `{"turn":"u1"}`, `{"turn":null}`, `{"Turn":{"id":"u1"}}`} {
+		s.SetRaw("turn/start", raw)
+		if err := dial(t, s).StartTurn("T", "x"); !errors.Is(err, codexapp.ErrForm) {
+			t.Errorf("turn/start answered %s: %v", raw, err)
+		}
+	}
+	s.SetRaw("initialize", `{"UserAgent":"x/0.174.0"}`)
+	if _, err := codexapp.Dial(s.Path, "test", time.Now().Add(5*time.Second)); !errors.Is(err, codexapp.ErrForm) {
+		t.Errorf("a renamed userAgent: %v", err)
 	}
 	s.SetRaw("initialize", `{"codexHome":"/x"}`)
 	if _, err := codexapp.Dial(s.Path, "test", time.Now().Add(5*time.Second)); !errors.Is(err, codexapp.ErrForm) {

@@ -71,20 +71,19 @@ func Dial(path, clientVersion string, deadline time.Time) (*Conn, error) {
 		c.Close()
 		return nil, err
 	}
-	var init struct {
-		UserAgent *string `json:"userAgent"`
-	}
-	if err := conn.call("initialize", map[string]any{
+	res, err := conn.call("initialize", map[string]any{
 		"clientInfo": map[string]any{"name": "aimem", "version": clientVersion},
-	}, &init); err != nil {
+	})
+	if err != nil {
 		c.Close()
 		return nil, err
 	}
-	if init.UserAgent == nil {
+	ua, ok := str(res, "userAgent")
+	if !ok {
 		c.Close()
 		return nil, fmt.Errorf("%w: initialize gave no userAgent", ErrForm)
 	}
-	conn.Version = version(*init.UserAgent)
+	conn.Version = version(ua)
 	if err := conn.send(map[string]any{"method": "initialized"}); err != nil {
 		c.Close()
 		return nil, err
@@ -112,43 +111,82 @@ func (c *Conn) Close() error { return c.c.Close() }
 // or whose status is missing or of another type, is ErrForm; fields the
 // client does not read are ignored.
 func (c *Conn) ThreadStatus(thread string) (string, error) {
-	var res struct {
-		Thread *struct {
-			ID     *string `json:"id"`
-			Status *struct {
-				Type string `json:"type"`
-			} `json:"status"`
-		} `json:"thread"`
-	}
-	if err := c.call("thread/read", map[string]any{"threadId": thread}, &res); err != nil {
+	res, err := c.call("thread/read", map[string]any{"threadId": thread})
+	if err != nil {
 		return "", err
 	}
-	switch {
-	case res.Thread == nil || res.Thread.ID == nil || res.Thread.Status == nil:
+	th, ok := member(res, "thread")
+	if !ok {
+		return "", fmt.Errorf("%w: thread/read gave no thread", ErrForm)
+	}
+	id, okID := str(th, "id")
+	status, okSt := member(th, "status")
+	if !okID || !okSt {
 		return "", fmt.Errorf("%w: thread/read gave no thread with an id and a status", ErrForm)
-	case *res.Thread.ID != thread:
+	}
+	typ, ok := str(status, "type")
+	switch {
+	case id != thread:
 		return "", fmt.Errorf("%w: thread/read answered for another thread", ErrForm)
-	case !knownStatus[res.Thread.Status.Type]:
+	case !ok || !knownStatus[typ]:
 		return "", fmt.Errorf("%w: thread/read gave a status of another type", ErrForm)
 	}
-	return res.Thread.Status.Type, nil
+	return typ, nil
 }
 
 // StartTurn starts a turn in thread with one text item, and nothing else.
 func (c *Conn) StartTurn(thread, text string) error {
-	var res struct {
-		Turn *json.RawMessage `json:"turn"`
-	}
-	if err := c.call("turn/start", map[string]any{
+	res, err := c.call("turn/start", map[string]any{
 		"threadId": thread,
 		"input":    []any{map[string]any{"type": "text", "text": text}},
-	}, &res); err != nil {
+	})
+	if err != nil {
 		return err
 	}
-	if res.Turn == nil {
-		return fmt.Errorf("%w: turn/start gave no turn", ErrForm)
+	if _, ok := member(res, "turn"); !ok {
+		return fmt.Errorf("%w: turn/start gave no turn object", ErrForm)
 	}
 	return nil
+}
+
+// object reads a JSON object's members by their exact keys. Go's decoder
+// matches a struct's field names without regard to case, so a renamed
+// "Type" would be read as "type"; the known form is read only here.
+func object(raw json.RawMessage) (map[string]json.RawMessage, bool) {
+	var m map[string]json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &m) != nil || m == nil {
+		return nil, false
+	}
+	return m, true
+}
+
+// member is the object under key in the object raw.
+func member(raw json.RawMessage, key string) (json.RawMessage, bool) {
+	m, ok := object(raw)
+	if !ok {
+		return nil, false
+	}
+	v, ok := m[key]
+	if !ok {
+		return nil, false
+	}
+	if _, ok := object(v); !ok {
+		return nil, false
+	}
+	return v, true
+}
+
+// str is the string under key in the object raw.
+func str(raw json.RawMessage, key string) (string, bool) {
+	m, ok := object(raw)
+	if !ok {
+		return "", false
+	}
+	var s string
+	if v, ok := m[key]; !ok || json.Unmarshal(v, &s) != nil {
+		return "", false
+	}
+	return s, true
 }
 
 // RPCError is an error answer of the server.
@@ -160,41 +198,44 @@ type RPCError struct {
 func (e *RPCError) Error() string { return fmt.Sprintf("%s refused (code %d)", e.Method, e.Code) }
 
 // call sends one request and reads until its answer, skipping
-// notifications and other messages.
-func (c *Conn) call(method string, params any, out any) error {
+// notifications and other messages, and gives the answer's result object.
+// The message's members are read by their exact keys.
+func (c *Conn) call(method string, params any) (json.RawMessage, error) {
 	id := c.nextID
 	c.nextID++
 	if err := c.send(map[string]any{"id": id, "method": method, "params": params}); err != nil {
-		return err
+		return nil, err
 	}
 	for {
 		data, err := c.read()
 		if err != nil {
-			return err
+			return nil, err
 		}
-		var msg struct {
-			ID     *int            `json:"id"`
-			Method string          `json:"method"`
-			Result json.RawMessage `json:"result"`
-			Error  *struct {
-				Code int `json:"code"`
-			} `json:"error"`
+		msg, ok := object(data)
+		if !ok {
+			return nil, fmt.Errorf("%w: a message that is not a JSON object", ErrForm)
 		}
-		if json.Unmarshal(data, &msg) != nil {
-			return fmt.Errorf("%w: a message that is not JSON", ErrForm)
-		}
-		if msg.ID == nil || *msg.ID != id || msg.Method != "" {
+		var got int
+		if _, isReq := msg["method"]; isReq || json.Unmarshal(msg["id"], &got) != nil || got != id {
 			// A notification, or a request of the server's, whose ids
 			// are the server's own and may equal ours.
 			continue
 		}
-		if msg.Error != nil {
-			return &RPCError{Method: method, Code: msg.Error.Code}
+		if e, ok := msg["error"]; ok {
+			var code struct {
+				Code int `json:"code"`
+			}
+			json.Unmarshal(e, &code)
+			return nil, &RPCError{Method: method, Code: code.Code}
 		}
-		if len(msg.Result) == 0 || json.Unmarshal(msg.Result, out) != nil {
-			return fmt.Errorf("%w: %s gave no result", ErrForm, method)
+		res, ok := msg["result"]
+		if !ok {
+			return nil, fmt.Errorf("%w: %s gave no result", ErrForm, method)
 		}
-		return nil
+		if _, ok := object(res); !ok {
+			return nil, fmt.Errorf("%w: %s gave a result that is not an object", ErrForm, method)
+		}
+		return res, nil
 	}
 }
 

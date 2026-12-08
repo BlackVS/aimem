@@ -10,6 +10,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"path/filepath"
 	"time"
 
 	"aimem/internal/msgstore"
@@ -58,6 +59,10 @@ func waiterLooks(root string, names []msgstore.Name) map[string]waiterLook {
 		}
 	}
 	for _, n := range names {
+		if l, ok := holderLook(root, ents, n.Holder); ok {
+			out[n.Name] = l
+			continue
+		}
 		files := byName[n.Name]
 		if len(files) == 0 {
 			if unreadable {
@@ -69,6 +74,35 @@ func waiterLooks(root string, names []msgstore.Name) map[string]waiterLook {
 		out[n.Name] = waiterLook{word: liveness(f), state: f}
 	}
 	return out
+}
+
+// holderLook reads the holder's own file, found by its session's file
+// name, which a state file keeps whatever it holds: an unreadable file,
+// or one with an armed waiter but no process (written before the waiter
+// recorded its process), is unknown. A holder's file without an armed
+// waiter, or none, leaves the name to the files that name it.
+func holderLook(root string, ents []waitstate.Entry, holder string) (waiterLook, bool) {
+	if holder == "" {
+		return waiterLook{}, false
+	}
+	base := filepath.Base(waitstate.Path(root, holder))
+	for _, e := range ents {
+		if e.File != base {
+			continue
+		}
+		s := e.State
+		if s.Session == "" {
+			s.Session = holder
+		}
+		switch {
+		case e.Err != nil:
+			return waiterLook{word: "unknown"}, true
+		case s.Token == "":
+			return waiterLook{}, false
+		}
+		return waiterLook{word: liveness(s), state: s}, true
+	}
+	return waiterLook{}, false
 }
 
 // speaker is the file that speaks for a name: the holder's, else the
@@ -132,7 +166,7 @@ func printWaiter(w io.Writer, l waiterLook) {
 		line += "; a wake is owed since " + s.OwedAt.Local().Format(time.DateTime)
 	}
 	if s.CodexStatus != "" {
-		line += fmt.Sprintf("; Codex said %s at %s", s.CodexStatus, s.CodexStatusAt.Local().Format(time.DateTime))
+		line += fmt.Sprintf("; Codex said %s at its last wake check, %s", s.CodexStatus, s.CodexStatusAt.Local().Format(time.DateTime))
 	}
 	fmt.Fprintln(w, line)
 }

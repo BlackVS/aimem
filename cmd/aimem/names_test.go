@@ -180,7 +180,7 @@ func TestNamesScenarios(t *testing.T) {
 	// The session link: the matching session id holds the name; an absent
 	// or differing one does not, with the reason.
 	w.env["CLAUDE_CODE_SESSION_ID"] = "s1"
-	if out := w.ok("status"); !strings.Contains(out, "holds local:arch") {
+	if out := w.ok("status"); !strings.Contains(out, "holds local:arch") || !strings.Contains(out, "waiter: none on this machine") {
 		t.Fatalf("status: %s", out)
 	}
 	w.env["CLAUDE_CODE_SESSION_ID"] = ""

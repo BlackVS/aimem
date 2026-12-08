@@ -75,6 +75,41 @@ func TestWaiterLooksWhichFile(t *testing.T) {
 	}
 }
 
+// The holder's own file, found by its session's file name, speaks for the
+// name: a file of the base release (a token and an arming time, no name
+// and no process) reads unknown, and an unreadable holder's file reads
+// unknown even beside a former holder's readable file that names the name.
+func TestWaiterLooksHolderFile(t *testing.T) {
+	defer func(f func(procid.Process) procid.State) { checkProcess = f }(checkProcess)
+	checkProcess = func(procid.Process) procid.State { return procid.Alive }
+	root := t.TempDir()
+	if err := os.MkdirAll(waitstate.Dir(root), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	base := `{"turn":"idle","turn_at":"2026-12-07T10:00:00Z","token":"t1","armed_at":"2026-12-07T10:00:01Z"}`
+	if err := os.WriteFile(waitstate.Path(root, "H"), []byte(base), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := waiterLooks(root, []msgstore.Name{{Name: "a", Holder: "H"}})["a"]
+	if got.word != "unknown" || got.column() != "unknown" {
+		t.Errorf("the base release's armed file: %+v", got)
+	}
+
+	putState(t, root, "OLD", waitstate.State{Name: "a", PID: 1, PIDStart: "s", ArmedAt: time.Now()})
+	if err := os.WriteFile(waitstate.Path(root, "H"), []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got = waiterLooks(root, []msgstore.Name{{Name: "a", Holder: "H"}})["a"]
+	if got.word != "unknown" || got.state.Session == "OLD" {
+		t.Errorf("an unreadable holder's file beside a former holder's: %+v", got)
+	}
+	var out bytes.Buffer
+	printWaiter(&out, got)
+	if !strings.Contains(out.String(), "could not be read") {
+		t.Errorf("status line: %q", out.String())
+	}
+}
+
 // A file that cannot be read, and a directory whose lock is not had in
 // time, leave the names "unknown", never "-".
 func TestWaiterLooksUnreadable(t *testing.T) {
@@ -113,7 +148,7 @@ func TestPrintWaiter(t *testing.T) {
 	printWaiter(&b, waiterLook{})
 	printWaiter(&b, waiterLook{word: "unknown"})
 	out := b.String()
-	for _, want := range []string{"waiter: armed, session S1, client codex, process 7", "turn idle since", "Codex said idle at",
+	for _, want := range []string{"waiter: armed, session S1, client codex, process 7", "turn idle since", "Codex said idle at its last wake check,",
 		"waiter: none on this machine", "waiter: unknown (a waiter's state file could not be read)"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)

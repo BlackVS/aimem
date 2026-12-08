@@ -792,11 +792,9 @@ func namesStatus(args []string, env namesEnv) error {
 		return withBoundAbove(env, id.BoundAt, fmt.Errorf("this session does not hold %s: %s", h.Address, h.Reason))
 	}
 	fmt.Fprintf(env.out, "this session (%s) holds %s\n", sid, h.Address)
-	var n msgstore.Name
-	if err := namesDo(env, http.MethodGet, namePath(id.Name, ""), nil, &n); err == nil {
-		printWaiter(env.out, waiterLooks(env.root, []msgstore.Name{n})[n.Name])
-		printCodexStatus(env.out, env.root)
-	}
+	// The local view needs only the name and its holder, both known here.
+	printWaiter(env.out, waiterLooks(env.root, []msgstore.Name{{Name: id.Name, Holder: sid}})[id.Name])
+	printCodexStatus(env.out, env.root)
 	if line := boundAbove(env, id.BoundAt); line != "" {
 		fmt.Fprintln(env.out, line)
 	}

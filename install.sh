@@ -297,12 +297,12 @@ add_exact_agent_hook() { # file event command status [timeout async]
   jq -e . "$file" >/dev/null || { echo "error: $file is not valid JSON; fix it first" >&2; exit 1; }
   local tmp
   tmp=$(mktemp)
-  jq --arg ev "$event" --arg cmd "$cmd" --arg st "$status" --argjson to "$timeout" --argjson as "$async" '
+  jq --arg ev "$event" --arg cmd "$cmd" --arg st "$status" --argjson to "$timeout" --argjson isAsync "$async" '
     .hooks[$ev] = ((.hooks[$ev] // []) |
       if any(.[]; any(.hooks[]?; .command == $cmd))
       then .
       else . + [{"hooks":[{"type":"command","command":$cmd,"timeout":$to}
-        + (if $as then {"async":true} else {} end)
+        + (if $isAsync then {"async":true} else {} end)
         + (if $st == "" then {} else {"statusMessage":$st} end)]}]
       end)' "$file" > "$tmp" && mv "$tmp" "$file"
 }

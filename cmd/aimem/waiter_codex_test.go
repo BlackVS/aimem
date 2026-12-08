@@ -151,7 +151,8 @@ func TestCodexWaiterActiveOwes(t *testing.T) {
 	if !a.wake {
 		t.Fatal("no wake")
 	}
-	c.fake.SetStatus(codexapp.Active)
+	// The known "type" says active; a renamed "Type" beside it is ignored.
+	c.fake.SetRaw("thread/read", `{"thread":{"id":"S1","status":{"type":"active","Type":"idle"}}}`)
 	codexWake(env, a.target)
 	if slices.Contains(c.fake.Methods(), "turn/start") {
 		t.Fatal("a turn was started in an active thread")
