@@ -17,7 +17,8 @@ currently 27); a binary refuses a database newer than it understands.
 
 - **The installer asks whether a woken session may reply.** A client
   install now asks once, on a terminal, for each of Claude Code and Codex
-  that is installed: may a session call aimem's `send` and `find` without
+  found on the installer's PATH (`aimem permissions allow` sets one it
+  does not find): may a session call aimem's `send` and `find` without
   asking? The default is no. With yes it writes that client's documented
   rule in the person's own file (Claude Code: `mcp__aimem__send` and
   `mcp__aimem__find` in `permissions.allow` of `~/.claude/settings.json`;

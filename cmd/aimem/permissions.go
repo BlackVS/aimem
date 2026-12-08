@@ -214,7 +214,7 @@ func permSummary(s clientperm.ClientState) string {
 
 // permRefused is the one sentence for a client whose session must ask.
 func permRefused(client string) string {
-	return fmt.Sprintf("%s: a woken session cannot send its reply until a person approves aimem's send tool in that session; `aimem permissions allow %s` allows send and find without asking.",
+	return fmt.Sprintf("%s: a woken session cannot send its reply: the client asks a person before aimem's send tool runs, or refuses it where nobody can answer; `aimem permissions allow %s` allows send and find without asking.",
 		clientperm.Title(client), client)
 }
 
@@ -238,6 +238,7 @@ func permSetup(env permEnv) error {
 		return permSetupSpec(env, states, spec)
 	}
 	var answers <-chan string
+	unanswered := false
 	for _, s := range states {
 		c := s.Client
 		if !env.present(c) && s.Answer == "" && !s.ByAimem() {
@@ -245,6 +246,12 @@ func permSetup(env permEnv) error {
 		}
 		if c == "opencode" || s.Problem != "" || s.Allowed() || s.Answer != "" || !env.terminal || !askable(s) {
 			fmt.Fprintln(env.out, permSummary(s))
+			continue
+		}
+		if unanswered {
+			// A line typed for the question before, and entered after its
+			// wait ended, must not become the answer to this one.
+			fmt.Fprintf(env.out, "%s: not asked, since the question before had no answer; nothing changed.\n%s\n", clientperm.Title(c), permRefused(c))
 			continue
 		}
 		fmt.Fprint(env.out, permQuestion(c))
@@ -257,6 +264,7 @@ func permSetup(env permEnv) error {
 		case <-time.After(env.wait):
 		}
 		if !ok {
+			unanswered = true
 			fmt.Fprintf(env.out, "\n%s: no answer; nothing changed.\n%s\n", clientperm.Title(c), permRefused(c))
 			continue
 		}

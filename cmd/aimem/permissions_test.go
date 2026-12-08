@@ -204,7 +204,9 @@ func TestPermissionsSetupNoAnswer(t *testing.T) {
 		t.Fatalf("no answer was recorded as one:\n%s", b)
 	}
 
-	// A terminal nobody answers at: each question gives up after its wait.
+	// A terminal nobody answers at: the first question gives up after its
+	// wait, and no later question is asked, so a line entered late cannot
+	// answer a question it was not typed for.
 	pr, pw := io.Pipe()
 	t.Cleanup(func() { pw.Close() })
 	var buf bytes.Buffer
@@ -212,8 +214,10 @@ func TestPermissionsSetupNoAnswer(t *testing.T) {
 		paths: w.paths, getenv: func(string) string { return "" }, in: pr, out: &buf, terminal: true,
 		present: func(string) bool { return true }, now: time.Now, wait: 50 * time.Millisecond,
 	})
-	if err != nil || strings.Count(buf.String(), "no answer; nothing changed.") != 2 {
-		t.Fatalf("%v\n%s", err, buf.String())
+	got := buf.String()
+	if err != nil || strings.Count(got, "[y/N]") != 1 || strings.Count(got, ": no answer; nothing changed.") != 1 ||
+		!strings.Contains(got, "Codex: not asked, since the question before had no answer; nothing changed.") {
+		t.Fatalf("%v\n%s", err, got)
 	}
 	untouched(t, w)
 }

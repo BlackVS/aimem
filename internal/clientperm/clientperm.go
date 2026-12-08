@@ -55,7 +55,7 @@ const (
 	StateAimem  = "allowed by aimem"          // the entry aimem wrote
 	StateOwn    = "allowed by your own entry" // a person's entry allows it
 	StateOwnWin = "your own rule applies"     // a person's rule asks, denies or sets another mode
-	StateNotSet = "asks"                      // nothing allows it: the client asks a person
+	StateNotSet = "not allowed"               // nothing allows it: the client asks a person, or refuses where nobody can answer
 )
 
 // ToolState is one tool's state in one client.

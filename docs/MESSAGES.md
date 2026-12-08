@@ -1195,7 +1195,9 @@ The rules of each client still decide around them:
 
 - **Claude Code** evaluates deny, then ask, then allow, across every
   settings file: a person's own `deny` or `ask` rule for a tool, in any
-  file, still wins, and `aimem permissions` says so. Without the rule,
+  settings file, still wins. `aimem permissions` reads only the user file,
+  `~/.claude/settings.json`, so it reports such a rule from that file and
+  not one from a project, local or managed settings file. Without the rule,
   auto mode's classifier refused the call ("Unsanctioned
   Communication"); with it, a woken session sent its reply in auto,
   default and dontAsk mode (Claude Code 2.1.337).
@@ -1215,7 +1217,8 @@ The command that shows and changes it:
 
 `aimem permissions` shows, per client, whether `send` and `find` run
 without asking and by whose entry ("allowed by aimem", "allowed by your
-own entry", "your own rule applies", or "asks"), and the answer
+own entry", "your own rule applies", or "not allowed", where the client
+asks a person or, with nobody to answer, refuses the call), and the answer
 recorded. `allow` writes aimem's entries where nothing allows a tool yet,
 and changes nothing when it runs again. `revoke` removes exactly the
 entries `allow` wrote and keeps every entry a person added, an identical
@@ -1235,13 +1238,18 @@ The installers ask. A client install (`install.sh`, `install.ps1`, and
 so the one-line installers) runs `aimem permissions setup` at its end:
 
 - On a terminal it asks once for each of Claude Code and Codex that is
-  installed, names the tools and what yes allows, and takes no for an
-  answer when the operator just presses Enter. With no answer within 60
+  installed, which here means that `claude` or `codex` is found on the
+  installer's PATH; for a client it does not find, it prints nothing, and
+  `aimem permissions allow claude` (or `codex`) sets it. It names the
+  tools and what yes allows, and takes no for an answer when the
+  operator just presses Enter. With no answer within 60
   seconds, or at the end of its input, nothing changes and nothing is
-  recorded, so the next install asks again. After no it prints one
-  sentence, for example: "Codex: a woken session cannot send its reply
-  until a person approves aimem's send tool in that session; `aimem
-  permissions allow codex` allows send and find without asking."
+  recorded, so the next install asks again; after a question with no
+  answer, it asks nothing more in that run, so a line entered late cannot
+  answer the next question. After no it prints one sentence, for example:
+  "Codex: a woken session cannot send its reply: the client asks a person
+  before aimem's send tool runs, or refuses it where nobody can answer;
+  `aimem permissions allow codex` allows send and find without asking."
 - It does not ask again where an answer is recorded, or where a client
   already allows the tools by a person's own entries, which stay as they
   are.
