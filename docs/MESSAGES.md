@@ -1560,7 +1560,7 @@ only:
 - `armed since <time>`: a waiter's process is alive and is the process
   that armed it (its process id and start time both match). It means a
   waiter is running, not that a person is watching the session.
-- `ended`: the process that armed the newest waiter is gone.
+- `ended`: the process that armed the waiter shown is gone.
 - `unknown`: a state file could not be read, its lock could not be
   taken, or it names no process. It is never shown as no waiter.
 - `-`: no state file names the name.

@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -235,7 +236,9 @@ func recordCodex(root, home, reason, version string) {
 	if err != nil {
 		return
 	}
-	tmp := p + ".tmp"
+	// The temporary file is this process's own: one that a writer killed
+	// before its rename left behind never blocks a later write.
+	tmp := p + "." + strconv.Itoa(os.Getpid()) + ".tmp"
 	f, err := privatefile.Create(tmp)
 	if err != nil {
 		return

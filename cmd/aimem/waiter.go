@@ -180,13 +180,16 @@ func runWaiterFor(env waiterEnv) (bool, *codexTarget) {
 		return false, nil
 	case "Stop":
 		switch {
-		case env.getenv("CLAUDE_CODE_ENTRYPOINT") == interactiveEntrypoint:
-			client = "claude"
 		case env.hostName != nil && env.hostName() == "codex":
 			// Codex runs its hooks from its shared app server; a session
 			// the app server holds is armed, one it does not (`codex exec`,
-			// a terminal started outside it) is not (codexArm).
+			// a terminal started outside it) is not (codexArm). It is
+			// asked first: an app server started from a Claude Code
+			// terminal inherits CLAUDE_CODE_ENTRYPOINT, while a Claude Code
+			// hook's host is always Claude Code itself.
 			client = "codex"
+		case env.getenv("CLAUDE_CODE_ENTRYPOINT") == interactiveEntrypoint:
+			client = "claude"
 		default:
 			// Only an interactive Claude Code session is armed: a
 			// print-mode client (`claude -p`) waits for a background hook

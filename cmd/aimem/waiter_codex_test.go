@@ -208,6 +208,35 @@ func TestCodexWaiterRefusals(t *testing.T) {
 	}
 }
 
+// A Codex app server started from a Claude Code terminal inherits
+// CLAUDE_CODE_ENTRYPOINT: its hooks still arm Codex's waiter.
+func TestCodexWaiterInheritedEntrypoint(t *testing.T) {
+	c := newCodexWorld(t)
+	c.env["CLAUDE_CODE_ENTRYPOINT"] = interactiveEntrypoint
+	env := c.stop()
+	env.life = time.Second
+	waitFor(t, armedCodex(env))
+	if s, _, _ := waitstate.Read(c.root, "S1"); s.Client != "codex" {
+		t.Fatalf("client %q", s.Client)
+	}
+}
+
+// A stale temporary file of a killed writer does not stop the record.
+func TestCodexStatusStaleTemp(t *testing.T) {
+	root, home := t.TempDir(), "/h"
+	recordCodex(root, home, "first", "")
+	stale := codexStatusPath(root, home) + ".tmp"
+	if err := os.WriteFile(stale, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recordCodex(root, home, "second", "")
+	var out bytes.Buffer
+	printCodexStatus(&out, root)
+	if !strings.Contains(out.String(), "second") {
+		t.Fatalf("%q", out.String())
+	}
+}
+
 // A Stop whose host is not Codex and that is not an interactive Claude
 // Code session arms nothing and touches no socket.
 func TestCodexWaiterOtherHosts(t *testing.T) {
