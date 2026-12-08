@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -115,6 +116,9 @@ func TestDamagedFile(t *testing.T) {
 	}
 }
 
+// hangGuard ends a test that hangs; nothing a test compares is as long.
+const hangGuard = 2 * time.Minute
+
 // The lock is waited for at most the given time.
 func TestLockWait(t *testing.T) {
 	root := t.TempDir()
@@ -129,10 +133,19 @@ func TestLockWait(t *testing.T) {
 	if ok, err := filelock.TryLock(lf); !ok || err != nil {
 		t.Fatalf("lock: %v %v", ok, err)
 	}
-	start := time.Now()
-	err = Update(root, "S1", 100*time.Millisecond, func(*State, bool) bool { t.Fatal("ran without the lock"); return false })
-	if !errors.Is(err, errBusy) || time.Since(start) > 2*time.Second {
-		t.Fatalf("%v after %s", err, time.Since(start))
+	// The wait ends while the lock is still held: an Update that waited on
+	// would answer only after the guard.
+	done := make(chan error, 1)
+	go func() {
+		done <- Update(root, "S1", 100*time.Millisecond, func(*State, bool) bool { t.Error("ran without the lock"); return false })
+	}()
+	select {
+	case err = <-done:
+	case <-time.After(hangGuard):
+		t.Fatalf("the wait for the lock did not end within %s", hangGuard)
+	}
+	if !errors.Is(err, errBusy) {
+		t.Fatal(err)
 	}
 	filelock.Unlock(lf)
 }
@@ -145,16 +158,28 @@ func TestReadDuringReplace(t *testing.T) {
 	if err := Update(root, "S1", time.Second, func(s *State, _ bool) bool { s.Turn = Idle; return true }); err != nil {
 		t.Fatal(err)
 	}
-	stop := time.Now().Add(2 * time.Second)
+	// Both sides run until each has made 100 calls, so they overlap however
+	// the machine schedules them, and each waits for the lock as long as
+	// the other holds it: a side the machine paused holding the lock makes
+	// the other wait, never fail. The guard ends a test that hangs.
+	old := ReadWait
+	ReadWait = hangGuard
+	t.Cleanup(func() { ReadWait = old })
+	guard := time.Now().Add(hangGuard)
+	var nReads, nWrites atomic.Int32
+	running := func() bool {
+		return (nReads.Load() < 100 || nWrites.Load() < 100) && time.Now().Before(guard)
+	}
 	var readErrs, missing, writeErrs, reads, writes int
 	var firstRead, firstWrite error
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for i := 0; time.Now().Before(stop); i++ {
+		for i := 0; running(); i++ {
 			turn := map[bool]string{true: Idle, false: Running}[i%2 == 0]
-			err := Update(root, "S1", 100*time.Millisecond, func(s *State, _ bool) bool { s.Turn = turn; return true })
+			err := Update(root, "S1", hangGuard, func(s *State, _ bool) bool { s.Turn = turn; return true })
 			writes++
+			nWrites.Add(1)
 			if err != nil {
 				writeErrs++
 				if firstWrite == nil {
@@ -163,9 +188,10 @@ func TestReadDuringReplace(t *testing.T) {
 			}
 		}
 	}()
-	for time.Now().Before(stop) {
+	for running() {
 		_, ok, err := Read(root, "S1")
 		reads++
+		nReads.Add(1)
 		switch {
 		case err != nil:
 			readErrs++

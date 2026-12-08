@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"aimem/internal/msgstore"
 )
@@ -288,19 +289,30 @@ func TestReissueAfterARegistrationIntoTheSamePath(t *testing.T) {
 	var once sync.Once
 	beforeKeyRename = func() { once.Do(func() { close(paused); <-resume }) }
 	t.Cleanup(func() { beforeKeyRename = func() {} })
+	keyLockForever(t)
 	regDone := make(chan error, 1)
 	go func() {
 		_, err := w.run("register", "a", "--client", "claude-code", "--role", "a", "--key-file", path)
 		regDone <- err
 	}()
-	<-paused // the registration holds the lock; the file is still absent
+	select {
+	case <-paused: // the registration holds the lock; the file is still absent
+	case <-time.After(hangGuard):
+		t.Fatal("the registration never reached its rename")
+	}
 	waiting := make(chan struct{})
 	var waitOnce sync.Once
 	keyLockBusy = func() { waitOnce.Do(func() { close(waiting) }) }
 	t.Cleanup(func() { keyLockBusy = func() {} })
 	reDone := make(chan error, 1)
 	go func() { _, err := w.run("reissue-key", "b", "--key-file", path); reDone <- err }()
-	<-waiting // the reissue has reached the lock and waits on it
+	select {
+	case <-waiting: // the reissue has reached the lock and waits on it
+	case err := <-reDone:
+		t.Fatalf("the reissue ended while the registration held the key file (err %v)", err)
+	case <-time.After(hangGuard):
+		t.Fatal("the reissue never reached the key file's lock")
+	}
 	close(resume)
 	if err := <-regDone; err != nil {
 		t.Fatal(err)
@@ -309,6 +321,14 @@ func TestReissueAfterARegistrationIntoTheSamePath(t *testing.T) {
 		t.Fatalf("the reissue after the registration: %v", err)
 	}
 	w.claims("a", path)
+}
+
+// keyLockForever lets a command wait for the key file's lock until its
+// holder, which the test paused, lets go.
+func keyLockForever(t *testing.T) {
+	old := keyLockWait
+	keyLockWait = time.Hour
+	t.Cleanup(func() { keyLockWait = old })
 }
 
 // A service older than the check refuses the field, so nothing changes and

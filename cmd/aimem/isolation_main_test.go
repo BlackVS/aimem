@@ -32,5 +32,8 @@ func TestMain(m *testing.M) {
 	adapter.PushTimeout = time.Minute
 	sourceTimeout = time.Minute
 	taskcred.ClientTimeout = time.Minute
+	localClientTimeout = hangGuard // a service the test paused still answers
+	groupMetaTimeout = time.Minute // a fake hub the machine paused still answers
+	hubAddProbeTimeout = time.Minute
 	os.Exit(m.Run())
 }

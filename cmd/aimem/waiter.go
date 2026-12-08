@@ -38,15 +38,20 @@ const interactiveEntrypoint = "cli"
 
 // The waiter's times.
 const (
-	waitAsk        = 60                     // wait_seconds of one request
-	waiterLife     = 23 * time.Hour         // under the entry's timeout of 24 h
-	waiterTick     = time.Second            // how often an open request reads the state
-	waiterSettle   = 10 * time.Second       // the delivery hook's timeout: its verdict on the turn is in by then
-	waiterRetry    = 2 * time.Second        // between asks while the service does not answer
-	waiterRetryFor = 60 * time.Second       // then the waiter ends; the next turn's end arms a new one
+	waitAsk        = 60               // wait_seconds of one request
+	waiterLife     = 23 * time.Hour   // under the entry's timeout of 24 h
+	waiterTick     = time.Second      // how often an open request reads the state
+	waiterSettle   = 10 * time.Second // the delivery hook's timeout: its verdict on the turn is in by then
+	waiterRetry    = 2 * time.Second  // between asks while the service does not answer
+	waiterRetryFor = 60 * time.Second // then the waiter ends; the next turn's end arms a new one
+	staleState     = 48 * time.Hour   // a state file unchanged this long is a killed session's
+)
+
+// The waits for the state's lock. Variables only so that a test can let a
+// side wait for a holder the test paused; nothing else sets them.
+var (
 	waiterLockWait = 2 * time.Second        // the waiter's wait for the state's lock
 	turnLockWait   = 100 * time.Millisecond // the delivery's: it never waits longer for the state
-	staleState     = 48 * time.Hour         // a state file unchanged this long is a killed session's
 )
 
 // waiterEnv is what the waiter reads from its surroundings, so a test runs
@@ -73,6 +78,11 @@ type waiterEnv struct {
 	// watchRead, set only by tests, is told when the request's watch
 	// begins (true) and ends (false) a read of the session's state.
 	watchRead func(begins bool)
+	// now and sleepUntil, set only by tests, are the settle's clock: the
+	// time the settle is judged at, and the wait until its end (false:
+	// the client went away). nil: the wall clock and env.sleep.
+	now        func() time.Time
+	sleepUntil func(time.Time) bool
 }
 
 func waiterCmd(args []string) error {
@@ -394,7 +404,7 @@ func settled(env waiterEnv, session string, decide func(*waitstate.State) (wake,
 			if s.Turn == waitstate.Idle && s.TurnAt.After(from) {
 				from = s.TurnAt
 			}
-			if d := from.Add(env.settle); time.Now().Before(d) {
+			if d := from.Add(env.settle); env.settleNow().Before(d) {
 				due = d
 				return false
 			}
@@ -412,10 +422,26 @@ func settled(env waiterEnv, session string, decide func(*waitstate.State) (wake,
 		if wake {
 			return true
 		}
-		if !env.sleep(time.Until(due)) {
+		if !env.settleSleep(due) {
 			return false
 		}
 	}
+}
+
+// settleNow is the time the settle is judged at.
+func (env waiterEnv) settleNow() time.Time {
+	if env.now != nil {
+		return env.now()
+	}
+	return time.Now()
+}
+
+// settleSleep waits until due; false when the client went away meanwhile.
+func (env waiterEnv) settleSleep(due time.Time) bool {
+	if env.sleepUntil != nil {
+		return env.sleepUntil(due)
+	}
+	return env.sleep(time.Until(due))
 }
 
 // sleep waits d; false when the client went away meanwhile.

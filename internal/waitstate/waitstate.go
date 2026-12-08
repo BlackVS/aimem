@@ -86,7 +86,7 @@ func All(root string) ([]Entry, error) {
 		return nil, nil
 	}
 	var out []Entry
-	err := locked(root, readWait, func() error {
+	err := locked(root, ReadWait, func() error {
 		ents, err := os.ReadDir(Dir(root))
 		if err != nil {
 			return err
@@ -129,7 +129,7 @@ func Read(root, session string) (s State, ok bool, err error) {
 	if !exists(Dir(root)) {
 		return State{}, false, nil
 	}
-	err = locked(root, readWait, func() error {
+	err = locked(root, ReadWait, func() error {
 		var rerr error
 		s, ok, rerr = read(Path(root, session))
 		return rerr
@@ -137,8 +137,10 @@ func Read(root, session string) (s State, ok bool, err error) {
 	return s, ok, err
 }
 
-// readWait is how long a read waits for the lock.
-const readWait = 2 * time.Second
+// ReadWait is how long a read waits for the lock. A variable only so that
+// tests can let a read wait for a holder the test paused; nothing else
+// sets it.
+var ReadWait = 2 * time.Second
 
 func read(path string) (State, bool, error) {
 	f, err := os.Open(path)

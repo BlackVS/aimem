@@ -113,7 +113,7 @@ func TestCleanEndFreesTheName(t *testing.T) {
 	w.armedAt("S2", "")
 	time.Sleep(testSettle)
 	w.mail(true, "wake S2")
-	if !answer(t, ch, 10*time.Second) {
+	if !answer(t, ch) {
 		t.Fatal("the new session was not woken")
 	}
 }
@@ -182,7 +182,7 @@ func TestKilledClientIsReplacedAtTheNextStart(t *testing.T) {
 	w.armedAt("S2", "")
 	time.Sleep(testSettle)
 	w.mail(true, "wake S2")
-	if !answer(t, ch, 10*time.Second) {
+	if !answer(t, ch) {
 		t.Fatal("the new session was not woken")
 	}
 
@@ -260,15 +260,15 @@ func TestReleaseWithinItsBudget(t *testing.T) {
 		done := make(chan error, 1)
 		go func() {
 			done <- runDeliver(deliverEnv{call: call, root: w.root, dir: w.checkout, getenv: func(k string) string { return w.env[k] },
-				in: bytes.NewReader(raw), out: &out, deadline: time.Now().Add(time.Minute), releaseBy: time.Now().Add(300 * time.Millisecond)})
+				in: bytes.NewReader(raw), out: &out, deadline: time.Now().Add(time.Hour), releaseBy: time.Now().Add(300 * time.Millisecond)})
 		}()
 		select {
 		case err := <-done:
 			if err != nil || out.Len() != 0 {
 				t.Fatalf("%s: %v %q", name, err, out.String())
 			}
-		case <-time.After(time.Second):
-			t.Fatalf("%s: the release still waited after a second", name)
+		case <-time.After(hangGuard): // the hook's deadline is an hour: only its release budget ends it
+			t.Fatalf("%s: the release still waited after %s", name, hangGuard)
 		}
 	}
 	if !strings.Contains(w.ok("status", "b", "--session", "S1"), "holds local:b") {

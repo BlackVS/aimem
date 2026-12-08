@@ -360,6 +360,11 @@ func TestNamesOverlappingReissues(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { beforeKeyRename = func() {} })
+	keyLockForever(t)
+	busy := make(chan struct{})
+	var busyOnce sync.Once
+	keyLockBusy = func() { busyOnce.Do(func() { close(busy) }) }
+	t.Cleanup(func() { keyLockBusy = func() {} })
 
 	reissue := func() <-chan error {
 		done := make(chan error, 1)
@@ -380,7 +385,9 @@ func TestNamesOverlappingReissues(t *testing.T) {
 	select {
 	case err := <-second:
 		t.Fatalf("the second reissue finished while the first held the key file (err %v)", err)
-	case <-time.After(500 * time.Millisecond):
+	case <-busy: // the second found the lock held and waits on it
+	case <-time.After(hangGuard):
+		t.Fatal("the second reissue never reached the key file's lock")
 	}
 	free()
 	if err := <-first; err != nil {
