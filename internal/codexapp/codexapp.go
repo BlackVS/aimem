@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // ErrForm is an answer the client does not know the form of: a Codex
@@ -160,12 +161,14 @@ func (c *Conn) StartTurn(thread, text string) error {
 // object is a JSON object's members by their exact keys.
 type object map[string]json.RawMessage
 
-// jsonValue is raw when it is exactly one JSON value, checked as it
-// stands, without JSON's own whitespace around it. Nothing is trimmed
-// before the check: a byte JSON does not count as whitespace (a form
-// feed, a vertical tab, a NUL) makes the whole value unknown.
+// jsonValue is raw when it is exactly one JSON value in valid UTF-8,
+// checked as it stands, without JSON's own whitespace around it. Nothing
+// is trimmed before the check: a byte JSON does not count as whitespace
+// (a form feed, a vertical tab, a NUL) makes the whole value unknown, and
+// so does a byte that is not valid UTF-8, which Go's JSON scanner accepts
+// inside a string, also in a member the client does not read.
 func jsonValue(raw []byte) ([]byte, bool) {
-	if !json.Valid(raw) {
+	if !utf8.Valid(raw) || !json.Valid(raw) {
 		return nil, false
 	}
 	return bytes.Trim(raw, " \t\r\n"), true

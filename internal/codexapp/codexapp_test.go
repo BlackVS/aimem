@@ -161,8 +161,10 @@ func TestNoSocket(t *testing.T) {
 // the four, is form. An error and a result together, an object that names
 // a key twice, and a message that is not JSON are form, also a message
 // with a byte before it that JSON does not count as whitespace (a form
-// feed, a vertical tab, a NUL): the frame is checked as sent. JSON's own
-// whitespace, around the message and inside it, is read. "skip" is not our
+// feed, a vertical tab, a NUL), and a message whose bytes are not valid
+// UTF-8, wherever the byte stands: the frame is checked as sent. JSON's
+// own whitespace, around the message and inside it, and valid UTF-8
+// beyond ASCII are read. "skip" is not our
 // answer: the call ends at its deadline.
 func TestFormTable(t *testing.T) {
 	for _, c := range codexapptest.Cells() {
