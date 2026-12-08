@@ -580,9 +580,6 @@ EOF
       printf '\n[mcp_servers.aimem]\ncommand = "aimem"\nargs = ["mcp"]\n' >> "$codex_toml"
     fi
   fi
-  # The approval of aimem's tools is the person's choice: printed, never
-  # written (it would also stop interactive Codex from asking).
-  say "Codex: a headless codex exec refuses aimem's tools (send, find, ...) unless they are approved: per run -c 'mcp_servers.aimem.default_tools_approval_mode=\"approve\"', or that key under [mcp_servers.aimem] in $CODEX_HOME_DIR/config.toml (docs/MESSAGES.md)"
   say "Codex wired (first Codex run will ask once to trust the new hooks)"
   say "Codex: until a person has trusted these hooks, Codex runs none of them: no message from other agents is delivered and nothing says so (docs/MESSAGES.md)"
 
@@ -593,6 +590,14 @@ EOF
   else
     say "skipping the service manager (unavailable, AIMEM_NO_SERVICE=1 or AIMEM_NO_SYSTEMD=1); run 'aimem serve' manually"
   fi
+
+  # Whether a session may call aimem's message tools (send, find) without
+  # asking is the operator's answer: asked once per client on a terminal,
+  # default no, or given by AIMEM_MESSAGE_TOOLS; with neither, nothing
+  # changes (docs/MESSAGES.md, "Letting a woken session reply").
+  local perm_in=/dev/null
+  if ( : </dev/tty ) 2>/dev/null; then perm_in=/dev/tty; fi
+  "$BIN_DIR/aimem" permissions setup <"$perm_in"     || echo "warning: aimem permissions setup failed; run it again with: aimem permissions setup" >&2
 
   say "user install done. Restart running OpenCode, Claude Code, and Codex sessions to activate."
   say "OpenCode 2.x keeps a background server that holds the plugin it loaded: run \`opencode service restart\` once to load this one."
@@ -802,6 +807,11 @@ uninstall_user() {
     launchd_stop "$LAUNCHD_LABEL"
   fi
   rm -f "$(launchd_plist "$LAUNCHD_LABEL")" "$(launchd_plist "$LAUNCHD_SYNC_LABEL")"
+  # Take out the permission entries aimem wrote while aimem, which reads
+  # its record of them, is still installed; a person's own entries stay.
+  if [ -x "$BIN_DIR/aimem" ]; then
+    "$BIN_DIR/aimem" permissions revoke all       || echo "warning: aimem permissions revoke failed; remove aimem's entries by hand (docs/MESSAGES.md)" >&2
+  fi
   rm -f "$UNIT_DIR/aimem.service" "$BIN_DIR/aimem" "$OC_PLUGIN_DIR/aimem.ts"
   remove_claude_hooks "$CLAUDE_SETTINGS"
   remove_codex_hooks "$CODEX_HOME_DIR/hooks.json" "aimem submit-codex"

@@ -1,0 +1,343 @@
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"aimem/internal/clientperm"
+)
+
+const permissionsUsage = `usage: aimem permissions [--json]
+       aimem permissions allow claude|codex|opencode|all
+       aimem permissions revoke claude|codex|opencode|all
+       aimem permissions setup
+
+What each agent client lets a session do with aimem's message tools, send
+and find, without asking a person: a woken session has no person present,
+so without it the session cannot send its reply (docs/MESSAGES.md,
+"Letting a woken session reply"). This is about the clients on this
+machine, not about who may use a hub (that is aimem access).
+
+  (no verb)  show, per client, whether send and find run without asking,
+             and by whose entry, and the answer recorded
+  allow      write the client's documented rule for send and find in the
+             user's own settings (Claude Code: permissions.allow in
+             ~/.claude/settings.json; Codex: approval_mode = "approve" in
+             [mcp_servers.aimem.tools.send] and .find of ~/.codex/config.toml)
+  revoke     remove exactly what allow wrote; a person's own entries stay
+  setup      the installers' step: with AIMEM_MESSAGE_TOOLS set
+             (claude,codex,opencode, all or none) it applies that; on a
+             terminal it asks once per client, default no; otherwise it
+             changes nothing
+
+OpenCode's default permissions already allow the tools: aimem writes
+nothing for it.
+`
+
+// permEnv is what the permissions command reads and writes, so tests run
+// it against scratch files.
+type permEnv struct {
+	paths    clientperm.Paths
+	getenv   func(string) string
+	in       io.Reader
+	out      io.Writer
+	terminal bool                     // in is a terminal a person answers at
+	present  func(client string) bool // the client is installed
+	now      func() time.Time
+	wait     time.Duration // how long a question waits for its answer
+}
+
+// permAnswerWait is how long the installer's question waits. A terminal
+// with nobody at it (a script given a terminal) gets no answer, which
+// changes nothing, instead of a hung install.
+const permAnswerWait = 60 * time.Second
+
+func permissionsCmd(args []string) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	return runPermissions(args, permEnv{
+		paths:    clientperm.DefaultPaths(home, stateRoot(), os.Getenv),
+		getenv:   os.Getenv,
+		in:       os.Stdin,
+		out:      os.Stdout,
+		terminal: isTerminal(os.Stdin.Fd()),
+		present: func(c string) bool {
+			_, err := exec.LookPath(c)
+			return err == nil
+		},
+		now:  time.Now,
+		wait: permAnswerWait,
+	})
+}
+
+func runPermissions(args []string, env permEnv) error {
+	if len(args) == 0 || args[0] == "--json" {
+		if len(args) > 1 {
+			return errors.New(permissionsUsage)
+		}
+		states, err := clientperm.Status(env.paths)
+		if err != nil {
+			return err
+		}
+		if len(args) == 1 {
+			enc := json.NewEncoder(env.out)
+			enc.SetIndent("", "  ")
+			return enc.Encode(states)
+		}
+		for _, s := range states {
+			printPermState(env.out, s)
+		}
+		return nil
+	}
+	switch args[0] {
+	case "allow", "revoke":
+		if len(args) != 2 {
+			return errors.New(permissionsUsage)
+		}
+		clients, err := permClients(args[1])
+		if err != nil {
+			return err
+		}
+		change := clientperm.Allow
+		if args[0] == "revoke" {
+			change = clientperm.Revoke
+		}
+		failed := false
+		for _, c := range clients {
+			s, err := change(env.paths, c, env.now())
+			if err != nil {
+				fmt.Fprintf(env.out, "%s: %v\n", clientperm.Title(c), err)
+				failed = true
+				continue
+			}
+			fmt.Fprintln(env.out, permSummary(s))
+		}
+		if failed {
+			return errors.New("not every client was changed; see above")
+		}
+		return nil
+	case "setup":
+		if len(args) != 1 {
+			return errors.New(permissionsUsage)
+		}
+		return permSetup(env)
+	case "help", "-h", "--help":
+		fmt.Fprint(env.out, permissionsUsage)
+		return nil
+	}
+	return errors.New(permissionsUsage)
+}
+
+// permClients expands a client argument.
+func permClients(arg string) ([]string, error) {
+	if arg == "all" {
+		return clientperm.Clients, nil
+	}
+	if slices.Contains(clientperm.Clients, arg) {
+		return []string{arg}, nil
+	}
+	return nil, fmt.Errorf("unknown client %q: claude, codex, opencode or all", arg)
+}
+
+func printPermState(w io.Writer, s clientperm.ClientState) {
+	head := clientperm.Title(s.Client)
+	if s.File != "" {
+		head += "  " + s.File
+	}
+	fmt.Fprintln(w, head)
+	if s.Note != "" {
+		fmt.Fprintln(w, "  "+s.Note)
+	}
+	if s.Problem != "" {
+		fmt.Fprintln(w, "  cannot read: "+s.Problem)
+	}
+	for _, t := range s.Tools {
+		line := fmt.Sprintf("  %-5s %s", t.Tool, t.State)
+		if t.Detail != "" {
+			line += " (" + t.Detail + ")"
+		}
+		fmt.Fprintln(w, line)
+	}
+	if s.Answer != "" {
+		fmt.Fprintf(w, "  answer: %s, %s\n", s.Answer, s.AnsweredAt)
+	}
+}
+
+// permSummary is one line on a client's state after a change or at setup.
+func permSummary(s clientperm.ClientState) string {
+	title := clientperm.Title(s.Client)
+	switch {
+	case s.Client == "opencode":
+		return title + ": " + s.Note
+	case s.Problem != "":
+		return title + ": " + s.Problem
+	case s.Allowed() && s.ByAimem():
+		return fmt.Sprintf("%s: a session may call aimem's send and find without asking (set by aimem; `aimem permissions revoke %s` takes it back).", title, s.Client)
+	case s.Allowed():
+		return fmt.Sprintf("%s: a session may call aimem's send and find without asking, by your own entries; aimem changes nothing.", title)
+	}
+	var own []string
+	for _, t := range s.Tools {
+		if t.State == clientperm.StateOwnWin {
+			own = append(own, t.Tool+": "+t.Detail)
+		}
+	}
+	if len(own) > 0 {
+		return fmt.Sprintf("%s: your own rules apply (%s), so a woken session may not be able to send its reply; aimem changes nothing.", title, strings.Join(own, "; "))
+	}
+	return permRefused(s.Client)
+}
+
+// permRefused is the one sentence for a client whose session must ask.
+func permRefused(client string) string {
+	return fmt.Sprintf("%s: a woken session cannot send its reply until a person approves aimem's send tool in that session; `aimem permissions allow %s` allows send and find without asking.",
+		clientperm.Title(client), client)
+}
+
+func permQuestion(client string) string {
+	return fmt.Sprintf("%s: may a session use aimem's send and find without asking? With yes, a turn that nobody watches, "+
+		"started by a message from another agent, can send messages under the session's name to the names it can address, "+
+		"and read that name's conversations with find, which marks the messages it reads as read. Nothing else is allowed; "+
+		"`aimem permissions revoke %s` takes it back. [y/N] ", clientperm.Title(client), client)
+}
+
+// permSetup is the installers' step (docs/MESSAGES.md, "Letting a woken
+// session reply"). It changes a client's file only on the operator's yes
+// at a terminal or on AIMEM_MESSAGE_TOOLS naming the client; an answer
+// once recorded, and a client already allowed, are not asked again.
+func permSetup(env permEnv) error {
+	states, err := clientperm.Status(env.paths)
+	if err != nil {
+		return err
+	}
+	if spec := strings.TrimSpace(env.getenv("AIMEM_MESSAGE_TOOLS")); spec != "" {
+		return permSetupSpec(env, states, spec)
+	}
+	var answers <-chan string
+	for _, s := range states {
+		c := s.Client
+		if !env.present(c) && s.Answer == "" && !s.ByAimem() {
+			continue
+		}
+		if c == "opencode" || s.Problem != "" || s.Allowed() || s.Answer != "" || !env.terminal || !askable(s) {
+			fmt.Fprintln(env.out, permSummary(s))
+			continue
+		}
+		fmt.Fprint(env.out, permQuestion(c))
+		if answers == nil {
+			answers = readLines(env.in)
+		}
+		line, ok := "", false
+		select {
+		case line, ok = <-answers:
+		case <-time.After(env.wait):
+		}
+		if !ok {
+			fmt.Fprintf(env.out, "\n%s: no answer; nothing changed.\n%s\n", clientperm.Title(c), permRefused(c))
+			continue
+		}
+		if a := strings.ToLower(strings.TrimSpace(termReplies.ReplaceAllString(line, ""))); a == "y" || a == "yes" {
+			s, err := clientperm.Allow(env.paths, c, env.now())
+			if err != nil {
+				fmt.Fprintf(env.out, "%s: %v\n", clientperm.Title(c), err)
+				continue
+			}
+			fmt.Fprintln(env.out, permSummary(s))
+			continue
+		}
+		if err := clientperm.Decline(env.paths, c, env.now()); err != nil {
+			return err
+		}
+		fmt.Fprintln(env.out, permRefused(c))
+	}
+	return nil
+}
+
+// termReplies matches a terminal's replies to the color and cursor queries
+// a terminal library sends at start, which can land in the answer line.
+var termReplies = regexp.MustCompile(`\x1b(\][^\x07\x1b]*(\x07|\x1b\\)|\[[0-9;?]*[A-Za-z])`)
+
+// readLines reads in line by line in the background; the channel closes
+// at the end of the input. Its reader may stay blocked on a terminal when
+// setup returns: the process ends right after.
+func readLines(in io.Reader) <-chan string {
+	ch := make(chan string)
+	go func() {
+		defer close(ch)
+		r := bufio.NewReader(in)
+		for {
+			line, err := r.ReadString('\n')
+			if line != "" {
+				ch <- line
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return ch
+}
+
+// askable: some tool asks and nothing of the person's decides it.
+func askable(s clientperm.ClientState) bool {
+	for _, t := range s.Tools {
+		if t.State == clientperm.StateNotSet {
+			return true
+		}
+	}
+	return false
+}
+
+// permSetupSpec applies AIMEM_MESSAGE_TOOLS: the clients it names are
+// allowed; "none" records the answer no where none is recorded; a client
+// it does not name is left as it is.
+func permSetupSpec(env permEnv, states []clientperm.ClientState, spec string) error {
+	named := map[string]bool{}
+	for _, f := range strings.FieldsFunc(spec, func(r rune) bool { return r == ',' || r == ' ' }) {
+		switch {
+		case f == "all":
+			for _, c := range clientperm.Clients {
+				named[c] = true
+			}
+		case f == "none" || slices.Contains(clientperm.Clients, f):
+			named[f] = true
+		default:
+			fmt.Fprintf(env.out, "warning: AIMEM_MESSAGE_TOOLS names %q, which is not claude, codex, opencode, all or none; ignored\n", f)
+		}
+	}
+	none := named["none"]
+	if none && len(named) > 1 {
+		fmt.Fprintln(env.out, "warning: AIMEM_MESSAGE_TOOLS gives none with client names; nothing is allowed")
+	}
+	for _, s := range states {
+		c := s.Client
+		switch {
+		case named[c] && !none:
+			s2, err := clientperm.Allow(env.paths, c, env.now())
+			if err != nil {
+				fmt.Fprintf(env.out, "%s: %v\n", clientperm.Title(c), err)
+				continue
+			}
+			fmt.Fprintln(env.out, permSummary(s2))
+		case none && c != "opencode" && s.Answer == "" && s.Problem == "" && !s.Allowed():
+			if err := clientperm.Decline(env.paths, c, env.now()); err != nil {
+				return err
+			}
+			fmt.Fprintln(env.out, permRefused(c))
+		case env.present(c) || s.Answer != "" || s.ByAimem():
+			fmt.Fprintln(env.out, permSummary(s))
+		}
+	}
+	return nil
+}

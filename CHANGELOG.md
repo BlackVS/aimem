@@ -13,6 +13,39 @@ currently 27); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **The installer asks whether a woken session may reply.** A client
+  install now asks once, on a terminal, for each of Claude Code and Codex
+  that is installed: may a session call aimem's `send` and `find` without
+  asking? The default is no. With yes it writes that client's documented
+  rule in the person's own file (Claude Code: `mcp__aimem__send` and
+  `mcp__aimem__find` in `permissions.allow` of `~/.claude/settings.json`;
+  Codex: `approval_mode = "approve"` in `[mcp_servers.aimem.tools.send]`
+  and `[mcp_servers.aimem.tools.find]` of `~/.codex/config.toml`).
+  With no terminal it changes nothing unless `AIMEM_MESSAGE_TOOLS` names
+  the clients (`claude,codex`, `all`, or `none`). This replaces the
+  line the 0.17.0 notes asked a person to add to Codex's configuration
+  by hand: where that line (`default_tools_approval_mode = "approve"`)
+  is already there, it is kept, counts as the person's own entry, and
+  the installer does not ask about Codex.
+
+### Added
+
+- **`aimem permissions`** shows, per client, whether `send` and `find`
+  run without a question and by whose entry, and changes it: `allow`
+  writes the rule above, `revoke` removes exactly what `allow` wrote and
+  keeps every entry a person added. The answer allows those two tools
+  only: no other aimem tool, no command, and no change of a client's
+  sandbox, approval policy or permission mode. Without it, a woken Claude
+  Code session in auto mode had its reply refused by the permission
+  classifier, and a woken Codex turn waited for an approval nobody gave.
+  OpenCode's default permissions already allow the tools, and aimem
+  writes nothing for it. A file aimem cannot change safely (not valid
+  JSON or TOML, an unexpected shape, read-only) is left as it was and
+  reported; `uninstall-user` revokes before it removes the binary
+  (docs/MESSAGES.md, "Letting a woken session reply").
+
 ## [0.17.0] — 2026-12-08
 
 A minor release: `messages.db` moves from schema 5 to schema 7, and it is

@@ -154,6 +154,8 @@ func main() {
 		err = tokenCmd(args)
 	case "access":
 		err = accessCmd(args)
+	case "permissions":
+		err = permissionsCmd(args)
 	case "identity":
 		err = identityCmd(args)
 	case "enroll":
@@ -325,6 +327,11 @@ const mainUsage = `usage: aimem <command> [flags]
   names      register|list|show|disable|enable|reissue-key|revoke-key|bind|unbind|claim|status
                              the local registry of names for messages between
                              agents on this machine (aimem names help)
+  permissions [allow|revoke CLIENT|setup]
+                             whether Claude Code, Codex and OpenCode let a session call
+                             aimem's message tools (send, find) without asking, which a
+                             woken session needs to reply; not hub access (that is
+                             aimem access; aimem permissions help)
   conversations list|show|add|remove|bounds|held|release
                              the local conversations between named agents
                              (aimem conversations help)
