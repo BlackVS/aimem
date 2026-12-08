@@ -56,6 +56,9 @@ type deliverEnv struct {
 	// client finds the client process that ran the hook, for the claim's
 	// record.
 	client func() (procid.Process, bool)
+	// host names the program of the nearest ancestor that is not a shell:
+	// `codex` for a hook of Codex. nil: unknown.
+	host func() string
 }
 
 // releaseBudget is the release's whole time from the hook's start,
@@ -78,6 +81,7 @@ func deliverCmd(args []string) error {
 		in: os.Stdin, out: os.Stdout, deadline: adapter.HookDeadline(),
 		releaseBy: adapter.HookDeadline().Add(releaseBudget - adapter.HookBudget),
 		client:    procid.Client,
+		host:      func() string { _, name, _ := procid.Host(); return name },
 	})
 }
 
@@ -120,10 +124,12 @@ func runDeliver(env deliverEnv) error {
 		releaseAtEnd(env, in.Session)
 		return nil
 	}
-	// Only Claude Code gives CLAUDE_PROJECT_DIR, and only Claude Code has
-	// the waiter that reads the turn.
-	claude := pd != ""
-	if claude {
+	// The clients whose waiter reads the turn: Claude Code, the only one
+	// that gives CLAUDE_PROJECT_DIR, and Codex, whose hooks run under its
+	// app server (no Codex variable reaches a hook: the lab, app server
+	// 0.174.0). OpenCode's plugin keeps no turn state.
+	marks := pd != "" || env.host != nil && env.host() == "codex"
+	if marks {
 		markTurn(env, in, point)
 	}
 	if point == msgstore.PointStop && in.StopHookActive {
@@ -137,7 +143,7 @@ func runDeliver(env deliverEnv) error {
 	}
 	text, refuse, asked := deliverText(env, in.Session, point, turn)
 	blocked := point == msgstore.PointStop && text != "" && refuse
-	if claude {
+	if marks {
 		// Before the hook answers: when the asking began, and at a refused
 		// end that the turn goes on, so no waiter wakes it.
 		markAsked(env, in.Session, asked, blocked)

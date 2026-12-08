@@ -97,6 +97,30 @@ func IsClient(exe string) bool { return clients[base(exe)] }
 // client is never recorded, so it can never read as a gone holder.
 func Client() (Process, bool) { return clientFrom(int64(os.Getppid()), lookup) }
 
+// Host is the nearest ancestor of this process that is not a shell, and
+// its program's base name without ".exe", whatever that program is. Codex
+// runs its hooks from its shared app server (comm `codex`, observed on app
+// server 0.174.0), so a hook knows it runs under Codex by Host's name
+// `codex`; Client never records that process.
+func Host() (Process, string, bool) {
+	p, ok := hostFrom(int64(os.Getppid()), lookup)
+	return p, base(p.Exe), ok
+}
+
+func hostFrom(pid int64, look func(int64) (info, State)) (Process, bool) {
+	for range 8 {
+		i, st := look(pid)
+		if st != Alive {
+			return Process{}, false
+		}
+		if !shells[base(i.Exe)] {
+			return i.Process, true
+		}
+		pid = i.ppid
+	}
+	return Process{}, false
+}
+
 func clientFrom(pid int64, look func(int64) (info, State)) (Process, bool) {
 	for range 8 {
 		i, st := look(pid)

@@ -54,6 +54,7 @@ type namesWorld struct {
 	srv      *server.Server
 	// client is the client process the start hook reports, nil for none.
 	client func() (procid.Process, bool)
+	host   func() string // the delivery's host program; nil: unknown
 	// transcript holds every command's output and error, to prove that no
 	// key appears in any of them.
 	transcript strings.Builder
