@@ -22,8 +22,10 @@ currently 27); a binary refuses a database newer than it understands.
   them. The waiter wakes the session by starting a turn with one fixed
   line on Codex's app-server control socket, where it uses only
   `initialize`, `thread/read` and `turn/start`. It wakes only a thread
-  Codex says is idle, only on Codex's app server 0.174.0, and owes the
-  wake to a running turn's end. What it cannot wake is recorded once and
+  Codex says is idle, on any Codex app server whose answers have the
+  form it knows (it was observed on 0.174.0, and `aimem names status`
+  says whether a version was observed or is woken on the form), and
+  owes the wake to a running turn's end. What it cannot wake is recorded once and
   shown by `aimem names status`, never in the terminal. A session whose
   terminal has just closed can be woken unseen until Codex unloads it
   (30 to 60 seconds observed), bounded by the name's wakes an hour. See

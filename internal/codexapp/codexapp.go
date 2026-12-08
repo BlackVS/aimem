@@ -34,10 +34,15 @@ var ErrForm = errors.New("an answer in a form aimem does not know")
 
 // The thread statuses Codex gives (ThreadStatus, tagged by "type").
 const (
-	Idle      = "idle"
-	Active    = "active"
-	NotLoaded = "notLoaded"
+	Idle        = "idle"
+	Active      = "active"
+	NotLoaded   = "notLoaded"
+	SystemError = "systemError"
 )
+
+// knownStatus are the status types of the known form; any other is
+// ErrForm, so a status Codex adds later never reads as one aimem knows.
+var knownStatus = map[string]bool{Idle: true, Active: true, NotLoaded: true, SystemError: true}
 
 // maxMessage bounds one message read from the socket.
 const maxMessage = 8 << 20
@@ -103,10 +108,13 @@ func version(ua string) string {
 func (c *Conn) Close() error { return c.c.Close() }
 
 // ThreadStatus reads the status of one thread: Idle, Active, NotLoaded or
-// another type Codex names. It reads no turns.
+// SystemError. It reads no turns. An answer whose thread is another one,
+// or whose status is missing or of another type, is ErrForm; fields the
+// client does not read are ignored.
 func (c *Conn) ThreadStatus(thread string) (string, error) {
 	var res struct {
 		Thread *struct {
+			ID     *string `json:"id"`
 			Status *struct {
 				Type string `json:"type"`
 			} `json:"status"`
@@ -115,8 +123,13 @@ func (c *Conn) ThreadStatus(thread string) (string, error) {
 	if err := c.call("thread/read", map[string]any{"threadId": thread}, &res); err != nil {
 		return "", err
 	}
-	if res.Thread == nil || res.Thread.Status == nil || res.Thread.Status.Type == "" {
-		return "", fmt.Errorf("%w: thread/read gave no status", ErrForm)
+	switch {
+	case res.Thread == nil || res.Thread.ID == nil || res.Thread.Status == nil:
+		return "", fmt.Errorf("%w: thread/read gave no thread with an id and a status", ErrForm)
+	case *res.Thread.ID != thread:
+		return "", fmt.Errorf("%w: thread/read answered for another thread", ErrForm)
+	case !knownStatus[res.Thread.Status.Type]:
+		return "", fmt.Errorf("%w: thread/read gave a status of another type", ErrForm)
 	}
 	return res.Thread.Status.Type, nil
 }

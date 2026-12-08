@@ -9,11 +9,14 @@ package main
 // notification, `thread/read` for the holder's thread, and `turn/start`
 // in the holder's thread, and nothing else.
 //
-// It wakes only a thread Codex says is idle, on an app server version the
-// document lists as observed. Anything else (no socket, a socket that is
-// not the user's, another version, a thread not loaded, an answer in a
-// form it does not know) wakes nothing and is recorded once in a status
-// file that `aimem names status` shows; nothing reaches the terminal.
+// It wakes on any app server version whose answers have the known form
+// (the owner's criterion 5, 2026-12-08), and only a thread Codex says is
+// idle. Anything else (no socket, a socket that is not the user's, an
+// answer in a form it does not know, an error, a thread not loaded)
+// wakes nothing and is recorded once, with the server's version, in a
+// status file that `aimem names status` shows; nothing reaches the
+// terminal. A change of meaning behind an unchanged form is not detected
+// here: the lab run on the current Codex before each release finds it.
 
 import (
 	"crypto/sha256"
@@ -35,11 +38,19 @@ import (
 	"aimem/internal/waitstate"
 )
 
-// observedCodex are the app server versions the waiter was observed on.
-// Another version wakes nothing until a release names it (criterion 5 of
-// the task: another version is not woken unless the document says how it
-// was shown).
+// observedCodex are the app server versions the waiter was observed on,
+// the one list in the code; docs/MESSAGES.md, "The waiter in Codex", is the
+// one list in the documents. Another version is woken on the form of its
+// answers, and `aimem names status` says which.
 var observedCodex = []string{"0.174.0"}
+
+// codexWord says whether a version was observed or is woken on the form.
+func codexWord(v string) string {
+	if slices.Contains(observedCodex, v) {
+		return "observed"
+	}
+	return "woken on the form"
+}
 
 // codexDialWait bounds one use of the socket.
 const codexDialWait = 5 * time.Second
@@ -53,9 +64,10 @@ type codexConn interface {
 
 // codexTarget is a Codex session the waiter serves.
 type codexTarget struct {
-	home   string // the Codex home the app server uses
-	socket string
-	thread string
+	home    string // the Codex home the app server uses
+	socket  string
+	thread  string
+	version string // the app server's, once connected
 }
 
 // codexDial connects and checks the version; tests replace it.
@@ -100,44 +112,43 @@ func codexArm(env waiterEnv, in hookInput) (*codexTarget, string, bool) {
 		return nil, "", false
 	}
 	t := &codexTarget{home: home, socket: codexSocket(home), thread: in.Session}
-	st, ok := codexRead(env, t)
-	return t, st, ok && (st == codexapp.Idle || st == codexapp.Active)
-}
-
-// codexRead reads the thread's status after checking the socket and the
-// version, and records the reason when it cannot.
-func codexRead(env waiterEnv, t *codexTarget) (string, bool) {
 	c, ok := codexConnect(env, t)
 	if !ok {
-		return "", false
+		return nil, "", false
 	}
 	defer c.Close()
 	st, err := c.ThreadStatus(t.thread)
-	if err != nil {
-		recordCodex(env.root, t.home, "the thread's status could not be read: "+codexReason(err), "")
-		return "", false
+	switch {
+	case err != nil:
+		recordCodex(env.root, t.home, "the thread's status could not be read: "+codexReason(err), t.version)
+		return nil, "", false
+	case st != codexapp.Idle && st != codexapp.Active:
+		recordCodex(env.root, t.home, notWoken(st), t.version)
+		return nil, "", false
 	}
-	if st != codexapp.Idle && st != codexapp.Active {
-		recordCodex(env.root, t.home, "a session not on Codex's shared app server (its thread is "+st+"), which is not woken", "")
-	}
-	return st, true
+	return t, st, true
 }
 
+func notWoken(st string) string {
+	if st == codexapp.NotLoaded {
+		return "a session not on Codex's shared app server (its thread is not loaded), which is not woken"
+	}
+	return "the thread is " + st + ", which is not woken"
+}
+
+// codexConnect checks the socket, connects, and keeps the server's
+// version on t.
 func codexConnect(env waiterEnv, t *codexTarget) (codexConn, bool) {
 	if err := env.checkSocket(t.socket); err != nil {
-		recordCodex(env.root, t.home, err.Error(), "")
+		recordCodex(env.root, t.home, err.Error(), t.version)
 		return nil, false
 	}
 	c, v, err := codexDial(t.socket)
 	if err != nil {
-		recordCodex(env.root, t.home, "Codex's control socket did not answer: "+codexReason(err), "")
+		recordCodex(env.root, t.home, "Codex's control socket did not answer: "+codexReason(err), t.version)
 		return nil, false
 	}
-	if !slices.Contains(observedCodex, v) {
-		c.Close()
-		recordCodex(env.root, t.home, "Codex's app server "+v+" is not a version the waiter was observed on ("+strings.Join(observedCodex, ", ")+")", v)
-		return nil, false
-	}
+	t.version = v
 	return c, true
 }
 
@@ -170,7 +181,7 @@ func codexWake(env waiterEnv, t *codexTarget) {
 	}
 	switch {
 	case err != nil:
-		recordCodex(env.root, t.home, "the thread's status could not be read: "+codexReason(err), "")
+		recordCodex(env.root, t.home, "the thread's status could not be read: "+codexReason(err), t.version)
 	case st == codexapp.Active:
 		now := time.Now().UTC()
 		waitstate.Update(env.root, t.thread, waiterLockWait, func(s *waitstate.State, ok bool) bool {
@@ -181,14 +192,35 @@ func codexWake(env waiterEnv, t *codexTarget) {
 			return true
 		})
 	case st != codexapp.Idle:
-		recordCodex(env.root, t.home, "a session not on Codex's shared app server (its thread is "+st+"), which is not woken", "")
+		recordCodex(env.root, t.home, notWoken(st), t.version)
 	default:
 		if err := c.StartTurn(t.thread, waiterLine); err != nil {
-			recordCodex(env.root, t.home, "the turn could not be started: "+codexReason(err), "")
+			recordCodex(env.root, t.home, "the turn could not be started: "+codexReason(err), t.version)
+			var rpc *codexapp.RPCError
+			if errors.As(err, &rpc) {
+				// Codex refused: no turn runs. The service counted the
+				// wake already (W3); here it is not given, so it is owed
+				// again and the turn is idle for the next waiter. An answer
+				// in an unknown form may have started a turn, so that one
+				// stays given.
+				unGive(env.root, t.thread)
+			}
 			return
 		}
-		recordCodex(env.root, t.home, "", "")
+		recordCodex(env.root, t.home, "", t.version)
 	}
+}
+
+// unGive undoes the waiter's mark of a wake that was not given.
+func unGive(root, session string) {
+	now := time.Now().UTC()
+	waitstate.Update(root, session, waiterLockWait, func(s *waitstate.State, ok bool) bool {
+		if !ok {
+			return false
+		}
+		s.Turn, s.TurnAt, s.OwedAt = waitstate.Idle, now, now
+		return true
+	})
 }
 
 // noteCodexStatus keeps the thread's status as Codex last gave it, for
@@ -225,7 +257,7 @@ func recordCodex(root, home, reason, version string) {
 	p := codexStatusPath(root, home)
 	if b, err := os.ReadFile(p); err == nil {
 		var old codexStatus
-		if json.Unmarshal(b, &old) == nil && old.Reason == reason && (version == "" || old.Version == version) {
+		if json.Unmarshal(b, &old) == nil && old.Reason == reason && old.Version == version {
 			return
 		}
 	}
@@ -270,11 +302,15 @@ func printCodexStatus(w io.Writer, root string) {
 			fmt.Fprintln(w, "Codex waiter: a status file could not be read")
 			continue
 		}
+		server := "app server version unknown"
+		if s.Version != "" {
+			server = "app server " + s.Version + ", " + codexWord(s.Version)
+		}
 		if s.Reason == "" {
-			fmt.Fprintf(w, "Codex waiter (%s): it last woke a session at %s\n", s.Home, s.At.Local().Format(time.DateTime))
+			fmt.Fprintf(w, "Codex waiter (%s): %s; woke a session at %s\n", s.Home, server, s.At.Local().Format(time.DateTime))
 			continue
 		}
-		fmt.Fprintf(w, "Codex waiter (%s): wakes nothing since %s: %s\n", s.Home, s.At.Local().Format(time.DateTime), s.Reason)
+		fmt.Fprintf(w, "Codex waiter (%s): %s; wakes nothing since %s: %s\n", s.Home, server, s.At.Local().Format(time.DateTime), s.Reason)
 	}
 }
 

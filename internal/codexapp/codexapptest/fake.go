@@ -33,6 +33,7 @@ type Server struct {
 	userAgent string
 	status    string            // thread/read's status type; "" answers an error
 	raw       map[string]string // a method answered with this raw result instead
+	refuse    map[string]bool   // a method answered with an error
 	reqs      []Request
 	ln        net.Listener
 }
@@ -53,7 +54,7 @@ func New(t *testing.T) *Server {
 // it.
 func NewAt(t *testing.T, path string) *Server {
 	t.Helper()
-	s := &Server{Path: path, userAgent: "someclient/0.174.0 (Linux; x86_64)", status: "idle", raw: map[string]string{}}
+	s := &Server{Path: path, userAgent: "someclient/0.174.0 (Linux; x86_64)", status: "idle", raw: map[string]string{}, refuse: map[string]bool{}}
 	ln, err := net.Listen("unix", s.Path)
 	if err != nil {
 		t.Skip("no Unix sockets here: ", err)
@@ -72,6 +73,9 @@ func (s *Server) SetUserAgent(ua string) { s.mu.Lock(); s.userAgent = ua; s.mu.U
 
 // SetRaw answers method with a raw result.
 func (s *Server) SetRaw(method, result string) { s.mu.Lock(); s.raw[method] = result; s.mu.Unlock() }
+
+// Refuse answers method with an error.
+func (s *Server) Refuse(method string) { s.mu.Lock(); s.refuse[method] = true; s.mu.Unlock() }
 
 // Requests is every message received so far.
 func (s *Server) Requests() []Request {
@@ -124,7 +128,7 @@ func (s *Server) conn(c net.Conn) {
 		}
 		s.mu.Lock()
 		s.reqs = append(s.reqs, Request{Method: m.Method, Params: m.Params})
-		ua, st, raw := s.userAgent, s.status, s.raw[m.Method]
+		ua, st, raw, refuse := s.userAgent, s.status, s.raw[m.Method], s.refuse[m.Method]
 		s.mu.Unlock()
 		if m.ID == nil {
 			continue
@@ -133,6 +137,9 @@ func (s *Server) conn(c net.Conn) {
 		writeFrame(c, []byte(`{"method":"thread/status/changed","params":{"threadId":"other","status":{"type":"idle"}}}`))
 		var result string
 		switch {
+		case refuse:
+			writeFrame(c, []byte(`{"id":`+itoa(*m.ID)+`,"error":{"code":-32603,"message":"refused"}}`))
+			continue
 		case raw != "":
 			result = raw
 		case m.Method == "initialize":
@@ -142,7 +149,8 @@ func (s *Server) conn(c net.Conn) {
 			writeFrame(c, []byte(`{"id":`+itoa(*m.ID)+`,"error":{"code":-32600,"message":"no such thread"}}`))
 			continue
 		case m.Method == "thread/read":
-			result = `{"thread":{"id":"T","status":{"type":"` + st + `"}}}`
+			id, _ := json.Marshal(m.Params["threadId"])
+			result = `{"thread":{"id":` + string(id) + `,"preview":"","status":{"type":"` + st + `"}},"readState":{}}`
 		case m.Method == "turn/start":
 			result = `{"turn":{"id":"u1","status":"inProgress"}}`
 		default:

@@ -164,9 +164,16 @@ func TestCodexWaiterRefusals(t *testing.T) {
 		set    func(c *codexWorld, env *waiterEnv)
 		reason string
 	}{
-		{"another version", func(c *codexWorld, _ *waiterEnv) { c.fake.SetUserAgent("x/0.175.0 (Linux)") }, "0.175.0 is not a version"},
-		{"not loaded", func(c *codexWorld, _ *waiterEnv) { c.fake.SetStatus(codexapp.NotLoaded) }, "its thread is notLoaded"},
-		{"no thread", func(c *codexWorld, _ *waiterEnv) { c.fake.SetStatus("") }, "could not be read"},
+		{"not loaded", func(c *codexWorld, _ *waiterEnv) { c.fake.SetStatus(codexapp.NotLoaded) }, "not loaded"},
+		{"a system error", func(c *codexWorld, _ *waiterEnv) { c.fake.SetStatus(codexapp.SystemError) }, "the thread is systemError"},
+		{"an error answer", func(c *codexWorld, _ *waiterEnv) { c.fake.SetStatus("") }, "could not be read"},
+		{"an unknown status type", func(c *codexWorld, _ *waiterEnv) {
+			c.fake.SetRaw("thread/read", `{"thread":{"id":"S1","status":{"type":"sleeping"}}}`)
+		}, "a form aimem does not know"},
+		{"a renamed field", func(c *codexWorld, _ *waiterEnv) {
+			c.fake.SetRaw("thread/read", `{"thread":{"id":"S1","state":{"type":"idle"}}}`)
+		}, "a form aimem does not know"},
+		{"a refused initialize", func(c *codexWorld, _ *waiterEnv) { c.fake.Refuse("initialize") }, "did not answer"},
 		{"a socket not the user's", func(_ *codexWorld, env *waiterEnv) {
 			env.checkSocket = func(string) error { return os.ErrPermission }
 		}, "permission"},
@@ -201,10 +208,70 @@ func TestCodexWaiterRefusals(t *testing.T) {
 			}
 			var out bytes.Buffer
 			printCodexStatus(&out, c.root)
-			if !strings.Contains(out.String(), "wakes nothing since") || !strings.Contains(out.String(), tc.reason) {
+			if !strings.Contains(out.String(), "wakes nothing since") || !strings.Contains(out.String(), tc.reason) ||
+				tc.name != "a socket not the user's" && tc.name != "a refused initialize" && !strings.Contains(out.String(), "app server 0.174.0, observed;") {
 				t.Fatalf("names status line: %q", out.String())
 			}
 		})
+	}
+}
+
+// A version not on the list is woken on the form of its answers, and the
+// status line says so.
+func TestCodexWaiterOtherVersionOnTheForm(t *testing.T) {
+	c := newCodexWorld(t)
+	c.fake.SetUserAgent("someclient/0.181.0 (Linux; x86_64)")
+	env := c.stop()
+	ch := armedCodex(env)
+	c.armedAt("S1", "")
+	time.Sleep(testSettle)
+	c.mail(true, "wake text")
+	a := waitFor(t, ch)
+	if !a.wake {
+		t.Fatal("no wake")
+	}
+	codexWake(env, a.target)
+	if !slices.Contains(c.fake.Methods(), "turn/start") {
+		t.Fatal("no turn on a version of the known form")
+	}
+	var out bytes.Buffer
+	printCodexStatus(&out, c.root)
+	if !strings.Contains(out.String(), "app server 0.181.0, woken on the form; woke a session") {
+		t.Fatalf("status line %q", out.String())
+	}
+}
+
+// turn/start's answer is checked after the fact. A refusal starts no turn:
+// the wake is owed again and the turn idle. An answer in an unknown form
+// may have started one, so that wake stays given. Both are recorded.
+func TestCodexWaiterTurnStartAnswers(t *testing.T) {
+	for _, refused := range []bool{true, false} {
+		c := newCodexWorld(t)
+		if refused {
+			c.fake.Refuse("turn/start")
+		} else {
+			c.fake.SetRaw("turn/start", `{"started":true}`)
+		}
+		env := c.stop()
+		ch := armedCodex(env)
+		c.armedAt("S1", "")
+		time.Sleep(testSettle)
+		c.mail(true, "wake text")
+		a := waitFor(t, ch)
+		if !a.wake {
+			t.Fatal("no wake")
+		}
+		codexWake(env, a.target)
+		s, _, _ := waitstate.Read(c.root, "S1")
+		if refused && (s.Turn != waitstate.Idle || s.OwedAt.IsZero()) {
+			t.Fatalf("refused: turn %q owed %v", s.Turn, s.OwedAt)
+		}
+		if !refused && (s.Turn != waitstate.Running || !s.OwedAt.IsZero()) {
+			t.Fatalf("unknown form: turn %q owed %v", s.Turn, s.OwedAt)
+		}
+		if st := c.status(); !strings.Contains(st.Reason, "the turn could not be started") || st.Version != "0.174.0" {
+			t.Fatalf("status %+v", st)
+		}
 	}
 }
 

@@ -1498,16 +1498,31 @@ part of the hook's `transcript_path` before its last `/sessions/`), else
 socket, through its link, is a socket of this user that no one else may
 use, in a directory of this user that no one else may write.
 
-It arms when all of these hold, and otherwise ends at once:
+The waiter wakes on any app server version whose answers have the
+form it knows, and checks that form at its arming and at every wake:
 
-- the app server's version is one the waiter was observed on: 0.174.0.
-  The version is the text after the first `/` of `initialize`'s
-  `userAgent`, whose prefix names the app server's first client. Codex
-  ships a new minor version every few days; each one is woken only after
-  a release of aimem names it;
-- `thread/read` says the thread is `idle` or `active`. A thread Codex
-  has not loaded (`notLoaded`) belongs to a session that is not on the
-  shared app server, `codex exec` for example, and is not woken.
+- `initialize` answers a result with a `userAgent`;
+- `thread/read` answers a thread whose id is the one asked for and whose
+  status type is one of `idle`, `active`, `notLoaded` and `systemError`.
+
+Fields it does not read are ignored. A missing or renamed field, a
+thread with another id, a status of another type, an error answer, a
+refused method or an answer that is not JSON wakes nothing.
+
+The waiter was observed on these app server versions: 0.174.0 (with
+Codex CLI 0.172.0). The version is the text after the first `/` of
+`initialize`'s `userAgent`, whose prefix names the app server's first
+client. `aimem names status` says whether the version it talks to is
+among these or is woken on the form. The form check does not detect a
+change of meaning behind an unchanged form, for example a status that
+keeps its name but means something else: the lab run on the current
+Codex before each aimem release looks for that, and it may show at a
+user before then.
+
+It arms when `thread/read` says the thread is `idle` or `active`, and
+otherwise ends at once. A thread Codex has not loaded (`notLoaded`)
+belongs to a session that is not on the shared app server, `codex exec`
+for example, and is not woken.
 
 Then it asks the service as Claude Code's waiter does, with the same
 state file, the same 10-second settle and the same owed wake. When it
@@ -1516,13 +1531,22 @@ decides to wake, it reads the thread again: `idle` starts the turn;
 starts none and owes the wake to the end of that turn, whose `Stop`
 arms a waiter that gives it; anything else wakes nothing.
 
-What cannot be woken (no socket, a socket that fails the checks,
-another version, a thread Codex has not loaded, a refusal or an answer
-in a form aimem does not know) is recorded once, when its reason
-changes, in an owner-only file under the state root, in the directory
-`codex-waiter`. `aimem names status` prints it as a line beginning
-`Codex waiter (<home>): wakes nothing since`. Nothing reaches the
-terminal.
+The answer to `turn/start` is checked after the fact, and a wrong one is
+recorded. The service has counted the wake toward the name's bound
+already when it answered (W3), and that count stands. If Codex refused
+the turn, no turn runs: the waiter marks the turn idle again and the
+wake owed, so the next waiter gives it, and the message waits for the
+next delivery as before. An answer in a form aimem does not know may
+have started a turn, so that wake stays given.
+
+What cannot be woken (no socket, a socket that fails the checks, an
+answer in a form aimem does not know, an error, a thread Codex has not
+loaded or in a system error) is recorded once, when its reason or the
+server's version changes, in an owner-only file under the state root,
+in the directory `codex-waiter`. `aimem names status` prints a line
+for each Codex home, such as `Codex waiter (<home>): app server 0.174.0,
+observed; wakes nothing since <time>: <reason>`, or `...; woke a
+session at <time>` after a wake. Nothing reaches the terminal.
 
 **Known limit: a session whose terminal has closed.** No read of the
 control socket tells whether a terminal shows a thread. After a `/quit`,

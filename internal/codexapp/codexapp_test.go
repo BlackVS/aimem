@@ -53,7 +53,7 @@ func TestCallsAndTheirFields(t *testing.T) {
 
 func TestStatusesAndRefusals(t *testing.T) {
 	s := codexapptest.New(t)
-	for _, want := range []string{codexapp.Active, codexapp.NotLoaded, "systemError"} {
+	for _, want := range []string{codexapp.Active, codexapp.NotLoaded, codexapp.SystemError} {
 		s.SetStatus(want)
 		if st, err := dial(t, s).ThreadStatus("T"); err != nil || st != want {
 			t.Errorf("%s: %q %v", want, st, err)
@@ -66,12 +66,28 @@ func TestStatusesAndRefusals(t *testing.T) {
 	}
 }
 
-// Answers in a form the client does not know are ErrForm, never a status.
+// Answers in a form the client does not know are ErrForm, never a status;
+// fields it does not read are ignored. One row per form of the closed
+// list (the owner's criterion 5, 2026-12-08).
 func TestUnknownForms(t *testing.T) {
 	s := codexapptest.New(t)
-	s.SetRaw("thread/read", `{"thread":{"id":"T","state":"idle"}}`)
-	if _, err := dial(t, s).ThreadStatus("T"); !errors.Is(err, codexapp.ErrForm) {
-		t.Errorf("no status: %v", err)
+	for _, c := range []struct{ name, raw string }{
+		{"a renamed status", `{"thread":{"id":"T","state":{"type":"idle"}}}`},
+		{"no thread", `{"threads":[]}`},
+		{"no id", `{"thread":{"status":{"type":"idle"}}}`},
+		{"another thread", `{"thread":{"id":"U","status":{"type":"idle"}}}`},
+		{"an unknown status type", `{"thread":{"id":"T","status":{"type":"sleeping"}}}`},
+		{"a status that is not an object", `{"thread":{"id":"T","status":"idle"}}`},
+		{"a result that is not an object", `[1]`},
+	} {
+		s.SetRaw("thread/read", c.raw)
+		if st, err := dial(t, s).ThreadStatus("T"); !errors.Is(err, codexapp.ErrForm) {
+			t.Errorf("%s: %q %v", c.name, st, err)
+		}
+	}
+	s.SetRaw("thread/read", `{"thread":{"id":"T","extra":1,"status":{"type":"idle","activeFlags":[]}},"more":true}`)
+	if st, err := dial(t, s).ThreadStatus("T"); err != nil || st != codexapp.Idle {
+		t.Errorf("extra fields: %q %v", st, err)
 	}
 	s.SetRaw("turn/start", `{"started":true}`)
 	if err := dial(t, s).StartTurn("T", "x"); !errors.Is(err, codexapp.ErrForm) {

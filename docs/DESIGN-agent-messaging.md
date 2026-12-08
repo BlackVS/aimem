@@ -528,8 +528,13 @@ As built (2026-12-08, Codex's waiter; the guide is docs/MESSAGES.md, "The waiter
 - The owner bounded the socket on 2026-12-08: on the control socket the waiter uses `initialize` with its
   `initialized` notification, `thread/read` for the holder's thread, and `turn/start` in the holder's
   thread, and nothing else.
-- Strict versions: only an app server version the waiter was observed on (0.174.0) is woken; the
-  version is read after the first `/` of `userAgent`.
+- Versions by form (the owner, 2026-12-08, criterion 5 as it now reads): any app server version is
+  woken whose answers have the known form, checked at every wake: `initialize` answers a result;
+  `thread/read` a thread with the id asked for and a status type among `idle`, `active`, `notLoaded`,
+  `systemError`; only `idle` wakes. The observed versions (0.174.0) are one list in the code and one
+  in docs/MESSAGES.md; `aimem names status` says whether the server's version is among them. A change
+  of meaning behind an unchanged form is not detected by the waiter; the lab run on the current Codex
+  before each release finds it.
 - Two sources must say idle: the state file, as for Claude Code, and `thread/read` just before the
   wake. `active` owes the wake to that turn's end; `notLoaded` (`codex exec`, a session not on the
   shared app server) is not armed. What cannot be woken is recorded once, in an owner-only file shown by
