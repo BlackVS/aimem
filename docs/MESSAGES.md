@@ -1225,14 +1225,16 @@ entries `allow` wrote and keeps every entry a person added, an identical
 one written before aimem's included. The record of the answers and of
 the exact entries aimem wrote is `client-permissions.json` in aimem's
 state directory. A file aimem cannot change safely is left as it was and
-reported: a settings file that is not valid JSON, a `permissions.allow`
+reported: a settings file that is not valid JSON or not UTF-8, a `permissions.allow`
 that is not a list, a `config.toml` that does not parse, one where aimem's
 server is written as an inline table, and a read-only file. Each write
 goes through a temporary file and a rename, so an interruption leaves a
 client's file either as it was or complete. In `config.toml`, every byte
 outside aimem's two tables stays as it was; `settings.json` keeps every
 key and entry in its order, and is written back in its own indentation
-and line endings.
+and line endings, with one entry per line, as Claude Code writes it: a
+list written on one line, or a `\u` escape of a printable character,
+comes back in that form, with the same value.
 
 The installers ask. A client install (`install.sh`, `install.ps1`, and
 so the one-line installers) runs `aimem permissions setup` at its end:

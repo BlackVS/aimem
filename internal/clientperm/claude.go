@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"slices"
+	"unicode/utf8"
 )
 
 // Claude Code allows one MCP tool with a permissions.allow entry naming it
@@ -41,6 +42,11 @@ func readClaude(path string) (*claudeDoc, error) {
 		d.empty = !absent
 		d.root = &jnode{kind: 'o'}
 		return d, nil
+	}
+	// JSON text is UTF-8 (RFC 8259); the decoder would put U+FFFD in place
+	// of other bytes, changing a person's value on the way back.
+	if !utf8.Valid(body) {
+		return nil, fmt.Errorf("%s is not UTF-8 text; left untouched", path)
 	}
 	root, err := parseJSON(body)
 	if err != nil || root.kind != 'o' {

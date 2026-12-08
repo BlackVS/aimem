@@ -109,6 +109,7 @@ func TestClaudeFileStates(t *testing.T) {
 		{name: "person's deny of send", before: []byte("{\n  \"permissions\": {\n    \"deny\": [\n      \"mcp__aimem__send\"\n    ]\n  }\n}\n"), afterAllow: sendOwnWin, wroteBytes: true},
 		{name: "unparsable", before: []byte("{\"permissions\": "), allowErr: "not a JSON object"},
 		{name: "not an object", before: []byte("[1]\n"), allowErr: "not a JSON object"},
+		{name: "not UTF-8", before: []byte("{\n  \"note\": \"caf\xe9\"\n}\n"), allowErr: "is not UTF-8 text; left untouched"},
 		{name: "allow is not a list", before: []byte("{\"permissions\": {\"allow\": \"mcp__aimem__send\"}}\n"), allowErr: "permissions.allow is not a list"},
 		{name: "read-only", before: []byte("{\n  \"model\": \"opus\"\n}\n"), readOnly: true, allowErr: "is read-only; left untouched"},
 	} {
