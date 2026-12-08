@@ -46,7 +46,14 @@ func New(t *testing.T) *Server {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	s := &Server{Path: filepath.Join(dir, "s.sock"), userAgent: "someclient/0.174.0 (Linux; x86_64)", status: "idle", raw: map[string]string{}}
+	return NewAt(t, filepath.Join(dir, "s.sock"))
+}
+
+// NewAt starts a fake at path, whose directory exists; the caller removes
+// it.
+func NewAt(t *testing.T, path string) *Server {
+	t.Helper()
+	s := &Server{Path: path, userAgent: "someclient/0.174.0 (Linux; x86_64)", status: "idle", raw: map[string]string{}}
 	ln, err := net.Listen("unix", s.Path)
 	if err != nil {
 		t.Skip("no Unix sockets here: ", err)

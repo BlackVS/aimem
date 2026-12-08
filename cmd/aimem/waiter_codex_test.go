@@ -1,0 +1,241 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"aimem/internal/codexapp"
+	"aimem/internal/codexapp/codexapptest"
+	"aimem/internal/waitstate"
+)
+
+// codexWorld is a waiter world whose session S1 runs under Codex: no
+// Claude Code variable, a host named codex, and a fake control socket in
+// the Codex home its transcript lives under.
+type codexWorld struct {
+	*namesWorld
+	fake *codexapptest.Server
+	home string
+}
+
+func newCodexWorld(t *testing.T) *codexWorld {
+	t.Helper()
+	w := waiterWorld(t, true)
+	delete(w.env, "CLAUDE_CODE_ENTRYPOINT")
+	delete(w.env, "CLAUDE_PROJECT_DIR")
+	home, err := os.MkdirTemp("", "cxh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+	sock := codexSocket(home)
+	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return &codexWorld{namesWorld: w, fake: codexapptest.NewAt(t, sock), home: home}
+}
+
+func (c *codexWorld) stop() waiterEnv {
+	env := c.waiter("Stop", "S1", map[string]any{
+		"cwd":             c.checkout,
+		"transcript_path": filepath.Join(c.home, "sessions", "2026", "12", "08", "rollout.jsonl"),
+	})
+	env.hostName = func() string { return "codex" }
+	env.checkSocket = func(string) error { return nil }
+	return env
+}
+
+type codexAnswer struct {
+	wake   bool
+	target *codexTarget
+}
+
+func armedCodex(env waiterEnv) <-chan codexAnswer {
+	ch := make(chan codexAnswer, 1)
+	go func() { w, t := runWaiterFor(env); ch <- codexAnswer{w, t} }()
+	return ch
+}
+
+func (c *codexWorld) status() codexStatus {
+	c.t.Helper()
+	b, err := os.ReadFile(codexStatusPath(c.root, c.home))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	var s codexStatus
+	if err := json.Unmarshal(b, &s); err != nil {
+		c.t.Fatal(err)
+	}
+	return s
+}
+
+func waitFor(t *testing.T, ch <-chan codexAnswer) codexAnswer {
+	t.Helper()
+	select {
+	case a := <-ch:
+		return a
+	case <-time.After(10 * time.Second):
+		t.Fatal("the waiter gave no answer")
+	}
+	return codexAnswer{}
+}
+
+// Rows 6 and 7: an idle Codex session is armed, and an important message
+// wakes it with a turn carrying the fixed line in its own thread; the
+// waiter uses only the three calls on the socket.
+func TestCodexWaiterWakesWithATurn(t *testing.T) {
+	c := newCodexWorld(t)
+	env := c.stop()
+	ch := armedCodex(env)
+	c.armedAt("S1", "")
+	s, _, _ := waitstate.Read(c.root, "S1")
+	if s.Client != "codex" || s.CodexStatus != codexapp.Idle {
+		t.Fatalf("state: client %q, Codex status %q", s.Client, s.CodexStatus)
+	}
+	time.Sleep(testSettle)
+	c.mail(true, "wake text")
+	a := waitFor(t, ch)
+	if !a.wake || a.target == nil || a.target.thread != "S1" {
+		t.Fatalf("answer %+v", a)
+	}
+	codexWake(env, a.target)
+	reqs := c.fake.Requests()
+	var turns []codexapptest.Request
+	for _, r := range reqs {
+		if !slices.Contains([]string{"initialize", "initialized", "thread/read", "turn/start"}, r.Method) {
+			t.Errorf("a call outside the bound: %s", r.Method)
+		}
+		if r.Method == "turn/start" {
+			turns = append(turns, r)
+		}
+	}
+	if len(turns) != 1 || turns[0].Params["threadId"] != "S1" ||
+		!strings.Contains(string(mustJSON(t, turns[0].Params["input"])), waiterLine) {
+		t.Fatalf("turns %+v", turns)
+	}
+	if st := c.status(); st.Reason != "" {
+		t.Fatalf("status after a wake: %+v", st)
+	}
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// Row 8: Codex says a turn runs when the wake comes: no turn is started,
+// and the wake is owed to that turn's end.
+func TestCodexWaiterActiveOwes(t *testing.T) {
+	c := newCodexWorld(t)
+	env := c.stop()
+	ch := armedCodex(env)
+	c.armedAt("S1", "")
+	time.Sleep(testSettle)
+	c.mail(true, "wake text")
+	a := waitFor(t, ch)
+	if !a.wake {
+		t.Fatal("no wake")
+	}
+	c.fake.SetStatus(codexapp.Active)
+	codexWake(env, a.target)
+	if slices.Contains(c.fake.Methods(), "turn/start") {
+		t.Fatal("a turn was started in an active thread")
+	}
+	s, _, _ := waitstate.Read(c.root, "S1")
+	if s.OwedAt.IsZero() || s.CodexStatus != codexapp.Active {
+		t.Fatalf("state after an active thread: owed %v, status %q", s.OwedAt, s.CodexStatus)
+	}
+}
+
+// What cannot be woken is not armed, starts no turn, and is recorded once
+// in the status file, which names the reason.
+func TestCodexWaiterRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		set    func(c *codexWorld, env *waiterEnv)
+		reason string
+	}{
+		{"another version", func(c *codexWorld, _ *waiterEnv) { c.fake.SetUserAgent("x/0.175.0 (Linux)") }, "0.175.0 is not a version"},
+		{"not loaded", func(c *codexWorld, _ *waiterEnv) { c.fake.SetStatus(codexapp.NotLoaded) }, "its thread is notLoaded"},
+		{"no thread", func(c *codexWorld, _ *waiterEnv) { c.fake.SetStatus("") }, "could not be read"},
+		{"a socket not the user's", func(_ *codexWorld, env *waiterEnv) {
+			env.checkSocket = func(string) error { return os.ErrPermission }
+		}, "permission"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCodexWorld(t)
+			for i := range 2 {
+				env := c.stop()
+				tc.set(c, &env)
+				if a := waitFor(t, armedCodex(env)); a.wake {
+					t.Fatal("woken")
+				}
+				if s, _, _ := waitstate.Read(c.root, "S1"); s.Token != "" {
+					t.Fatal("armed")
+				}
+				st := c.status()
+				if !strings.Contains(st.Reason, tc.reason) {
+					t.Fatalf("reason %q, want %q", st.Reason, tc.reason)
+				}
+				if i == 0 {
+					first := st.At
+					time.Sleep(20 * time.Millisecond)
+					defer func() {
+						if c.status().At != first {
+							t.Error("the same reason was recorded twice")
+						}
+					}()
+				}
+			}
+			if slices.Contains(c.fake.Methods(), "turn/start") {
+				t.Fatal("a turn was started")
+			}
+			var out bytes.Buffer
+			printCodexStatus(&out, c.root)
+			if !strings.Contains(out.String(), "wakes nothing since") || !strings.Contains(out.String(), tc.reason) {
+				t.Fatalf("names status line: %q", out.String())
+			}
+		})
+	}
+}
+
+// A Stop whose host is not Codex and that is not an interactive Claude
+// Code session arms nothing and touches no socket.
+func TestCodexWaiterOtherHosts(t *testing.T) {
+	c := newCodexWorld(t)
+	for _, host := range []string{"opencode", "node", ""} {
+		env := c.stop()
+		env.hostName = func() string { return host }
+		if a := waitFor(t, armedCodex(env)); a.wake || a.target != nil {
+			t.Fatalf("host %q: %+v", host, a)
+		}
+	}
+	if m := c.fake.Methods(); len(m) != 0 {
+		t.Fatalf("the socket was used: %v", m)
+	}
+}
+
+func TestCodexHome(t *testing.T) {
+	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	if h := codexHome("/u/.codex/sessions/2026/x.jsonl", env(nil)); filepath.ToSlash(h) != "/u/.codex" {
+		t.Errorf("from the transcript: %q", h)
+	}
+	if h := codexHome("/a/sessions/b/sessions/c.jsonl", env(nil)); filepath.ToSlash(h) != "/a/sessions/b" {
+		t.Errorf("the last /sessions/: %q", h)
+	}
+	if h := codexHome("", env(map[string]string{"CODEX_HOME": "/ch"})); h != "/ch" {
+		t.Errorf("CODEX_HOME: %q", h)
+	}
+	if h := codexHome("", env(nil)); filepath.Base(h) != ".codex" {
+		t.Errorf("the default: %q", h)
+	}
+}

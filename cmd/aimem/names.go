@@ -795,6 +795,7 @@ func namesStatus(args []string, env namesEnv) error {
 	var n msgstore.Name
 	if err := namesDo(env, http.MethodGet, namePath(id.Name, ""), nil, &n); err == nil {
 		printWaiter(env.out, waiterLooks(env.root, []msgstore.Name{n})[n.Name])
+		printCodexStatus(env.out, env.root)
 	}
 	if line := boundAbove(env, id.BoundAt); line != "" {
 		fmt.Fprintln(env.out, line)

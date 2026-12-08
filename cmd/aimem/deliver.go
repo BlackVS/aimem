@@ -37,6 +37,9 @@ type hookInput struct {
 	StopHookActive bool   `json:"stop_hook_active"`
 	AimemPoint     string `json:"aimem_point"`
 	Source         string `json:"source"`
+	// TranscriptPath is the session's transcript; Codex keeps it under its
+	// home, which locates Codex's control socket for its waiter.
+	TranscriptPath string `json:"transcript_path"`
 }
 
 // deliverEnv is what the delivery reads from its surroundings, so a test
