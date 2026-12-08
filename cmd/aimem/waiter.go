@@ -72,6 +72,9 @@ func waiterCmd(args []string) error {
 	if len(args) == 1 && args[0] == waiterSupported {
 		return nil // the hook's guard asks this before it runs the waiter
 	}
+	if len(args) == 1 && args[0] == waiterOnce {
+		return waiterOnceCmd() // the OpenCode plugin's one request
+	}
 	if len(args) > 0 {
 		// main ends with code 1 on an error, never 2: no wake.
 		return fmt.Errorf("waiter takes no arguments: it reads the client's hook input")

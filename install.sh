@@ -524,9 +524,16 @@ EOF
       "supports (before 1.14 it would stop OpenCode at startup), so $OC_PLUGIN_DIR/aimem.ts" \
       "was not installed or updated. Upgrade OpenCode, then re-run this install." >&2
   else
-    say "OpenCode global plugin -> $OC_PLUGIN_DIR/aimem.ts"
-    mkdir -p "$OC_PLUGIN_DIR"
-    cp "$REPO_DIR/.opencode/plugin/aimem.ts" "$OC_PLUGIN_DIR/aimem.ts"
+    # An unchanged plugin is not written again: OpenCode reloads the plugin
+    # when its file is replaced, which ends every waiter of a running
+    # OpenCode until each session's next prompt (docs/MESSAGES.md).
+    if cmp -s "$REPO_DIR/.opencode/plugin/aimem.ts" "$OC_PLUGIN_DIR/aimem.ts" 2>/dev/null; then
+      say "OpenCode global plugin unchanged: $OC_PLUGIN_DIR/aimem.ts"
+    else
+      say "OpenCode global plugin -> $OC_PLUGIN_DIR/aimem.ts"
+      mkdir -p "$OC_PLUGIN_DIR"
+      cp "$REPO_DIR/.opencode/plugin/aimem.ts" "$OC_PLUGIN_DIR/aimem.ts"
+    fi
   fi
 
   # Codex CLI: same checkpoint hooks, user-level (loads regardless of

@@ -15,6 +15,21 @@ currently 27); a binary refuses a database newer than it understands.
 
 ### Added
 
+- **An idle OpenCode session is woken when a message waits for its
+  name.** aimem's OpenCode 2.x plugin keeps one waiter per session, armed
+  after the session's first prompt, which asks the local service through
+  the new `aimem waiter --once`. When a message that may wake the name
+  waits, the plugin puts one fixed line into the session with OpenCode's
+  `resume`: an idle session starts one turn, a running turn takes it in
+  without a second turn, and the plugin's ordinary delivery gives the
+  message one step later (the woken turn's first model request sees only
+  the line, so a wake costs one model request more). A session on
+  OpenCode's background server is woken with or without a terminal
+  attached. A reload of the plugin or a restart of the server leaves
+  sessions without a waiter until their next prompt; the client install
+  no longer rewrites an unchanged plugin file, which reloaded it. Waking stays off until the operator turns it on for the
+  name. See docs/MESSAGES.md, "The waiter in OpenCode".
+
 - **An idle Claude Code session is woken when a message waits for its
   name.** `aimem wire` adds the hook `aimem waiter` to a project's
   `.claude/settings.json`, in the background (`asyncRewake`) at each
