@@ -520,6 +520,24 @@ As built (2026-12-07, OpenCode's waiter; the guide is docs/MESSAGES.md, "The wai
 - Not observed: a session deleted while it holds the name (2.4.2's terminal client has no delete), and a
   child's end on Windows under OpenCode's own runtime.
 
+As built (2026-12-08, Codex's waiter; the guide is docs/MESSAGES.md, "The waiter in Codex"):
+
+- The same `aimem waiter`, armed by an `async` entry at Codex's `Stop`. A hook knows it runs under
+  Codex by its nearest ancestor that is not a shell, the shared app server (`codex`); no Codex variable
+  reaches a hook (the lab, Codex CLI 0.172.0, app server 0.174.0). The session id is the thread id.
+- The owner bounded the socket on 2026-12-08: on the control socket the waiter uses `initialize` with its
+  `initialized` notification, `thread/read` for the holder's thread, and `turn/start` in the holder's
+  thread, and nothing else.
+- Strict versions: only an app server version the waiter was observed on (0.174.0) is woken; the
+  version is read after the first `/` of `userAgent`.
+- Two sources must say idle: the state file, as for Claude Code, and `thread/read` just before the
+  wake. `active` owes the wake to that turn's end; `notLoaded` (`codex exec`, a session not on the
+  shared app server) is not armed. What cannot be woken is recorded once, in an owner-only file shown by
+  `aimem names status`.
+- No read of the socket shows whether a terminal is attached. The window between a terminal's exit and
+  the thread's unload (30 to 60 s observed) is a known limit the owner accepted on 2026-12-08, bounded
+  by W3; the guide states it.
+
 **What the probes showed.** The architect ran them on the lab container on 2026-12-06, on aimem
 v0.16.0 and builds of its main branch after it.
 Each client has a way to wake an idle session, and none of them needs a flag that the client marks
