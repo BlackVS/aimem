@@ -62,6 +62,10 @@ type permEnv struct {
 // changes nothing, instead of a hung install.
 const permAnswerWait = 60 * time.Second
 
+// errPermSetup is setup's error once every client is done, when a change
+// one of them needed failed, so that the installers warn.
+var errPermSetup = errors.New("not every client could be set; see above")
+
 func permissionsCmd(args []string) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -200,16 +204,43 @@ func permSummary(s clientperm.ClientState) string {
 	case s.Allowed():
 		return fmt.Sprintf("%s: a session may call aimem's send and find without asking, by your own entries; aimem changes nothing.", title)
 	}
-	var own []string
+	same, ownWin := true, true
 	for _, t := range s.Tools {
-		if t.State == clientperm.StateOwnWin {
+		same = same && t.State == s.Tools[0].State
+		ownWin = ownWin && t.State == clientperm.StateOwnWin
+	}
+	switch {
+	case same && ownWin:
+		var own []string
+		for _, t := range s.Tools {
 			own = append(own, t.Tool+": "+t.Detail)
 		}
-	}
-	if len(own) > 0 {
 		return fmt.Sprintf("%s: your own rules apply (%s), so a woken session may not be able to send its reply; aimem changes nothing.", title, strings.Join(own, "; "))
+	case same:
+		return permRefused(s.Client)
 	}
-	return permRefused(s.Client)
+	// The tools differ (a person's rule for one, aimem's or no entry for
+	// the other): say each, so a change to one of them is not hidden.
+	var parts []string
+	sendAllowed := false
+	for _, t := range s.Tools {
+		part := t.Tool + ": " + t.State
+		if t.Detail != "" {
+			part += " (" + t.Detail + ")"
+		}
+		parts = append(parts, part)
+		if t.Tool == "send" {
+			sendAllowed = t.State == clientperm.StateAimem || t.State == clientperm.StateOwn
+		}
+	}
+	then := "a woken session can send its reply"
+	if !sendAllowed {
+		then = "a woken session cannot send its reply"
+	}
+	if askable(s) {
+		then += fmt.Sprintf("; `aimem permissions allow %s` allows what is not allowed", s.Client)
+	}
+	return fmt.Sprintf("%s: %s; so %s.", title, strings.Join(parts, "; "), then)
 }
 
 // permRefused is the one sentence for a client whose session must ask.
@@ -238,7 +269,7 @@ func permSetup(env permEnv) error {
 		return permSetupSpec(env, states, spec)
 	}
 	var answers <-chan string
-	unanswered := false
+	unanswered, failed := false, false
 	for _, s := range states {
 		c := s.Client
 		if !env.present(c) && s.Answer == "" && !s.ByAimem() {
@@ -251,7 +282,7 @@ func permSetup(env permEnv) error {
 		if unanswered {
 			// A line typed for the question before, and entered after its
 			// wait ended, must not become the answer to this one.
-			fmt.Fprintf(env.out, "%s: not asked, since the question before had no answer; nothing changed.\n%s\n", clientperm.Title(c), permRefused(c))
+			fmt.Fprintf(env.out, "%s: not asked, since the question before had no answer; nothing changed.\n%s\n", clientperm.Title(c), permSummary(s))
 			continue
 		}
 		fmt.Fprint(env.out, permQuestion(c))
@@ -265,12 +296,13 @@ func permSetup(env permEnv) error {
 		}
 		if !ok {
 			unanswered = true
-			fmt.Fprintf(env.out, "\n%s: no answer; nothing changed.\n%s\n", clientperm.Title(c), permRefused(c))
+			fmt.Fprintf(env.out, "\n%s: no answer; nothing changed.\n%s\n", clientperm.Title(c), permSummary(s))
 			continue
 		}
 		if a := strings.ToLower(strings.TrimSpace(termReplies.ReplaceAllString(line, ""))); a == "y" || a == "yes" {
 			s, err := clientperm.Allow(env.paths, c, env.now())
 			if err != nil {
+				failed = true
 				fmt.Fprintf(env.out, "%s: %v\n", clientperm.Title(c), err)
 				continue
 			}
@@ -280,7 +312,10 @@ func permSetup(env permEnv) error {
 		if err := clientperm.Decline(env.paths, c, env.now()); err != nil {
 			return err
 		}
-		fmt.Fprintln(env.out, permRefused(c))
+		fmt.Fprintln(env.out, permSummary(s))
+	}
+	if failed {
+		return errPermSetup
 	}
 	return nil
 }
@@ -337,7 +372,7 @@ func permSetupSpec(env permEnv, states []clientperm.ClientState, spec string) er
 			fmt.Fprintf(env.out, "warning: AIMEM_MESSAGE_TOOLS names %q, which is not claude, codex, opencode, all or none; ignored\n", f)
 		}
 	}
-	none := named["none"]
+	none, failed := named["none"], false
 	if none && len(named) > 1 {
 		fmt.Fprintln(env.out, "warning: AIMEM_MESSAGE_TOOLS gives none with client names; nothing is allowed")
 	}
@@ -347,6 +382,7 @@ func permSetupSpec(env permEnv, states []clientperm.ClientState, spec string) er
 		case named[c] && !none:
 			s2, err := clientperm.Allow(env.paths, c, env.now())
 			if err != nil {
+				failed = true
 				fmt.Fprintf(env.out, "%s: %v\n", clientperm.Title(c), err)
 				continue
 			}
@@ -355,10 +391,13 @@ func permSetupSpec(env permEnv, states []clientperm.ClientState, spec string) er
 			if err := clientperm.Decline(env.paths, c, env.now()); err != nil {
 				return err
 			}
-			fmt.Fprintln(env.out, permRefused(c))
+			fmt.Fprintln(env.out, permSummary(s))
 		case env.present(c) || s.Answer != "" || s.ByAimem():
 			fmt.Fprintln(env.out, permSummary(s))
 		}
+	}
+	if failed {
+		return errPermSetup
 	}
 	return nil
 }

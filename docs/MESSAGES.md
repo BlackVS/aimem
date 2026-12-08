@@ -1222,7 +1222,14 @@ asks a person or, with nobody to answer, refuses the call), and the answer
 recorded. `allow` writes aimem's entries where nothing allows a tool yet,
 and changes nothing when it runs again. `revoke` removes exactly the
 entries `allow` wrote and keeps every entry a person added, an identical
-one written before aimem's included. The record of the answers and of
+one written before aimem's included. In Codex's `config.toml`, revoke
+removes aimem's two tables only when the file it leaves reads as the
+file before with exactly those tables gone. It finds them as aimem wrote
+them, or by their headers in any form when a table holds nothing but its
+approval. A table that a person set to another mode is theirs, and stays.
+Where aimem's table was changed in a way it cannot undo safely (a key
+added to it, for example), revoke changes nothing, keeps its record,
+and says to remove the tables by hand. The record of the answers and of
 the exact entries aimem wrote is `client-permissions.json` in aimem's
 state directory. A file aimem cannot change safely is left as it was and
 reported: a settings file that is not valid JSON or not UTF-8, a `permissions.allow`

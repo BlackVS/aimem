@@ -340,25 +340,6 @@ func TestCodexRevokeAfterTheFileWasRewritten(t *testing.T) {
 	}
 }
 
-// A table aimem wrote that a person then extended is theirs to keep.
-func TestCodexRevokeKeepsAnExtendedTable(t *testing.T) {
-	p := scratch(t)
-	put(t, p.CodexConfig, []byte(codexPerson))
-	if _, err := Allow(p, "codex", now); err != nil {
-		t.Fatal(err)
-	}
-	extended := strings.Replace(string(read(t, p.CodexConfig)), "[mcp_servers.aimem.tools.send]\napproval_mode = \"approve\"\n",
-		"[mcp_servers.aimem.tools.send]\napproval_mode = \"approve\"\nnote = \"mine\"\n", 1)
-	put(t, p.CodexConfig, []byte(extended))
-	if _, err := Revoke(p, "codex", now); err != nil {
-		t.Fatal(err)
-	}
-	got := string(read(t, p.CodexConfig))
-	if !strings.Contains(got, "note = \"mine\"") || strings.Contains(got, "[mcp_servers.aimem.tools.find]") {
-		t.Fatalf("after revoke:\n%s", got)
-	}
-}
-
 func TestDeclineChangesNoFile(t *testing.T) {
 	p := scratch(t)
 	put(t, p.ClaudeSettings, []byte(claudePerson))

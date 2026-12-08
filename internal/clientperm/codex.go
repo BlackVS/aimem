@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -155,6 +156,11 @@ func codexAllow(path string, old *Entry) (*Entry, *edit, error) {
 			return nil, nil, fmt.Errorf("%s: aimem's table for %s would not take effect; left untouched", path, t)
 		}
 	}
+	// Nothing else may change: the new file parses to the old one plus
+	// exactly aimem's tables.
+	if !codexSameBut(out, d.raw, add) {
+		return nil, nil, fmt.Errorf("%s: adding aimem's tables would change more than those tables; left untouched", path)
+	}
 	e.Wrote = union(e.Wrote, add)
 	e.Blocks = append(e.Blocks, block)
 	return e, &edit{path: path, data: out, mode: d.mode}, nil
@@ -175,67 +181,158 @@ func codexRevoke(path string, old *Entry) (*Entry, *edit, error) {
 	if absent {
 		return e, nil, nil
 	}
-	if _, err := codexServer(raw); err != nil {
+	server, err := codexServer(raw)
+	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %v; left untouched", path, err)
 	}
-	s := string(raw)
-	for i := len(old.Blocks) - 1; i >= 0; i-- {
-		if at := strings.LastIndex(s, old.Blocks[i]); at >= 0 {
-			s = s[:at] + s[at+len(old.Blocks[i]):]
+	// The tables to remove: those aimem wrote that still approve. A table a
+	// person set to another mode, or removed, is theirs and stays as it is.
+	var live []string
+	for _, t := range old.Wrote {
+		if tt, ok := codexToolTable(server, t); ok && tt["approval_mode"] == "approve" {
+			live = append(live, t)
 		}
 	}
-	// Codex's own writer may have reformatted the file since: a table aimem
-	// wrote that is still there, holding nothing but its approval, is
-	// removed by its header.
-	for _, t := range old.Wrote {
-		s = dropCodexTable(s, t)
-	}
-	if s == string(raw) {
+	if len(live) == 0 {
 		return e, nil, nil
 	}
-	if readOnly(mode) {
-		return nil, nil, fmt.Errorf("%s is read-only; left untouched", path)
+	// A removal is committed only when the file it leaves parses to the old
+	// file minus exactly those tables: no key of a person's moves to
+	// another table, and no string or other value changes.
+	for _, cand := range [][]byte{codexDropBlocks(raw, old.Blocks), codexDropTables(raw, live)} {
+		if cand != nil && codexSameBut(raw, cand, live) {
+			if readOnly(mode) {
+				return nil, nil, fmt.Errorf("%s is read-only; left untouched", path)
+			}
+			return e, &edit{path: path, data: cand, mode: mode}, nil
+		}
 	}
-	if _, err := codexServer([]byte(s)); err != nil {
-		return nil, nil, fmt.Errorf("%s: removing aimem's tables would break the file (%v); left untouched", path, err)
+	var heads []string
+	for _, t := range live {
+		heads = append(heads, codexTable(t))
 	}
-	return e, &edit{path: path, data: []byte(s), mode: mode}, nil
+	return nil, nil, fmt.Errorf("%s: aimem's tables %s were changed after aimem wrote them, so they cannot be removed safely; left untouched, remove them by hand", path, strings.Join(heads, " and "))
 }
 
-// dropCodexTable removes the table [mcp_servers.aimem.tools.<tool>] when
-// its body is only approval_mode = "approve", blank lines and comments;
-// a table with anything else of a person's is kept.
-func dropCodexTable(s, tool string) string {
-	lines := strings.SplitAfter(s, "\n")
-	head := -1
-	for i, l := range lines {
-		if strings.TrimSpace(l) == codexTable(tool) {
-			head = i
-			break
+// codexDropBlocks removes the exact text blocks aimem appended, the last
+// occurrence of each, where nothing but blank lines and comments follows a
+// block up to the next table header: a key a person added after it belongs
+// to aimem's last table and would otherwise land in the table above.
+func codexDropBlocks(raw []byte, blocks []string) []byte {
+	s := string(raw)
+	for i := len(blocks) - 1; i >= 0; i-- {
+		at := strings.LastIndex(s, blocks[i])
+		if at < 0 || !codexBareUntilHeader(s[at+len(blocks[i]):]) {
+			return nil
 		}
+		s = s[:at] + s[at+len(blocks[i]):]
 	}
-	if head < 0 {
-		return s
-	}
-	end, approve := len(lines), false
-	for i := head + 1; i < len(lines); i++ {
-		l := strings.TrimSpace(lines[i])
+	return []byte(s)
+}
+
+func codexBareUntilHeader(rest string) bool {
+	for _, l := range strings.Split(rest, "\n") {
+		l = strings.TrimSpace(l)
 		if strings.HasPrefix(l, "[") {
-			end = i
-			break
+			return true
 		}
-		switch {
-		case l == "" || strings.HasPrefix(l, "#"):
-		case strings.ReplaceAll(l, " ", "") == `approval_mode="approve"`:
-			approve = true
-		default:
-			return s
+		if l != "" && !strings.HasPrefix(l, "#") {
+			return false
 		}
 	}
-	if !approve {
-		return s
+	return true
+}
+
+// codexDropTables removes each tool's table by its header, in whatever form
+// the header is written (spaces, quoted key parts, a trailing comment),
+// where the table's body parses to exactly approval_mode = "approve". The
+// last such header is taken, since aimem appended its tables; aimem's
+// comment line directly above a removed header goes with it. It returns
+// nil when a table cannot be found in that form.
+func codexDropTables(raw []byte, tools []string) []byte {
+	lines := strings.SplitAfter(string(raw), "\n")
+	drop := make([]bool, len(lines))
+	for _, t := range tools {
+		head := -1
+		for i, l := range lines {
+			if codexHeaderKey(l) == "mcp_servers.aimem.tools."+t {
+				head = i
+			}
+		}
+		if head < 0 {
+			return nil
+		}
+		end := len(lines)
+		for i := head + 1; i < len(lines); i++ {
+			if strings.HasPrefix(strings.TrimSpace(lines[i]), "[") {
+				end = i
+				break
+			}
+		}
+		var body map[string]any
+		if _, err := toml.Decode(strings.Join(lines[head+1:end], ""), &body); err != nil ||
+			len(body) != 1 || body["approval_mode"] != "approve" {
+			return nil
+		}
+		for i := head; i < end; i++ {
+			drop[i] = true
+		}
+		if head > 0 && strings.TrimRight(lines[head-1], "\r\n") == codexComment {
+			drop[head-1] = true
+		}
 	}
-	return strings.Join(lines[:head], "") + strings.Join(lines[end:], "")
+	var b strings.Builder
+	for i, l := range lines {
+		if !drop[i] {
+			b.WriteString(l)
+		}
+	}
+	return []byte(b.String())
+}
+
+// codexSameBut reports whether after parses to before with exactly the
+// given tools' tables of aimem's server removed (a tools table left empty
+// counts as removed), and nothing else changed.
+func codexSameBut(before, after []byte, tools []string) bool {
+	var b, a map[string]any
+	if _, err := toml.Decode(string(bytes.TrimPrefix(before, []byte("\xef\xbb\xbf"))), &b); err != nil {
+		return false
+	}
+	if _, err := toml.Decode(string(bytes.TrimPrefix(after, []byte("\xef\xbb\xbf"))), &a); err != nil {
+		return false
+	}
+	codexWithout(b, tools)
+	codexWithout(a, nil)
+	return reflect.DeepEqual(b, a)
+}
+
+func codexWithout(cfg map[string]any, tools []string) {
+	servers, _ := cfg["mcp_servers"].(map[string]any)
+	server, _ := servers["aimem"].(map[string]any)
+	tt, ok := server["tools"].(map[string]any)
+	if !ok {
+		return
+	}
+	for _, t := range tools {
+		delete(tt, t)
+	}
+	if len(tt) == 0 {
+		delete(server, "tools")
+	}
+}
+
+// codexHeaderKey is the dotted key of a table header line, its parts
+// unquoted, or "" for a line that is not a [table] header.
+func codexHeaderKey(line string) string {
+	m := codexHeader.FindStringSubmatch(strings.TrimRight(line, "\r\n"))
+	if m == nil {
+		return ""
+	}
+	var parts []string
+	for _, part := range strings.Split(m[1], ".") {
+		parts = append(parts, strings.Trim(strings.TrimSpace(part), `"'`))
+	}
+	return strings.Join(parts, ".")
 }
 
 // codexHeader matches a table header line, with its dotted key's parts.
@@ -250,15 +347,9 @@ var codexHeader = regexp.MustCompile(`^\s*\[\s*([^\[\]#]+?)\s*\]\s*(#.*)?$`)
 func codexExtendable(raw []byte, server map[string]any) error {
 	headers := map[string]bool{}
 	for _, line := range strings.Split(string(raw), "\n") {
-		m := codexHeader.FindStringSubmatch(strings.TrimRight(line, "\r"))
-		if m == nil {
-			continue
+		if k := codexHeaderKey(line); k != "" {
+			headers[k] = true
 		}
-		var parts []string
-		for _, part := range strings.Split(m[1], ".") {
-			parts = append(parts, strings.Trim(strings.TrimSpace(part), `"'`))
-		}
-		headers[strings.Join(parts, ".")] = true
 	}
 	if !headers["mcp_servers.aimem"] {
 		return errors.New("aimem's server is not written as its own [mcp_servers.aimem] table")

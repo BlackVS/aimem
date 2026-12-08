@@ -243,3 +243,64 @@ func TestPermissionsRevokeForgetAsksAgain(t *testing.T) {
 		t.Fatalf("the install after an uninstall did not ask:\n%s", out)
 	}
 }
+
+// When the two tools differ, the line says each: a yes that wrote find
+// beside a person's deny of send does not read "aimem changes nothing",
+// and a person's allow of send alone does not read "cannot send".
+func TestPermissionsSummaryPerTool(t *testing.T) {
+	w := newPermWorld(t)
+	os.WriteFile(w.paths.ClaudeSettings, []byte("{\n  \"permissions\": {\n    \"deny\": [\n      \"mcp__aimem__send\"\n    ]\n  }\n}\n"), 0o644)
+	out := w.run(t, true, "y\nn\n", "setup")
+	for _, want := range []string{"find: allowed by aimem", "send: your own rule applies", "a woken session cannot send its reply."} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("no %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "Claude Code: your own rules apply") {
+		t.Fatalf("the change to find is hidden:\n%s", out)
+	}
+
+	w = newPermWorld(t)
+	os.WriteFile(w.paths.ClaudeSettings, []byte("{\n  \"permissions\": {\n    \"allow\": [\n      \"mcp__aimem__send\"\n    ]\n  }\n}\n"), 0o644)
+	out = w.run(t, true, "n\nn\n", "setup")
+	if !strings.Contains(out, "send: allowed by your own entry") || !strings.Contains(out, "a woken session can send its reply") ||
+		strings.Contains(out, permRefused("claude")) {
+		t.Fatalf("after no, with the person's allow of send:\n%s", out)
+	}
+}
+
+// A client whose file is refused makes setup fail after every client is
+// done, so the installers warn.
+func TestPermissionsSetupReportsARefusedFile(t *testing.T) {
+	w := newPermWorld(t)
+	if err := os.Chmod(w.paths.CodexConfig, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(w.paths.CodexConfig, 0o644) })
+	w.env["AIMEM_MESSAGE_TOOLS"] = "all"
+	var out bytes.Buffer
+	err := runPermissions([]string{"setup"}, permEnv{
+		paths: w.paths, getenv: func(k string) string { return w.env[k] }, in: strings.NewReader(""), out: &out,
+		present: func(string) bool { return true }, now: time.Now, wait: time.Minute,
+	})
+	if err == nil || !strings.Contains(out.String(), "Claude Code: a session may call") || !strings.Contains(out.String(), "is read-only; left untouched") {
+		t.Fatalf("setup: %v\n%s", err, out.String())
+	}
+}
+
+// The same for a yes at the terminal.
+func TestPermissionsSetupReportsARefusedFileAfterYes(t *testing.T) {
+	w := newPermWorld(t)
+	if err := os.Chmod(w.paths.CodexConfig, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(w.paths.CodexConfig, 0o644) })
+	var out bytes.Buffer
+	err := runPermissions([]string{"setup"}, permEnv{
+		paths: w.paths, getenv: func(string) string { return "" }, in: strings.NewReader("n\ny\n"), out: &out, terminal: true,
+		present: func(string) bool { return true }, now: time.Now, wait: time.Minute,
+	})
+	if err == nil || !strings.Contains(out.String(), "is read-only; left untouched") {
+		t.Fatalf("setup: %v\n%s", err, out.String())
+	}
+}
