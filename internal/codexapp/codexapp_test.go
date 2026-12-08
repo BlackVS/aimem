@@ -1,0 +1,90 @@
+package codexapp_test
+
+import (
+	"errors"
+	"reflect"
+	"slices"
+	"testing"
+	"time"
+
+	"aimem/internal/codexapp"
+	"aimem/internal/codexapp/codexapptest"
+)
+
+func dial(t *testing.T, s *codexapptest.Server) *codexapp.Conn {
+	t.Helper()
+	c, err := codexapp.Dial(s.Path, "test", time.Now().Add(10*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
+// The client sends initialize, initialized, thread/read and turn/start,
+// and nothing else; turn/start carries the thread and one text item only.
+func TestCallsAndTheirFields(t *testing.T) {
+	s := codexapptest.New(t)
+	c := dial(t, s)
+	if c.Version != "0.174.0" {
+		t.Errorf("version %q: the text after the first slash, whatever the prefix", c.Version)
+	}
+	st, err := c.ThreadStatus("T")
+	if err != nil || st != codexapp.Idle {
+		t.Fatalf("status %q %v", st, err)
+	}
+	if err := c.StartTurn("T", "the line"); err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	time.Sleep(100 * time.Millisecond)
+	if m := s.Methods(); !slices.Equal(m, []string{"initialize", "initialized", "thread/read", "turn/start"}) {
+		t.Errorf("methods %v", m)
+	}
+	reqs := s.Requests()
+	if p := reqs[2].Params; !reflect.DeepEqual(p, map[string]any{"threadId": "T"}) {
+		t.Errorf("thread/read params %v", p)
+	}
+	want := map[string]any{"threadId": "T", "input": []any{map[string]any{"type": "text", "text": "the line"}}}
+	if p := reqs[3].Params; !reflect.DeepEqual(p, want) {
+		t.Errorf("turn/start params %v, want only the thread and one text item", p)
+	}
+}
+
+func TestStatusesAndRefusals(t *testing.T) {
+	s := codexapptest.New(t)
+	for _, want := range []string{codexapp.Active, codexapp.NotLoaded, "systemError"} {
+		s.SetStatus(want)
+		if st, err := dial(t, s).ThreadStatus("T"); err != nil || st != want {
+			t.Errorf("%s: %q %v", want, st, err)
+		}
+	}
+	s.SetStatus("")
+	var rpc *codexapp.RPCError
+	if _, err := dial(t, s).ThreadStatus("T"); !errors.As(err, &rpc) || rpc.Code != -32600 {
+		t.Errorf("an error answer: %v", err)
+	}
+}
+
+// Answers in a form the client does not know are ErrForm, never a status.
+func TestUnknownForms(t *testing.T) {
+	s := codexapptest.New(t)
+	s.SetRaw("thread/read", `{"thread":{"id":"T","state":"idle"}}`)
+	if _, err := dial(t, s).ThreadStatus("T"); !errors.Is(err, codexapp.ErrForm) {
+		t.Errorf("no status: %v", err)
+	}
+	s.SetRaw("turn/start", `{"started":true}`)
+	if err := dial(t, s).StartTurn("T", "x"); !errors.Is(err, codexapp.ErrForm) {
+		t.Errorf("no turn: %v", err)
+	}
+	s.SetRaw("initialize", `{"codexHome":"/x"}`)
+	if _, err := codexapp.Dial(s.Path, "test", time.Now().Add(5*time.Second)); !errors.Is(err, codexapp.ErrForm) {
+		t.Errorf("no userAgent: %v", err)
+	}
+}
+
+func TestNoSocket(t *testing.T) {
+	if _, err := codexapp.Dial(t.TempDir()+"/none.sock", "test", time.Now().Add(time.Second)); err == nil {
+		t.Error("dialled nothing")
+	}
+}
