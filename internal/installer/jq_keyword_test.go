@@ -7,14 +7,17 @@ import (
 	"testing"
 )
 
-// jqKeywords are the words jq's grammar reserves. jq 1.6 refuses a
-// variable named by one of them ("$as": "unexpected as"), where 1.7 and
-// later accept it, so no installer names a jq argument or variable so.
+// jqKeywords are the words jq 1.6's lexer returns as keyword tokens
+// (src/lexer.l at the tag jq-1.6, read 2026-12-08): all 19 of them. Its
+// grammar reads a variable as "$" followed by an IDENT token, so jq 1.6
+// refuses a variable named by one of these ("$as": "unexpected as"),
+// where 1.7 and later accept it; no installer names a jq argument so.
+// "not" is a builtin there, not a keyword, and "$not" is a variable.
 var jqKeywords = map[string]bool{
-	"as": true, "def": true, "if": true, "then": true, "elif": true, "else": true,
-	"end": true, "reduce": true, "foreach": true, "try": true, "catch": true,
-	"label": true, "import": true, "include": true, "module": true,
-	"and": true, "or": true, "not": true, "__loc__": true,
+	"as": true, "import": true, "include": true, "module": true, "def": true,
+	"if": true, "then": true, "else": true, "elif": true, "and": true,
+	"or": true, "end": true, "reduce": true, "foreach": true, "try": true,
+	"catch": true, "label": true, "break": true, "__loc__": true,
 }
 
 // TestNoJqKeywordVariables reads every jq argument name in the scripts

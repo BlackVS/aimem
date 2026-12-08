@@ -14,6 +14,7 @@ package codexapp
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"crypto/sha1"
 	"encoding/base64"
@@ -78,10 +79,10 @@ func Dial(path, clientVersion string, deadline time.Time) (*Conn, error) {
 		c.Close()
 		return nil, err
 	}
-	ua, ok := str(res, "userAgent")
+	ua, ok := res.str("userAgent")
 	if !ok {
 		c.Close()
-		return nil, fmt.Errorf("%w: initialize gave no userAgent", ErrForm)
+		return nil, fmt.Errorf("%w: initialize gave no userAgent string", ErrForm)
 	}
 	conn.Version = version(ua)
 	if err := conn.send(map[string]any{"method": "initialized"}); err != nil {
@@ -115,16 +116,16 @@ func (c *Conn) ThreadStatus(thread string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	th, ok := member(res, "thread")
+	th, ok := res.obj("thread")
 	if !ok {
-		return "", fmt.Errorf("%w: thread/read gave no thread", ErrForm)
+		return "", fmt.Errorf("%w: thread/read gave no thread object", ErrForm)
 	}
-	id, okID := str(th, "id")
-	status, okSt := member(th, "status")
+	id, okID := th.str("id")
+	status, okSt := th.obj("status")
 	if !okID || !okSt {
-		return "", fmt.Errorf("%w: thread/read gave no thread with an id and a status", ErrForm)
+		return "", fmt.Errorf("%w: thread/read gave no thread with an id string and a status object", ErrForm)
 	}
-	typ, ok := str(status, "type")
+	typ, ok := status.str("type")
 	switch {
 	case id != thread:
 		return "", fmt.Errorf("%w: thread/read answered for another thread", ErrForm)
@@ -143,64 +144,119 @@ func (c *Conn) StartTurn(thread, text string) error {
 	if err != nil {
 		return err
 	}
-	if _, ok := member(res, "turn"); !ok {
+	if _, ok := res.obj("turn"); !ok {
 		return fmt.Errorf("%w: turn/start gave no turn object", ErrForm)
 	}
 	return nil
 }
 
-// object reads a JSON object's members by their exact keys. Go's decoder
-// matches a struct's field names without regard to case, so a renamed
-// "Type" would be read as "type"; the known form is read only here.
-func object(raw json.RawMessage) (map[string]json.RawMessage, bool) {
-	var m map[string]json.RawMessage
-	if len(raw) == 0 || json.Unmarshal(raw, &m) != nil || m == nil {
+// Every member the client reads is read by one of the helpers below, one
+// per kind of JSON value, and each accepts only its own kind: a value of
+// another kind, null included, is never read as the known form. Members
+// are found by their exact keys (Go's decoder would match a struct field
+// without regard to case). The table of every member against every kind
+// is in codexapp_test.go.
+
+// object is a JSON object's members by their exact keys.
+type object map[string]json.RawMessage
+
+// asObject reads a JSON object. An object that names one key twice is not
+// read: which of the two counts is a guess.
+func asObject(raw []byte) (object, bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' || !json.Valid(raw) {
 		return nil, false
 	}
-	return m, true
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if _, err := dec.Token(); err != nil {
+		return nil, false
+	}
+	o := object{}
+	for dec.More() {
+		t, err := dec.Token()
+		k, isKey := t.(string)
+		if err != nil || !isKey {
+			return nil, false
+		}
+		if _, dup := o[k]; dup {
+			return nil, false
+		}
+		var v json.RawMessage
+		if dec.Decode(&v) != nil {
+			return nil, false
+		}
+		o[k] = v
+	}
+	return o, true
 }
 
-// member is the object under key in the object raw.
-func member(raw json.RawMessage, key string) (json.RawMessage, bool) {
-	m, ok := object(raw)
-	if !ok {
-		return nil, false
-	}
-	v, ok := m[key]
-	if !ok {
-		return nil, false
-	}
-	if _, ok := object(v); !ok {
-		return nil, false
-	}
-	return v, true
-}
-
-// str is the string under key in the object raw.
-func str(raw json.RawMessage, key string) (string, bool) {
-	m, ok := object(raw)
-	if !ok {
-		return "", false
-	}
+// asString reads a JSON string.
+func asString(raw []byte) (string, bool) {
+	raw = bytes.TrimSpace(raw)
 	var s string
-	if v, ok := m[key]; !ok || json.Unmarshal(v, &s) != nil {
+	if len(raw) == 0 || raw[0] != '"' || json.Unmarshal(raw, &s) != nil {
 		return "", false
 	}
 	return s, true
 }
 
-// RPCError is an error answer of the server.
+// asInt reads a JSON number that is an integer.
+func asInt(raw []byte) (int64, bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '-' && (raw[0] < '0' || raw[0] > '9') {
+		return 0, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var n json.Number
+	if dec.Decode(&n) != nil {
+		return 0, false
+	}
+	i, err := n.Int64()
+	return i, err == nil
+}
+
+func (o object) obj(key string) (object, bool) {
+	v, ok := o[key]
+	if !ok {
+		return nil, false
+	}
+	return asObject(v)
+}
+
+func (o object) str(key string) (string, bool) {
+	v, ok := o[key]
+	if !ok {
+		return "", false
+	}
+	return asString(v)
+}
+
+func (o object) int(key string) (int64, bool) {
+	v, ok := o[key]
+	if !ok {
+		return 0, false
+	}
+	return asInt(v)
+}
+
+// RPCError is an error answer of the server: an error object with a
+// numeric code, which is the only answer read as a refusal.
 type RPCError struct {
 	Method string
-	Code   int
+	Code   int64
 }
 
 func (e *RPCError) Error() string { return fmt.Sprintf("%s refused (code %d)", e.Method, e.Code) }
 
 // call sends one request and reads until its answer, skipping
 // notifications and other messages, and gives the answer's result object.
-// The message's members are read by their exact keys.
-func (c *Conn) call(method string, params any) (json.RawMessage, error) {
+// A message that carries a method is the server's (a notification or a
+// request, whose id is the server's own and may equal ours); one whose id
+// is not our id as an integer is not our answer. Our answer is a refusal
+// only as an error object with a numeric code; any other form, an error
+// and a result together included, is ErrForm.
+func (c *Conn) call(method string, params any) (object, error) {
 	id := c.nextID
 	c.nextID++
 	if err := c.send(map[string]any{"id": id, "method": method, "params": params}); err != nil {
@@ -211,29 +267,35 @@ func (c *Conn) call(method string, params any) (json.RawMessage, error) {
 		if err != nil {
 			return nil, err
 		}
-		msg, ok := object(data)
+		msg, ok := asObject(data)
 		if !ok {
 			return nil, fmt.Errorf("%w: a message that is not a JSON object", ErrForm)
 		}
-		var got int
-		if _, isReq := msg["method"]; isReq || json.Unmarshal(msg["id"], &got) != nil || got != id {
-			// A notification, or a request of the server's, whose ids
-			// are the server's own and may equal ours.
+		if _, isServers := msg["method"]; isServers {
 			continue
 		}
-		if e, ok := msg["error"]; ok {
-			var code struct {
-				Code int `json:"code"`
+		if got, ok := msg.int("id"); !ok || got != int64(id) {
+			continue
+		}
+		_, hasErr := msg["error"]
+		_, hasRes := msg["result"]
+		switch {
+		case hasErr && hasRes:
+			return nil, fmt.Errorf("%w: %s gave an error and a result", ErrForm, method)
+		case hasErr:
+			e, ok := msg.obj("error")
+			if !ok {
+				return nil, fmt.Errorf("%w: %s gave an error that is not an object", ErrForm, method)
 			}
-			json.Unmarshal(e, &code)
-			return nil, &RPCError{Method: method, Code: code.Code}
+			code, ok := e.int("code")
+			if !ok {
+				return nil, fmt.Errorf("%w: %s gave an error without a numeric code", ErrForm, method)
+			}
+			return nil, &RPCError{Method: method, Code: code}
 		}
-		res, ok := msg["result"]
+		res, ok := msg.obj("result")
 		if !ok {
-			return nil, fmt.Errorf("%w: %s gave no result", ErrForm, method)
-		}
-		if _, ok := object(res); !ok {
-			return nil, fmt.Errorf("%w: %s gave a result that is not an object", ErrForm, method)
+			return nil, fmt.Errorf("%w: %s gave no result object", ErrForm, method)
 		}
 		return res, nil
 	}

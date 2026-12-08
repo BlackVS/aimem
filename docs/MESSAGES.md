@@ -1521,9 +1521,15 @@ form it knows, and checks that form at its arming and at every wake:
 - `thread/read` answers a thread whose id is the one asked for and whose
   status type is one of `idle`, `active`, `notLoaded` and `systemError`.
 
-Fields it does not read are ignored. A missing or renamed field, a
-thread with another id, a status of another type, an error answer, a
-refused method or an answer that is not JSON wakes nothing.
+Fields it does not read are ignored. Each field it reads must be of its
+own kind of JSON value (the id a number, `userAgent`, the thread's id and
+the status's type strings, the result, the thread, its status and the
+turn objects), under its exact name: `null`, a value of another kind, a
+renamed field, a field named twice, a thread with another id, a status
+of another type, an error answer or an answer that is not JSON wakes
+nothing. Only an error object with a numeric code counts as Codex
+refusing; any other error, or an error and a result together, is an
+answer in a form aimem does not know.
 
 The waiter was observed on these app server versions: 0.174.0 (with
 Codex CLI 0.172.0). The version is the text after the first `/` of
@@ -1620,6 +1626,10 @@ only:
 
 When two sessions' files name the same name, the column shows the file
 of the session that holds the name's claim, else the newest armed one.
+A session that holds two names has one waiter, which waits for the name
+its file names: the other name shows `-`, unless another session's file
+names it. When the holder's file cannot be read, or was written by a
+release before this one and names no name, both names show `unknown`.
 The status line adds the session, the client, the process, the turn and
 since when, an owed wake, and for Codex the thread's status that the
 waiter read when it last checked before a wake, and when. Arming does

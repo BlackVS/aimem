@@ -2,6 +2,7 @@ package codexapp_test
 
 import (
 	"errors"
+	"os"
 	"reflect"
 	"slices"
 	"testing"
@@ -132,4 +133,71 @@ func TestNoSocket(t *testing.T) {
 	if _, err := codexapp.Dial(t.TempDir()+"/none.sock", "test", time.Now().Add(time.Second)); err == nil {
 		t.Error("dialled nothing")
 	}
+}
+
+// The form table. Every member the client reads, against every kind of
+// JSON value; each cell is what the client makes of the answer. Only an
+// error object with a numeric (integer) code is a refusal, and no cell
+// reads another kind as the known form. The cells are data in
+// codexapptest.Cells, which this test and the waiter's test both run.
+//
+//	member            absent  null    bool    number  string  array   object
+//	the message       skip    form    form    form    form    form    skip (no id)
+//	method            read    skip    skip    skip    skip    skip    skip
+//	id                skip    skip    skip    read*   skip    skip    skip
+//	error             (result) form   form    form    form    form    by its code
+//	the error's code  form    form    form    refuse* form    form    form
+//	result            form    form    form    form    form    form    read
+//	turn              form    form    form    form    form    form    read
+//	userAgent         form    form    form    form    read    form    form
+//	thread            form    form    form    form    form    form    read
+//	the thread's id   form    form    form    form    read*   form    form
+//	the status        form    form    form    form    form    form    read
+//	the status's type form    form    form    form    read*   form    form
+//
+// read* and refuse*: only the known value of that kind. A number that is
+// not our id, or a fraction, is skipped; a code that is a fraction is
+// form; a thread id that is another thread's, or a status type not among
+// the four, is form. An error and a result together, an object that names
+// a key twice, and a message that is not JSON are form. "skip" is not our
+// answer: the call ends at its deadline.
+func TestFormTable(t *testing.T) {
+	for _, c := range codexapptest.Cells() {
+		t.Run(c.Member+"/"+c.Kind, func(t *testing.T) {
+			t.Parallel()
+			s := codexapptest.New(t)
+			s.SetMessage(c.Method, c.Message)
+			if got := outcome(runCell(s, c.Method)); got != c.Want {
+				t.Errorf("%s: %s, want %s", c.Message, got, c.Want)
+			}
+		})
+	}
+}
+
+func runCell(s *codexapptest.Server, method string) error {
+	conn, err := codexapp.Dial(s.Path, "test", time.Now().Add(time.Second))
+	if method == "initialize" || err != nil {
+		return err
+	}
+	defer conn.Close()
+	if method == "thread/read" {
+		_, err = conn.ThreadStatus("T")
+		return err
+	}
+	return conn.StartTurn("T", "x")
+}
+
+func outcome(err error) string {
+	var rpc *codexapp.RPCError
+	switch {
+	case err == nil:
+		return codexapptest.Read
+	case errors.Is(err, codexapp.ErrForm):
+		return codexapptest.Form
+	case errors.As(err, &rpc):
+		return codexapptest.Refusal
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		return codexapptest.Skipped
+	}
+	return "another error: " + err.Error()
 }

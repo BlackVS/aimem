@@ -110,6 +110,33 @@ func TestWaiterLooksHolderFile(t *testing.T) {
 	}
 }
 
+// One session holds two names and its waiter polls one of them. The
+// record that names A speaks for A only: B shows no waiter. An
+// unreadable holder's file, or one of the base release with no name,
+// cannot say which name it polls, so both names read unknown.
+func TestWaiterLooksTwoNamesOneHolder(t *testing.T) {
+	defer func(f func(procid.Process) procid.State) { checkProcess = f }(checkProcess)
+	checkProcess = func(procid.Process) procid.State { return procid.Alive }
+	names := []msgstore.Name{{Name: "a", Holder: "S"}, {Name: "b", Holder: "S"}}
+	root := t.TempDir()
+
+	putState(t, root, "S", waitstate.State{Name: "a", Token: "t", PID: 1, PIDStart: "s", ArmedAt: time.Now()})
+	got := waiterLooks(root, names)
+	if got["a"].word != "armed" || got["b"].word != "" || got["b"].column() != "-" {
+		t.Errorf("a record that names a: a %+v, b %+v", got["a"], got["b"])
+	}
+
+	for _, body := range []string{"not json", `{"token":"t1","armed_at":"2026-12-07T10:00:01Z"}`} {
+		if err := os.WriteFile(waitstate.Path(root, "S"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got = waiterLooks(root, names)
+		if got["a"].word != "unknown" || got["b"].word != "unknown" {
+			t.Errorf("%s: a %+v, b %+v", body, got["a"], got["b"])
+		}
+	}
+}
+
 // A file that cannot be read, and a directory whose lock is not had in
 // time, leave the names "unknown", never "-".
 func TestWaiterLooksUnreadable(t *testing.T) {

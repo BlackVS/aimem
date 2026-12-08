@@ -59,7 +59,7 @@ func waiterLooks(root string, names []msgstore.Name) map[string]waiterLook {
 		}
 	}
 	for _, n := range names {
-		if l, ok := holderLook(root, ents, n.Holder); ok {
+		if l, ok := holderLook(root, ents, n.Holder, n.Name); ok {
 			out[n.Name] = l
 			continue
 		}
@@ -80,8 +80,10 @@ func waiterLooks(root string, names []msgstore.Name) map[string]waiterLook {
 // name, which a state file keeps whatever it holds: an unreadable file,
 // or one with an armed waiter but no process (written before the waiter
 // recorded its process), is unknown. A holder's file without an armed
-// waiter, or none, leaves the name to the files that name it.
-func holderLook(root string, ents []waitstate.Entry, holder string) (waiterLook, bool) {
+// waiter, one whose waiter polls another name (a session that holds two
+// names waits for one), or none, leaves the name to the files that name
+// it.
+func holderLook(root string, ents []waitstate.Entry, holder, name string) (waiterLook, bool) {
 	if holder == "" {
 		return waiterLook{}, false
 	}
@@ -97,7 +99,7 @@ func holderLook(root string, ents []waitstate.Entry, holder string) (waiterLook,
 		switch {
 		case e.Err != nil:
 			return waiterLook{word: "unknown"}, true
-		case s.Token == "":
+		case e.State.Name != "" && e.State.Name != name, s.Token == "":
 			return waiterLook{}, false
 		}
 		return waiterLook{word: liveness(s), state: s}, true

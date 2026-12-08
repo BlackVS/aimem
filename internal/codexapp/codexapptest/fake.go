@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -34,6 +35,7 @@ type Server struct {
 	status    string            // thread/read's status type; "" answers an error
 	raw       map[string]string // a method answered with this raw result instead
 	refuse    map[string]bool   // a method answered with an error
+	msgs      map[string]string // a method answered with this whole message ("" sends none)
 	asks      bool              // send a request of the server's with the client's id before each answer
 	reqs      []Request
 	ln        net.Listener
@@ -55,7 +57,7 @@ func New(t *testing.T) *Server {
 // it.
 func NewAt(t *testing.T, path string) *Server {
 	t.Helper()
-	s := &Server{Path: path, userAgent: "someclient/0.174.0 (Linux; x86_64)", status: "idle", raw: map[string]string{}, refuse: map[string]bool{}}
+	s := &Server{Path: path, userAgent: "someclient/0.174.0 (Linux; x86_64)", status: "idle", raw: map[string]string{}, refuse: map[string]bool{}, msgs: map[string]string{}}
 	ln, err := net.Listen("unix", s.Path)
 	if err != nil {
 		t.Skip("no Unix sockets here: ", err)
@@ -78,6 +80,10 @@ func (s *Server) SetRaw(method, result string) { s.mu.Lock(); s.raw[method] = re
 // AskFirst makes the fake send, before each answer, a request of its own
 // that carries the same id as the client's request.
 func (s *Server) AskFirst() { s.mu.Lock(); s.asks = true; s.mu.Unlock() }
+
+// SetMessage answers method with msg, a whole message in which "{{id}}"
+// stands for the request's id; an empty msg sends no answer.
+func (s *Server) SetMessage(method, msg string) { s.mu.Lock(); s.msgs[method] = msg; s.mu.Unlock() }
 
 // Refuse answers method with an error.
 func (s *Server) Refuse(method string) { s.mu.Lock(); s.refuse[method] = true; s.mu.Unlock() }
@@ -134,6 +140,7 @@ func (s *Server) conn(c net.Conn) {
 		s.mu.Lock()
 		s.reqs = append(s.reqs, Request{Method: m.Method, Params: m.Params})
 		ua, st, raw, refuse, asks := s.userAgent, s.status, s.raw[m.Method], s.refuse[m.Method], s.asks
+		msg, whole := s.msgs[m.Method]
 		s.mu.Unlock()
 		if m.ID == nil {
 			continue
@@ -142,6 +149,12 @@ func (s *Server) conn(c net.Conn) {
 		writeFrame(c, []byte(`{"method":"thread/status/changed","params":{"threadId":"other","status":{"type":"idle"}}}`))
 		if asks {
 			writeFrame(c, []byte(`{"id":`+itoa(*m.ID)+`,"method":"item/tool/requestUserInput","params":{}}`))
+		}
+		if whole {
+			if msg != "" {
+				writeFrame(c, []byte(strings.ReplaceAll(msg, "{{id}}", itoa(*m.ID))))
+			}
+			continue
 		}
 		var result string
 		switch {

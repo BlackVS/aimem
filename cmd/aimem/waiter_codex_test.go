@@ -320,6 +320,53 @@ func TestCodexWaiterTurnStartAnswers(t *testing.T) {
 	}
 }
 
+// Every turn/start cell of the form table, through the waiter: only a
+// refusal owes the wake again (the turn idle, the wake owed); every other
+// outcome, the answer that never comes included, leaves it given.
+func TestCodexWaiterTurnStartTable(t *testing.T) {
+	defer func(f func(string) (codexConn, string, error)) { codexDial = f }(codexDial)
+	codexDial = func(socket string) (codexConn, string, error) {
+		c, err := codexapp.Dial(socket, version, time.Now().Add(500*time.Millisecond))
+		if err != nil {
+			return nil, "", err
+		}
+		return c, c.Version, nil
+	}
+	c := newCodexWorld(t)
+	env := c.stop()
+	ch := armedCodex(env)
+	c.armedAt("S1", "")
+	time.Sleep(testSettle)
+	c.mail(true, "wake text")
+	a := waitFor(t, ch)
+	if !a.wake {
+		t.Fatal("no wake")
+	}
+	given, _, _ := waitstate.Read(c.root, "S1")
+	if given.Turn != waitstate.Running || !given.OwedAt.IsZero() {
+		t.Fatalf("the decided wake: turn %q owed %v", given.Turn, given.OwedAt)
+	}
+	n := 0
+	for _, cell := range codexapptest.Cells() {
+		if cell.Method != "turn/start" {
+			continue
+		}
+		n++
+		waitstate.Update(c.root, "S1", time.Second, func(s *waitstate.State, _ bool) bool { *s = given; return true })
+		c.fake.SetMessage("turn/start", cell.Message)
+		codexWake(env, a.target)
+		s, _, _ := waitstate.Read(c.root, "S1")
+		owed := s.Turn == waitstate.Idle && !s.OwedAt.IsZero()
+		kept := s.Turn == waitstate.Running && s.OwedAt.IsZero()
+		if cell.Want == codexapptest.Refusal && !owed || cell.Want != codexapptest.Refusal && !kept {
+			t.Errorf("%s/%s (%s): turn %q owed %v", cell.Member, cell.Kind, cell.Want, s.Turn, s.OwedAt)
+		}
+	}
+	if n < 50 {
+		t.Fatalf("only %d turn/start cells", n)
+	}
+}
+
 // A Codex app server started from a Claude Code terminal inherits
 // CLAUDE_CODE_ENTRYPOINT: its hooks still arm Codex's waiter.
 func TestCodexWaiterInheritedEntrypoint(t *testing.T) {
