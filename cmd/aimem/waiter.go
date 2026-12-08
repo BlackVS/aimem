@@ -170,7 +170,6 @@ func runWaiterFor(env waiterEnv) (bool, *codexTarget) {
 	var in hookInput
 	var client string
 	var codex *codexTarget
-	var codexSt string
 	if json.Unmarshal(raw, &in) != nil || msgstore.ValidSession(in.Session) != nil {
 		return false, nil
 	}
@@ -214,7 +213,7 @@ func runWaiterFor(env waiterEnv) (bool, *codexTarget) {
 	}
 	if client == "codex" {
 		var ok bool
-		if codex, codexSt, ok = codexArm(env, in); !ok {
+		if codex, _, ok = codexArm(env, in); !ok {
 			return false, nil
 		}
 	}
@@ -224,9 +223,10 @@ func runWaiterFor(env waiterEnv) (bool, *codexTarget) {
 	if waitstate.Update(env.root, in.Session, waiterLockWait, func(s *waitstate.State, _ bool) bool {
 		s.Token, s.ArmedAt = token, start.UTC()
 		s.Session, s.Name, s.Client = in.Session, id.Name, client
-		if codex != nil {
-			s.CodexStatus, s.CodexStatusAt = codexSt, start.UTC()
-		}
+		// Codex's status at arming is not kept: arming runs inside Codex's
+		// Stop, while the turn still counts as running. The view shows the
+		// status read at a wake check (noteCodexStatus).
+		s.CodexStatus, s.CodexStatusAt = "", time.Time{}
 		s.PID, s.PIDStart = env.self.PID, env.self.Start
 		owed = s.OwedAt
 		return true

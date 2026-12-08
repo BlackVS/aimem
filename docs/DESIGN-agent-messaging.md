@@ -540,8 +540,16 @@ As built (2026-12-08, Codex's waiter; the guide is docs/MESSAGES.md, "The waiter
   shared app server) is not armed. What cannot be woken is recorded once, in an owner-only file shown by
   `aimem names status`.
 - No read of the socket shows whether a terminal is attached. The window between a terminal's exit and
-  the thread's unload (30 to 60 s observed) is a known limit the owner accepted on 2026-12-08, bounded
-  by W3; the guide states it.
+  the thread's unload (60 s after a `/quit` in the lab run at the candidate, 30 to 60 s earlier; a thread
+  waiting on a tool approval stays `active`, seen for 80 s) is a known limit the owner accepted on
+  2026-12-08, bounded by W3; the guide states it. At the unload Codex ended the async waiter before it
+  ran `SessionEnd`.
+- The lab at the candidate (Codex CLI 0.172.0, app server 0.174.0): a socket-started turn fires
+  `UserPromptSubmit`, so the delivery comes in the woken turn itself, with no extra model request
+  (unlike OpenCode); a `turn/start` that joins a running turn fires it too, and the model still
+  finished the person's request. Unsent input stayed; nothing of the async entry showed in the
+  terminal, also from an older aimem without the waiter. `codex exec` (its hooks' host is the exec
+  process, its thread `notLoaded` on the shared server) armed nothing and exited in 9 s.
 
 **What the probes showed.** The architect ran them on the lab container on 2026-12-06, on aimem
 v0.16.0 and builds of its main branch after it.

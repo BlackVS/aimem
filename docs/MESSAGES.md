@@ -1497,6 +1497,16 @@ agent waits for this session.`, and no approval, sandbox, permission or
 model field; it runs under the session's own settings. The waiter never
 resumes, subscribes to or changes a thread.
 
+What the lab saw with Codex CLI 0.172.0 and its app server 0.174.0: a
+turn started on the socket fires `UserPromptSubmit` like a person's
+prompt, so the message is delivered in the woken turn itself, with no
+model request more (the first wake came under a second after the
+message was sent). A `turn/start` that joins a running turn fires
+`UserPromptSubmit` as well, and the model still finishes the person's
+request. Text that stood unsent in the terminal's input stayed there.
+Nothing of the background entry appears in the terminal, also when an
+older `aimem` without the waiter runs it and prints its usage.
+
 The socket is `<home>/app-server-control/app-server-control.sock`, where
 `<home>` is the Codex home the session's transcript lives under (the
 part of the hook's `transcript_path` before its last `/sessions/`), else
@@ -1561,16 +1571,18 @@ terminal.
 **Known limit: a session whose terminal has closed.** No read of the
 control socket tells whether a terminal shows a thread. After a `/quit`,
 a closed window or a killed terminal, Codex keeps the thread loaded and
-`idle` until it unloads it, 30 to 60 seconds later as observed, and a
-person's setting can make that longer; `SessionEnd` fires only then. A
-wake inside that window starts a turn nobody sees. It runs under the
-session's own approval policy and sandbox:
+`idle` until it unloads it: 60 seconds after a `/quit` in the latest lab
+run, 30 to 60 seconds in earlier ones, and a person's setting can make
+it longer. At the unload Codex ends the waiter first and then runs
+`SessionEnd`. A wake inside that window starts a turn nobody sees. It
+runs under the session's own approval policy and sandbox:
 
 - without approved aimem tools, it gets the message by the delivery and
-  can read it and answer in text. A command that needs approval leaves
-  the thread waiting for an approval nobody gives, which keeps it
-  loaded; how long Codex keeps it so was not found. Under a policy that
-  runs commands without asking, it runs them;
+  can read it and answer in text. A tool call or command that needs
+  approval leaves the thread `active`, waiting for an approval nobody
+  gives, which keeps it loaded (seen for 80 seconds, until the lab
+  declined it; how long Codex keeps it so was not found). Under a policy
+  that runs commands without asking, it runs them;
 - with the aimem tools approved, it can also reply and send through
   aimem.
 
@@ -1609,8 +1621,10 @@ only:
 When two sessions' files name the same name, the column shows the file
 of the session that holds the name's claim, else the newest armed one.
 The status line adds the session, the client, the process, the turn and
-since when, an owed wake, and for Codex the thread's status as Codex
-last gave it and when.
+since when, an owed wake, and for Codex the thread's status that the
+waiter read when it last checked before a wake, and when. Arming does
+not show one: it runs inside Codex's `Stop`, while the turn still
+counts as running.
 
 ## Not yet
 

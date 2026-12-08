@@ -101,8 +101,8 @@ func TestCodexWaiterWakesWithATurn(t *testing.T) {
 	ch := armedCodex(env)
 	c.armedAt("S1", "")
 	s, _, _ := waitstate.Read(c.root, "S1")
-	if s.Client != "codex" || s.CodexStatus != codexapp.Idle {
-		t.Fatalf("state: client %q, Codex status %q", s.Client, s.CodexStatus)
+	if s.Client != "codex" || s.CodexStatus != "" {
+		t.Fatalf("state: client %q, Codex status at arming %q", s.Client, s.CodexStatus)
 	}
 	time.Sleep(testSettle)
 	c.mail(true, "wake text")
