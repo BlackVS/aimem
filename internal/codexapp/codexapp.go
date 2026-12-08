@@ -160,11 +160,22 @@ func (c *Conn) StartTurn(thread, text string) error {
 // object is a JSON object's members by their exact keys.
 type object map[string]json.RawMessage
 
+// jsonValue is raw when it is exactly one JSON value, checked as it
+// stands, without JSON's own whitespace around it. Nothing is trimmed
+// before the check: a byte JSON does not count as whitespace (a form
+// feed, a vertical tab, a NUL) makes the whole value unknown.
+func jsonValue(raw []byte) ([]byte, bool) {
+	if !json.Valid(raw) {
+		return nil, false
+	}
+	return bytes.Trim(raw, " \t\r\n"), true
+}
+
 // asObject reads a JSON object. An object that names one key twice is not
 // read: which of the two counts is a guess.
 func asObject(raw []byte) (object, bool) {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 || raw[0] != '{' || !json.Valid(raw) {
+	raw, ok := jsonValue(raw)
+	if !ok || raw[0] != '{' {
 		return nil, false
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -192,9 +203,9 @@ func asObject(raw []byte) (object, bool) {
 
 // asString reads a JSON string.
 func asString(raw []byte) (string, bool) {
-	raw = bytes.TrimSpace(raw)
+	raw, ok := jsonValue(raw)
 	var s string
-	if len(raw) == 0 || raw[0] != '"' || json.Unmarshal(raw, &s) != nil {
+	if !ok || raw[0] != '"' || json.Unmarshal(raw, &s) != nil {
 		return "", false
 	}
 	return s, true
@@ -202,8 +213,8 @@ func asString(raw []byte) (string, bool) {
 
 // asInt reads a JSON number that is an integer.
 func asInt(raw []byte) (int64, bool) {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 || raw[0] != '-' && (raw[0] < '0' || raw[0] > '9') {
+	raw, ok := jsonValue(raw)
+	if !ok || raw[0] != '-' && (raw[0] < '0' || raw[0] > '9') {
 		return 0, false
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))

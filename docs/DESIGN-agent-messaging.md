@@ -550,6 +550,9 @@ As built (2026-12-08, Codex's waiter; the guide is docs/MESSAGES.md, "The waiter
   finished the person's request. Unsent input stayed; nothing of the async entry showed in the
   terminal, also from an older aimem without the waiter. `codex exec` (its hooks' host is the exec
   process, its thread `notLoaded` on the shared server) armed nothing and exited in 9 s.
+- The fault model (the owner, 2026-12-08). Codex's app server is the person's own process, behind a socket that only that user can reach (the checks at arming and at every wake: a socket, mode 0600, the same user, a directory that others cannot write). It is not an adversary of the waiter. An answer in a form the waiter does not know is a fault of that process or a change of its interface, and the waiter owes one thing there: to fail safe. Failing safe means that it starts no turn on such an answer to a status read, and that after `turn/start` it gives at most one wake more than the messages ask for, inside the hourly bound of wakes for the name. The closed table of members against kinds of JSON value is the form the waiter knows. A malformed answer that no Codex
+  version is known to send is a defect of the waiter only where it does not fail safe so; elsewhere it
+  belongs to the surface "the form of Codex's answers".
 
 **What the probes showed.** The architect ran them on the lab container on 2026-12-06, on aimem
 v0.16.0 and builds of its main branch after it.

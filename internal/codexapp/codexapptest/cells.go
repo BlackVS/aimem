@@ -40,6 +40,7 @@ type row struct {
 }
 
 const (
+	refusal    = `{"id":{{id}},"error":{"code":-32603,"message":"refused"}}`
 	goodTurn   = `{"id":"u1","status":"inProgress"}`
 	goodThread = `{"id":"T","status":{"type":"idle"}}`
 )
@@ -102,6 +103,12 @@ var edges = []Cell{
 	{"the message", "not JSON", "turn/start", `{"id":{{id}},`, Form},
 	{"the thread's id", "another thread", "thread/read", `{"id":{{id}},"result":{"thread":{"id":"U","status":{"type":"idle"}}}}`, Form},
 	{"the status's type", "an unknown type", "thread/read", `{"id":{{id}},"result":{"thread":{"id":"T","status":{"type":"sleeping"}}}}`, Form},
+	{"the message", "a form feed before a refusal", "turn/start", "\f" + refusal, Form},
+	{"the message", "a vertical tab before a refusal", "turn/start", "\v" + refusal, Form},
+	{"the message", "a NUL before a refusal", "turn/start", "\x00" + refusal, Form},
+	{"the message", "a form feed before a turn", "turn/start", "\f" + `{"id":{{id}},"result":{"turn":` + goodTurn + `}}`, Form},
+	{"the message", "JSON's whitespace around a refusal", "turn/start", " \t\r\n" + refusal + "\n ", Refusal},
+	{"the message", "JSON's whitespace inside", "turn/start", "{ \"id\" :\t{{id}} ,\r\n \"result\" : { \"turn\" : " + goodTurn + " } }", Read},
 	{"the status's type", "named twice", "thread/read", `{"id":{{id}},"result":{"thread":{"id":"T","status":{"type":"active","type":"idle"}}}}`, Form},
 }
 

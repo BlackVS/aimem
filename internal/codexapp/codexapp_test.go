@@ -159,7 +159,10 @@ func TestNoSocket(t *testing.T) {
 // not our id, or a fraction, is skipped; a code that is a fraction is
 // form; a thread id that is another thread's, or a status type not among
 // the four, is form. An error and a result together, an object that names
-// a key twice, and a message that is not JSON are form. "skip" is not our
+// a key twice, and a message that is not JSON are form, also a message
+// with a byte before it that JSON does not count as whitespace (a form
+// feed, a vertical tab, a NUL): the frame is checked as sent. JSON's own
+// whitespace, around the message and inside it, is read. "skip" is not our
 // answer: the call ends at its deadline.
 func TestFormTable(t *testing.T) {
 	for _, c := range codexapptest.Cells() {
@@ -176,10 +179,13 @@ func TestFormTable(t *testing.T) {
 
 func runCell(s *codexapptest.Server, method string) error {
 	conn, err := codexapp.Dial(s.Path, "test", time.Now().Add(time.Second))
-	if method == "initialize" || err != nil {
+	if err != nil {
 		return err
 	}
 	defer conn.Close()
+	if method == "initialize" {
+		return nil
+	}
 	if method == "thread/read" {
 		_, err = conn.ThreadStatus("T")
 		return err
