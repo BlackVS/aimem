@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -303,4 +304,57 @@ func TestPermissionsSetupReportsARefusedFileAfterYes(t *testing.T) {
 	if err == nil || !strings.Contains(out.String(), "is read-only; left untouched") {
 		t.Fatalf("setup: %v\n%s", err, out.String())
 	}
+}
+
+// A person's send beside aimem's find is said per tool, after yes: the
+// combined "set by aimem" sentence would promise that revoke takes back
+// the person's send.
+func TestPermissionsSummaryMixedOwners(t *testing.T) {
+	w := newPermWorld(t)
+	os.WriteFile(w.paths.ClaudeSettings, []byte("{\n  \"permissions\": {\n    \"allow\": [\n      \"mcp__aimem__send\"\n    ]\n  }\n}\n"), 0o644)
+	out := w.run(t, true, "y\nn\n", "setup")
+	if !strings.Contains(out, "send: allowed by your own entry") || !strings.Contains(out, "find: allowed by aimem") ||
+		strings.Contains(out, "Claude Code: a session may call aimem's send and find without asking (set by aimem") {
+		t.Fatalf("setup:\n%s", out)
+	}
+	if state := w.run(t, false, "", "allow", "claude"); strings.Contains(state, "set by aimem;") {
+		t.Fatalf("allow:\n%s", state)
+	}
+}
+
+// A no that cannot be recorded does not stop setup: every client is
+// answered, and setup fails at the end.
+func TestPermissionsSetupGoesOnAfterAFailedNo(t *testing.T) {
+	w := newPermWorld(t)
+	dir := filepath.Dir(w.paths.Record)
+	os.MkdirAll(dir, 0o755)
+	if err := os.WriteFile(w.paths.Record, []byte("{\"clients\": {}}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The record stays readable but cannot be replaced: a read-only file
+	// on Windows, a read-only directory elsewhere.
+	target := dir
+	if runtime.GOOS == "windows" {
+		target = w.paths.Record
+	}
+	if err := os.Chmod(target, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(target, 0o755) })
+	if probe := filepath.Join(dir, "probe"); runtime.GOOS != "windows" {
+		if f, err := os.Create(probe); err == nil {
+			f.Close()
+			os.Remove(probe)
+			t.Skip("the directory stays writable here (running as root)")
+		}
+	}
+	var out bytes.Buffer
+	err := runPermissions([]string{"setup"}, permEnv{
+		paths: w.paths, getenv: func(string) string { return "" }, in: strings.NewReader("n\nn\n"), out: &out, terminal: true,
+		present: func(string) bool { return true }, now: time.Now, wait: time.Minute,
+	})
+	if err == nil || strings.Count(out.String(), "the answer no could not be recorded") != 2 {
+		t.Fatalf("setup: %v\n%s", err, out.String())
+	}
+	untouched(t, w)
 }

@@ -197,10 +197,12 @@ func codexRevoke(path string, old *Entry) (*Entry, *edit, error) {
 		return e, nil, nil
 	}
 	// A removal is committed only when the file it leaves parses to the old
-	// file minus exactly those tables: no key of a person's moves to
-	// another table, and no string or other value changes.
+	// file minus exactly those tables (no key of a person's moves to
+	// another table, and no string or other value changes), and is the old
+	// file with only aimem's own lines taken out, which also guards the
+	// lines that carry no value, such as a person's comment.
 	for _, cand := range [][]byte{codexDropBlocks(raw, old.Blocks), codexDropTables(raw, live)} {
-		if cand != nil && codexSameBut(raw, cand, live) {
+		if cand != nil && codexSameBut(raw, cand, live) && codexOnlyAimemLinesRemoved(raw, cand, old.Wrote) {
 			if readOnly(mode) {
 				return nil, nil, fmt.Errorf("%s is read-only; left untouched", path)
 			}
@@ -212,6 +214,74 @@ func codexRevoke(path string, old *Entry) (*Entry, *edit, error) {
 		heads = append(heads, codexTable(t))
 	}
 	return nil, nil, fmt.Errorf("%s: aimem's tables %s were changed after aimem wrote them, so they cannot be removed safely; left untouched, remove them by hand", path, strings.Join(heads, " and "))
+}
+
+// codexOnlyAimemLinesRemoved reports whether after is before with whole
+// lines removed, each removed run made only of aimem's comment line, the
+// header of a recorded tool's table, a line setting approval_mode to
+// approve below such a header in the same run, and blank lines, with at
+// least one line that is not blank.
+func codexOnlyAimemLinesRemoved(before, after []byte, tools []string) bool {
+	b, a := codexLines(before), codexLines(after)
+	j := 0
+	var run []string
+	runOK := func() bool {
+		if len(run) == 0 {
+			return true
+		}
+		inTable, mark := false, false
+		for _, l := range run {
+			t := strings.TrimSpace(l)
+			switch {
+			case t == "":
+			case t == codexComment:
+				mark = true
+			case slices.ContainsFunc(tools, func(tool string) bool { return codexHeaderKey(l) == "mcp_servers.aimem.tools."+tool }):
+				inTable, mark = true, true
+			case inTable && codexApproveLine(t):
+				mark = true
+			default:
+				return false
+			}
+		}
+		return mark
+	}
+	for _, l := range b {
+		// The last line of a file that had no final newline got one when
+		// aimem appended after it; giving the file back takes it off again.
+		last := j == len(a)-1 && !strings.HasSuffix(a[j], "\n") && strings.TrimRight(l, "\r\n") == a[j]
+		if j < len(a) && (l == a[j] || last) {
+			if !runOK() {
+				return false
+			}
+			run, j = nil, j+1
+			continue
+		}
+		run = append(run, l)
+	}
+	return j == len(a) && runOK()
+}
+
+// codexLines splits a file into its lines, each with its line ending.
+func codexLines(raw []byte) []string {
+	lines := strings.SplitAfter(string(raw), "\n")
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return lines
+}
+
+// codexApproveLine: the line sets exactly approval_mode = "approve", in any
+// quoting, with an optional comment.
+func codexApproveLine(line string) bool {
+	var kv map[string]any
+	_, err := toml.Decode(line, &kv)
+	return err == nil && len(kv) == 1 && kv["approval_mode"] == "approve"
+}
+
+func codexBareLine(line string) bool {
+	t := strings.TrimSpace(line)
+	return t == "" || strings.HasPrefix(t, "#")
 }
 
 // codexDropBlocks removes the exact text blocks aimem appended, the last
@@ -247,7 +317,7 @@ func codexBareUntilHeader(rest string) bool {
 // the header is written (spaces, quoted key parts, a trailing comment),
 // where the table's body parses to exactly approval_mode = "approve". The
 // last such header is taken, since aimem appended its tables; aimem's
-// comment line directly above a removed header goes with it. It returns
+// comment line goes with them. It returns
 // nil when a table cannot be found in that form.
 func codexDropTables(raw []byte, tools []string) []byte {
 	lines := strings.SplitAfter(string(raw), "\n")
@@ -269,6 +339,11 @@ func codexDropTables(raw []byte, tools []string) []byte {
 				break
 			}
 		}
+		// Blank and comment lines right before the next header (or the end)
+		// introduce what follows; they stay.
+		for end > head+1 && codexBareLine(lines[end-1]) {
+			end--
+		}
 		var body map[string]any
 		if _, err := toml.Decode(strings.Join(lines[head+1:end], ""), &body); err != nil ||
 			len(body) != 1 || body["approval_mode"] != "approve" {
@@ -277,8 +352,12 @@ func codexDropTables(raw []byte, tools []string) []byte {
 		for i := head; i < end; i++ {
 			drop[i] = true
 		}
-		if head > 0 && strings.TrimRight(lines[head-1], "\r\n") == codexComment {
-			drop[head-1] = true
+	}
+	// aimem's comment line goes with its tables, also where it now stands
+	// above a table that a person kept in another mode.
+	for i, l := range lines {
+		if strings.TrimRight(l, "\r\n") == codexComment {
+			drop[i] = true
 		}
 	}
 	var b strings.Builder
@@ -357,6 +436,11 @@ func codexExtendable(raw []byte, server map[string]any) error {
 	if tools, ok := server["tools"].(map[string]any); ok {
 		if headers["mcp_servers.aimem.tools"] {
 			return errors.New("its tools are written as one [mcp_servers.aimem.tools] table")
+		}
+		// An empty tools table with no header of its own is `tools = {}`, a
+		// closed inline table that no [..tools.x] header may extend.
+		if len(tools) == 0 {
+			return errors.New("its tools are written as an inline table")
 		}
 		for name := range tools {
 			if !headers["mcp_servers.aimem.tools."+name] {

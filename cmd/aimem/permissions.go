@@ -199,17 +199,20 @@ func permSummary(s clientperm.ClientState) string {
 		return title + ": " + s.Note
 	case s.Problem != "":
 		return title + ": " + s.Problem
-	case s.Allowed() && s.ByAimem():
-		return fmt.Sprintf("%s: a session may call aimem's send and find without asking (set by aimem; `aimem permissions revoke %s` takes it back).", title, s.Client)
-	case s.Allowed():
-		return fmt.Sprintf("%s: a session may call aimem's send and find without asking, by your own entries; aimem changes nothing.", title)
 	}
 	same, ownWin := true, true
 	for _, t := range s.Tools {
 		same = same && t.State == s.Tools[0].State
 		ownWin = ownWin && t.State == clientperm.StateOwnWin
 	}
+	// The combined sentences hold only where both tools have one owner: a
+	// person's send beside aimem's find is said per tool, since revoke
+	// takes back only aimem's.
 	switch {
+	case same && s.Tools[0].State == clientperm.StateAimem:
+		return fmt.Sprintf("%s: a session may call aimem's send and find without asking (set by aimem; `aimem permissions revoke %s` takes it back).", title, s.Client)
+	case same && s.Tools[0].State == clientperm.StateOwn:
+		return fmt.Sprintf("%s: a session may call aimem's send and find without asking, by your own entries; aimem changes nothing.", title)
 	case same && ownWin:
 		var own []string
 		for _, t := range s.Tools {
@@ -310,7 +313,9 @@ func permSetup(env permEnv) error {
 			continue
 		}
 		if err := clientperm.Decline(env.paths, c, env.now()); err != nil {
-			return err
+			failed = true
+			fmt.Fprintf(env.out, "%s: the answer no could not be recorded: %v\n", clientperm.Title(c), err)
+			continue
 		}
 		fmt.Fprintln(env.out, permSummary(s))
 	}
@@ -389,7 +394,9 @@ func permSetupSpec(env permEnv, states []clientperm.ClientState, spec string) er
 			fmt.Fprintln(env.out, permSummary(s2))
 		case none && c != "opencode" && s.Answer == "" && s.Problem == "" && !s.Allowed():
 			if err := clientperm.Decline(env.paths, c, env.now()); err != nil {
-				return err
+				failed = true
+				fmt.Fprintf(env.out, "%s: the answer no could not be recorded: %v\n", clientperm.Title(c), err)
+				continue
 			}
 			fmt.Fprintln(env.out, permSummary(s))
 		case env.present(c) || s.Answer != "" || s.ByAimem():

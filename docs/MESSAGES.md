@@ -1224,17 +1224,22 @@ and changes nothing when it runs again. `revoke` removes exactly the
 entries `allow` wrote and keeps every entry a person added, an identical
 one written before aimem's included. In Codex's `config.toml`, revoke
 removes aimem's two tables only when the file it leaves reads as the
-file before with exactly those tables gone. It finds them as aimem wrote
-them, or by their headers in any form when a table holds nothing but its
-approval. A table that a person set to another mode is theirs, and stays.
+file before with exactly those tables gone, and differs from it only by
+whole lines of aimem's own: its comment line, the tables' headers, their
+`approval_mode` lines and blank lines between them. It finds the tables
+as aimem wrote them, or by their headers in any form when a table holds
+nothing but its approval; comment and blank lines that introduce the next
+table stay. A table that a person set to another mode is theirs, and
+stays.
 Where aimem's table was changed in a way it cannot undo safely (a key
 added to it, for example), revoke changes nothing, keeps its record,
 and says to remove the tables by hand. The record of the answers and of
 the exact entries aimem wrote is `client-permissions.json` in aimem's
 state directory. A file aimem cannot change safely is left as it was and
-reported: a settings file that is not valid JSON or not UTF-8, a `permissions.allow`
-that is not a list, a `config.toml` that does not parse, one where aimem's
-server is written as an inline table, and a read-only file. Each write
+reported: a settings file that is not valid JSON or not UTF-8, a
+`permissions.allow` that is not a list, a `config.toml` that does not
+parse, one where aimem's server or its `tools` is written as an inline
+table or by dotted keys, and a read-only file. Each write
 goes through a temporary file and a rename, so an interruption leaves a
 client's file either as it was or complete. In `config.toml`, every byte
 outside aimem's two tables stays as it was; `settings.json` keeps every
