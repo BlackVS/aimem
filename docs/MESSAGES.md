@@ -1217,9 +1217,14 @@ The command that shows and changes it:
 
 `aimem permissions` shows, per client, whether `send` and `find` run
 without asking and by whose entry ("allowed by aimem", "allowed by your
-own entry", "your own rule applies", or "not allowed", where the client
-asks a person or, with nobody to answer, refuses the call), and the answer
-recorded. `allow` writes aimem's entries where nothing allows a tool yet,
+own entry", "allowed by aimem and by your own entry", "your own rule
+applies", or "not allowed", where the client asks a person or, with
+nobody to answer, refuses the call), and the answer recorded. Where an
+entry of yours also allows a tool that aimem's entry allows (in Claude
+Code `mcp__aimem`, `mcp__aimem__*` or a second equal entry; in Codex
+`default_tools_approval_mode = "approve"` on aimem's server), revoke
+removes aimem's entry and yours still allows the tool. A `config.toml`
+that starts with a byte-order mark keeps it. `allow` writes aimem's entries where nothing allows a tool yet,
 and changes nothing when it runs again. `revoke` removes exactly the
 entries `allow` wrote and keeps every entry a person added, an identical
 one written before aimem's included. In Codex's `config.toml`, revoke

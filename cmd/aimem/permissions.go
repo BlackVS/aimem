@@ -213,6 +213,8 @@ func permSummary(s clientperm.ClientState) string {
 		return fmt.Sprintf("%s: a session may call aimem's send and find without asking (set by aimem; `aimem permissions revoke %s` takes it back).", title, s.Client)
 	case same && s.Tools[0].State == clientperm.StateOwn:
 		return fmt.Sprintf("%s: a session may call aimem's send and find without asking, by your own entries; aimem changes nothing.", title)
+	case same && s.Tools[0].State == clientperm.StateBoth:
+		return fmt.Sprintf("%s: a session may call aimem's send and find without asking, by aimem's entries and by your own; `aimem permissions revoke %s` removes aimem's, and yours still allow both.", title, s.Client)
 	case same && ownWin:
 		var own []string
 		for _, t := range s.Tools {
@@ -225,7 +227,7 @@ func permSummary(s clientperm.ClientState) string {
 	// The tools differ (a person's rule for one, aimem's or no entry for
 	// the other): say each, so a change to one of them is not hidden.
 	var parts []string
-	sendAllowed := false
+	sendAllowed, sendOwnWin := false, false
 	for _, t := range s.Tools {
 		part := t.Tool + ": " + t.State
 		if t.Detail != "" {
@@ -233,11 +235,17 @@ func permSummary(s clientperm.ClientState) string {
 		}
 		parts = append(parts, part)
 		if t.Tool == "send" {
-			sendAllowed = t.State == clientperm.StateAimem || t.State == clientperm.StateOwn
+			sendAllowed = t.State == clientperm.StateAimem || t.State == clientperm.StateOwn || t.State == clientperm.StateBoth
+			sendOwnWin = t.State == clientperm.StateOwnWin
 		}
 	}
+	// A person's own rule for send may ask someone who answers, so it is
+	// "may not", as in the sentence for both tools under such rules.
 	then := "a woken session can send its reply"
-	if !sendAllowed {
+	switch {
+	case sendOwnWin:
+		then = "a woken session may not be able to send its reply"
+	case !sendAllowed:
 		then = "a woken session cannot send its reply"
 	}
 	if askable(s) {

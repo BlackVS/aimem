@@ -118,6 +118,20 @@ func claudeToolState(d *claudeDoc, e *Entry, tool string) ToolState {
 	rule := claudeRule(tool)
 	if slices.Contains(allow, rule) {
 		if e != nil && slices.Contains(e.Wrote, rule) {
+			// The person's own allow beside aimem's: a second equal entry, or
+			// a rule naming every aimem tool. Revoke leaves it.
+			own := ""
+			if n := countOf(allow, rule); n > 1 {
+				own = rule
+			}
+			for _, r := range allow {
+				if r != rule && slices.Contains(covers, r) {
+					own = r
+				}
+			}
+			if own != "" {
+				return ToolState{Tool: tool, State: StateBoth, Detail: fmt.Sprintf("%s, and your own %q", rule, own)}
+			}
 			return ToolState{Tool: tool, State: StateAimem, Detail: rule}
 		}
 		return ToolState{Tool: tool, State: StateOwn, Detail: rule}
@@ -228,4 +242,14 @@ func claudeRevoke(path string, old *Entry) (*Entry, *edit, error) {
 		}
 	}
 	return e, &edit{path: path, data: d.layout.encode(d.root), mode: d.mode}, nil
+}
+
+func countOf(list []string, s string) int {
+	n := 0
+	for _, x := range list {
+		if x == s {
+			n++
+		}
+	}
+	return n
 }

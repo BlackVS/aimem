@@ -55,7 +55,10 @@ const (
 	StateAimem  = "allowed by aimem"          // the entry aimem wrote
 	StateOwn    = "allowed by your own entry" // a person's entry allows it
 	StateOwnWin = "your own rule applies"     // a person's rule asks, denies or sets another mode
-	StateNotSet = "not allowed"               // nothing allows it: the client asks a person, or refuses where nobody can answer
+	// StateBoth: aimem's entry allows it, and so does one of the person's;
+	// revoke removes aimem's, and the person's still allows the tool.
+	StateBoth   = "allowed by aimem and by your own entry"
+	StateNotSet = "not allowed" // nothing allows it: the client asks a person, or refuses where nobody can answer
 )
 
 // ToolState is one tool's state in one client.
@@ -82,7 +85,7 @@ func (c ClientState) Allowed() bool {
 		return false
 	}
 	for _, t := range c.Tools {
-		if t.State != StateAimem && t.State != StateOwn {
+		if t.State != StateAimem && t.State != StateOwn && t.State != StateBoth {
 			return false
 		}
 	}
@@ -92,7 +95,7 @@ func (c ClientState) Allowed() bool {
 // ByAimem reports whether any tool is allowed by an entry aimem wrote.
 func (c ClientState) ByAimem() bool {
 	for _, t := range c.Tools {
-		if t.State == StateAimem {
+		if t.State == StateAimem || t.State == StateBoth {
 			return true
 		}
 	}

@@ -20,6 +20,9 @@ import (
 // person's own is reported as theirs.
 func codexTable(tool string) string { return "[mcp_servers.aimem.tools." + tool + "]" }
 
+// codexBOM is UTF-8's byte-order mark, which a config.toml may start with.
+var codexBOM = []byte("\xef\xbb\xbf")
+
 const codexComment = "# aimem permissions: a session may call aimem's send and find without asking; `aimem permissions revoke codex` removes this"
 
 // codexDoc is config.toml read for a state or a change.
@@ -47,7 +50,7 @@ func readCodex(path string) (*codexDoc, error) {
 // codexServer parses config.toml and returns aimem's server table.
 func codexServer(raw []byte) (map[string]any, error) {
 	var cfg map[string]any
-	if _, err := toml.NewDecoder(bytes.NewReader(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf")))).Decode(&cfg); err != nil {
+	if _, err := toml.NewDecoder(bytes.NewReader(bytes.TrimPrefix(raw, codexBOM))).Decode(&cfg); err != nil {
 		return nil, fmt.Errorf("does not parse as TOML (%v)", err)
 	}
 	servers, _ := cfg["mcp_servers"].(map[string]any)
@@ -82,6 +85,10 @@ func codexToolState(server map[string]any, e *Entry, tool string) ToolState {
 	if tt, ok := codexToolTable(server, tool); ok {
 		mode, _ := tt["approval_mode"].(string)
 		switch {
+		case mode == "approve" && e != nil && slices.Contains(e.Wrote, tool) && def == "approve":
+			// The person's server-wide approval also allows it, and revoke
+			// leaves that.
+			return ToolState{Tool: tool, State: StateBoth, Detail: codexTable(tool) + `, and your own default_tools_approval_mode = "approve"`}
 		case mode == "approve" && e != nil && slices.Contains(e.Wrote, tool):
 			return ToolState{Tool: tool, State: StateAimem, Detail: codexTable(tool)}
 		case mode == "approve":
@@ -139,7 +146,7 @@ func codexAllow(path string, old *Entry) (*Entry, *edit, error) {
 		}
 		b.WriteString(codexTable(t) + nl + `approval_mode = "approve"` + nl)
 	}
-	if err := codexExtendable(d.raw, d.server); err != nil {
+	if err := codexExtendable(bytes.TrimPrefix(d.raw, codexBOM), d.server); err != nil {
 		return nil, nil, fmt.Errorf("%s: aimem's tables cannot be added to this file (%v); left untouched", path, err)
 	}
 	block := b.String()
@@ -201,12 +208,16 @@ func codexRevoke(path string, old *Entry) (*Entry, *edit, error) {
 	// another table, and no string or other value changes), and is the old
 	// file with only aimem's own lines taken out, which also guards the
 	// lines that carry no value, such as a person's comment.
-	for _, cand := range [][]byte{codexDropBlocks(raw, old.Blocks), codexDropTables(raw, live)} {
-		if cand != nil && codexSameBut(raw, cand, live) && codexOnlyAimemLinesRemoved(raw, cand, old.Wrote) {
+	// Every line scan reads the text without a byte-order mark, which stays
+	// the file's first bytes in what is written.
+	text := bytes.TrimPrefix(raw, codexBOM)
+	bom := raw[:len(raw)-len(text)]
+	for _, cand := range [][]byte{codexDropBlocks(text, old.Blocks), codexDropTables(text, live)} {
+		if cand != nil && codexSameBut(text, cand, live) && codexOnlyAimemLinesRemoved(text, cand, old.Wrote) {
 			if readOnly(mode) {
 				return nil, nil, fmt.Errorf("%s is read-only; left untouched", path)
 			}
-			return e, &edit{path: path, data: cand, mode: mode}, nil
+			return e, &edit{path: path, data: append(slices.Clone(bom), cand...), mode: mode}, nil
 		}
 	}
 	var heads []string
@@ -374,10 +385,10 @@ func codexDropTables(raw []byte, tools []string) []byte {
 // counts as removed), and nothing else changed.
 func codexSameBut(before, after []byte, tools []string) bool {
 	var b, a map[string]any
-	if _, err := toml.Decode(string(bytes.TrimPrefix(before, []byte("\xef\xbb\xbf"))), &b); err != nil {
+	if _, err := toml.Decode(string(bytes.TrimPrefix(before, codexBOM)), &b); err != nil {
 		return false
 	}
-	if _, err := toml.Decode(string(bytes.TrimPrefix(after, []byte("\xef\xbb\xbf"))), &a); err != nil {
+	if _, err := toml.Decode(string(bytes.TrimPrefix(after, codexBOM)), &a); err != nil {
 		return false
 	}
 	codexWithout(b, tools)

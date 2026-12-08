@@ -59,6 +59,13 @@ func TestCodexForms(t *testing.T) {
 		{"no final newline", strings.TrimSuffix(codexPerson, "\n"), same, "ok", "ok", "ok"},
 		{"a BOM", "\xef\xbb\xbf" + codexPerson, same, "ok", "ok", "ok"},
 		{"the person's own table for send", codexPerson + "\n" + sendBlock, same, "ok", "ok", "ok"},
+		{"a BOM directly before aimem's header", "\xef\xbb\xbf" + codexPerson[strings.Index(codexPerson, "[mcp_servers.aimem]"):], same, "ok", "ok", "ok"},
+		{"a BOM directly before aimem's tables, moved to the top", "\xef\xbb\xbf" + codexPerson[strings.Index(codexPerson, "[mcp_servers.aimem]"):], func(s string) string {
+			s = strings.TrimPrefix(s, "\xef\xbb\xbf")
+			at := strings.Index(s, codexComment)
+			return "\xef\xbb\xbf" + s[at:] + "\n" + strings.TrimRight(s[:at], "\n") + "\n"
+		}, "ok", "ok", "ok"},
+		{"the person's server-wide approval beside aimem's tables", codexPerson, insertBefore("args = [\"mcp\"]", "default_tools_approval_mode = \"approve\"\n"), "ok", "ok", "ok"},
 	}
 	for _, r := range rows {
 		t.Run(r.name+"/allow", func(t *testing.T) {
@@ -107,7 +114,7 @@ func TestCodexForms(t *testing.T) {
 				before, _ := State(p, "codex")
 				owned := map[string]bool{}
 				for _, ts := range before.Tools {
-					owned[ts.Tool] = ts.State == StateAimem
+					owned[ts.Tool] = ts.State == StateAimem || ts.State == StateBoth
 				}
 				_, err := Revoke(p, "codex", now)
 				got := string(read(t, p.CodexConfig))
@@ -165,7 +172,14 @@ func removedOnlyAimems(t *testing.T, before, after string, owned map[string]bool
 		_, err := toml.Decode(l, &kv)
 		return err == nil && len(kv) == 1 && kv["approval_mode"] == "approve"
 	}
-	b := strings.SplitAfter(strings.TrimPrefix(before, ""), "\n")
+	// The byte-order mark is not part of a line: it stays exactly where the
+	// file had one.
+	const bom = "\xef\xbb\xbf"
+	if strings.HasPrefix(before, bom) != strings.HasPrefix(after, bom) {
+		t.Fatalf("revoke changed the byte-order mark: %q", after)
+	}
+	before, after = strings.TrimPrefix(before, bom), strings.TrimPrefix(after, bom)
+	b := strings.SplitAfter(before, "\n")
 	a := strings.SplitAfter(after, "\n")
 	j := 0
 	for _, l := range b {

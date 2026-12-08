@@ -248,11 +248,13 @@ func TestPermissionsRevokeForgetAsksAgain(t *testing.T) {
 // When the two tools differ, the line says each: a yes that wrote find
 // beside a person's deny of send does not read "aimem changes nothing",
 // and a person's allow of send alone does not read "cannot send".
+// A person's rule for send reads "may not be able to", true for a
+// deny and for an ask that someone answers.
 func TestPermissionsSummaryPerTool(t *testing.T) {
 	w := newPermWorld(t)
 	os.WriteFile(w.paths.ClaudeSettings, []byte("{\n  \"permissions\": {\n    \"deny\": [\n      \"mcp__aimem__send\"\n    ]\n  }\n}\n"), 0o644)
 	out := w.run(t, true, "y\nn\n", "setup")
-	for _, want := range []string{"find: allowed by aimem", "send: your own rule applies", "a woken session cannot send its reply."} {
+	for _, want := range []string{"find: allowed by aimem", "send: your own rule applies", "a woken session may not be able to send its reply."} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("no %q:\n%s", want, out)
 		}
@@ -357,4 +359,103 @@ func TestPermissionsSetupGoesOnAfterAFailedNo(t *testing.T) {
 		t.Fatalf("setup: %v\n%s", err, out.String())
 	}
 	untouched(t, w)
+}
+
+// TestPermissionsSummaryCells prints the summary for every pair of tool
+// states and checks that each sentence is true in its cell: what it says a
+// woken session can do, what it says revoke takes back, and when it offers
+// allow.
+func TestPermissionsSummaryCells(t *testing.T) {
+	states := []string{clientperm.StateAimem, clientperm.StateOwn, clientperm.StateBoth, clientperm.StateNotSet, clientperm.StateOwnWin}
+	for _, client := range []string{"claude", "codex"} {
+		for _, send := range states {
+			for _, find := range states {
+				s := clientperm.ClientState{Client: client, Tools: []clientperm.ToolState{
+					{Tool: "send", State: send, Detail: "d"}, {Tool: "find", State: find, Detail: "d"},
+				}}
+				line := permSummary(s)
+				allowed := func(st string) bool {
+					return st == clientperm.StateAimem || st == clientperm.StateOwn || st == clientperm.StateBoth
+				}
+				onlyAimem := send == clientperm.StateAimem && find == clientperm.StateAimem
+				cell := client + " " + send + " / " + find + ": " + line
+				t.Log(cell)
+				// Revoke takes the permission back only where aimem's
+				// entries are the only ones that allow both tools.
+				if strings.Contains(line, "takes it back") != onlyAimem {
+					t.Errorf("revoke promise: %s", cell)
+				}
+				if strings.Contains(line, "revoke") && !onlyAimem && !(send == clientperm.StateBoth && find == clientperm.StateBoth) {
+					t.Errorf("names revoke: %s", cell)
+				}
+				if send == clientperm.StateBoth && find == clientperm.StateBoth && !strings.Contains(line, "yours still allow both") {
+					t.Errorf("both: %s", cell)
+				}
+				can := strings.Contains(line, "may call aimem's send") || strings.Contains(line, "can send its reply")
+				cannot := strings.Contains(line, "cannot send its reply") || strings.Contains(line, "may not be able to send")
+				if allowed(send) != can || allowed(send) == cannot {
+					t.Errorf("send: %s", cell)
+				}
+				// Only a missing entry is a certain refusal; a person's own
+				// rule may ask someone who answers.
+				if strings.Contains(line, "cannot send") != (send == clientperm.StateNotSet) {
+					t.Errorf("cannot: %s", cell)
+				}
+				offers := strings.Contains(line, "permissions allow "+client)
+				if offers != (send == clientperm.StateNotSet || find == clientperm.StateNotSet) {
+					t.Errorf("allow offer: %s", cell)
+				}
+			}
+		}
+	}
+}
+
+// aimem's rule beside a person's rule for every aimem tool: both are said,
+// the status JSON carries it, and after revoke the person's rule still
+// allows the tools.
+func TestPermissionsClaudeBothOwners(t *testing.T) {
+	for _, own := range []string{"mcp__aimem", "mcp__aimem__*", "mcp__aimem__send"} {
+		t.Run(own, func(t *testing.T) {
+			w := newPermWorld(t)
+			w.run(t, false, "", "allow", "claude")
+			raw, _ := os.ReadFile(w.paths.ClaudeSettings)
+			body := strings.Replace(string(raw), "\"mcp__aimem__send\",", "\"mcp__aimem__send\",\n      \""+own+"\",", 1)
+			if body == string(raw) {
+				t.Fatalf("fixture:\n%s", raw)
+			}
+			os.WriteFile(w.paths.ClaudeSettings, []byte(body), 0o644)
+			out := w.run(t, false, "")
+			if strings.Contains(out, "takes it back") || !strings.Contains(out, clientperm.StateBoth) {
+				t.Fatalf("status:\n%s", out)
+			}
+			if js := w.run(t, false, "", "--json"); !strings.Contains(js, `"`+clientperm.StateBoth+`"`) {
+				t.Fatalf("json:\n%s", js)
+			}
+			w.run(t, false, "", "revoke", "claude")
+			after := w.run(t, false, "", "--json")
+			if strings.Contains(after, clientperm.StateAimem) || !strings.Contains(after, clientperm.StateOwn) {
+				t.Fatalf("after revoke:\n%s", after)
+			}
+		})
+	}
+}
+
+// The same in Codex: a person's server-wide approval beside aimem's tables.
+func TestPermissionsCodexBothOwners(t *testing.T) {
+	w := newPermWorld(t)
+	w.run(t, false, "", "allow", "codex")
+	raw, _ := os.ReadFile(w.paths.CodexConfig)
+	body := strings.Replace(string(raw), "command = \"aimem\"\n", "command = \"aimem\"\ndefault_tools_approval_mode = \"approve\"\n", 1)
+	os.WriteFile(w.paths.CodexConfig, []byte(body), 0o644)
+	out := w.run(t, false, "")
+	if strings.Contains(out, "takes it back") || strings.Count(out, clientperm.StateBoth) != 2 {
+		t.Fatalf("status:\n%s", out)
+	}
+	if js := w.run(t, false, "", "--json"); !strings.Contains(js, `"`+clientperm.StateBoth+`"`) {
+		t.Fatalf("json:\n%s", js)
+	}
+	w.run(t, false, "", "revoke", "codex")
+	if after := w.run(t, false, "", "--json"); strings.Contains(after, clientperm.StateAimem) || !strings.Contains(after, clientperm.StateOwn) {
+		t.Fatalf("after revoke:\n%s", after)
+	}
 }
