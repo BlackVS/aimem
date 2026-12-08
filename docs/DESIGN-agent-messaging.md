@@ -520,6 +520,40 @@ As built (2026-12-07, OpenCode's waiter; the guide is docs/MESSAGES.md, "The wai
 - Not observed: a session deleted while it holds the name (2.4.2's terminal client has no delete), and a
   child's end on Windows under OpenCode's own runtime.
 
+As built (2026-12-08, Codex's waiter; the guide is docs/MESSAGES.md, "The waiter in Codex"):
+
+- The same `aimem waiter`, armed by an `async` entry at Codex's `Stop`. A hook knows it runs under
+  Codex by its nearest ancestor that is not a shell, the shared app server (`codex`); no Codex variable
+  reaches a hook (the lab, Codex CLI 0.172.0, app server 0.174.0). The session id is the thread id.
+- The owner bounded the socket on 2026-12-08: on the control socket the waiter uses `initialize` with its
+  `initialized` notification, `thread/read` for the holder's thread, and `turn/start` in the holder's
+  thread, and nothing else.
+- Versions by form (the owner, 2026-12-08, criterion 5 as it now reads): any app server version is
+  woken whose answers have the known form, checked at every wake: `initialize` answers a result;
+  `thread/read` a thread with the id asked for and a status type among `idle`, `active`, `notLoaded`,
+  `systemError`; only `idle` wakes. The observed versions (0.174.0) are one list in the code and one
+  in docs/MESSAGES.md; `aimem names status` says whether the server's version is among them. A change
+  of meaning behind an unchanged form is not detected by the waiter; the lab run on the current Codex
+  before each release finds it.
+- Two sources must say idle: the state file, as for Claude Code, and `thread/read` just before the
+  wake. `active` owes the wake to that turn's end; `notLoaded` (`codex exec`, a session not on the
+  shared app server) is not armed. What cannot be woken is recorded once, in an owner-only file shown by
+  `aimem names status`.
+- No read of the socket shows whether a terminal is attached. The window between a terminal's exit and
+  the thread's unload (60 s after a `/quit` in the lab run at the candidate, 30 to 60 s earlier; a thread
+  waiting on a tool approval stays `active`, seen for 80 s) is a known limit the owner accepted on
+  2026-12-08, bounded by W3; the guide states it. At the unload Codex ended the async waiter before it
+  ran `SessionEnd`.
+- The lab at the candidate (Codex CLI 0.172.0, app server 0.174.0): a socket-started turn fires
+  `UserPromptSubmit`, so the delivery comes in the woken turn itself, with no extra model request
+  (unlike OpenCode); a `turn/start` that joins a running turn fires it too, and the model still
+  finished the person's request. Unsent input stayed; nothing of the async entry showed in the
+  terminal, also from an older aimem without the waiter. `codex exec` (its hooks' host is the exec
+  process, its thread `notLoaded` on the shared server) armed nothing and exited in 9 s.
+- The fault model (the owner, 2026-12-08). Codex's app server is the person's own process, behind a socket that only that user can reach (the checks at arming and at every wake: a socket, mode 0600, the same user, a directory that others cannot write). It is not an adversary of the waiter. An answer in a form the waiter does not know is a fault of that process or a change of its interface, and the waiter owes one thing there: to fail safe. Failing safe means that it starts no turn on such an answer to a status read, and that after `turn/start` it gives at most one wake more than the messages ask for, inside the hourly bound of wakes for the name. The closed table of members against kinds of JSON value is the form the waiter knows. A malformed answer that no Codex
+  version is known to send is a defect of the waiter only where it does not fail safe so; elsewhere it
+  belongs to the surface "the form of Codex's answers".
+
 **What the probes showed.** The architect ran them on the lab container on 2026-12-06, on aimem
 v0.16.0 and builds of its main branch after it.
 Each client has a way to wake an idle session, and none of them needs a flag that the client marks

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"aimem/internal/msgstore"
+	"aimem/internal/procid"
 	"aimem/internal/teamsession"
 	"aimem/internal/uuidv7"
 	"aimem/internal/waitstate"
@@ -51,18 +52,24 @@ const (
 // waiterEnv is what the waiter reads from its surroundings, so a test runs
 // it against a real service with short times.
 type waiterEnv struct {
-	wait       func(ctx context.Context, body any) (int, []byte, error)
-	root       string
-	dir        string
-	getenv     func(string) string
-	in         io.Reader
-	clientGone <-chan struct{} // closed when the client process is gone; nil: never
-	ask        int             // wait_seconds of one request
-	life       time.Duration
-	tick       time.Duration
-	settle     time.Duration
-	retry      time.Duration
-	retryFor   time.Duration
+	wait   func(ctx context.Context, body any) (int, []byte, error)
+	root   string
+	dir    string
+	getenv func(string) string
+	in     io.Reader
+	self   procid.Process // this process, for the operator's list; zero: unknown
+	// hostName is the program of the nearest ancestor that is not a
+	// shell: `codex` arms Codex's waiter. nil: unknown.
+	hostName func() string
+	// checkSocket checks Codex's control socket before any use.
+	checkSocket func(string) error
+	clientGone  <-chan struct{} // closed when the client process is gone; nil: never
+	ask         int             // wait_seconds of one request
+	life        time.Duration
+	tick        time.Duration
+	settle      time.Duration
+	retry       time.Duration
+	retryFor    time.Duration
 	// watchRead, set only by tests, is told when the request's watch
 	// begins (true) and ends (false) a read of the session's state.
 	watchRead func(begins bool)
@@ -90,7 +97,19 @@ func waiterCmd(args []string) error {
 		wait: socketWait, root: stateRoot(), dir: dir, getenv: os.Getenv, in: os.Stdin,
 		ask: waitAsk, life: waiterLife, tick: waiterTick, settle: waiterSettle, retry: waiterRetry, retryFor: waiterRetryFor,
 	}
-	env.clientGone = watchClient()
+	if p, st := procid.Lookup(int64(os.Getpid())); st == procid.Alive {
+		env.self = p
+	}
+	host, hostName, _ := procid.Host()
+	env.hostName = func() string { return hostName }
+	env.checkSocket = checkCodexSocket
+	if hostName == "codex" {
+		// Codex runs its hooks from its shared app server: the waiter ends
+		// with that process, whichever process is its parent.
+		env.clientGone = watchProcess(host)
+	} else {
+		env.clientGone = watchClient()
+	}
 	os.Exit(waiterExit(env, os.Stderr))
 	return nil
 }
@@ -110,11 +129,17 @@ func waiterExit(env waiterEnv, stderr io.Writer) (code int) {
 			code = 0
 		}
 	}()
-	if runWaiter(env) {
-		fmt.Fprintln(stderr, waiterLine)
-		return 2
+	wake, codex := runWaiterFor(env)
+	switch {
+	case !wake:
+		return 0
+	case codex != nil:
+		// Codex's async hook is not read: the wake is a turn on its socket.
+		codexWake(env, codex)
+		return 0
 	}
-	return 0
+	fmt.Fprintln(stderr, waiterLine)
+	return 2
 }
 
 // waiterQuit ends the process quietly; tests replace it.
@@ -131,30 +156,51 @@ func quietOnPanic() {
 // runWaiter reports whether to wake the session. Its errors are never the
 // session's: every failure ends it quietly.
 func runWaiter(env waiterEnv) bool {
+	wake, _ := runWaiterFor(env)
+	return wake
+}
+
+// runWaiterFor runs the waiter and says whether to wake the session, and,
+// for a Codex session, where.
+func runWaiterFor(env waiterEnv) (bool, *codexTarget) {
 	raw, err := io.ReadAll(io.LimitReader(env.in, 1<<20))
 	if err != nil {
-		return false
+		return false, nil
 	}
 	var in hookInput
+	var client string
+	var codex *codexTarget
 	if json.Unmarshal(raw, &in) != nil || msgstore.ValidSession(in.Session) != nil {
-		return false
+		return false, nil
 	}
 	switch in.Event {
 	case "SessionEnd":
 		waitstate.Remove(env.root, in.Session, waiterLockWait)
-		return false
+		return false, nil
 	case "Stop":
-		if env.getenv("CLAUDE_CODE_ENTRYPOINT") != interactiveEntrypoint {
-			// Only an interactive session is armed: a print-mode client
-			// (`claude -p`) waits for a background hook before it exits, so
-			// a waiter would hold every one-shot for its life.
-			return false
+		switch {
+		case env.hostName != nil && env.hostName() == "codex":
+			// Codex runs its hooks from its shared app server; a session
+			// the app server holds is armed, one it does not (`codex exec`,
+			// a terminal started outside it) is not (codexArm). It is
+			// asked first: an app server started from a Claude Code
+			// terminal inherits CLAUDE_CODE_ENTRYPOINT, while a Claude Code
+			// hook's host is always Claude Code itself.
+			client = "codex"
+		case env.getenv("CLAUDE_CODE_ENTRYPOINT") == interactiveEntrypoint:
+			client = "claude"
+		default:
+			// Only an interactive Claude Code session is armed: a
+			// print-mode client (`claude -p`) waits for a background hook
+			// before it exits, so a waiter would hold every one-shot for
+			// its life.
+			return false, nil
 		}
 	default:
 		// Only a turn's end arms a waiter. Claude Code 2.1.337 holds a
 		// session's start until an asyncRewake hook at SessionStart ends,
 		// so an entry there (an earlier wiring, a hand edit) leaves at once.
-		return false
+		return false, nil
 	}
 	if pd := env.getenv("CLAUDE_PROJECT_DIR"); pd != "" {
 		env.dir = pd
@@ -163,26 +209,38 @@ func runWaiter(env waiterEnv) bool {
 	}
 	id, err := msgstore.Resolve(env.root, env.dir, "", "", env.getenv)
 	if err != nil {
-		return false // no name here, or one that cannot be read: nothing to wait for
+		return false, nil // no name here, or one that cannot be read: nothing to wait for
+	}
+	if client == "codex" {
+		var ok bool
+		if codex, _, ok = codexArm(env, in); !ok {
+			return false, nil
+		}
 	}
 	token := uuidv7.New()
 	start := time.Now()
 	var owed time.Time
 	if waitstate.Update(env.root, in.Session, waiterLockWait, func(s *waitstate.State, _ bool) bool {
 		s.Token, s.ArmedAt = token, start.UTC()
+		s.Session, s.Name, s.Client = in.Session, id.Name, client
+		// Codex's status at arming is not kept: arming runs inside Codex's
+		// Stop, while the turn still counts as running. The view shows the
+		// status read at a wake check (noteCodexStatus).
+		s.CodexStatus, s.CodexStatusAt = "", time.Time{}
+		s.PID, s.PIDStart = env.self.PID, env.self.Start
 		owed = s.OwedAt
 		return true
 	}) != nil {
-		return false
+		return false, nil
 	}
 	waitstate.Prune(env.root, start.Add(-staleState), waiterLockWait)
 	// A wake the service recorded while a turn ran, and that no delivery
 	// has given since (the end of a refused end's continuation does not
 	// ask): this waiter gives it first, if it is still owed then.
 	if !owed.IsZero() && giveOwed(env, in.Session, owed) {
-		return true
+		return true, codex
 	}
-	return waitLoop(env, id.Name, in.Session, token, start.Add(env.life))
+	return waitLoop(env, id.Name, in.Session, token, start.Add(env.life)), codex
 }
 
 // waitLoop asks until a message may wake the name, and then decides by

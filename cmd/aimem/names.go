@@ -341,10 +341,11 @@ func namesList(args []string, env namesEnv) error {
 		fmt.Fprintln(env.out, "no names are registered; register one with `aimem names register`")
 		return nil
 	}
+	looks := waiterLooks(env.root, out.Names)
 	tw := tabwriter.NewWriter(env.out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ADDRESS\tSTATE\tCLIENT\tKEY\tCLAIMED\tROLE")
+	fmt.Fprintln(tw, "ADDRESS\tSTATE\tCLIENT\tKEY\tCLAIMED\tWAITER\tROLE")
 	for _, n := range out.Names {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", n.Address, n.State, n.Client, keyState(n), claimState(n), n.Role)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", n.Address, n.State, n.Client, keyState(n), claimState(n), looks[n.Name].column(), n.Role)
 	}
 	return tw.Flush()
 }
@@ -791,6 +792,9 @@ func namesStatus(args []string, env namesEnv) error {
 		return withBoundAbove(env, id.BoundAt, fmt.Errorf("this session does not hold %s: %s", h.Address, h.Reason))
 	}
 	fmt.Fprintf(env.out, "this session (%s) holds %s\n", sid, h.Address)
+	// The local view needs only the name and its holder, both known here.
+	printWaiter(env.out, waiterLooks(env.root, []msgstore.Name{{Name: id.Name, Holder: sid}})[id.Name])
+	printCodexStatus(env.out, env.root)
 	if line := boundAbove(env, id.BoundAt); line != "" {
 		fmt.Fprintln(env.out, line)
 	}

@@ -1097,8 +1097,8 @@ the operator's service, as a team's headless member sessions do.
 A session that is open and idle can be woken when a message that may
 wake it waits for the name it holds (rules W1 to W4 of
 docs/DESIGN-agent-messaging.md, section 6a). The local service answers
-the question "does such a message wait?"; the waiters of Claude Code and
-OpenCode ask it (below), and Codex's comes in a later release. A wake is a hint and never the carrier:
+the question "does such a message wait?"; the waiters of Claude Code,
+OpenCode and Codex ask it (below). A wake is a hint and never the carrier:
 the woken turn gets the message by the ordinary delivery above, and a
 wake that is lost changes nothing.
 
@@ -1457,14 +1457,192 @@ An earlier plugin with this service has no waiter and delivers as
 before. This plugin with an `aimem` or a service without the waiting
 request arms no waiter (`unsupported`), and delivers as before.
 
+### The waiter in Codex
+
+In a Codex session the same `aimem waiter` waits in the background and
+wakes the session with a turn started on Codex's app-server control
+socket. The client install (`install.sh`) adds it to Codex's user hooks,
+`~/.codex/hooks.json`, beside the delivery's entries, with the bare
+command `aimem waiter` at two events:
+
+| Event | Entry | What the waiter does |
+| --- | --- | --- |
+| `Stop` | `async`, timeout 86400 s | arms a waiter |
+| `SessionEnd` | plain, timeout 3 s | removes the session's state file; an armed waiter ends |
+
+Codex clamps a `SessionEnd` hook to 3 seconds, so the entry asks for
+exactly that. Inside it the waiter waits at most 2 seconds for the state
+files' lock; a removal that does not get it in time leaves the file, and
+the armed waiter then ends with the app server or at its life's end.
+
+Codex runs none of these entries until a person has reviewed them in
+Codex, as for every new hook. `install.ps1` does not add them: the
+waiter was not observed with Codex on Windows, and there it wakes
+nothing. It was not observed on macOS either, where `install.sh` adds
+it. Waking stays off until the operator turns it on for the name.
+
+The waiter knows it runs under Codex because its nearest ancestor that
+is not a shell is a program named `codex`: Codex runs every hook from
+its shared app server, and no Codex variable reaches a hook (observed
+with Codex CLI 0.172.0 and its app server 0.174.0). For the same reason
+`aimem deliver` writes the turn's state for a Codex session as it does
+for Claude Code. The waiter ends with that app server process.
+
+On the control socket the waiter uses `initialize` with its
+`initialized` notification, `thread/read` for the holder's thread, and
+`turn/start` in the holder's thread, and nothing else. The thread is the
+hook's session id, which Codex makes equal to its thread id. The turn
+carries one text item, the fixed line `aimem: a message from another
+agent waits for this session.`, and no approval, sandbox, permission or
+model field; it runs under the session's own settings. The waiter never
+resumes, subscribes to or changes a thread.
+
+What the lab saw with Codex CLI 0.172.0 and its app server 0.174.0: a
+turn started on the socket fires `UserPromptSubmit` like a person's
+prompt, so the message is delivered in the woken turn itself, with no
+model request more (the first wake came under a second after the
+message was sent). A `turn/start` that joins a running turn fires
+`UserPromptSubmit` as well, and the model still finishes the person's
+request. Text that stood unsent in the terminal's input stayed there.
+Nothing of the background entry appears in the terminal, also when an
+older `aimem` without the waiter runs it and prints its usage.
+
+The socket is `<home>/app-server-control/app-server-control.sock`, where
+`<home>` is the Codex home the session's transcript lives under (the
+part of the hook's `transcript_path` before its last `/sessions/`), else
+`CODEX_HOME`, else `~/.codex`. Before any use the waiter checks that the
+socket, through its link, is a socket of this user that no one else may
+use, in a directory of this user that no one else may write.
+
+The waiter wakes on any app server version whose answers have the
+form it knows, and checks that form at its arming and at every wake:
+
+- `initialize` answers a result with a `userAgent`;
+- `thread/read` answers a thread whose id is the one asked for and whose
+  status type is one of `idle`, `active`, `notLoaded` and `systemError`.
+
+Fields it does not read are ignored. Each field it reads must be of its
+own kind of JSON value (the id a number, `userAgent`, the thread's id and
+the status's type strings, the result, the thread, its status and the
+turn objects), under its exact name: `null`, a value of another kind, a
+renamed field, a field named twice, a thread with another id, a status
+of another type, an error answer or an answer that is not JSON wakes
+nothing. Only an error object with a numeric code counts as Codex
+refusing; any other error, or an error and a result together, is an
+answer in a form aimem does not know.
+
+The waiter was observed on these app server versions: 0.174.0 (with
+Codex CLI 0.172.0). The version is the text after the first `/` of
+`initialize`'s `userAgent`, whose prefix names the app server's first
+client. `aimem names status` says whether the version it talks to is
+among these or is woken on the form. The form check does not detect a
+change of meaning behind an unchanged form, for example a status that
+keeps its name but means something else: the lab run on the current
+Codex before each aimem release looks for that, and it may show at a
+user before then.
+
+It arms when `thread/read` says the thread is `idle` or `active`, and
+otherwise ends at once. A thread Codex has not loaded (`notLoaded`)
+belongs to a session that is not on the shared app server, `codex exec`
+for example, and is not woken.
+
+Then it asks the service as Claude Code's waiter does, with the same
+state file, the same 10-second settle and the same owed wake. When it
+decides to wake, it reads the thread again: `idle` starts the turn;
+`active` (a turn runs, or waits for an approval or the person's input)
+starts none and owes the wake to the end of that turn, whose `Stop`
+arms a waiter that gives it; anything else wakes nothing.
+
+The answer to `turn/start` is checked after the fact, and a wrong one is
+recorded. The service has counted the wake toward the name's bound
+already when it answered (W3), and that count stands. If Codex refused
+the turn, no turn runs: the waiter marks the turn idle again and the
+wake owed, so the next waiter gives it, and the message waits for the
+next delivery as before. An answer in a form aimem does not know may
+have started a turn, so that wake stays given.
+
+What makes a Codex home's sessions unwakeable (no socket, a socket that
+fails the checks, an answer in a form aimem does not know, an error) is
+recorded once, when the reason or the server's version changes, in an
+owner-only file for the home under the state root, in the directory
+`codex-waiter`; an arming that works records that the answers have the
+known form again. `aimem names status` prints a line for each Codex
+home, such as `Codex waiter (<home>): app server 0.174.0, observed;
+wakes nothing since <time>: <reason>`, or `...; answers in the known
+form since <time>`. A thread that is not loaded or in a system error is
+a fact about one session, `codex exec` for example, and is recorded
+nowhere: the home's other sessions are still woken. Nothing reaches the
+terminal.
+
+**Known limit: a session whose terminal has closed.** No read of the
+control socket tells whether a terminal shows a thread. After a `/quit`,
+a closed window or a killed terminal, Codex keeps the thread loaded and
+`idle` until it unloads it: 60 seconds after a `/quit` in the latest lab
+run, 30 to 60 seconds in earlier ones, and a person's setting can make
+it longer. At the unload Codex ends the waiter first and then runs
+`SessionEnd`. A wake inside that window starts a turn nobody sees. It
+runs under the session's own approval policy and sandbox:
+
+- without approved aimem tools, it gets the message by the delivery and
+  can read it and answer in text. A tool call or command that needs
+  approval leaves the thread `active`, waiting for an approval nobody
+  gives, which keeps it loaded (seen for 80 seconds, until the lab
+  declined it; how long Codex keeps it so was not found). Under a policy
+  that runs commands without asking, it runs them;
+- with the aimem tools approved, it can also reply and send through
+  aimem.
+
+The turn keeps the thread loaded, and its `Stop` arms a new waiter, so a
+further message that may wake, arriving within the unload delay after
+that turn ends, wakes it again. The chain is bounded by the messages
+that arrive and by the name's bound of wakes an hour (W3). To keep an
+unattended session from being woken, turn waking off for its name
+(`aimem names wake off`).
+
+Each armed waiter takes one of the 8 slots Codex gives a session's
+background hooks. A waiter replaced by a newer turn's end finishes its
+open request first, up to 60 seconds, so a wake the service has recorded
+is not lost. A session whose turns end less than about 7 seconds apart
+for a minute can fill the slots; Codex then queues the next background
+hook, the person's own included, for up to 60 seconds, and drops none.
+
+To take the waiter out, remove from `~/.codex/hooks.json` the entries
+whose command is exactly `aimem waiter`; the client uninstall removes
+them.
+
+### Seeing the waiters
+
+`aimem names list` has a column `WAITER`, and `aimem names status NAME`
+a line `waiter:`, read from the waiters' state files on this machine
+only:
+
+- `armed since <time>`: a waiter's process is alive and is the process
+  that armed it (its process id and start time both match). It means a
+  waiter is running, not that a person is watching the session.
+- `ended`: the process that armed the waiter shown is gone.
+- `unknown`: a state file could not be read, its lock could not be
+  taken, or it names no process. It is never shown as no waiter.
+- `-`: no state file names the name.
+
+When two sessions' files name the same name, the column shows the file
+of the session that holds the name's claim, else the newest armed one.
+A session that holds two names has one waiter, which waits for the name
+its file names: the other name shows `-`, unless another session's file
+names it. When the holder's file cannot be read, or was written by a
+release before this one and names no name, both names show `unknown`.
+The status line adds the session, the client, the process, the turn and
+since when, an owed wake, and for Codex the thread's status that the
+waiter read when it last checked before a wake, and when. Arming does
+not show one: it runs inside Codex's `Stop`, while the turn still
+counts as running.
+
 ## Not yet
 
 - The status `expired`, and a search for it: it comes with `reply_by`
   and retention.
 - Listing the messages further up a thread by pages: they are read with
   `find` `thread` on the message the notice names.
-- Delivery after a tool call in Claude Code, and the waiter of Codex
-  that wakes an idle session (Claude Code's and OpenCode's are above).
+- Delivery after a tool call in Claude Code.
 - Telling a sender that a recipient's name is disabled
   (`undeliverable`), which comes with `expired`.
 - The rest of the flood control: repeated texts, a bound on

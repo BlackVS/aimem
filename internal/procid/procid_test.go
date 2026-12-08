@@ -173,3 +173,30 @@ func TestParseStat(t *testing.T) {
 		t.Fatalf("no boot id reads as %v", st)
 	}
 }
+
+func TestHostFrom(t *testing.T) {
+	tree := map[int64]info{
+		10: {Process: Process{PID: 10, Start: "a", Exe: "/usr/lib/node_modules/codex/codex"}, ppid: 1},
+		11: {Process: Process{PID: 11, Start: "b", Exe: "bash"}, ppid: 10},
+		20: {Process: Process{PID: 20, Start: "c", Exe: "timeout"}, ppid: 1},
+		21: {Process: Process{PID: 21, Start: "d", Exe: "sh"}, ppid: 20},
+		30: {Process: Process{PID: 30, Start: "e", Exe: "sh"}, ppid: 99},
+	}
+	look := func(pid int64) (info, State) {
+		i, ok := tree[pid]
+		if !ok {
+			return info{}, Gone
+		}
+		return i, Alive
+	}
+	for _, c := range []struct {
+		from int64
+		want string
+		ok   bool
+	}{{11, "codex", true}, {10, "codex", true}, {21, "timeout", true}, {30, "", false}} {
+		p, ok := hostFrom(c.from, look)
+		if ok != c.ok || base(p.Exe) != c.want {
+			t.Errorf("from %d: %q %v, want %q %v", c.from, base(p.Exe), ok, c.want, c.ok)
+		}
+	}
+}

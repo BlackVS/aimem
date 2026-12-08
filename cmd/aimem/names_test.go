@@ -54,6 +54,7 @@ type namesWorld struct {
 	srv      *server.Server
 	// client is the client process the start hook reports, nil for none.
 	client func() (procid.Process, bool)
+	host   func() string // the delivery's host program; nil: unknown
 	// transcript holds every command's output and error, to prove that no
 	// key appears in any of them.
 	transcript strings.Builder
@@ -179,7 +180,7 @@ func TestNamesScenarios(t *testing.T) {
 	// The session link: the matching session id holds the name; an absent
 	// or differing one does not, with the reason.
 	w.env["CLAUDE_CODE_SESSION_ID"] = "s1"
-	if out := w.ok("status"); !strings.Contains(out, "holds local:arch") {
+	if out := w.ok("status"); !strings.Contains(out, "holds local:arch") || !strings.Contains(out, "waiter: none on this machine") {
 		t.Fatalf("status: %s", out)
 	}
 	w.env["CLAUDE_CODE_SESSION_ID"] = ""

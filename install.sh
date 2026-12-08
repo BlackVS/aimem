@@ -30,6 +30,11 @@ CODEX_SUBMIT_CMD='aimem submit-codex'
 # The message delivery's hook at Codex's session start, new prompt and end
 # of turn (docs/MESSAGES.md), the same command Claude Code runs.
 CODEX_DELIVER_CMD='aimem deliver'
+# Codex's message waiter (docs/MESSAGES.md, "The waiter in Codex"): an
+# async entry at Codex's Stop that lives up to a day and wakes the session
+# with a turn on Codex's control socket, and an entry at its end that
+# removes the session's state. Not on Windows, where it was not observed.
+CODEX_WAITER_CMD='aimem waiter'
 
 say() { printf '==> %s\n' "$*"; }
 
@@ -285,18 +290,20 @@ remove_codex_hooks() { # file marker
 # aimem's entry at install nor removed with it. Removal takes out aimem's
 # handler alone, keeps any sibling in its group, and drops a group, an event
 # or the hooks key only when aimem's removal emptied it.
-add_exact_agent_hook() { # file event command status
-  local file=$1 event=$2 cmd=$3 status=$4
+add_exact_agent_hook() { # file event command status [timeout async]
+  local file=$1 event=$2 cmd=$3 status=$4 timeout=${5:-10} async=${6:-false}
   mkdir -p "$(dirname "$file")"
   [ -s "$file" ] || echo '{}' > "$file"
   jq -e . "$file" >/dev/null || { echo "error: $file is not valid JSON; fix it first" >&2; exit 1; }
   local tmp
   tmp=$(mktemp)
-  jq --arg ev "$event" --arg cmd "$cmd" --arg st "$status" '
+  jq --arg ev "$event" --arg cmd "$cmd" --arg st "$status" --argjson to "$timeout" --argjson isAsync "$async" '
     .hooks[$ev] = ((.hooks[$ev] // []) |
       if any(.[]; any(.hooks[]?; .command == $cmd))
       then .
-      else . + [{"hooks":[{"type":"command","command":$cmd,"timeout":10,"statusMessage":$st}]}]
+      else . + [{"hooks":[{"type":"command","command":$cmd,"timeout":$to}
+        + (if $isAsync then {"async":true} else {} end)
+        + (if $st == "" then {} else {"statusMessage":$st} end)]}]
       end)' "$file" > "$tmp" && mv "$tmp" "$file"
 }
 
@@ -547,6 +554,10 @@ EOF
   add_exact_agent_hook "$codex_hooks" SessionStart     "$CODEX_DELIVER_CMD" "Checking messages from other agents"
   add_exact_agent_hook "$codex_hooks" UserPromptSubmit "$CODEX_DELIVER_CMD" "Checking messages from other agents"
   add_exact_agent_hook "$codex_hooks" Stop             "$CODEX_DELIVER_CMD" "Checking messages from other agents"
+  add_exact_agent_hook "$codex_hooks" Stop             "$CODEX_WAITER_CMD" "" 86400 true
+  # Codex clamps a SessionEnd hook to 3 s (and lists a larger timeout as
+  # an issue on its hooks page), so the entry asks for exactly that.
+  add_exact_agent_hook "$codex_hooks" SessionEnd       "$CODEX_WAITER_CMD" "" 3
   # MCP recall facade: Codex registers MCP servers globally in
   # ~/.codex/config.toml. Prefer the official CLI writer; the guarded
   # TOML append is the fallback BOTH when codex is off PATH and when
@@ -795,6 +806,7 @@ uninstall_user() {
   remove_claude_hooks "$CLAUDE_SETTINGS"
   remove_codex_hooks "$CODEX_HOME_DIR/hooks.json" "aimem submit-codex"
   remove_exact_agent_hook "$CODEX_HOME_DIR/hooks.json" "$CODEX_DELIVER_CMD"
+  remove_exact_agent_hook "$CODEX_HOME_DIR/hooks.json" "$CODEX_WAITER_CMD"
   if command -v codex >/dev/null 2>&1; then
     codex mcp remove aimem >/dev/null 2>&1 || true
   fi

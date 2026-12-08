@@ -703,14 +703,20 @@ func TestWaiterGoroutinePanicIsQuiet(t *testing.T) {
 		env.tick = 0 // time.NewTicker panics in the request's watch
 		os.Exit(waiterExit(env, os.Stderr))
 	}
-	tmp := t.TempDir() // the child's temporary files, which its exit leaves
+	// The child's temporary files, which its exit leaves. A short path:
+	// the child's test service puts its socket in it, and t.TempDir() on
+	// macOS is too long for a Unix socket's 103 bytes.
+	tmp, err := os.MkdirTemp("", "wp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(tmp) })
 	cmd := exec.Command(os.Args[0], "-test.run=^TestWaiterGoroutinePanicIsQuiet$", "-test.count=1")
 	cmd.Env = append(os.Environ(), "AIMEM_TEST_WAITER_PANIC=1", "TMPDIR="+tmp, "TMP="+tmp, "TEMP="+tmp)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	if err != nil || stderr.Len() != 0 {
-		t.Fatalf("the waiter whose watch panicked: %v, stderr %q", err, stderr.String())
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil || stderr.Len() != 0 {
+		t.Fatalf("the waiter whose watch panicked: %v, stderr %q; the child's own output:\n%s", err, stderr.String(), stdout.String())
 	}
 }
 
@@ -809,7 +815,12 @@ func TestWaiterTwoOpenWakeOnce(t *testing.T) {
 	env.ask = 5 // the replaced waiter stays in its request while the message arrives
 	first := armed(env)
 	t1 := w.armedAt("S1", "")
-	second := armed(w.waiter("Stop", "S1", nil))
+	// Whichever waiter the service answers true, the other one never gets
+	// true for this message and asks on to its life: a life shorter than
+	// the wait below lets both answer, so the race decides nothing.
+	env2 := w.waiter("Stop", "S1", nil)
+	env2.life = 5 * time.Second
+	second := armed(env2)
 	w.armedAt("S1", t1)
 	time.Sleep(testSettle)
 	w.mail(true, "two waiters")
@@ -1002,7 +1013,7 @@ func TestWaiterArmsNothingWithoutAName(t *testing.T) {
 	}
 }
 
-// The delivery writes the turn at each point for Claude Code only, and
+// The delivery writes the turn at each point for Claude Code and Codex, and
 // prints byte for byte the same whether or not the state can be written.
 func TestDeliverTurnMarks(t *testing.T) {
 	w := waiterWorld(t, true)
@@ -1017,11 +1028,28 @@ func TestDeliverTurnMarks(t *testing.T) {
 	if w.turn("S1") != waitstate.Idle {
 		t.Fatal("the end did not mark idle")
 	}
-	// Codex gives no CLAUDE_PROJECT_DIR: no state for its session.
+	// Without CLAUDE_PROJECT_DIR, only a hook whose host is Codex's app
+	// server writes the turn: OpenCode's plugin keeps no turn state.
 	delete(w.env, "CLAUDE_PROJECT_DIR")
+	for _, host := range []string{"opencode", "node", ""} {
+		w.host = func() string { return host }
+		w.hook("SessionStart", "O1", map[string]any{"source": "startup", "cwd": w.checkout})
+		if _, ok, _ := waitstate.Read(w.root, "O1"); ok {
+			t.Fatalf("host %q got a state file", host)
+		}
+	}
+	w.host = func() string { return "codex" }
 	w.hook("SessionStart", "C1", map[string]any{"source": "startup", "cwd": w.checkout})
-	if _, ok, _ := waitstate.Read(w.root, "C1"); ok {
-		t.Fatal("a session without CLAUDE_PROJECT_DIR got a state file")
+	if w.turn("C1") != waitstate.Idle {
+		t.Fatal("Codex's start did not mark idle")
+	}
+	w.hook("UserPromptSubmit", "C1", map[string]any{"cwd": w.checkout})
+	if w.turn("C1") != waitstate.Running {
+		t.Fatal("Codex's prompt did not mark running")
+	}
+	w.hook("Stop", "C1", map[string]any{"cwd": w.checkout})
+	if w.turn("C1") != waitstate.Idle {
+		t.Fatal("Codex's end did not mark idle")
 	}
 }
 
