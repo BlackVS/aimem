@@ -13,6 +13,74 @@ currently 27); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+## [0.17.0] — 2026-12-08
+
+A minor release: `messages.db` moves from schema 5 to schema 7, and it is
+one-way, since aimem 0.16.0 and earlier refuse to open a `messages.db` of
+schema 6 or later. The project schema stays at 27, and the access schema
+at 10. A message that asks for a reply or is marked important can now wake
+an idle session of the name it waits for, in Claude Code, OpenCode 2.x and
+Codex, once the operator turns waking on for that name; waking is off for
+every name until then.
+
+### Upgrade notes
+
+- **Clients: the one-line install for this version, then the restarts.**
+  Check that the local service (`aimem serve`) then runs this version: the
+  waiters ask it with a request that an older service does not know, and a
+  waiter that meets an older service wakes nothing. Restart running Claude
+  Code, Codex and OpenCode sessions.
+- **Claude Code:** run `aimem wire` again in each wired checkout. It adds
+  the waiter at `Stop` and the `SessionEnd` entries (the waiter's, and the
+  delivery's, which frees the name at the session's end). The waiter is
+  added only when `claude --version` is 2.1.286 or later.
+- **OpenCode 2.x:** run `opencode service restart` once after the install,
+  so that its background server loads this version's plugin, which holds
+  the waiter.
+- **Codex:** the client install (`install.sh`) adds the waiter to
+  `~/.codex/hooks.json`. Start an interactive `codex` once and trust the
+  new hooks; Codex runs none of them before that.
+- **Waking is off for every name.** A person turns it on with `aimem names
+  wake on NAME`, from their own terminal (an agent's session is refused),
+  and sets the wakes allowed in an hour with `aimem names wake bound NAME
+  N` (default 20).
+- **The way back.** The first open by this version moves `messages.db` to
+  schema 7, which aimem 0.16.0 then refuses: its service logs "the
+  messages database has schema 7, newer than this binary's 5", and the
+  names, conversations and messages commands answer "the messages store is
+  unavailable". The way back is the state copy the installer makes before
+  the new binary first opens the state, as for 0.16.0 (docs/ADMIN-MANUAL.md,
+  "Upgrades"); messages and names written since the upgrade are not in it.
+- **Hubs** need no step beyond the upgrade.
+
+### Known limits
+
+As docs/MESSAGES.md states them, under "Waking an idle session":
+
+- **Claude Code:** only an interactive session is woken; a headless
+  `claude -p` session, or one started another way (an IDE extension's, for
+  example), is not. A session idle longer than 23 hours is not woken until
+  its next turn ends, and after a turn that ended in an API error no waiter
+  is armed until the next turn ends. Two orders of events give one wake too
+  many; no message is lost in either.
+- **OpenCode:** only OpenCode 2.x has a waiter; the plugin for 1.x has
+  none. A wake costs one model request more than the message needs. A
+  reload of the plugin, or a restart of OpenCode's server, leaves every
+  session there without a waiter until its next prompt. On Windows the end
+  of a waiter whose OpenCode was killed was not observed; there the bound
+  is one request of at most 60 seconds.
+- **Codex:** observed only with Codex CLI 0.172.0 and its app server
+  0.174.0. It was not observed on macOS, where `install.sh` adds
+  the waiter, nor on Windows, where `install.ps1` does not add it and it
+  wakes nothing. Another app server version is woken while its answers have
+  the form the waiter knows, and `aimem names status` says whether the
+  version was observed. Codex marks its control socket experimental. A
+  session whose terminal has just closed stays loaded and idle until Codex
+  unloads it (30 to 60 seconds in the lab runs), and a wake inside that
+  window starts a turn nobody sees, under the session's own approval policy
+  and sandbox, bounded by the name's wakes an hour; turn waking off for a
+  name whose session is left unattended. A `codex exec` run is not woken.
+
 ### Added
 
 - **An idle Codex session is woken when a message waits for its name.**
@@ -78,9 +146,9 @@ currently 27); a binary refuses a database newer than it understands.
   bound are a person's commands, refused from an agent's session as the
   release of a hold is (W4); off is open to any caller. Every wake, and
   every message that stayed over the bound, is recorded once and listed
-  by `aimem names wakes`, without any message text. Claude Code's waiter
-  is the entry above; OpenCode's and Codex's come in later releases. See
-  docs/MESSAGES.md, "Waking an idle session".
+  by `aimem names wakes`, without any message text. The waiters of
+  Claude Code, OpenCode and Codex are the entries above, in this
+  release. See docs/MESSAGES.md, "Waking an idle session".
 
 - **A name is free for the next session in its checkout after its holder
   ended.** A Claude Code session's clean end (`/exit`, `/clear`, the end
@@ -100,22 +168,20 @@ currently 27); a binary refuses a database newer than it understands.
 
 ### Data integrity
 
-- **The messages store moves to schema 7** for the holder's client
-  process and the session whose end released a claim. The migration adds
-  five columns to `claims` and rebuilds `name_events` with its rows and
-  its index, for the new records `released` and `replaced`, in one
-  transaction; an interrupted one leaves schema 6 whole and is completed
-  at the next open. A claim made before it has no process recorded and is
-  replaced only by `--take-over`. aimem 0.16.0 and earlier refuse to open
-  the migrated store, as below.
-- **The messages store moves to schema 6** for the waking settings and
-  the record of wakes. The migration runs in one transaction when
-  the service first opens the store, and an interrupted one is completed
-  at the next open.
-  aimem 0.16.0 and earlier refuse to open the migrated store: their
-  service logs "the messages database has schema 6, newer than this
-  binary's 5", and the names, conversations and messages commands answer
-  "the messages store is unavailable" until the service is upgraded again.
+- **The messages store moves from schema 5 to schema 7.** Schema 6
+  adds the waking settings and the record of wakes. Schema 7 adds five
+  columns to `claims`, for the holder's client process and the session
+  whose end released a claim, and rebuilds `name_events` with its rows
+  and its index, for the new records `released` and `replaced`. Both
+  steps run in one transaction when the service first opens the store,
+  and the schema number is written once, at its end: an interrupted
+  first open leaves the store at schema 5, which aimem 0.16.0 still
+  opens, and the next open completes it. A claim made before it has no
+  process recorded and is replaced only by `--take-over`. aimem 0.16.0
+  and earlier refuse to open the migrated store. The service of 0.16.0
+  logs "the messages database has schema 7, newer than this binary's 5",
+  and the names, conversations and messages commands answer "the messages
+  store is unavailable" until the service is upgraded again.
 
 ### Changed
 

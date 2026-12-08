@@ -1165,9 +1165,10 @@ false, so a waiter that asks again does not spin; turning waking on
 takes effect in a request already open, and turning it off does not end
 one early.
 
-The messages store moves to schema 6 for the settings and the record.
-aimem 0.16.0 and earlier refuse to open it: their service logs "the
-messages database has schema 6, newer than this binary's 5", and every
+The settings and the record came with schema 6 of the messages store,
+and aimem 0.17.0 moves a store to schema 7 at its first open. aimem
+0.16.0 and earlier refuse to open it. The service of 0.16.0 logs "the
+messages database has schema 7, newer than this binary's 5", and every
 command on names, conversations and messages answers "the messages store
 is unavailable" until the service is upgraded again.
 
