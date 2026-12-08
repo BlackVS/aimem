@@ -1511,8 +1511,9 @@ The socket is `<home>/app-server-control/app-server-control.sock`, where
 `<home>` is the Codex home the session's transcript lives under (the
 part of the hook's `transcript_path` before its last `/sessions/`), else
 `CODEX_HOME`, else `~/.codex`. Before any use the waiter checks that the
-socket, through its link, is a socket of this user that no one else may
-use, in a directory of this user that no one else may write.
+socket, through its link, is a socket of this user with no permission
+bits for the group or for others, in a directory of this user that no
+one else may write.
 
 The waiter wakes on any app server version whose answers have the
 form it knows, and checks that form at its arming and at every wake:

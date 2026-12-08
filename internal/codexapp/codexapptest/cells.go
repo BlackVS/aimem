@@ -17,8 +17,9 @@ var Kinds = []struct{ Name, Value string }{
 }
 
 // Cell is one member against one kind: the whole answer the fake sends
-// for Method, in which "{{id}}" stands for the request's id, and what the
-// client must make of it.
+// for Method, in which "{{id}}" stands for the request's id and
+// "{{thread}}" for the thread it names, and what the client must make of
+// it.
 type Cell struct {
 	Member, Kind, Method, Message, Want string
 }
@@ -42,7 +43,7 @@ type row struct {
 const (
 	refusal    = `{"id":{{id}},"error":{"code":-32603,"message":"refused"}}`
 	goodTurn   = `{"id":"u1","status":"inProgress"}`
-	goodThread = `{"id":"T","status":{"type":"idle"}}`
+	goodThread = `{"id":"{{thread}}","status":{"type":"idle"}}`
 )
 
 var rows = []row{
@@ -75,19 +76,19 @@ var rows = []row{
 	{"thread", "thread/read", "object", goodThread,
 		func(v string) string { return `{"id":{{id}},"result":{` + field("thread", v) + `"z":0}}` },
 		map[string]string{"object": Read}},
-	{"the thread's id", "thread/read", "string", `"T"`,
+	{"the thread's id", "thread/read", "string", `"{{thread}}"`,
 		func(v string) string {
 			return `{"id":{{id}},"result":{"thread":{` + field("id", v) + `"status":{"type":"idle"}}}}`
 		},
 		map[string]string{"string": Read}},
 	{"the thread's status", "thread/read", "object", `{"type":"idle"}`,
 		func(v string) string {
-			return `{"id":{{id}},"result":{"thread":{"id":"T",` + field("status", v) + `"z":0}}}`
+			return `{"id":{{id}},"result":{"thread":{"id":"{{thread}}",` + field("status", v) + `"z":0}}}`
 		},
 		map[string]string{"object": Read}},
 	{"the status's type", "thread/read", "string", `"idle"`,
 		func(v string) string {
-			return `{"id":{{id}},"result":{"thread":{"id":"T","status":{` + field("type", v) + `"z":0}}}}`
+			return `{"id":{{id}},"result":{"thread":{"id":"{{thread}}","status":{` + field("type", v) + `"z":0}}}}`
 		},
 		map[string]string{"string": Read}},
 }
@@ -102,14 +103,20 @@ var edges = []Cell{
 	{"result", "named twice", "turn/start", `{"id":{{id}},"result":{"turn":` + goodTurn + `},"result":{"turn":` + goodTurn + `}}`, Form},
 	{"the message", "not JSON", "turn/start", `{"id":{{id}},`, Form},
 	{"the thread's id", "another thread", "thread/read", `{"id":{{id}},"result":{"thread":{"id":"U","status":{"type":"idle"}}}}`, Form},
-	{"the status's type", "an unknown type", "thread/read", `{"id":{{id}},"result":{"thread":{"id":"T","status":{"type":"sleeping"}}}}`, Form},
+	{"the status's type", "an unknown type", "thread/read", `{"id":{{id}},"result":{"thread":{"id":"{{thread}}","status":{"type":"sleeping"}}}}`, Form},
 	{"the message", "a form feed before a refusal", "turn/start", "\f" + refusal, Form},
 	{"the message", "a vertical tab before a refusal", "turn/start", "\v" + refusal, Form},
 	{"the message", "a NUL before a refusal", "turn/start", "\x00" + refusal, Form},
 	{"the message", "a form feed before a turn", "turn/start", "\f" + `{"id":{{id}},"result":{"turn":` + goodTurn + `}}`, Form},
 	{"the message", "JSON's whitespace around a refusal", "turn/start", " \t\r\n" + refusal + "\n ", Refusal},
 	{"the message", "JSON's whitespace inside", "turn/start", "{ \"id\" :\t{{id}} ,\r\n \"result\" : { \"turn\" : " + goodTurn + " } }", Read},
-	{"the status's type", "named twice", "thread/read", `{"id":{{id}},"result":{"thread":{"id":"T","status":{"type":"active","type":"idle"}}}}`, Form},
+	{"the message", "invalid UTF-8 in a string not read, beside idle", "thread/read", "{\"id\":{{id}},\"result\":{\"thread\":{\"id\":\"{{thread}}\",\"preview\":\"a\xffb\",\"status\":{\"type\":\"idle\"}}}}", Form},
+	{"the message", "invalid UTF-8 in a member not read, beside a turn", "turn/start", "{\"id\":{{id}},\"result\":{\"turn\":{\"id\":\"u1\",\"note\":\"\xc3\x28\"}}}", Form},
+	{"the message", "invalid UTF-8 in a member not read, beside a refusal", "turn/start", "{\"id\":{{id}},\"error\":{\"code\":-32603,\"message\":\"\xed\xa0\x80\"}}", Form},
+	{"the message", "invalid UTF-8 in a member not read, beside a userAgent", "initialize", "{\"id\":{{id}},\"result\":{\"userAgent\":\"c/0.174.0\",\"codexHome\":\"\xff\"}}", Form},
+	{"userAgent", "a string with invalid UTF-8", "initialize", "{\"id\":{{id}},\"result\":{\"userAgent\":\"c/0.174.0\xfe\"}}", Form},
+	{"the message", "valid UTF-8 beyond ASCII in a member not read", "thread/read", `{"id":{{id}},"result":{"thread":{"id":"{{thread}}","preview":"é – 漢字 🙂","status":{"type":"idle"}}}}`, Read},
+	{"the status's type", "named twice", "thread/read", `{"id":{{id}},"result":{"thread":{"id":"{{thread}}","status":{"type":"active","type":"idle"}}}}`, Form},
 }
 
 // Cells is the form table: every member the client reads against every

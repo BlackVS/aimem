@@ -365,6 +365,37 @@ func TestCodexWaiterTurnStartTable(t *testing.T) {
 	if n < 50 {
 		t.Fatalf("only %d turn/start cells", n)
 	}
+
+	// Every thread/read cell that is not read: the wake's status read
+	// starts no turn.
+	c.fake.ClearMessage("turn/start")
+	n = 0
+	for _, cell := range codexapptest.Cells() {
+		if cell.Method != "thread/read" || cell.Want == codexapptest.Read {
+			continue
+		}
+		n++
+		waitstate.Update(c.root, "S1", time.Second, func(s *waitstate.State, _ bool) bool { *s = given; return true })
+		c.fake.SetMessage("thread/read", cell.Message)
+		before := countMethod(c.fake.Methods(), "turn/start")
+		codexWake(env, a.target)
+		if after := countMethod(c.fake.Methods(), "turn/start"); after != before {
+			t.Errorf("%s/%s (%s): a turn was started", cell.Member, cell.Kind, cell.Want)
+		}
+	}
+	if n < 30 {
+		t.Fatalf("only %d thread/read cells", n)
+	}
+}
+
+func countMethod(methods []string, m string) int {
+	n := 0
+	for _, x := range methods {
+		if x == m {
+			n++
+		}
+	}
+	return n
 }
 
 // A Codex app server started from a Claude Code terminal inherits

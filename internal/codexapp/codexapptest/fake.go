@@ -82,8 +82,12 @@ func (s *Server) SetRaw(method, result string) { s.mu.Lock(); s.raw[method] = re
 func (s *Server) AskFirst() { s.mu.Lock(); s.asks = true; s.mu.Unlock() }
 
 // SetMessage answers method with msg, a whole message in which "{{id}}"
-// stands for the request's id; an empty msg sends no answer.
+// stands for the request's id and "{{thread}}" for its threadId; an empty
+// msg sends no answer.
 func (s *Server) SetMessage(method, msg string) { s.mu.Lock(); s.msgs[method] = msg; s.mu.Unlock() }
+
+// ClearMessage answers method as the fake does by default again.
+func (s *Server) ClearMessage(method string) { s.mu.Lock(); delete(s.msgs, method); s.mu.Unlock() }
 
 // Refuse answers method with an error.
 func (s *Server) Refuse(method string) { s.mu.Lock(); s.refuse[method] = true; s.mu.Unlock() }
@@ -152,6 +156,8 @@ func (s *Server) conn(c net.Conn) {
 		}
 		if whole {
 			if msg != "" {
+				thread, _ := m.Params["threadId"].(string)
+				msg = strings.ReplaceAll(msg, "{{thread}}", thread)
 				writeFrame(c, []byte(strings.ReplaceAll(msg, "{{id}}", itoa(*m.ID))))
 			}
 			continue
