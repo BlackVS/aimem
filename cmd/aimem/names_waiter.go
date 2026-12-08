@@ -1,0 +1,138 @@
+package main
+
+// The operator's view of the waiters on this machine (docs/MESSAGES.md,
+// "Seeing the waiters"): `aimem names list` shows, per name, whether a
+// waiter of this machine waits for it, and `aimem names status` the
+// detail. It reads the waiters' state files (internal/waitstate) under
+// their lock and asks nothing of the service. "Armed" means a waiter's
+// process lives, never that a person watches the session.
+
+import (
+	"fmt"
+	"io"
+	"time"
+
+	"aimem/internal/msgstore"
+	"aimem/internal/procid"
+	"aimem/internal/waitstate"
+)
+
+// waiterLook is what the view found for one name.
+type waiterLook struct {
+	word  string // armed, ended or unknown; "" when no file names it
+	state waitstate.State
+}
+
+// checkProcess is procid.Check, replaced by tests.
+var checkProcess = procid.Check
+
+// waiterLooks reads the state files once and decides for each name.
+//
+// Which file speaks for a name: the holder's session's file when there is
+// one, else the most recently armed of the files that name it (a file of
+// an ended session stays until its SessionEnd or the prune).
+//
+// A file is "armed" only while a process with its recorded id and start
+// time runs, so an id the system reused for another process reads as
+// "ended". A file without a process (an older waiter wrote it), a process
+// that cannot be looked at, a file that cannot be read, or files that
+// could not be read at all leave the names they may concern "unknown".
+func waiterLooks(root string, names []msgstore.Name) map[string]waiterLook {
+	out := make(map[string]waiterLook, len(names))
+	ents, err := waitstate.All(root)
+	if err != nil {
+		for _, n := range names {
+			out[n.Name] = waiterLook{word: "unknown"}
+		}
+		return out
+	}
+	unreadable := false
+	byName := map[string][]waitstate.State{}
+	for _, e := range ents {
+		if e.Err != nil {
+			unreadable = true
+			continue
+		}
+		if e.State.Name != "" {
+			byName[e.State.Name] = append(byName[e.State.Name], e.State)
+		}
+	}
+	for _, n := range names {
+		files := byName[n.Name]
+		if len(files) == 0 {
+			if unreadable {
+				out[n.Name] = waiterLook{word: "unknown"}
+			}
+			continue
+		}
+		f := speaker(files, n.Holder)
+		out[n.Name] = waiterLook{word: liveness(f), state: f}
+	}
+	return out
+}
+
+// speaker is the file that speaks for a name: the holder's, else the
+// most recently armed.
+func speaker(files []waitstate.State, holder string) waitstate.State {
+	pick := files[0]
+	for _, f := range files {
+		if holder != "" && f.Session == holder {
+			return f
+		}
+		if f.ArmedAt.After(pick.ArmedAt) {
+			pick = f
+		}
+	}
+	return pick
+}
+
+func liveness(s waitstate.State) string {
+	if s.PID <= 0 || s.PIDStart == "" {
+		return "unknown"
+	}
+	switch checkProcess(procid.Process{PID: s.PID, Start: s.PIDStart}) {
+	case procid.Alive:
+		return "armed"
+	case procid.Gone:
+		return "ended"
+	}
+	return "unknown"
+}
+
+// column is the WAITER column of `aimem names list`.
+func (l waiterLook) column() string {
+	switch l.word {
+	case "":
+		return "-"
+	case "armed":
+		return "armed since " + l.state.ArmedAt.Local().Format(time.DateTime)
+	}
+	return l.word
+}
+
+// printWaiter writes `aimem names status`'s line about the waiter.
+func printWaiter(w io.Writer, l waiterLook) {
+	s := l.state
+	switch l.word {
+	case "":
+		fmt.Fprintln(w, "waiter: none on this machine")
+		return
+	case "unknown":
+		if s.Session == "" {
+			fmt.Fprintln(w, "waiter: unknown (a waiter's state file could not be read)")
+			return
+		}
+	}
+	line := fmt.Sprintf("waiter: %s, session %s, client %s, process %d, armed at %s",
+		l.word, s.Session, s.Client, s.PID, s.ArmedAt.Local().Format(time.DateTime))
+	if s.Turn != "" {
+		line += fmt.Sprintf("; turn %s since %s", s.Turn, s.TurnAt.Local().Format(time.DateTime))
+	}
+	if !s.OwedAt.IsZero() {
+		line += "; a wake is owed since " + s.OwedAt.Local().Format(time.DateTime)
+	}
+	if s.CodexStatus != "" {
+		line += fmt.Sprintf("; Codex said %s at %s", s.CodexStatus, s.CodexStatusAt.Local().Format(time.DateTime))
+	}
+	fmt.Fprintln(w, line)
+}

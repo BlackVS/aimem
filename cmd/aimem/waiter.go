@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"aimem/internal/msgstore"
+	"aimem/internal/procid"
 	"aimem/internal/teamsession"
 	"aimem/internal/uuidv7"
 	"aimem/internal/waitstate"
@@ -56,6 +57,7 @@ type waiterEnv struct {
 	dir        string
 	getenv     func(string) string
 	in         io.Reader
+	self       procid.Process  // this process, for the operator's list; zero: unknown
 	clientGone <-chan struct{} // closed when the client process is gone; nil: never
 	ask        int             // wait_seconds of one request
 	life       time.Duration
@@ -89,6 +91,9 @@ func waiterCmd(args []string) error {
 	env := waiterEnv{
 		wait: socketWait, root: stateRoot(), dir: dir, getenv: os.Getenv, in: os.Stdin,
 		ask: waitAsk, life: waiterLife, tick: waiterTick, settle: waiterSettle, retry: waiterRetry, retryFor: waiterRetryFor,
+	}
+	if p, st := procid.Lookup(int64(os.Getpid())); st == procid.Alive {
+		env.self = p
 	}
 	env.clientGone = watchClient()
 	os.Exit(waiterExit(env, os.Stderr))
@@ -170,6 +175,8 @@ func runWaiter(env waiterEnv) bool {
 	var owed time.Time
 	if waitstate.Update(env.root, in.Session, waiterLockWait, func(s *waitstate.State, _ bool) bool {
 		s.Token, s.ArmedAt = token, start.UTC()
+		s.Session, s.Name, s.Client = in.Session, id.Name, "claude"
+		s.PID, s.PIDStart = env.self.PID, env.self.Start
 		owed = s.OwedAt
 		return true
 	}) != nil {

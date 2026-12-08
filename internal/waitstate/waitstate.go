@@ -8,7 +8,11 @@
 //     session's start and at a turn's end, running at a prompt and before
 //     it refuses a turn's end), and the waiter when it wakes the session
 //     (running);
-//   - token and armed_at: the waiter, when it is armed;
+//   - token and armed_at: the waiter, when it is armed; with them, for
+//     the operator's list, the session id, the name it waits for, its
+//     client, and its own process id and start time;
+//   - codex_status and codex_status_at: Codex's waiter, the status of the
+//     session's thread as Codex last answered it, and when;
 //   - asked_at: `aimem deliver`, after the service answered its asking,
 //     with the time that asking began; it also clears owed_at when the
 //     wake owed is older than that asking;
@@ -53,6 +57,53 @@ type State struct {
 	ArmedAt time.Time `json:"armed_at,omitzero"`
 	AskedAt time.Time `json:"asked_at,omitzero"`
 	OwedAt  time.Time `json:"owed_at,omitzero"`
+	// The operator's view (`aimem names list`): which session, name and
+	// client the armed waiter serves, and which process it is. A process
+	// is the waiter only while one with this id and this start time runs.
+	Session  string `json:"session,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Client   string `json:"client,omitempty"`
+	PID      int64  `json:"pid,omitempty"`
+	PIDStart string `json:"pid_start,omitempty"`
+	// Codex's waiter: the thread's status as Codex last gave it.
+	CodexStatus   string    `json:"codex_status,omitempty"`
+	CodexStatusAt time.Time `json:"codex_status_at,omitzero"`
+}
+
+// Entry is one file as All found it: its state, or why it could not be
+// read. A file that cannot be read is reported, never left out.
+type Entry struct {
+	File  string
+	State State
+	Err   error
+}
+
+// All reads every session's file under the directory's lock, as Read
+// reads one. It reports each file's state or its error; a missing
+// directory is no files.
+func All(root string) ([]Entry, error) {
+	if !exists(Dir(root)) {
+		return nil, nil
+	}
+	var out []Entry
+	err := locked(root, readWait, func() error {
+		ents, err := os.ReadDir(Dir(root))
+		if err != nil {
+			return err
+		}
+		for _, e := range ents {
+			if !e.Type().IsRegular() || !strings.HasSuffix(e.Name(), ".json") {
+				continue
+			}
+			s, ok, err := read(filepath.Join(Dir(root), e.Name()))
+			if !ok && err == nil {
+				continue // removed since the directory was listed
+			}
+			out = append(out, Entry{File: e.Name(), State: s, Err: err})
+		}
+		return nil
+	})
+	return out, err
 }
 
 // maxFile bounds a read: a state file is about 200 bytes.
