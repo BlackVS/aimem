@@ -146,9 +146,9 @@ As docs/MESSAGES.md states them, under "Waking an idle session":
   bound are a person's commands, refused from an agent's session as the
   release of a hold is (W4); off is open to any caller. Every wake, and
   every message that stayed over the bound, is recorded once and listed
-  by `aimem names wakes`, without any message text. Claude Code's waiter
-  is the entry above; OpenCode's and Codex's come in later releases. See
-  docs/MESSAGES.md, "Waking an idle session".
+  by `aimem names wakes`, without any message text. The waiters of
+  Claude Code, OpenCode and Codex are the entries above, in this
+  release. See docs/MESSAGES.md, "Waking an idle session".
 
 - **A name is free for the next session in its checkout after its holder
   ended.** A Claude Code session's clean end (`/exit`, `/clear`, the end
@@ -168,22 +168,20 @@ As docs/MESSAGES.md states them, under "Waking an idle session":
 
 ### Data integrity
 
-- **The messages store moves to schema 7** for the holder's client
-  process and the session whose end released a claim. The migration adds
-  five columns to `claims` and rebuilds `name_events` with its rows and
-  its index, for the new records `released` and `replaced`, in one
-  transaction; an interrupted one leaves schema 6 whole and is completed
-  at the next open. A claim made before it has no process recorded and is
-  replaced only by `--take-over`. aimem 0.16.0 and earlier refuse to open
-  the migrated store, as below.
-- **The messages store moves to schema 6** for the waking settings and
-  the record of wakes. The migration runs in one transaction when
-  the service first opens the store, and an interrupted one is completed
-  at the next open.
-  aimem 0.16.0 and earlier refuse to open the migrated store: their
-  service logs "the messages database has schema 6, newer than this
-  binary's 5", and the names, conversations and messages commands answer
-  "the messages store is unavailable" until the service is upgraded again.
+- **The messages store moves from schema 5 to schema 7.** Schema 6
+  adds the waking settings and the record of wakes. Schema 7 adds five
+  columns to `claims`, for the holder's client process and the session
+  whose end released a claim, and rebuilds `name_events` with its rows
+  and its index, for the new records `released` and `replaced`. Both
+  steps run in one transaction when the service first opens the store,
+  and the schema number is written once, at its end: an interrupted
+  first open leaves the store at schema 5, which aimem 0.16.0 still
+  opens, and the next open completes it. A claim made before it has no
+  process recorded and is replaced only by `--take-over`. aimem 0.16.0
+  and earlier refuse to open the migrated store. The service of 0.16.0
+  logs "the messages database has schema 7, newer than this binary's 5",
+  and the names, conversations and messages commands answer "the messages
+  store is unavailable" until the service is upgraded again.
 
 ### Changed
 
