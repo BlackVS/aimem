@@ -762,7 +762,7 @@ function Uninstall-User {
   # Take out the permission entries aimem wrote while aimem, which reads
   # its record of them, is still installed; a person's own entries stay.
   if (Test-Path $Exe) {
-    & $Exe permissions revoke all
+    & $Exe permissions revoke --forget all
     if ($LASTEXITCODE -ne 0) { Write-Warning "aimem permissions revoke failed; remove aimem's entries by hand (docs/MESSAGES.md)" }
   }
   Remove-Item $Exe -ErrorAction SilentlyContinue

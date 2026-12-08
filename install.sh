@@ -597,7 +597,8 @@ EOF
   # changes (docs/MESSAGES.md, "Letting a woken session reply").
   local perm_in=/dev/null
   if ( : </dev/tty ) 2>/dev/null; then perm_in=/dev/tty; fi
-  "$BIN_DIR/aimem" permissions setup <"$perm_in"     || echo "warning: aimem permissions setup failed; run it again with: aimem permissions setup" >&2
+  "$BIN_DIR/aimem" permissions setup <"$perm_in" \
+    || echo "warning: aimem permissions setup failed; run it again with: aimem permissions setup" >&2
 
   say "user install done. Restart running OpenCode, Claude Code, and Codex sessions to activate."
   say "OpenCode 2.x keeps a background server that holds the plugin it loaded: run \`opencode service restart\` once to load this one."
@@ -810,7 +811,8 @@ uninstall_user() {
   # Take out the permission entries aimem wrote while aimem, which reads
   # its record of them, is still installed; a person's own entries stay.
   if [ -x "$BIN_DIR/aimem" ]; then
-    "$BIN_DIR/aimem" permissions revoke all       || echo "warning: aimem permissions revoke failed; remove aimem's entries by hand (docs/MESSAGES.md)" >&2
+    "$BIN_DIR/aimem" permissions revoke --forget all \
+      || echo "warning: aimem permissions revoke failed; remove aimem's entries by hand (docs/MESSAGES.md)" >&2
   fi
   rm -f "$UNIT_DIR/aimem.service" "$BIN_DIR/aimem" "$OC_PLUGIN_DIR/aimem.ts"
   remove_claude_hooks "$CLAUDE_SETTINGS"

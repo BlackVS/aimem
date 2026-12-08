@@ -1255,8 +1255,10 @@ AIMEM_MESSAGE_TOOLS=claude,codex bash install.sh user
 ```
 
 The client uninstall (`install.sh uninstall-user`, `install.ps1
--UninstallUser`) runs `aimem permissions revoke all` before it removes
-the binary.
+-UninstallUser`) runs `aimem permissions revoke --forget all` before it
+removes the binary: it takes out aimem's entries and drops the recorded
+answers, so that a later install asks again. A plain `revoke` records
+the answer no, and the installer then does not ask.
 
 **Headless runs.** A headless session has no operator during the
 session, so whatever it needs is set when its home is made, or for each

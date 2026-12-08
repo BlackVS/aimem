@@ -334,7 +334,29 @@ func apply(ed *edit) error {
 	if ed.remove {
 		return os.Remove(ed.path)
 	}
-	return confine.WriteFile(ed.path, ed.path, ed.data, ed.mode)
+	// A settings file that is a link (dotfiles kept in a repository) is
+	// written where it leads: the rename would otherwise put a plain file
+	// in the link's place.
+	target := ed.path
+	if real, err := filepath.EvalSymlinks(ed.path); err == nil {
+		target = real
+	}
+	return confine.WriteFile(target, target, ed.data, ed.mode)
+}
+
+// Forget drops the record of client's answer, so that the next install
+// asks again. The uninstall calls it after Revoke; it changes no file of
+// the client.
+func Forget(p Paths, client string) error {
+	rec, err := ReadRecord(p.Record)
+	if err != nil {
+		return err
+	}
+	if _, ok := rec.Clients[client]; !ok {
+		return nil
+	}
+	delete(rec.Clients, client)
+	return writeRecord(p.Record, rec)
 }
 
 // readFile reads a client file for a change: absent is not an error; a

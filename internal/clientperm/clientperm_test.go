@@ -420,3 +420,47 @@ func TestAFailedWriteRestoresTheRecord(t *testing.T) {
 		t.Fatalf("the record after a failed write: %+v %v", rec.Clients["claude"], err)
 	}
 }
+
+// A settings file that is a link (dotfiles kept in a repository) stays a
+// link: the change is written where it leads.
+func TestALinkedSettingsFileStaysALink(t *testing.T) {
+	p := scratch(t)
+	real := filepath.Join(filepath.Dir(p.Record), "dotfiles", "settings.json")
+	put(t, real, []byte(claudePerson))
+	os.MkdirAll(filepath.Dir(p.ClaudeSettings), 0o755)
+	if err := os.Symlink(real, p.ClaudeSettings); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	if _, err := Allow(p, "claude", now); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Lstat(p.ClaudeSettings)
+	if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the link was replaced: %v %v", fi.Mode(), err)
+	}
+	if !strings.Contains(string(read(t, real)), "mcp__aimem__send") {
+		t.Fatal("the change did not reach the link's target")
+	}
+	if _, err := Revoke(p, "claude", now); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, real); string(got) != claudePerson {
+		t.Fatalf("revoke did not give back the target:\n%s", got)
+	}
+}
+
+// Forget drops the answer only; the client's file is not touched.
+func TestForgetDropsOnlyTheAnswer(t *testing.T) {
+	p := scratch(t)
+	put(t, p.ClaudeSettings, []byte(claudePerson))
+	if _, err := Revoke(p, "claude", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := Forget(p, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := State(p, "claude")
+	if s.Answer != "" || string(read(t, p.ClaudeSettings)) != claudePerson {
+		t.Fatalf("after forget: %+v", s)
+	}
+}

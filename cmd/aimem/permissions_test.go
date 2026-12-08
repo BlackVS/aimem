@@ -227,3 +227,15 @@ func TestPermissionsSetupIgnoresTerminalReplies(t *testing.T) {
 		t.Fatalf("the answers were not taken as yes, then no:\n%s", w.files(t))
 	}
 }
+
+// The uninstall's revoke --forget takes out aimem's entries and the
+// recorded answer, so the next install asks again.
+func TestPermissionsRevokeForgetAsksAgain(t *testing.T) {
+	w := newPermWorld(t)
+	w.run(t, true, "y\ny\n", "setup")
+	w.run(t, false, "", "revoke", "--forget", "all")
+	untouched(t, w)
+	if out := w.run(t, true, "n\nn\n", "setup"); !strings.Contains(out, permQuestion("claude")) {
+		t.Fatalf("the install after an uninstall did not ask:\n%s", out)
+	}
+}

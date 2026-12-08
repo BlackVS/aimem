@@ -18,7 +18,7 @@ import (
 
 const permissionsUsage = `usage: aimem permissions [--json]
        aimem permissions allow claude|codex|opencode|all
-       aimem permissions revoke claude|codex|opencode|all
+       aimem permissions revoke [--forget] claude|codex|opencode|all
        aimem permissions setup
 
 What each agent client lets a session do with aimem's message tools, send
@@ -33,7 +33,8 @@ machine, not about who may use a hub (that is aimem access).
              user's own settings (Claude Code: permissions.allow in
              ~/.claude/settings.json; Codex: approval_mode = "approve" in
              [mcp_servers.aimem.tools.send] and .find of ~/.codex/config.toml)
-  revoke     remove exactly what allow wrote; a person's own entries stay
+  revoke     remove exactly what allow wrote; a person's own entries stay;
+             --forget also drops the recorded answer (the uninstall's form)
   setup      the installers' step: with AIMEM_MESSAGE_TOOLS set
              (claude,codex,opencode, all or none) it applies that; on a
              terminal it asks once per client, default no; otherwise it
@@ -102,6 +103,12 @@ func runPermissions(args []string, env permEnv) error {
 	}
 	switch args[0] {
 	case "allow", "revoke":
+		// revoke --forget is the uninstall's form: it also drops the
+		// recorded answer, so a later install asks again.
+		forget := len(args) == 3 && args[0] == "revoke" && args[1] == "--forget"
+		if forget {
+			args = []string{args[0], args[2]}
+		}
 		if len(args) != 2 {
 			return errors.New(permissionsUsage)
 		}
@@ -120,6 +127,12 @@ func runPermissions(args []string, env permEnv) error {
 				fmt.Fprintf(env.out, "%s: %v\n", clientperm.Title(c), err)
 				failed = true
 				continue
+			}
+			if forget {
+				if err := clientperm.Forget(env.paths, c); err != nil {
+					return err
+				}
+				s.Answer, s.AnsweredAt = "", ""
 			}
 			fmt.Fprintln(env.out, permSummary(s))
 		}
