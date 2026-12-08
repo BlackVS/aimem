@@ -555,7 +555,9 @@ EOF
   add_exact_agent_hook "$codex_hooks" UserPromptSubmit "$CODEX_DELIVER_CMD" "Checking messages from other agents"
   add_exact_agent_hook "$codex_hooks" Stop             "$CODEX_DELIVER_CMD" "Checking messages from other agents"
   add_exact_agent_hook "$codex_hooks" Stop             "$CODEX_WAITER_CMD" "" 86400 true
-  add_exact_agent_hook "$codex_hooks" SessionEnd       "$CODEX_WAITER_CMD" ""
+  # Codex clamps a SessionEnd hook to 3 s (and lists a larger timeout as
+  # an issue on its hooks page), so the entry asks for exactly that.
+  add_exact_agent_hook "$codex_hooks" SessionEnd       "$CODEX_WAITER_CMD" "" 3
   # MCP recall facade: Codex registers MCP servers globally in
   # ~/.codex/config.toml. Prefer the official CLI writer; the guarded
   # TOML append is the fallback BOTH when codex is off PATH and when

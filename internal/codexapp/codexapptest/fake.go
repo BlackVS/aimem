@@ -34,6 +34,7 @@ type Server struct {
 	status    string            // thread/read's status type; "" answers an error
 	raw       map[string]string // a method answered with this raw result instead
 	refuse    map[string]bool   // a method answered with an error
+	asks      bool              // send a request of the server's with the client's id before each answer
 	reqs      []Request
 	ln        net.Listener
 }
@@ -73,6 +74,10 @@ func (s *Server) SetUserAgent(ua string) { s.mu.Lock(); s.userAgent = ua; s.mu.U
 
 // SetRaw answers method with a raw result.
 func (s *Server) SetRaw(method, result string) { s.mu.Lock(); s.raw[method] = result; s.mu.Unlock() }
+
+// AskFirst makes the fake send, before each answer, a request of its own
+// that carries the same id as the client's request.
+func (s *Server) AskFirst() { s.mu.Lock(); s.asks = true; s.mu.Unlock() }
 
 // Refuse answers method with an error.
 func (s *Server) Refuse(method string) { s.mu.Lock(); s.refuse[method] = true; s.mu.Unlock() }
@@ -128,13 +133,16 @@ func (s *Server) conn(c net.Conn) {
 		}
 		s.mu.Lock()
 		s.reqs = append(s.reqs, Request{Method: m.Method, Params: m.Params})
-		ua, st, raw, refuse := s.userAgent, s.status, s.raw[m.Method], s.refuse[m.Method]
+		ua, st, raw, refuse, asks := s.userAgent, s.status, s.raw[m.Method], s.refuse[m.Method], s.asks
 		s.mu.Unlock()
 		if m.ID == nil {
 			continue
 		}
 		// A notification first, as Codex sends them unasked.
 		writeFrame(c, []byte(`{"method":"thread/status/changed","params":{"threadId":"other","status":{"type":"idle"}}}`))
+		if asks {
+			writeFrame(c, []byte(`{"id":`+itoa(*m.ID)+`,"method":"item/tool/requestUserInput","params":{}}`))
+		}
 		var result string
 		switch {
 		case refuse:

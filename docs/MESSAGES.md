@@ -1468,12 +1468,18 @@ command `aimem waiter` at two events:
 | Event | Entry | What the waiter does |
 | --- | --- | --- |
 | `Stop` | `async`, timeout 86400 s | arms a waiter |
-| `SessionEnd` | plain, timeout 10 s | removes the session's state file; an armed waiter ends |
+| `SessionEnd` | plain, timeout 3 s | removes the session's state file; an armed waiter ends |
+
+Codex clamps a `SessionEnd` hook to 3 seconds, so the entry asks for
+exactly that. Inside it the waiter waits at most 2 seconds for the state
+files' lock; a removal that does not get it in time leaves the file, and
+the armed waiter then ends with the app server or at its life's end.
 
 Codex runs none of these entries until a person has reviewed them in
 Codex, as for every new hook. `install.ps1` does not add them: the
 waiter was not observed with Codex on Windows, and there it wakes
-nothing. Waking stays off until the operator turns it on for the name.
+nothing. It was not observed on macOS either, where `install.sh` adds
+it. Waking stays off until the operator turns it on for the name.
 
 The waiter knows it runs under Codex because its nearest ancestor that
 is not a shell is a program named `codex`: Codex runs every hook from
@@ -1539,14 +1545,18 @@ wake owed, so the next waiter gives it, and the message waits for the
 next delivery as before. An answer in a form aimem does not know may
 have started a turn, so that wake stays given.
 
-What cannot be woken (no socket, a socket that fails the checks, an
-answer in a form aimem does not know, an error, a thread Codex has not
-loaded or in a system error) is recorded once, when its reason or the
-server's version changes, in an owner-only file under the state root,
-in the directory `codex-waiter`. `aimem names status` prints a line
-for each Codex home, such as `Codex waiter (<home>): app server 0.174.0,
-observed; wakes nothing since <time>: <reason>`, or `...; woke a
-session at <time>` after a wake. Nothing reaches the terminal.
+What makes a Codex home's sessions unwakeable (no socket, a socket that
+fails the checks, an answer in a form aimem does not know, an error) is
+recorded once, when the reason or the server's version changes, in an
+owner-only file for the home under the state root, in the directory
+`codex-waiter`; an arming that works records that the answers have the
+known form again. `aimem names status` prints a line for each Codex
+home, such as `Codex waiter (<home>): app server 0.174.0, observed;
+wakes nothing since <time>: <reason>`, or `...; answers in the known
+form since <time>`. A thread that is not loaded or in a system error is
+a fact about one session, `codex exec` for example, and is recorded
+nowhere: the home's other sessions are still woken. Nothing reaches the
+terminal.
 
 **Known limit: a session whose terminal has closed.** No read of the
 control socket tells whether a terminal shows a thread. After a `/quit`,
@@ -1567,9 +1577,16 @@ session's own approval policy and sandbox:
 The turn keeps the thread loaded, and its `Stop` arms a new waiter, so a
 further message that may wake, arriving within the unload delay after
 that turn ends, wakes it again. The chain is bounded by the messages
-that arrive and by the name's bound of wakes an hour (W3). The owner
-accepted this limit on 2026-12-08. To keep an unattended session from
-being woken, turn waking off for its name.
+that arrive and by the name's bound of wakes an hour (W3). To keep an
+unattended session from being woken, turn waking off for its name
+(`aimem names wake off`).
+
+Each armed waiter takes one of the 8 slots Codex gives a session's
+background hooks. A waiter replaced by a newer turn's end finishes its
+open request first, up to 60 seconds, so a wake the service has recorded
+is not lost. A session whose turns end less than about 7 seconds apart
+for a minute can fill the slots; Codex then queues the next background
+hook, the person's own included, for up to 60 seconds, and drops none.
 
 To take the waiter out, remove from `~/.codex/hooks.json` the entries
 whose command is exactly `aimem waiter`; the client uninstall removes

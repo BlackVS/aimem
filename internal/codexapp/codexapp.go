@@ -174,6 +174,7 @@ func (c *Conn) call(method string, params any, out any) error {
 		}
 		var msg struct {
 			ID     *int            `json:"id"`
+			Method string          `json:"method"`
 			Result json.RawMessage `json:"result"`
 			Error  *struct {
 				Code int `json:"code"`
@@ -182,8 +183,10 @@ func (c *Conn) call(method string, params any, out any) error {
 		if json.Unmarshal(data, &msg) != nil {
 			return fmt.Errorf("%w: a message that is not JSON", ErrForm)
 		}
-		if msg.ID == nil || *msg.ID != id {
-			continue // a notification, or a request of the server's
+		if msg.ID == nil || *msg.ID != id || msg.Method != "" {
+			// A notification, or a request of the server's, whose ids
+			// are the server's own and may equal ours.
+			continue
 		}
 		if msg.Error != nil {
 			return &RPCError{Method: method, Code: msg.Error.Code}

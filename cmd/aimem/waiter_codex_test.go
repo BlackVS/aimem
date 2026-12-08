@@ -51,6 +51,12 @@ func (c *codexWorld) stop() waiterEnv {
 	return env
 }
 
+func (c *codexWorld) stopLife(life time.Duration) waiterEnv {
+	env := c.stop()
+	env.life = life
+	return env
+}
+
 type codexAnswer struct {
 	wake   bool
 	target *codexTarget
@@ -164,8 +170,6 @@ func TestCodexWaiterRefusals(t *testing.T) {
 		set    func(c *codexWorld, env *waiterEnv)
 		reason string
 	}{
-		{"not loaded", func(c *codexWorld, _ *waiterEnv) { c.fake.SetStatus(codexapp.NotLoaded) }, "not loaded"},
-		{"a system error", func(c *codexWorld, _ *waiterEnv) { c.fake.SetStatus(codexapp.SystemError) }, "the thread is systemError"},
 		{"an error answer", func(c *codexWorld, _ *waiterEnv) { c.fake.SetStatus("") }, "could not be read"},
 		{"an unknown status type", func(c *codexWorld, _ *waiterEnv) {
 			c.fake.SetRaw("thread/read", `{"thread":{"id":"S1","status":{"type":"sleeping"}}}`)
@@ -216,6 +220,46 @@ func TestCodexWaiterRefusals(t *testing.T) {
 	}
 }
 
+// A thread not loaded or in a system error is a fact about one session:
+// not armed, and nothing recorded for the home, whose line keeps saying
+// that its answers have the known form.
+func TestCodexWaiterSessionFacts(t *testing.T) {
+	for _, st := range []string{codexapp.NotLoaded, codexapp.SystemError} {
+		c := newCodexWorld(t)
+		if a := waitFor(t, armedCodex(c.stopLife(time.Second))); a.wake {
+			t.Fatal("woken")
+		}
+		before := c.status()
+		c.fake.SetStatus(st)
+		if a := waitFor(t, armedCodex(c.stop())); a.wake || a.target != nil {
+			t.Fatalf("%s: armed %+v", st, a)
+		}
+		if after := c.status(); after != before || after.Reason != "" {
+			t.Fatalf("%s: the home's status changed: %+v", st, after)
+		}
+	}
+}
+
+// A refusal is shown, and a later good arming replaces it: the line never
+// shows a fault that has gone.
+func TestCodexStatusRecovers(t *testing.T) {
+	c := newCodexWorld(t)
+	env := c.stop()
+	env.checkSocket = func(string) error { return os.ErrPermission }
+	waitFor(t, armedCodex(env))
+	var out bytes.Buffer
+	printCodexStatus(&out, c.root)
+	if !strings.Contains(out.String(), "wakes nothing since") {
+		t.Fatalf("after the refusal: %q", out.String())
+	}
+	waitFor(t, armedCodex(c.stopLife(time.Second)))
+	out.Reset()
+	printCodexStatus(&out, c.root)
+	if !strings.Contains(out.String(), "app server 0.174.0, observed; answers in the known form since") || strings.Contains(out.String(), "wakes nothing") {
+		t.Fatalf("after a good arming: %q", out.String())
+	}
+}
+
 // A version not on the list is woken on the form of its answers, and the
 // status line says so.
 func TestCodexWaiterOtherVersionOnTheForm(t *testing.T) {
@@ -236,7 +280,7 @@ func TestCodexWaiterOtherVersionOnTheForm(t *testing.T) {
 	}
 	var out bytes.Buffer
 	printCodexStatus(&out, c.root)
-	if !strings.Contains(out.String(), "app server 0.181.0, woken on the form; woke a session") {
+	if !strings.Contains(out.String(), "app server 0.181.0, woken on the form; answers in the known form since") {
 		t.Fatalf("status line %q", out.String())
 	}
 }

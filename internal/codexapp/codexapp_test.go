@@ -99,6 +99,20 @@ func TestUnknownForms(t *testing.T) {
 	}
 }
 
+// A request of the server's carries its own id, which may equal the
+// client's: it is skipped, not taken for the answer.
+func TestServerRequestWithOurID(t *testing.T) {
+	s := codexapptest.New(t)
+	s.AskFirst()
+	c := dial(t, s)
+	if st, err := c.ThreadStatus("T"); err != nil || st != codexapp.Idle {
+		t.Fatalf("status %q %v", st, err)
+	}
+	if err := c.StartTurn("T", "x"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestNoSocket(t *testing.T) {
 	if _, err := codexapp.Dial(t.TempDir()+"/none.sock", "test", time.Now().Add(time.Second)); err == nil {
 		t.Error("dialled nothing")

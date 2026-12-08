@@ -103,9 +103,15 @@ func codexSocket(home string) string {
 }
 
 // codexArm decides, at arming, whether this Codex session can be woken:
-// a usable socket, an observed version, and a thread Codex has loaded
-// (idle, or active with a turn). A session that cannot is never asked
-// for, so no wake is recorded for it.
+// a usable socket, answers in the known form, and a thread Codex has
+// loaded (idle, or active with a turn). A session that cannot is never
+// asked for, so no wake is recorded for it.
+//
+// The status file is the Codex home's, so it records only what is true of
+// the home: the socket, the form of the answers and the version. A thread
+// that is not loaded or in a system error is a fact about one session (a
+// `codex exec` run, a terminal outside the shared app server), recorded
+// nowhere, while the home's other sessions are woken.
 func codexArm(env waiterEnv, in hookInput) (*codexTarget, string, bool) {
 	home := codexHome(in.TranscriptPath, env.getenv)
 	if home == "" {
@@ -123,17 +129,10 @@ func codexArm(env waiterEnv, in hookInput) (*codexTarget, string, bool) {
 		recordCodex(env.root, t.home, "the thread's status could not be read: "+codexReason(err), t.version)
 		return nil, "", false
 	case st != codexapp.Idle && st != codexapp.Active:
-		recordCodex(env.root, t.home, notWoken(st), t.version)
 		return nil, "", false
 	}
+	recordCodex(env.root, t.home, "", t.version)
 	return t, st, true
-}
-
-func notWoken(st string) string {
-	if st == codexapp.NotLoaded {
-		return "a session not on Codex's shared app server (its thread is not loaded), which is not woken"
-	}
-	return "the thread is " + st + ", which is not woken"
 }
 
 // codexConnect checks the socket, connects, and keeps the server's
@@ -192,7 +191,8 @@ func codexWake(env waiterEnv, t *codexTarget) {
 			return true
 		})
 	case st != codexapp.Idle:
-		recordCodex(env.root, t.home, notWoken(st), t.version)
+		// The thread unloaded since the arming, or failed: a fact about
+		// this session, not the home's.
 	default:
 		if err := c.StartTurn(t.thread, waiterLine); err != nil {
 			recordCodex(env.root, t.home, "the turn could not be started: "+codexReason(err), t.version)
@@ -239,7 +239,7 @@ func noteCodexStatus(root, session, st string) {
 // codexStatus is one Codex home's status file.
 type codexStatus struct {
 	Home    string    `json:"home"`
-	Reason  string    `json:"reason,omitempty"` // "": the last wake was given
+	Reason  string    `json:"reason,omitempty"` // "": the answers have the known form
 	Version string    `json:"version,omitempty"`
 	At      time.Time `json:"at"`
 }
@@ -307,7 +307,7 @@ func printCodexStatus(w io.Writer, root string) {
 			server = "app server " + s.Version + ", " + codexWord(s.Version)
 		}
 		if s.Reason == "" {
-			fmt.Fprintf(w, "Codex waiter (%s): %s; woke a session at %s\n", s.Home, server, s.At.Local().Format(time.DateTime))
+			fmt.Fprintf(w, "Codex waiter (%s): %s; answers in the known form since %s\n", s.Home, server, s.At.Local().Format(time.DateTime))
 			continue
 		}
 		fmt.Fprintf(w, "Codex waiter (%s): %s; wakes nothing since %s: %s\n", s.Home, server, s.At.Local().Format(time.DateTime), s.Reason)
