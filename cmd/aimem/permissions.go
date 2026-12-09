@@ -271,6 +271,44 @@ func permRefused(client string) string {
 		clientperm.Title(client), client)
 }
 
+// permQuestionFor is the question for a client's state: it names only the
+// tools a yes would write, the unset ones, and says what stays as it is
+// for the other. With both tools unset it is permQuestion.
+func permQuestionFor(s clientperm.ClientState) string {
+	var open, kept []string
+	for _, t := range s.Tools {
+		if t.State == clientperm.StateNotSet {
+			open = append(open, t.Tool)
+			continue
+		}
+		switch t.State {
+		case clientperm.StateOwnWin:
+			k := "your own rule for " + t.Tool + " stays as it is"
+			if t.Tool == "send" {
+				k += ", so a woken session may not be able to send its reply"
+			}
+			kept = append(kept, k)
+		default:
+			kept = append(kept, t.Tool+" is already "+t.State+" and stays so")
+		}
+	}
+	if len(kept) == 0 {
+		return permQuestion(s.Client)
+	}
+	can := map[string]string{
+		"send": "send messages under the session's name to the names it can address",
+		"find": "read that name's conversations with find, which marks the messages it reads as read",
+	}
+	var does []string
+	for _, t := range open {
+		does = append(does, can[t])
+	}
+	return fmt.Sprintf("%s: may a session use aimem's %s without asking? With yes, a turn that nobody watches, "+
+		"started by a message from another agent, can %s. Yes allows nothing else: %s; "+
+		"`aimem permissions revoke %s` takes back aimem's entries. [y/N] ",
+		clientperm.Title(s.Client), strings.Join(open, " and "), strings.Join(does, ", and "), strings.Join(kept, "; "), s.Client)
+}
+
 func permQuestion(client string) string {
 	return fmt.Sprintf("%s: may a session use aimem's send and find without asking? With yes, a turn that nobody watches, "+
 		"started by a message from another agent, can send messages under the session's name to the names it can address, "+
@@ -310,7 +348,7 @@ func permSetup(env permEnv) error {
 		if answers == nil {
 			answers = readLines(env.in)
 		}
-		reply, ok := permAsk(env, c, answers)
+		reply, ok := permAsk(env, s, answers)
 		if !ok {
 			unanswered = true
 			fmt.Fprintf(env.out, "\n%s: no answer; nothing changed.\n%s\n", clientperm.Title(c), permSummary(s))
@@ -354,20 +392,20 @@ var termReplies = regexp.MustCompile(`\x1b(?:\[[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7
 // lines are not read as an answer.
 const permAskings = 3
 
-// permAsk asks client's question until a line is read as an answer, at
+// permAsk asks the question for s until a line is read as an answer, at
 // most permAskings times, each asking with its own wait. ok is false when
 // a wait ends without a line or the input ends. The lines' bytes are never
 // echoed: they may hold a terminal's control sequences.
-func permAsk(env permEnv, client string, answers <-chan string) (reply permReply, ok bool) {
+func permAsk(env permEnv, s clientperm.ClientState, answers <-chan string) (reply permReply, ok bool) {
 	after := env.after
 	if after == nil {
 		after = time.After
 	}
 	for k := 1; k <= permAskings; k++ {
 		if k > 1 {
-			fmt.Fprintf(env.out, "%s: the answer was not read as y, yes, n or no; asked again (%d of %d).\n", clientperm.Title(client), k, permAskings)
+			fmt.Fprintf(env.out, "%s: the answer was not read as y, yes, n or no; asked again (%d of %d).\n", clientperm.Title(s.Client), k, permAskings)
 		}
-		fmt.Fprint(env.out, permQuestion(client))
+		fmt.Fprint(env.out, permQuestionFor(s))
 		line := ""
 		select {
 		case line, ok = <-answers:

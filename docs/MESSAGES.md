@@ -1260,7 +1260,9 @@ so the one-line installers) runs `aimem permissions setup` at its end:
   installed, which here means that `claude` or `codex` is found on the
   installer's PATH; for a client it does not find, it prints nothing, and
   `aimem permissions allow claude` (or `codex`) sets it. It names the
-  tools and what yes allows, and takes no for an answer when the
+  tools and what yes allows; where one tool is already allowed, or
+  decided by a person's own rule, it asks about the other alone and says
+  that the first stays as it is. It takes no for an answer when the
   operator just presses Enter. Only `y`, `yes`, `n`, `no` (in any case)
   and an empty line are answers; a terminal's replies to a shell's
   queries that land on the same line are removed first. Any other line

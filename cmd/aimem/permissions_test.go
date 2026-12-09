@@ -614,6 +614,95 @@ func TestPermissionsSummaryCells(t *testing.T) {
 	}
 }
 
+// TestPermissionsQuestionCells reads the question in every cell setup asks
+// in (a tool unset): it names only the tools a yes would write, says what a
+// yes lets a turn do only for those, and says the other tool stays as it is.
+func TestPermissionsQuestionCells(t *testing.T) {
+	states := []string{clientperm.StateAimem, clientperm.StateOwn, clientperm.StateBoth, clientperm.StateNotSet, clientperm.StateOwnWin}
+	for _, client := range []string{"claude", "codex"} {
+		for _, send := range states {
+			for _, find := range states {
+				if send != clientperm.StateNotSet && find != clientperm.StateNotSet {
+					continue // not asked
+				}
+				s := clientperm.ClientState{Client: client, Tools: []clientperm.ToolState{
+					{Tool: "send", State: send, Detail: "d"}, {Tool: "find", State: find, Detail: "d"},
+				}}
+				q := permQuestionFor(s)
+				cell := client + " " + send + " / " + find + ": " + q
+				t.Log(cell)
+				if send == clientperm.StateNotSet && find == clientperm.StateNotSet {
+					if q != permQuestion(client) {
+						t.Errorf("both unset: %s", cell)
+					}
+					continue
+				}
+				if strings.Contains(q, "send messages") != (send == clientperm.StateNotSet) ||
+					strings.Contains(q, "read that name's conversations") != (find == clientperm.StateNotSet) {
+					t.Errorf("what yes lets a turn do: %s", cell)
+				}
+				other, otherState := "find", find
+				if send != clientperm.StateNotSet {
+					other, otherState = "send", send
+				}
+				if !strings.Contains(q, "use aimem's "+map[string]string{"send": "find", "find": "send"}[other]+" without asking?") ||
+					!strings.Contains(q, other+" is already "+otherState+" and stays so") && !strings.Contains(q, "your own rule for "+other+" stays as it is") {
+					t.Errorf("the other tool: %s", cell)
+				}
+				if strings.Contains(q, "may not be able to send its reply") != (otherState == clientperm.StateOwnWin && other == "send") {
+					t.Errorf("reply: %s", cell)
+				}
+				if strings.Contains(q, "Nothing else is allowed") || !strings.Contains(q, "takes back aimem's entries") {
+					t.Errorf("revoke: %s", cell)
+				}
+			}
+		}
+	}
+}
+
+// With a person's deny of send, every question setup prints asks about find
+// alone, and a yes writes find only.
+func TestPermissionsSetupQuestionWithADenyOfSend(t *testing.T) {
+	w := newPermWorld(t)
+	os.WriteFile(w.paths.ClaudeSettings, []byte("{\n  \"permissions\": {\n    \"deny\": [\n      \"mcp__aimem__send\"\n    ]\n  }\n}\n"), 0o644)
+	out := w.run(t, true, "maybe\ny\nn\n", "setup")
+	if !strings.Contains(out, permReask2) || strings.Count(out, "Claude Code: may a session use aimem's find without asking?") != 2 {
+		t.Fatalf("setup:\n%s", out)
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "Claude Code: may a session") && (strings.Contains(l, "send messages") || strings.Contains(l, "send and find")) {
+			t.Fatalf("a question promises send: %s", l)
+		}
+	}
+	b, _ := os.ReadFile(w.paths.ClaudeSettings)
+	if !strings.Contains(string(b), "mcp__aimem__find") || strings.Count(string(b), "mcp__aimem__send") != 1 {
+		t.Fatalf("settings:\n%s", b)
+	}
+}
+
+// Where both tools are decided by the person's own rules, setup asks
+// nothing for that client and changes nothing.
+func TestPermissionsSetupDoesNotAskWhereOwnRulesDecideBoth(t *testing.T) {
+	for _, settings := range []string{
+		"{\n  \"permissions\": {\n    \"deny\": [\n      \"mcp__aimem__send\",\n      \"mcp__aimem__find\"\n    ]\n  }\n}\n",
+		"{\n  \"permissions\": {\n    \"allow\": [\n      \"mcp__aimem__send\"\n    ],\n    \"deny\": [\n      \"mcp__aimem__find\"\n    ]\n  }\n}\n",
+		"{\n  \"permissions\": {\n    \"allow\": [\n      \"mcp__aimem__send\",\n      \"mcp__aimem__find\"\n    ]\n  }\n}\n",
+	} {
+		w := newPermWorld(t)
+		os.WriteFile(w.paths.ClaudeSettings, []byte(settings), 0o644)
+		out := w.run(t, true, "y\nn\n", "setup")
+		if strings.Contains(out, "Claude Code: may a session") || !strings.Contains(out, permQuestion("codex")) {
+			t.Fatalf("setup asked Claude Code, or did not reach Codex:\n%s", out)
+		}
+		if b, _ := os.ReadFile(w.paths.ClaudeSettings); string(b) != settings {
+			t.Fatalf("settings changed:\n%s", b)
+		}
+		if rec, _ := os.ReadFile(w.paths.Record); strings.Contains(string(rec), "claude") {
+			t.Fatalf("recorded:\n%s", rec)
+		}
+	}
+}
+
 // aimem's rule beside a person's rule for every aimem tool: both are said,
 // the status JSON carries it, and after revoke the person's rule still
 // allows the tools.
