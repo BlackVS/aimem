@@ -297,6 +297,35 @@ func TestWaitTurnDroppedWhereAClaimEnds(t *testing.T) {
 	}
 }
 
+// Return 3: an enable of a name that is already active leaves its holder
+// and its turn as they are; a message in that turn is not woken and
+// spends nothing.
+func TestWaitTurnKeptAtAnEnable(t *testing.T) {
+	s, db := wakeWorld(t)
+	db.SetWake("b", true, "op")
+	deliverAt(s, "s-b", "prompt", msgstore.MarkRunning)
+	if w := local(s, "PUT", "/v1/names/b/state", `{"state":"active"}`); w.Code != 200 {
+		t.Fatalf("enable: %d %s", w.Code, w.Body)
+	}
+	if !s.turns.running("b", "s-b") {
+		t.Fatal("an enable of an active name dropped its holder's turn")
+	}
+	ask2b(t, s, "in the turn")
+	if w := waitOnce(s, "s-b", ""); w.Body.String() != waitsFalse {
+		t.Fatalf("in the turn after an enable: %s", w.Body)
+	}
+	if rs := reasons(t, db); len(rs) != 1 || rs[0] != msgstore.WakeInTurn {
+		t.Fatalf("an enable's turn recorded %v, want one in_turn and no woke", rs)
+	}
+	// A disable still drops the turn.
+	if w := local(s, "PUT", "/v1/names/b/state", `{"state":"disabled"}`); w.Code != 200 {
+		t.Fatalf("disable: %d %s", w.Code, w.Body)
+	}
+	if len(s.turns.m) != 0 {
+		t.Fatalf("after a disable: %v", s.turns.m)
+	}
+}
+
 // After a restart the board is empty; a prompt marks the turn, and the
 // holder's repeat claim (a compaction's start claims again) keeps it.
 func TestWaitTurnRepeatClaimAfterARestart(t *testing.T) {

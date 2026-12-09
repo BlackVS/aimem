@@ -183,7 +183,9 @@ func (s *Server) setNameState(w http.ResponseWriter, r *http.Request) {
 		s.nameError(w, err)
 		return
 	}
-	s.turns.drop(n.Name) // a disable ends the claim; an enable has none
+	if n.State == "disabled" {
+		s.turns.drop(n.Name) // a disable ends the claim; an enable leaves the holder as it is
+	}
 	s.log.Info("name state", "name", n.Name, "state", n.State)
 	s.waits.signal()
 	s.ok(w, n)
