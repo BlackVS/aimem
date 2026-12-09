@@ -1374,7 +1374,7 @@
         "summary": "Append an immutable Markdown comment",
         "description": "Body is {\"body\": <markdown>}; author and time are recorded by the service; the task revision is untouched. Refused on an archived task. Ordinary user tokens may call this route; writes are authorized per attempt against the task's owning project (user-scoped token or token issued for that project instance, plus a current grant), legacy writer tokens read only, admin tokens do everything. Retry keys travel in the Idempotency-Key header.",
         "x-role": "writer",
-        "x-team-mode": "Team mode (DESIGN-AIFORGE-PILOT-1 §4): served only to a verified session whose role is coordinator, under the linked team access profile's live grant on the task's project, over TLS terminated by the hub; the actor is the member's user. Refusals use the envelope with active_mode team: role_forbidden (another role), grant_denied, task_held (409, a task under a reservation), context_unavailable (503, retryable), context_stale, identity_mismatch.",
+        "x-team-mode": "Team mode (DESIGN-AIFORGE-PILOT-1 §4): served only to a verified session whose role is coordinator, under the linked team access profile's live grant on the task's project, over TLS terminated by the hub; the actor is the member's user. Refusals use the envelope with active_mode team: role_forbidden (another role), grant_denied, task_held (409, a task under another team's reservation, or one bound to no team: a coordinator of the team whose attempt holds the task may comment on it), context_unavailable (503, retryable), context_stale, identity_mismatch.",
         "parameters": [
           {
             "name": "id",

@@ -249,7 +249,7 @@ func deliverAsk(env deliverEnv, session, point, turn, mark string) (string, bool
 	if mark != "" {
 		req["mark"] = mark
 	}
-	began := time.Now()
+	began := stampNow()
 	code, data, err := env.call(http.MethodPost, "/v1/messages/deliver", req)
 	if err != nil {
 		return "", false, time.Time{} // the service is not running: fail open
