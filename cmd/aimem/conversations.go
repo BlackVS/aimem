@@ -277,6 +277,10 @@ func conversationsHeld(args []string, env namesEnv) error {
 	return tw.Flush()
 }
 
+// releaseNext is the sentence a release prints on what happens next for
+// the names whose sends the hold refused.
+const releaseNext = "Each name whose send was refused while the conversation was held is sent the service's notice of the release; one with waking on is woken by it within its bound, and any other reads it at its next turn."
+
 func conversationsRelease(args []string, env namesEnv) error {
 	pos, err := parseNames(flag.NewFlagSet("release", flag.ContinueOnError), args)
 	if err != nil {
@@ -294,5 +298,6 @@ func conversationsRelease(args []string, env namesEnv) error {
 		return err
 	}
 	fmt.Fprintf(env.out, "released %s, held at the bound %s (%d) since %s; sends refused while held: %d\n", h.Conversation, h.Bound, h.Limit, h.HeldAt, h.Refused)
+	fmt.Fprintln(env.out, releaseNext)
 	return nil
 }

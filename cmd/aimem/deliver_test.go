@@ -277,7 +277,7 @@ func TestDeliverHookSendsItsDeadline(t *testing.T) {
 	env := deliverEnv{call: call, root: root, dir: t.TempDir(), getenv: getenv,
 		in: strings.NewReader(`{"hook_event_name":"UserPromptSubmit","session_id":"S"}`), out: &bytes.Buffer{}, deadline: time.Now().Add(time.Minute)}
 	env.deadline = deadline
-	deliverAsk(env, "S", msgstore.PointPrompt, "")
+	deliverAsk(env, "S", msgstore.PointPrompt, "", "")
 	if got["deadline"] != deadline.Add(-deliverMargin).Format(time.RFC3339Nano) || got["point"] != "prompt" {
 		t.Fatalf("request: %v", got)
 	}
@@ -478,6 +478,34 @@ func TestDeliverRefusedLine(t *testing.T) {
 	for _, code := range []string{"", "Bad", "a`b", strings.Repeat("a", 33)} {
 		if got := refusedLine(code); got != "the local service refused this session's request. "+helpLine {
 			t.Fatalf("%q: %q", code, got)
+		}
+	}
+}
+
+// turnMark is what each client's delivery point says of its turn: for
+// Claude Code and Codex what markTurn writes, for OpenCode's labelled asks
+// running, and every stop idle.
+func TestDeliverTurnMark(t *testing.T) {
+	for _, c := range []struct {
+		event, source, label string
+		marks                bool
+		want                 string
+	}{
+		{"SessionStart", "startup", "", true, msgstore.MarkIdle},
+		{"SessionStart", "resume", "", true, msgstore.MarkIdle},
+		{"SessionStart", "compact", "", true, ""},
+		{"UserPromptSubmit", "", "", true, msgstore.MarkRunning},
+		{"Stop", "", "", true, msgstore.MarkIdle},
+		{"SessionStart", "", "prompt", false, msgstore.MarkRunning}, // OpenCode's first ask
+		{"UserPromptSubmit", "", "prompt", false, msgstore.MarkRunning},
+		{"UserPromptSubmit", "", "context", false, msgstore.MarkRunning},
+		{"Stop", "", "", false, msgstore.MarkIdle},
+		{"UserPromptSubmit", "", "", false, ""}, // OpenCode without its prompt hook: unlabelled
+		{"SessionStart", "", "", false, ""},
+	} {
+		in := hookInput{Event: c.event, Source: c.source, AimemPoint: c.label}
+		if got := turnMark(in, hookPoints[c.event], c.marks); got != c.want {
+			t.Errorf("%+v: %q", c, got)
 		}
 	}
 }

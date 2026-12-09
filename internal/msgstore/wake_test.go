@@ -1,6 +1,7 @@
 package msgstore
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -9,7 +10,7 @@ import (
 // woken is the check of b's waiter in a test.
 func woken(t *testing.T, s *Store, name string) WakeAnswer {
 	t.Helper()
-	a, err := s.Wake(name, "s-"+name)
+	a, err := s.Wake(name, "s-"+name, false)
 	if err != nil {
 		t.Fatalf("wake check of %s: %v", name, err)
 	}
@@ -28,7 +29,8 @@ func wakeOn(t *testing.T, s *Store, name string, perHour int) {
 	}
 }
 
-// records is b's records as "<message> woke|over".
+// records is b's records as "<message> <reason>": woke, over, in_turn or
+// off. A record's over agrees with its reason.
 func records(t *testing.T, s *Store, name string) []string {
 	t.Helper()
 	rs, err := s.Wakes(name)
@@ -37,20 +39,27 @@ func records(t *testing.T, s *Store, name string) []string {
 	}
 	var out []string
 	for _, r := range rs {
-		k := "woke"
-		if r.Over {
-			k = "over"
+		if r.Over != (r.Reason == WakeOver) {
+			t.Fatalf("record %+v: over and reason disagree", r)
 		}
-		out = append(out, r.Message+" "+k)
+		out = append(out, r.Message+" "+r.Reason)
 	}
 	return out
 }
 
 func TestWakeTable(t *testing.T) {
-	t.Run("off: nothing, whatever waits", func(t *testing.T) {
+	t.Run("off: no wake, a record that says so, once", func(t *testing.T) {
 		s := world(t, "a", "b")
-		ask(t, s, "a", "b", "q")
-		if a := woken(t, s, "b"); a != WakeOff || len(records(t, s, "b")) != 0 {
+		m := ask(t, s, "a", "b", "q")
+		for range 2 {
+			if a := woken(t, s, "b"); a != WakeOff || !slices.Equal(records(t, s, "b"), []string{m.Address + " off"}) {
+				t.Fatalf("%v %v", a, records(t, s, "b"))
+			}
+		}
+		// Turned on, the same message wakes: an off record is not final,
+		// and counts toward nothing.
+		wakeOn(t, s, "b", 1)
+		if a := woken(t, s, "b"); a != WakeYes || !slices.Equal(records(t, s, "b"), []string{m.Address + " woke"}) {
 			t.Fatalf("%v %v", a, records(t, s, "b"))
 		}
 	})
@@ -121,7 +130,7 @@ func TestWakeTable(t *testing.T) {
 		wakeOn(t, s, "b", 0)
 		ask(t, s, "a", "b", "q")
 		for _, session := range []string{"s-a", "nobody", ""} {
-			_, werr := s.Wake("b", session)
+			_, werr := s.Wake("b", session, false)
 			_, derr := s.Deliver("b", session, DeliverRequest{Point: PointPrompt})
 			if werr == nil || derr == nil || werr.Error() != derr.Error() {
 				t.Fatalf("session %q: wake %v, deliver %v", session, werr, derr)
@@ -138,7 +147,7 @@ func TestWakeTable(t *testing.T) {
 			t.Fatal(err)
 		}
 		ask(t, s, "a", "b", "q")
-		if _, err := s.Wake("b", "s-b"); mustRefuse(t, err, "not_holder") == "" {
+		if _, err := s.Wake("b", "s-b", false); mustRefuse(t, err, "not_holder") == "" {
 			t.Fatal("no reason")
 		}
 	})

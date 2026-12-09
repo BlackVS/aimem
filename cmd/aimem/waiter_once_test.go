@@ -237,3 +237,34 @@ func TestWaiterOnceLongPath(t *testing.T) {
 		t.Errorf("a long path: %q %d, want the no-name answer", word, code)
 	}
 }
+
+// The plugin's reading of OpenCode's status reaches the service only as
+// running or idle; an absent field, or one of any other value or shape,
+// is not passed on, and the service then reads the session idle.
+func TestWaiterOnceTurn(t *testing.T) {
+	w := waiterWorld(t, true)
+	for _, c := range []struct{ field, want string }{
+		{``, ""},
+		{`,"turn":"running"`, "running"},
+		{`,"turn":"idle"`, "idle"},
+		{`,"turn":"busy"`, ""},
+		{`,"turn":1`, ""},
+		{`,"turn":{"type":"idle"}`, ""},
+		{`,"turn":null`, ""},
+	} {
+		var sent map[string]any
+		wait := func(ctx context.Context, body any) (int, []byte, error) {
+			sent = body.(map[string]any)
+			return 200, []byte(`{"waits":false}`), nil
+		}
+		line := `{"session_id":"S1","cwd":` + jsonString(w.checkout) + c.field + "}\n"
+		env := onceEnv{wait: wait, root: w.root, getenv: func(k string) string { return w.env[k] }, in: strings.NewReader(line), ask: 1}
+		if word, code := runWaiterOnce(env); word != onceNone || code != 0 {
+			t.Fatalf("%s: %q %d", c.field, word, code)
+		}
+		got, _ := sent["turn"].(string)
+		if _, has := sent["turn"]; has != (c.want != "") || got != c.want {
+			t.Fatalf("%s: sent %v", c.field, sent)
+		}
+	}
+}

@@ -108,11 +108,21 @@ func namesWakes(args []string, env namesEnv) error {
 	tw = tabwriter.NewWriter(env.out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "TIME\tNAME\tCONVERSATION\tMESSAGE\tRESULT")
 	for _, r := range out.Wakes {
-		result := "woke (wake " + strconv.FormatInt(r.Wake, 10) + ")"
-		if r.Over {
-			result = "over the bound"
-		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.At, msgstore.Address(r.Name), r.Conversation, r.Message, result)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.At, msgstore.Address(r.Name), r.Conversation, r.Message, wakeResult(r))
 	}
 	return tw.Flush()
+}
+
+// wakeResult is a record's RESULT: what the message did to the name, by
+// its reason. A record from a service older than the reason reads by over.
+func wakeResult(r msgstore.WakeRecord) string {
+	switch {
+	case r.Reason == msgstore.WakeInTurn:
+		return "in a turn (not counted)"
+	case r.Reason == msgstore.WakeOffReason:
+		return "waking off (not counted)"
+	case r.Reason == msgstore.WakeOver, r.Reason == "" && r.Over:
+		return "over the bound"
+	}
+	return "woke (wake " + strconv.FormatInt(r.Wake, 10) + ")"
 }

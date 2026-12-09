@@ -1016,6 +1016,17 @@ other counts are untouched, so a loop that goes on can be held again,
 by the same bound or another; a second hold after a release is not a
 failed release.
 
+The release expires the hold's notice for each participant that has not
+read it, so nobody is told later that a released conversation is held.
+Each name whose send the hold refused (the name that reached the bound,
+and any whose send came while it was held) and that is still a
+participant gets one important notice of the release from
+`local:_service`, which says that sends are accepted again and that the
+refused send was not delivered. With waking on, it wakes the name within
+its bound like any important message. The release's notice is outside
+the bounds and cannot hold the conversation. A release with no such
+name writes no notice.
+
 Each hold is recorded once, with the name that reached the bound, the
 number of sends refused since and the last one's time; the release adds
 who released it and when. The holds are stored, so a restart of the
@@ -1113,8 +1124,14 @@ Waking is off for every name until the operator turns it on:
 - `wakes` lists each name's setting (on or off, the bound, when it was
   last changed and by whom), then the record of wakes, newest first. It
   prints the time, the name, the conversation, the message's address and
-  whether the message woke the name or stayed over the bound, and never
-  a subject or a text.
+  what the message met, and never a subject or a text. A message met one
+  of four things: it woke the name (`woke (wake N)`), it stayed over the
+  bound (`over the bound`), it came while the name's session was in a
+  turn (`in a turn (not counted)`), or it came while waking was off
+  (`waking off (not counted)`). Only a wake counts toward the bound. A
+  record of a turn or of waking off is replaced by what the message
+  meets later, so a message that no turn gave can still wake the idle
+  session.
 
 `wake on` and `wake bound` are a person's commands, refused from an
 agent's session exactly as the release of a hold is (rule W4, "Who may
@@ -1131,7 +1148,9 @@ A message may wake its recipient's session when all of these hold:
 - the name is admitted to its conversation, as for delivery;
 - its conversation is not on hold. After the operator's release, a
   message that no delivery point gave meanwhile may wake once;
+- it is not the service's notice of a hold, which never wakes;
 - waking is on for the name (W2);
+- the name's session is not in a turn (below);
 - it has not woken the name before and has not stayed over the bound.
 
 One wake covers every message that may wake at that moment: each gets a
@@ -1140,13 +1159,36 @@ name has had its bound of wakes in the last hour, those messages are
 recorded once as over the bound, wake nobody, and never wake later; they
 are delivered at the next ordinary point (W3).
 
+**A session in a turn** is not woken: the turn's own delivery points
+give the message, and a wake would only spend the bound. The service
+knows a turn from the delivery points: a prompt marks the session
+running, the end of a turn and a start (not one after a compaction) mark
+it idle, and an end of a turn that delivery refuses marks nothing, since
+the turn goes on. In OpenCode the prompt and context points mark it
+running. Each wait request may also carry the waiter's own `turn`
+(`running` or `idle`), and the latest mark wins. A restart of the
+service, and a new claim, read the session idle. A message that meets a
+session in a turn is recorded as such, counts toward nothing, and wakes
+the session later if no point gave it.
+
+The stated limit: a turn that ended without the end of a turn reaching
+the service (an interrupted turn) reads as in a turn until the next
+prompt or end of a turn, or until a waiter's request says idle, as the
+waiter's own state does. OpenCode's turn is read from the session's
+`time.idle`, a field its plugin documentation does not describe
+(observed on OpenCode 2.4.2), at each asking of the wait, so a stale
+mark lasts at most one asking (about 60 seconds); where the field is
+missing or of another shape, the request carries no turn, and a message
+during an OpenCode turn is then recorded as a wake and counts.
+
 `updated_by` in the settings is the OS user that runs the service. When
 an agent's session turns waking off, it reads
 `<user>, an agent's session (<the sign>)`, for example
 `dev, an agent's session (process 4120 runs under claude (process 4100))`.
 
 The request a waiter sends is `POST /v1/messages/wait` on the local <!-- doc-check: skip -->
-socket with `name`, `session` and `wait_seconds` (1 to 600). The session
+socket with `name`, `session`, `wait_seconds` (1 to 600) and, optionally,
+`turn` (`running` or `idle`; any other value is refused). The session
 must hold the name's claim, and is refused as delivery refuses
 otherwise. The request stays open until a message may wake the name,
 until a check finds that the session no longer holds the claim, until its
@@ -1162,6 +1204,13 @@ and aimem 0.17.0 moves a store to schema 7 at its first open. aimem
 messages database has schema 7, newer than this binary's 5", and every
 command on names, conversations and messages answers "the messages store
 is unavailable" until the service is upgraded again.
+
+What a record met, and the names a hold refused, came with schema 8. The
+first open by a version after 0.18.0 moves a store to it: a record that
+stayed over the bound reads `over the bound`, every other one `woke`, and
+each standing hold keeps the name that reached its bound, so its release
+notifies that name. aimem 0.18.0 and earlier refuse a store at schema 8,
+as above.
 
 ### Letting a woken session reply
 

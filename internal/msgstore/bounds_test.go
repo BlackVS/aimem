@@ -2,6 +2,7 @@ package msgstore
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -341,8 +342,14 @@ func TestReleaseThenHeldByAnotherKind(t *testing.T) {
 	if len(h) != 1 || h[0].Bound != "sender per minute" {
 		t.Fatalf("held = %+v", h)
 	}
-	if n := notices(t, s, "b"); len(n) != 2 {
-		t.Fatalf("notices = %d, want one per hold", len(n))
+	// One notice per hold, and one of the release, to a, whose send the
+	// first hold refused.
+	var subjects []string
+	for _, m := range notices(t, s, "b") {
+		subjects = append(subjects, m.Subject)
+	}
+	if !slices.Equal(subjects, []string{"conversation held", "conversation released", "conversation held"}) {
+		t.Fatalf("notices = %q, want one per hold and one of the release", subjects)
 	}
 	var holds, released int
 	s.db.QueryRow(`SELECT COUNT(*), COUNT(NULLIF(released_at, '')) FROM holds`).Scan(&holds, &released)

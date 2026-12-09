@@ -257,6 +257,9 @@ func (s *Server) deliverMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	var req msgstore.DeliverRequest
 	name, session, err := decodeAgent(w, r, &req, nil)
+	if err == nil {
+		err = validMark("mark", req.Mark)
+	}
 	if err != nil {
 		s.nameError(w, err)
 		return
@@ -265,6 +268,12 @@ func (s *Server) deliverMessages(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.nameError(w, err)
 		return
+	}
+	// A stop that refused the turn's end sets nothing: the turn goes on,
+	// and the end of its continuation reaches the service only as the
+	// idle of the waiter armed there.
+	if !(req.Point == msgstore.PointStop && d.Refuse && d.Text != "") {
+		s.turns.set(name, session, req.Mark)
 	}
 	s.ok(w, d)
 }

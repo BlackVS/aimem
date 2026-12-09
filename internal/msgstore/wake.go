@@ -10,7 +10,9 @@ package msgstore
 // over the bound before. A yes covers every such message at that moment:
 // each gets a record, and together they count as one wake toward the
 // name's bound in a sliding hour (W3). At the bound, each gets a record
-// marked over the bound and never wakes later.
+// marked over the bound and never wakes later. A message that meets its
+// recipient's session in a turn, or waking turned off, gets a record that
+// says so; it counts toward nothing and may still wake later.
 
 import (
 	"database/sql"
@@ -36,8 +38,9 @@ type WakeSetting struct {
 	UpdatedBy string `json:"updated_by,omitempty"`
 }
 
-// WakeRecord is one message's record: a wake, or a stay over the bound.
-// It holds no subject and no text.
+// WakeRecord is one message's record for one name, its latest outcome:
+// Reason is one of the Wake* reasons below. It holds no subject and no
+// text.
 type WakeRecord struct {
 	Name         string `json:"name"`
 	Conversation string `json:"conversation"`
@@ -45,7 +48,19 @@ type WakeRecord struct {
 	At           string `json:"at"`
 	Wake         int64  `json:"wake,omitempty"`
 	Over         bool   `json:"over"`
+	Reason       string `json:"reason"`
 }
+
+// The reasons of a record. Only WakeWoke counts toward the bound (W3).
+// WakeWoke and WakeOver are final: such a message never wakes the name
+// again. A record WakeInTurn or WakeOffReason is replaced when the message
+// later wakes the name or stays over the bound.
+const (
+	WakeWoke      = "woke"    // the message woke the name
+	WakeOver      = "over"    // the name was at its bound; the message waits for an ordinary point
+	WakeInTurn    = "in_turn" // the name's session was in a turn, whose end gives the message
+	WakeOffReason = "off"     // waking was off for the name
+)
 
 // WakeAnswer is what one check finds.
 type WakeAnswer int
@@ -81,6 +96,23 @@ CREATE TABLE wakes(
  FOREIGN KEY(conv, seq) REFERENCES messages(conv, seq)
 );
 CREATE INDEX wakes_by_name ON wakes(name, at);`)
+	return err
+}
+
+// migrate8 adds version 8: the reason of each record of a wake, and the
+// names whose sends a hold refused, for the notice of its release. A
+// record from version 7 is a wake, or a stay over the bound; a hold from
+// version 7 knows the name that hit its bound.
+func migrate8(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+ALTER TABLE wakes ADD COLUMN reason TEXT NOT NULL DEFAULT 'woke' CHECK(reason IN ('woke','over','in_turn','off'));
+UPDATE wakes SET reason = 'over' WHERE over = 1;
+CREATE TABLE hold_refused(
+ hold INTEGER NOT NULL REFERENCES holds(id),
+ name TEXT NOT NULL,
+ PRIMARY KEY(hold, name)
+);
+INSERT INTO hold_refused(hold, name) SELECT id, by_name FROM holds;`)
 	return err
 }
 
@@ -183,7 +215,7 @@ func (s *Store) WakeSettings(name string) ([]WakeSetting, error) {
 func (s *Store) Wakes(name string) ([]WakeRecord, error) {
 	var out []WakeRecord
 	err := s.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT name, conv, seq, at, wake, over FROM wakes WHERE ? = '' OR name = ? ORDER BY at DESC, conv DESC, seq DESC`, name, name)
+		rows, err := tx.Query(`SELECT name, conv, seq, at, wake, over, reason FROM wakes WHERE ? = '' OR name = ? ORDER BY at DESC, conv DESC, seq DESC`, name, name)
 		if err != nil {
 			return err
 		}
@@ -191,7 +223,7 @@ func (s *Store) Wakes(name string) ([]WakeRecord, error) {
 		for rows.Next() {
 			var r WakeRecord
 			var conv, seq int64
-			if err := rows.Scan(&r.Name, &conv, &seq, &r.At, &r.Wake, &r.Over); err != nil {
+			if err := rows.Scan(&r.Name, &conv, &seq, &r.At, &r.Wake, &r.Over, &r.Reason); err != nil {
 				return err
 			}
 			r.Conversation, r.Message = ConversationAddress(conv), MessageAddress(conv, seq)
@@ -204,8 +236,11 @@ func (s *Store) Wakes(name string) ([]WakeRecord, error) {
 
 // Wake is one check of a waiter: the session must hold the name's claim,
 // refused as every call of an agent is before any message is read. Then,
-// in the same transaction, it records what it finds.
-func (s *Store) Wake(name, session string) (WakeAnswer, error) {
+// in the same transaction, it records what it finds. inTurn is the
+// service's reading of the session's turn: in a turn nothing wakes and
+// nothing counts, since the turn's end gives the messages; each gets a
+// record that says so.
+func (s *Store) Wake(name, session string, inTurn bool) (WakeAnswer, error) {
 	var out WakeAnswer
 	err := s.write(func(tx *sql.Tx) error {
 		if err := actAs(tx, name, session); err != nil {
@@ -215,32 +250,46 @@ func (s *Store) Wake(name, session string) (WakeAnswer, error) {
 		if err != nil {
 			return err
 		}
-		if !ws.On {
-			out = WakeOff
-			return nil
-		}
 		keys, err := mayWake(tx, name)
-		if err != nil || len(keys) == 0 {
-			out = WakeNothing
+		if err != nil {
 			return err
 		}
 		now := s.clockNow().UTC()
 		at := now.Format(timeLayout)
+		if !ws.On || inTurn {
+			reason := WakeInTurn
+			out = WakeNothing
+			if !ws.On {
+				reason, out = WakeOffReason, WakeOff
+			}
+			for _, k := range keys {
+				if _, err := tx.Exec(`INSERT INTO wakes(conv, seq, name, at, wake, over, reason) VALUES(?, ?, ?, ?, 0, 0, ?)
+ON CONFLICT(conv, seq, name) DO UPDATE SET at = excluded.at, reason = excluded.reason WHERE wakes.reason IN ('in_turn','off') AND wakes.reason != excluded.reason`, k[0], k[1], name, at, reason); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		if len(keys) == 0 {
+			out = WakeNothing
+			return nil
+		}
 		var woken int
-		if err := tx.QueryRow(`SELECT COUNT(DISTINCT wake) FROM wakes WHERE name = ? AND over = 0 AND at > ?`,
+		if err := tx.QueryRow(`SELECT COUNT(DISTINCT wake) FROM wakes WHERE name = ? AND reason = 'woke' AND at > ?`,
 			name, now.Add(-time.Hour).Format(timeLayout)).Scan(&woken); err != nil {
 			return err
 		}
 		var wake int64
-		over := 1
+		over, reason := 1, WakeOver
 		if woken < ws.PerHour {
 			if err := tx.QueryRow(`SELECT COALESCE(MAX(wake), 0) + 1 FROM wakes WHERE name = ?`, name).Scan(&wake); err != nil {
 				return err
 			}
-			over = 0
+			over, reason = 0, WakeWoke
 		}
 		for _, k := range keys {
-			if _, err := tx.Exec(`INSERT INTO wakes(conv, seq, name, at, wake, over) VALUES(?, ?, ?, ?, ?, ?)`, k[0], k[1], name, at, wake, over); err != nil {
+			if _, err := tx.Exec(`INSERT INTO wakes(conv, seq, name, at, wake, over, reason) VALUES(?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(conv, seq, name) DO UPDATE SET at = excluded.at, wake = excluded.wake, over = excluded.over, reason = excluded.reason`, k[0], k[1], name, at, wake, over, reason); err != nil {
 				return err
 			}
 		}
@@ -254,7 +303,10 @@ func (s *Store) Wake(name, session string) (WakeAnswer, error) {
 
 // mayWake is every message that may wake the name now, oldest first: by
 // the admission rule of waitingFor, not yet given at a delivery point, not
-// in a held conversation, and with no record for the name yet.
+// in a held conversation, not the service's notice of a hold (a release
+// expires it, but one that a release of 0.18.0 or earlier left unread is
+// still accepted), and with no final record (woke, or over the bound) for
+// the name yet.
 func mayWake(tx *sql.Tx, name string) ([][2]int64, error) {
 	rows, err := tx.Query(`SELECT m.conv, m.seq FROM recipients r
 JOIN messages m ON m.conv = r.conv AND m.seq = r.seq
@@ -263,8 +315,9 @@ JOIN admissions a ON a.conv = m.conv AND a.name = r.name
 WHERE r.name = ? AND r.status = 'accepted' AND a.action = 'added' AND m.seq >= a.from_seq
  AND (m.reply_required = 1 OR m.important = 1)
  AND NOT EXISTS (SELECT 1 FROM holds h WHERE h.conv = m.conv AND h.released_at = '')
- AND NOT EXISTS (SELECT 1 FROM wakes w WHERE w.conv = m.conv AND w.seq = m.seq AND w.name = r.name)
-ORDER BY m.at, m.conv, m.seq`, name)
+ AND NOT (m.sender = ? AND m.retry_key LIKE 'hold-%')
+ AND NOT EXISTS (SELECT 1 FROM wakes w WHERE w.conv = m.conv AND w.seq = m.seq AND w.name = r.name AND w.reason IN ('woke','over'))
+ORDER BY m.at, m.conv, m.seq`, name, ServiceSender)
 	if err != nil {
 		return nil, err
 	}

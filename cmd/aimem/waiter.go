@@ -273,7 +273,14 @@ func waitLoop(env waiterEnv, name, session, token string, end time.Time) bool {
 			defer quietOnPanic()
 			watchOpen(ctx, env, session, cancel, stopped)
 		}()
-		code, data, err := env.wait(ctx, map[string]any{"name": name, "session": session, "wait_seconds": ask})
+		body := map[string]any{"name": name, "session": session, "wait_seconds": ask}
+		if s.Turn == waitstate.Idle || s.Turn == waitstate.Running {
+			// The session's turn as its state says at this asking: the
+			// service reads a session in a turn as not to be woken, and
+			// an idle one clears a turn whose end it did not hear.
+			body["turn"] = s.Turn
+		}
+		code, data, err := env.wait(ctx, body)
 		// The answer's time, before the watch is waited for: the watch's
 		// read may hold it up to the lock's wait, and a delivery that began
 		// meanwhile came after the answer (EB7).

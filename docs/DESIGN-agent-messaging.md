@@ -372,7 +372,10 @@ tasks call them R1 to R4.
   again.
 - W3. A name is woken at most 20 times in an hour by default, and the operator can change that bound
   for a name. Over the bound, a message wakes nobody and waits for the next ordinary point. The operator
-  sees it in the list of wakes.
+  sees it in the list of wakes. Correction of 2026-12-09, from the goal check of v0.18.0: only a wake
+  counts. A message that meets the name's session in a turn, or meets waking off, is recorded as such
+  and counts toward nothing, since the turn's own points give it; the service's notice of a hold never
+  wakes.
 - W4. The service refuses three operator commands when they come from an agent's session: releasing a
   held conversation, turning waking on for a name, and changing a name's bound. A caller counts as an
   agent's session when it comes from a client's process tree, carries a client's marker variables, or

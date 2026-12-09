@@ -144,7 +144,7 @@ func runDeliver(env deliverEnv) error {
 	if point != msgstore.PointStop && (in.AimemPoint == msgstore.TurnPrompt || in.AimemPoint == msgstore.TurnContext) {
 		turn = in.AimemPoint
 	}
-	text, refuse, asked := deliverText(env, in.Session, point, turn)
+	text, refuse, asked := deliverText(env, in.Session, point, turn, turnMark(in, point, marks))
 	blocked := point == msgstore.PointStop && text != "" && refuse
 	if marks {
 		// Before the hook answers: when the asking began, and at a refused
@@ -168,11 +168,35 @@ func runDeliver(env deliverEnv) error {
 	})
 }
 
+// turnMark is what a delivery point says of the session's turn, for the
+// service's reading of it (docs/MESSAGES.md, "Waking an idle session"). For
+// Claude Code and Codex (marks) it is what markTurn writes into the
+// waiter's own state; for OpenCode's plugin, whose asks are labelled, a
+// prompt or a context ask begins or goes on with a turn. Every stop ends
+// one; a stop that refuses the end, the service leaves unmarked. Anything
+// else says nothing.
+func turnMark(in hookInput, point string, marks bool) string {
+	labelled := in.AimemPoint == msgstore.TurnPrompt || in.AimemPoint == msgstore.TurnContext
+	switch {
+	case point == msgstore.PointStop:
+		return msgstore.MarkIdle
+	case labelled:
+		return msgstore.MarkRunning
+	case !marks:
+		return ""
+	case point == msgstore.PointPrompt:
+		return msgstore.MarkRunning
+	case point == msgstore.PointStart && in.Source != "compact":
+		return msgstore.MarkIdle
+	}
+	return ""
+}
+
 // deliverText is what the hook puts in, within the hook's deadline: the
 // delivery, one line on why there is none, or "". asked is when the
 // asking that the service answered began, zero when none was answered in
 // time.
-func deliverText(env deliverEnv, session, point, turn string) (string, bool, time.Time) {
+func deliverText(env deliverEnv, session, point, turn, mark string) (string, bool, time.Time) {
 	type answer struct {
 		text   string
 		refuse bool
@@ -180,7 +204,7 @@ func deliverText(env deliverEnv, session, point, turn string) (string, bool, tim
 	}
 	done := make(chan answer, 1)
 	go func() {
-		t, r, at := deliverAsk(env, session, point, turn)
+		t, r, at := deliverAsk(env, session, point, turn, mark)
 		done <- answer{t, r, at}
 	}()
 	wait := time.Until(env.deadline)
@@ -195,7 +219,7 @@ func deliverText(env deliverEnv, session, point, turn string) (string, bool, tim
 	}
 }
 
-func deliverAsk(env deliverEnv, session, point, turn string) (string, bool, time.Time) {
+func deliverAsk(env deliverEnv, session, point, turn, mark string) (string, bool, time.Time) {
 	id, err := msgstore.Resolve(env.root, env.dir, "", "", env.getenv)
 	if errors.Is(err, msgstore.ErrNoName) {
 		return "", false, time.Time{} // the checkout configures no name: messaging is not used here
@@ -221,6 +245,9 @@ func deliverAsk(env deliverEnv, session, point, turn string) (string, bool, time
 	if turn != "" {
 		// Only when set: a service older than the field refuses it.
 		req["turn"] = turn
+	}
+	if mark != "" {
+		req["mark"] = mark
 	}
 	began := time.Now()
 	code, data, err := env.call(http.MethodPost, "/v1/messages/deliver", req)
