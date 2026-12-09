@@ -13,11 +13,29 @@ currently 27); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+## [0.19.0] — 2026-12-09
+
+A minor release: `messages.db` moves from schema 7 to schema 8, and it is
+one-way, since aimem 0.18.0 and earlier refuse to open a `messages.db` of
+schema 8. The project schema stays at 27, and the access schema at 10. A
+message that meets a session in a turn no longer wakes it or counts toward
+its hourly bound, the release of a held conversation tells the names whose
+send was refused, and in team mode a coordinator may comment on a task its
+own team holds.
+
 ### Upgrade notes
 
-- The messages store moves to schema 8 at its first open. aimem 0.18.0
-  and earlier then refuse to open it.
-- An older service refuses the new optional fields of a delivery
+- **`messages.db` schema 8 is one-way.** The local service moves the
+  messages store to schema 8 at its first open. aimem 0.18.0 and earlier
+  then refuse to open it, so going back to 0.18.0 needs the copy of the
+  state root taken before the upgrade (docs/ADMIN-MANUAL.md, "Upgrades");
+  messages written since the upgrade are not in it.
+- **Hubs first, then workstations.** The coordinator's comment on a held
+  task is the hub's: a 0.18.0 hub still refuses it with `task_held`,
+  whatever the client's version. Upgrade each hub with its one-liner, then
+  each workstation with the one-line install for this version.
+- **Clients: the one-line install for this version, then the restarts.**
+  An older service refuses the new optional fields of a delivery
   (`mark`) and of a wait (`turn`). The installers stop the service
   before they replace the binary and start it after, so a hook or a
   waiter of the new binary never meets the old service process; while
@@ -66,7 +84,6 @@ currently 27); a binary refuses a database newer than it understands.
   wake counts within its bound. Before, nobody was told,
   and a held sender's waiting session never learned to send again.
   `aimem conversations release` says so after the released line.
-
 - `aimem permissions setup` records the answer no only for `n`, `no` or
   an empty line. A line that is neither yes nor no, such as one with a
   byte a terminal left before the typed letter, now changes nothing and
