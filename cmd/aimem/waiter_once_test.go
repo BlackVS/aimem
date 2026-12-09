@@ -258,8 +258,14 @@ func TestWaiterOnceTurn(t *testing.T) {
 			return 200, []byte(`{"waits":false}`), nil
 		}
 		line := `{"session_id":"S1","cwd":` + jsonString(w.checkout) + c.field + "}\n"
-		env := onceEnv{wait: wait, root: w.root, getenv: func(k string) string { return w.env[k] }, in: strings.NewReader(line), ask: 1}
-		if word, code := runWaiterOnce(env); word != onceNone || code != 0 {
+		// stdin stays open until the run returns, as the plugin keeps it:
+		// an end of stdin is the plugin letting go, which gives no word.
+		r, pw := io.Pipe()
+		go pw.Write([]byte(line))
+		env := onceEnv{wait: wait, root: w.root, getenv: func(k string) string { return w.env[k] }, in: r, ask: 1}
+		word, code := runWaiterOnce(env)
+		pw.Close()
+		if word != onceNone || code != 0 {
 			t.Fatalf("%s: %q %d", c.field, word, code)
 		}
 		if got, _ := sent["turn"].(string); got != c.want {
