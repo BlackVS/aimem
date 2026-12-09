@@ -17,14 +17,23 @@ import (
 // and returns what it printed.
 func (w *namesWorld) hook(event, session string, extra map[string]any) string {
 	w.t.Helper()
+	return w.hookCall(namesSocket, event, session, extra)
+}
+
+// hookCall is hook with the service reached through call. The release at
+// a session's end may take the hook's whole time: a test's release is
+// never dropped because the machine paused.
+func (w *namesWorld) hookCall(call operatorCall, event, session string, extra map[string]any) string {
+	w.t.Helper()
 	in := map[string]any{"hook_event_name": event, "session_id": session}
 	for k, v := range extra {
 		in[k] = v
 	}
 	raw, _ := json.Marshal(in)
 	var out bytes.Buffer
-	err := runDeliver(deliverEnv{call: namesSocket, root: w.root, dir: w.checkout, getenv: func(k string) string { return w.env[k] },
-		in: bytes.NewReader(raw), out: &out, deadline: time.Now().Add(time.Minute), releaseBy: time.Now().Add(releaseBudget),
+	deadline := time.Now().Add(time.Minute)
+	err := runDeliver(deliverEnv{call: call, root: w.root, dir: w.checkout, getenv: func(k string) string { return w.env[k] },
+		in: bytes.NewReader(raw), out: &out, deadline: deadline, releaseBy: deadline,
 		client: w.client, host: w.host})
 	if err != nil {
 		w.t.Fatalf("deliver: %v", err)
@@ -154,8 +163,12 @@ func TestDeliverHookFailsOpen(t *testing.T) {
 	down := func(string, string, any) (int, []byte, error) {
 		return 0, nil, fmt.Errorf("%w: dial unix: no such file", errSocketUnreachable)
 	}
+	// The late answer comes only when the test ends: the hook must give up
+	// at its deadline, and nothing else ends the call.
+	ended := make(chan struct{})
+	t.Cleanup(func() { close(ended) })
 	slow := func(string, string, any) (int, []byte, error) {
-		time.Sleep(2 * time.Second)
+		<-ended
 		return 200, []byte(`{"text":"late"}`), nil
 	}
 	writeKey(t, msgstore.DefaultKeyFile(root, "b"), "k")
@@ -165,22 +178,33 @@ func TestDeliverHookFailsOpen(t *testing.T) {
 		input    string
 		deadline time.Duration
 	}{
-		{"service down at start", down, `{"hook_event_name":"SessionStart","session_id":"S"}`, time.Minute},
-		{"service down at a prompt", down, `{"hook_event_name":"UserPromptSubmit","session_id":"S"}`, time.Minute},
+		{"service down at start", down, `{"hook_event_name":"SessionStart","session_id":"S"}`, time.Hour},
+		{"service down at a prompt", down, `{"hook_event_name":"UserPromptSubmit","session_id":"S"}`, time.Hour},
 		{"answer after the deadline", slow, `{"hook_event_name":"UserPromptSubmit","session_id":"S"}`, 100 * time.Millisecond},
-		{"not JSON", down, `not json`, time.Minute},
-		{"no session id", down, `{"hook_event_name":"SessionStart"}`, time.Minute},
-		{"another event", down, `{"hook_event_name":"PreCompact","session_id":"S"}`, time.Minute},
+		{"not JSON", down, `not json`, time.Hour},
+		{"no session id", down, `{"hook_event_name":"SessionStart"}`, time.Hour},
+		{"another event", down, `{"hook_event_name":"PreCompact","session_id":"S"}`, time.Hour},
 	} {
 		var out bytes.Buffer
-		start := time.Now()
-		err := runDeliver(deliverEnv{call: c.call, root: root, dir: dir, getenv: getenv, in: strings.NewReader(c.input), out: &out, deadline: start.Add(c.deadline)})
+		err := hookWithin(t, deliverEnv{call: c.call, root: root, dir: dir, getenv: getenv, in: strings.NewReader(c.input), out: &out, deadline: time.Now().Add(c.deadline)})
 		if err != nil || out.Len() != 0 {
 			t.Fatalf("%s: %v %q", c.name, err, out.String())
 		}
-		if time.Since(start) > time.Second {
-			t.Fatalf("%s: the hook waited past its deadline", c.name)
-		}
+	}
+}
+
+// hookWithin runs the delivery hook and fails the test when it hangs: a
+// hook that waited past its deadline for an answer that never comes.
+func hookWithin(t *testing.T, env deliverEnv) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- runDeliver(env) }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(hangGuard):
+		t.Fatalf("the hook waited past its deadline")
+		return nil
 	}
 }
 

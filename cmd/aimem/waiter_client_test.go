@@ -70,10 +70,16 @@ func TestWatchClientHelper(t *testing.T) {
 
 func waitFile(t *testing.T, path string) string {
 	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
-	for time.Now().Before(deadline) {
+	// The guard is read before each look, so the look after it has passed
+	// still counts.
+	deadline := time.Now().Add(hangGuard)
+	for {
+		past := !time.Now().Before(deadline)
 		if raw, err := os.ReadFile(path); err == nil && len(raw) > 0 {
 			return string(raw)
+		}
+		if past {
+			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

@@ -38,7 +38,22 @@ func newCodexWorld(t *testing.T) *codexWorld {
 	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	dialWithin(t, time.Minute)
 	return &codexWorld{namesWorld: w, fake: codexapptest.NewAt(t, sock), home: home}
+}
+
+// dialWithin gives each use of the app server's socket d: an app server
+// the machine paused still answers within it.
+func dialWithin(t *testing.T, d time.Duration) {
+	old := codexDial
+	codexDial = func(socket string) (codexConn, string, error) {
+		c, err := codexapp.Dial(socket, version, time.Now().Add(d))
+		if err != nil {
+			return nil, "", err
+		}
+		return c, c.Version, nil
+	}
+	t.Cleanup(func() { codexDial = old })
 }
 
 func (c *codexWorld) stop() waiterEnv {
@@ -86,7 +101,7 @@ func waitFor(t *testing.T, ch <-chan codexAnswer) codexAnswer {
 	select {
 	case a := <-ch:
 		return a
-	case <-time.After(10 * time.Second):
+	case <-time.After(hangGuard):
 		t.Fatal("the waiter gave no answer")
 	}
 	return codexAnswer{}
@@ -324,14 +339,6 @@ func TestCodexWaiterTurnStartAnswers(t *testing.T) {
 // refusal owes the wake again (the turn idle, the wake owed); every other
 // outcome, the answer that never comes included, leaves it given.
 func TestCodexWaiterTurnStartTable(t *testing.T) {
-	defer func(f func(string) (codexConn, string, error)) { codexDial = f }(codexDial)
-	codexDial = func(socket string) (codexConn, string, error) {
-		c, err := codexapp.Dial(socket, version, time.Now().Add(500*time.Millisecond))
-		if err != nil {
-			return nil, "", err
-		}
-		return c, c.Version, nil
-	}
 	c := newCodexWorld(t)
 	env := c.stop()
 	ch := armedCodex(env)
@@ -352,7 +359,17 @@ func TestCodexWaiterTurnStartTable(t *testing.T) {
 			continue
 		}
 		n++
-		waitstate.Update(c.root, "S1", time.Second, func(s *waitstate.State, _ bool) bool { *s = given; return true })
+		// A cell whose answer never comes ends at the socket's deadline,
+		// which leaves the wake given: so does a deadline the machine's
+		// pause runs out, which then never turns a cell red. Only a
+		// refusal owes the wake, and its answer comes: it gets a deadline
+		// no pause runs out.
+		if cell.Want == codexapptest.Refusal {
+			dialWithin(t, hangGuard)
+		} else {
+			dialWithin(t, 500*time.Millisecond)
+		}
+		waitstate.Update(c.root, "S1", hangGuard, func(s *waitstate.State, _ bool) bool { *s = given; return true })
 		c.fake.SetMessage("turn/start", cell.Message)
 		codexWake(env, a.target)
 		s, _, _ := waitstate.Read(c.root, "S1")
@@ -375,7 +392,8 @@ func TestCodexWaiterTurnStartTable(t *testing.T) {
 			continue
 		}
 		n++
-		waitstate.Update(c.root, "S1", time.Second, func(s *waitstate.State, _ bool) bool { *s = given; return true })
+		dialWithin(t, 500*time.Millisecond) // a deadline run out starts no turn either
+		waitstate.Update(c.root, "S1", hangGuard, func(s *waitstate.State, _ bool) bool { *s = given; return true })
 		c.fake.SetMessage("thread/read", cell.Message)
 		before := countMethod(c.fake.Methods(), "turn/start")
 		codexWake(env, a.target)

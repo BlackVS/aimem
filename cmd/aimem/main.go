@@ -446,11 +446,16 @@ func serve() error {
 	return nil
 }
 
+// localClientTimeout bounds a request to the local service. A variable
+// only so that the package's tests can let a service they paused answer;
+// nothing else sets it.
+var localClientTimeout = 30 * time.Second
+
 // client returns an HTTP client dialing the service's Unix socket.
 func client() *http.Client {
 	sock := server.ClientSocketPath(stateRoot())
 	return &http.Client{
-		Timeout: 30 * time.Second,
+		Timeout: localClientTimeout,
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				var d net.Dialer

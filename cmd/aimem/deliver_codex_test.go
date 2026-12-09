@@ -229,8 +229,10 @@ func TestDeliverHookCodexFailsOpen(t *testing.T) {
 	down := func(string, string, any) (int, []byte, error) {
 		return 0, nil, fmt.Errorf("%w: dial unix: no such file", errSocketUnreachable)
 	}
+	ended := make(chan struct{}) // the late answer comes only when the test ends
+	t.Cleanup(func() { close(ended) })
 	slow := func(string, string, any) (int, []byte, error) {
-		time.Sleep(2 * time.Second)
+		<-ended
 		return 200, []byte(`{"text":"late","refuse":true}`), nil
 	}
 	for _, ev := range []string{
@@ -244,11 +246,10 @@ func TestDeliverHookCodexFailsOpen(t *testing.T) {
 			name     string
 			call     operatorCall
 			deadline time.Duration
-		}{{"down", down, time.Minute}, {"late", slow, 100 * time.Millisecond}} {
+		}{{"down", down, time.Hour}, {"late", slow, 100 * time.Millisecond}} {
 			var out bytes.Buffer
-			start := time.Now()
-			err := runDeliver(deliverEnv{call: c.call, root: root, dir: dir, getenv: getenv, in: strings.NewReader(input), out: &out, deadline: start.Add(c.deadline)})
-			if err != nil || out.Len() != 0 || time.Since(start) > time.Second {
+			err := hookWithin(t, deliverEnv{call: c.call, root: root, dir: dir, getenv: getenv, in: strings.NewReader(input), out: &out, deadline: time.Now().Add(c.deadline)})
+			if err != nil || out.Len() != 0 {
 				t.Fatalf("%s %s: %v %q", c.name, ev, err, out.String())
 			}
 		}
