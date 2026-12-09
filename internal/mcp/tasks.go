@@ -256,7 +256,8 @@ var taskToolDefs = append([]map[string]any{
 	{
 		"name": "add_task_comment",
 		"description": "Append a Markdown comment to a task (never edits the task). Requires an idempotency_key; " +
-			"the author and time are recorded by the service.",
+			"the author and time are recorded by the service. In a team conversation only the coordinator may comment, " +
+			"and a task under a reservation accepts it only from a coordinator of the team that holds it (otherwise task_held).",
 		"inputSchema": objSchema(map[string]any{
 			"id":              prop("string", taskIDArg),
 			"body":            prop("string", "Markdown body (at most 32 KiB)"),

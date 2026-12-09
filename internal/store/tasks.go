@@ -695,11 +695,30 @@ func (d *DB) AddTaskComment(taskID, body string, actor TaskActor, key string) (T
 	return d.addTaskComment(taskID, body, actor, key, nil)
 }
 
-// AddTaskCommentUnheld is AddTaskComment for a team coordinator's triage:
-// it refuses a task under an active reservation (ErrTaskReserved), checked
-// in the same transaction as the insert.
-func (d *DB) AddTaskCommentUnheld(taskID, body string, actor TaskActor, key string) (TaskComment, error) {
-	return d.addTaskComment(taskID, body, actor, key, func(tx *sql.Tx) error { return rejectActiveReservation(tx, taskID) })
+// AddTaskCommentAsTeam is AddTaskComment for a team coordinator, whose
+// verified context names serviceID and teamID. A task under an active
+// reservation is refused (ErrTaskReserved) unless the hold's binding is a
+// team binding of that same service and team: the coordinator of the team
+// that holds the task may comment on it. The check runs in the insert's
+// transaction; the comment changes no task, revision, holder or fence. An
+// empty service or team, on either side, never matches.
+func (d *DB) AddTaskCommentAsTeam(taskID, body string, actor TaskActor, key, serviceID, teamID string) (TaskComment, error) {
+	return d.addTaskComment(taskID, body, actor, key, func(tx *sql.Tx) error {
+		var active bool
+		var mode, service, team string
+		err := tx.QueryRow(`SELECT active_id<>'', bound_mode, bound_service, bound_team FROM task_reservations WHERE task_id=?`, taskID).
+			Scan(&active, &mode, &service, &team)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && !active {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if mode == "team" && service != "" && team != "" && service == serviceID && team == teamID {
+			return nil
+		}
+		return ErrTaskReserved
+	})
 }
 
 func (d *DB) addTaskComment(taskID, body string, actor TaskActor, key string, check func(*sql.Tx) error) (TaskComment, error) {
