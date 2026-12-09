@@ -265,15 +265,18 @@ func (s *Server) deliverMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A prompt's running is marked before its delivery, so a wake check
-	// that starts once this request has reached the service reads it; a
-	// delivery that fails or is refused takes back a mark it set.
+	// that starts once this request has reached the service reads it. A
+	// delivery the store refuses for the session takes back a mark it set
+	// (the session's wait is refused too); one that fails or comes too late
+	// keeps it, since the turn began at the prompt whatever the delivery did.
 	wasRunning := s.turns.running(name, session)
 	if req.Mark == msgstore.MarkRunning {
 		s.turns.set(name, session, msgstore.MarkRunning)
 	}
 	d, err := db.Deliver(name, session, req)
 	if err != nil {
-		if req.Mark == msgstore.MarkRunning && !wasRunning {
+		var ref *msgstore.Refusal
+		if req.Mark == msgstore.MarkRunning && !wasRunning && errors.As(err, &ref) {
 			s.turns.set(name, session, msgstore.MarkIdle)
 		}
 		s.nameError(w, err)

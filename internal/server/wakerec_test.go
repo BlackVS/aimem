@@ -221,9 +221,12 @@ func TestWaitTurnMarkedBeforeTheDelivery(t *testing.T) {
 	}
 }
 
-// A delivery that fails takes back the running it marked, and one that
-// fails for a session already in a turn leaves that turn.
-func TestWaitTurnFailedDeliveryLeavesNoMark(t *testing.T) {
+// Y1 and Y2 of the second external review: a prompt's delivery that fails
+// in the store, or comes too late and is rolled back, keeps the running it
+// marked, since the turn began at the prompt whatever the delivery did; only
+// a delivery the store refuses for the session takes it back
+// (TestWaitTurnPerSession).
+func TestWaitTurnFailedDeliveryKeepsTheTurn(t *testing.T) {
 	s, db := wakeWorld(t)
 	db.SetWake("b", true, "op")
 	ask2b(t, s, "to deliver") // a delivery reaches its step only with something to give
@@ -236,26 +239,76 @@ func TestWaitTurnFailedDeliveryLeavesNoMark(t *testing.T) {
 	if w := deliverAt(s, "s-b", "prompt", msgstore.MarkRunning); w.Code == 200 {
 		t.Fatalf("the failed delivery answered %d %s", w.Code, w.Body)
 	}
-	if s.turns.running("b", "s-b") || len(s.turns.m) != 0 {
-		t.Fatalf("a failed delivery left a mark: %v", s.turns.m)
-	}
-	db.FaultForTests(nil)
-	if w := deliverAt(s, "s-b", "prompt", msgstore.MarkRunning); w.Code != 200 {
-		t.Fatalf("prompt: %d %s", w.Code, w.Body)
-	}
-	ask2b(t, s, "to deliver again")
-	db.FaultForTests(func(at string) error {
-		if at == "deliver" {
-			return errors.New("the store failed")
-		}
-		return nil
-	})
-	if w := deliverAt(s, "s-b", "prompt", msgstore.MarkRunning); w.Code == 200 {
-		t.Fatalf("the second failed delivery answered %d %s", w.Code, w.Body)
-	}
 	db.FaultForTests(nil)
 	if !s.turns.running("b", "s-b") {
-		t.Fatal("a failed delivery took back a turn it did not start")
+		t.Fatal("a failed delivery took back the turn its prompt began")
+	}
+	s.turns.set("b", "s-b", msgstore.MarkIdle)
+	// Past its deadline the delivery is rolled back and answers empty.
+	w := local(s, "POST", "/v1/messages/deliver", `{"name":"b","session":"s-b","point":"prompt","mark":"running","deadline":"2000-01-01T00:00:00Z"}`)
+	if w.Code != 200 {
+		t.Fatalf("the late delivery: %d %s", w.Code, w.Body)
+	}
+	if !s.turns.running("b", "s-b") {
+		t.Fatal("a late delivery took back the turn its prompt began")
+	}
+	ask2b(t, s, "in the turn")
+	if w := waitOnce(s, "s-b", ""); w.Body.String() != waitsFalse {
+		t.Fatalf("in the turn after a late delivery: %s", w.Body)
+	}
+}
+
+// Y3 of the second external review: every end of a claim drops the name's
+// marks, so a later claim, by the same session or another, starts idle.
+func TestWaitTurnDroppedWhereAClaimEnds(t *testing.T) {
+	for _, c := range []struct{ name, method, path, body string }{
+		{"the session's end", "POST", "/v1/names/b/release", `{"key":"k-b","session":"s-b"}`},
+		{"a disable", "PUT", "/v1/names/b/state", `{"state":"disabled"}`},
+		{"a key reissue", "PUT", "/v1/names/b/key", `{"key_digest":"` + msgstore.Digest("k-b2") + `"}`},
+		{"a key revoke", "DELETE", "/v1/names/b/key", ``},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, db := wakeWorld(t)
+			db.SetWake("b", true, "op")
+			deliverAt(s, "s-b", "prompt", msgstore.MarkRunning)
+			if !s.turns.running("b", "s-b") {
+				t.Fatal("the prompt did not mark the turn")
+			}
+			if w := local(s, c.method, c.path, c.body); w.Code != 200 {
+				t.Fatalf("%s: %d %s", c.name, w.Code, w.Body)
+			}
+			if len(s.turns.m) != 0 {
+				t.Fatalf("after %s: %v", c.name, s.turns.m)
+			}
+		})
+	}
+	// The session's end, then the same session takes the claim back at the
+	// same generation: it starts idle and is woken.
+	s, db := wakeWorld(t)
+	db.SetWake("b", true, "op")
+	deliverAt(s, "s-b", "prompt", msgstore.MarkRunning)
+	local(s, "POST", "/v1/names/b/release", `{"key":"k-b","session":"s-b"}`)
+	if w := local(s, "POST", "/v1/names/b/claim", `{"key":"k-b","session":"s-b"}`); w.Code != 200 {
+		t.Fatalf("take-back: %d %s", w.Code, w.Body)
+	}
+	ask2b(t, s, "q")
+	if w := waitOnce(s, "s-b", ""); w.Body.String() != waitsTrue {
+		t.Fatalf("after the take-back: %s", w.Body)
+	}
+}
+
+// After a restart the board is empty; a prompt marks the turn, and the
+// holder's repeat claim (a compaction's start claims again) keeps it.
+func TestWaitTurnRepeatClaimAfterARestart(t *testing.T) {
+	s, db := wakeWorld(t)
+	db.SetWake("b", true, "op")
+	s.turns.m = nil // a restarted service's board
+	deliverAt(s, "s-b", "prompt", msgstore.MarkRunning)
+	if w := local(s, "POST", "/v1/names/b/claim", `{"key":"k-b","session":"s-b"}`); w.Code != 200 {
+		t.Fatalf("repeat claim: %d %s", w.Code, w.Body)
+	}
+	if !s.turns.running("b", "s-b") {
+		t.Fatal("the holder's repeat claim dropped its turn")
 	}
 }
 

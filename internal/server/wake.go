@@ -76,9 +76,8 @@ func (b *waitBoard) stop() {
 // the counted yes a session would get without marks ("idle"); no mark
 // makes a wake that W3 counts uncounted.
 type turnBoard struct {
-	mu  sync.Mutex
-	m   map[[2]string]bool // {name, session}: running
-	gen map[string]int64   // name: the claim generation the board last saw
+	mu sync.Mutex
+	m  map[[2]string]bool // {name, session}: running
 }
 
 // set records mark for name's session; "" records nothing.
@@ -99,26 +98,18 @@ func (b *turnBoard) set(name, session, mark string) {
 	b.m[k] = true
 }
 
-// claimed records a claim of name at generation gen. A claim that changed
-// the holder or the generation (a take-over, a claim after the name was
-// released or disabled, the first claim the board sees) drops every mark
-// of the name, the claiming session's included; the same holder claiming
-// again at the same generation keeps its mark.
-func (b *turnBoard) claimed(name string, gen int64) {
+// drop forgets every mark of name. The service calls it wherever a claim
+// of the name ends or changes hands (a session's end, the operator's
+// disable, a key reissued or revoked, a claim that made another session
+// the holder), so no turn outlives the claim it was marked under.
+func (b *turnBoard) drop(name string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if seen, ok := b.gen[name]; ok && seen == gen {
-		return
-	}
 	for k := range b.m {
 		if k[0] == name {
 			delete(b.m, k)
 		}
 	}
-	if b.gen == nil {
-		b.gen = map[string]int64{}
-	}
-	b.gen[name] = gen
 }
 
 // running reports whether name's session is in a turn by the latest mark.
