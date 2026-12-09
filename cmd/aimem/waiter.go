@@ -26,6 +26,12 @@ import (
 	"aimem/internal/waitstate"
 )
 
+// stampNow is the clock of the two times the waiter's rule compares: the
+// answer's (the waiter) and the asking's (the delivery). Tests replace it
+// with one clock they step, so that the order of the two does not depend on
+// two reads of the wall clock falling in different ticks.
+var stampNow = time.Now
+
 // waiterLine is the one line that wakes a session. It is fixed text: it
 // carries nothing of a message and asks the model for nothing.
 const waiterLine = "aimem: a message from another agent waits for this session."
@@ -284,7 +290,7 @@ func waitLoop(env waiterEnv, name, session, token string, end time.Time) bool {
 		// The answer's time, before the watch is waited for: the watch's
 		// read may hold it up to the lock's wait, and a delivery that began
 		// meanwhile came after the answer (EB7).
-		answered := time.Now()
+		answered := stampNow()
 		cancel()
 		if <-stopped {
 			return false // the session ended, or its client is gone

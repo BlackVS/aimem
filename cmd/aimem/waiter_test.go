@@ -511,14 +511,35 @@ func TestWaiterOwedAfterARefusedEnd(t *testing.T) {
 	}
 }
 
+// stampClock is the one clock of the answer's and the asking's times
+// (stampNow): it stands still until the test steps it, so the order the
+// test is for is the order of its steps, not of two reads of the wall
+// clock, which on Windows often fall in the same tick.
+type stampClock struct{ at atomic.Int64 }
+
+func useStampClock(t *testing.T) *stampClock {
+	c := &stampClock{}
+	c.at.Store(time.Now().UnixNano())
+	stampNow = c.now
+	t.Cleanup(func() { stampNow = time.Now })
+	return c
+}
+
+func (c *stampClock) now() time.Time { return time.Unix(0, c.at.Load()) }
+
+// step moves the clock on by the least the times can tell apart.
+func (c *stampClock) step() { c.at.Add(1) }
+
 // The opposite (EB2): a message that the refused end delivered is not
 // owed, though the waiter that got true for it reads the turn only after
 // that end: its answer came before the end's asking began. The next
 // waiter gives no wake.
 func TestWaiterNotOwedWhenDelivered(t *testing.T) {
 	w := waiterWorld(t, true)
+	clock := useStampClock(t)
 	w.prompt("S1")
-	answered := time.Now() // the waiter's true answer for B
+	answered := clock.now() // the waiter's true answer for B
+	clock.step()
 	w.mail(true, "message B")
 	if out := w.hook("Stop", "S1", nil); !strings.Contains(out, "message B") {
 		t.Fatalf("the end did not deliver B: %q", out)
@@ -558,7 +579,9 @@ func TestWaiterNotWokenAfterDelivered(t *testing.T) {
 	w := waiterWorld(t, true)
 	w.prompt("S1")
 	w.mail(true, "message B")
-	answered := time.Now() // the waiter's true answer for B
+	clock := useStampClock(t)
+	answered := clock.now() // the waiter's true answer for B
+	clock.step()
 	if out := w.hook("Stop", "S1", nil); !strings.Contains(out, "message B") {
 		t.Fatalf("the end did not deliver B: %q", out)
 	}
@@ -584,6 +607,7 @@ func TestWaiterNotWokenAfterDelivered(t *testing.T) {
 // decision until the continuation has ended: the order the test is for.
 func TestWaiterStampsTheAnswer(t *testing.T) {
 	w := waiterWorld(t, true)
+	clock := useStampClock(t)
 	w.prompt("S1")
 	env := w.waiter("Stop", "S1", nil)
 	release := make(chan struct{})
@@ -624,7 +648,7 @@ func TestWaiterStampsTheAnswer(t *testing.T) {
 			reading <- struct{}{}
 			<-resume
 		case !begins && hold.Load() == 2:
-			readEnded.CompareAndSwap(0, time.Now().UnixNano())
+			readEnded.CompareAndSwap(0, clock.now().UnixNano())
 		}
 	}
 	ch := armed(env)
@@ -647,6 +671,7 @@ func TestWaiterStampsTheAnswer(t *testing.T) {
 	case <-time.After(hangGuard):
 		t.Fatal("the waiter took no answer")
 	}
+	clock.step()
 	// The Stop's delivery: its asking begins before its request, and the
 	// request lets the watch go.
 	call := func(method, path string, body any) (int, []byte, error) {
@@ -667,8 +692,8 @@ func TestWaiterStampsTheAnswer(t *testing.T) {
 	if !s.OwedAt.IsZero() {
 		t.Fatal("a delivered message's wake was recorded as owed")
 	}
-	if ended := readEnded.Load(); ended == 0 || !time.Unix(0, ended).After(s.AskedAt) {
-		t.Fatalf("the watch's read ended at %v, not after the asking began at %v", time.Unix(0, ended), s.AskedAt)
+	if ended := readEnded.Load(); ended == 0 || time.Unix(0, ended).Before(s.AskedAt) {
+		t.Fatalf("the watch's read ended at %v, before the asking began at %v", time.Unix(0, ended), s.AskedAt)
 	}
 }
 
