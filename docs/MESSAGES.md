@@ -1022,8 +1022,11 @@ Each name whose send the hold refused (the name that reached the bound,
 and any whose send came while it was held) and that is still a
 participant gets one important notice of the release from
 `local:_service`, which says that sends are accepted again and that the
-refused send was not delivered. With waking on, it wakes the name within
-its bound like any important message. The release's notice is outside
+refused send was not delivered. Like the hold's notice, it is never
+given at the end of a turn. A name reads it at its next start or prompt;
+with waking on, the notice wakes the name once if it is idle first, a
+name in a turn at the release included once that turn has ended, and
+that wake counts toward the name's bound. The release's notice is outside
 the bounds and cannot hold the conversation. A release with no such
 name writes no notice.
 

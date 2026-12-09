@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"strings"
@@ -193,5 +194,102 @@ func TestWaitTurnDroppedAtANewClaim(t *testing.T) {
 	ask2b(t, s, "q")
 	if w := waitOnce(s, "s-new", ""); w.Body.String() != waitsTrue {
 		t.Fatalf("the new session: %s", w.Body)
+	}
+}
+
+// X2 of the first external review: a prompt's running is marked before its
+// delivery reaches the store, so a wake check that starts once the request
+// has reached the service reads it; Wake asks the board inside its own
+// transaction.
+func TestWaitTurnMarkedBeforeTheDelivery(t *testing.T) {
+	s, db := wakeWorld(t)
+	db.SetWake("b", true, "op")
+	var during bool
+	db.FaultForTests(func(at string) error {
+		if at == "deliver" {
+			during = s.turns.running("b", "s-b")
+		}
+		return nil
+	})
+	t.Cleanup(func() { db.FaultForTests(nil) })
+	ask2b(t, s, "to deliver") // the delivery reaches its step only with something to give
+	if w := deliverAt(s, "s-b", "prompt", msgstore.MarkRunning); w.Code != 200 {
+		t.Fatalf("prompt: %d %s", w.Code, w.Body)
+	}
+	if !during {
+		t.Fatal("the delivery ran before the prompt's running was marked")
+	}
+}
+
+// A delivery that fails takes back the running it marked, and one that
+// fails for a session already in a turn leaves that turn.
+func TestWaitTurnFailedDeliveryLeavesNoMark(t *testing.T) {
+	s, db := wakeWorld(t)
+	db.SetWake("b", true, "op")
+	ask2b(t, s, "to deliver") // a delivery reaches its step only with something to give
+	db.FaultForTests(func(at string) error {
+		if at == "deliver" {
+			return errors.New("the store failed")
+		}
+		return nil
+	})
+	if w := deliverAt(s, "s-b", "prompt", msgstore.MarkRunning); w.Code == 200 {
+		t.Fatalf("the failed delivery answered %d %s", w.Code, w.Body)
+	}
+	if s.turns.running("b", "s-b") || len(s.turns.m) != 0 {
+		t.Fatalf("a failed delivery left a mark: %v", s.turns.m)
+	}
+	db.FaultForTests(nil)
+	if w := deliverAt(s, "s-b", "prompt", msgstore.MarkRunning); w.Code != 200 {
+		t.Fatalf("prompt: %d %s", w.Code, w.Body)
+	}
+	ask2b(t, s, "to deliver again")
+	db.FaultForTests(func(at string) error {
+		if at == "deliver" {
+			return errors.New("the store failed")
+		}
+		return nil
+	})
+	if w := deliverAt(s, "s-b", "prompt", msgstore.MarkRunning); w.Code == 200 {
+		t.Fatalf("the second failed delivery answered %d %s", w.Code, w.Body)
+	}
+	db.FaultForTests(nil)
+	if !s.turns.running("b", "s-b") {
+		t.Fatal("a failed delivery took back a turn it did not start")
+	}
+}
+
+// X3 of the first external review: the same session claiming the name
+// again after the operator disabled and enabled it is a new claim, so its
+// old turn is gone; the same holder claiming again at the same generation
+// keeps it.
+func TestWaitTurnNewGenerationSameSession(t *testing.T) {
+	s, db := wakeWorld(t)
+	db.SetWake("b", true, "op")
+	claim := func() {
+		t.Helper()
+		if w := local(s, "POST", "/v1/names/b/claim", `{"key":"k-b","session":"s-b"}`); w.Code != 200 {
+			t.Fatalf("claim: %d %s", w.Code, w.Body)
+		}
+	}
+	claim() // the board sees the claim's generation
+	deliverAt(s, "s-b", "prompt", msgstore.MarkRunning)
+	claim() // the same holder at the same generation
+	if !s.turns.running("b", "s-b") {
+		t.Fatal("an unchanged claim dropped the turn")
+	}
+	if _, err := db.SetState("b", "disabled"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SetState("b", "active"); err != nil {
+		t.Fatal(err)
+	}
+	claim()
+	if s.turns.running("b", "s-b") {
+		t.Fatal("the claim of a new generation kept the old turn")
+	}
+	ask2b(t, s, "q")
+	if w := waitOnce(s, "s-b", ""); w.Body.String() != waitsTrue {
+		t.Fatalf("the new claim, idle: %s", w.Body)
 	}
 }

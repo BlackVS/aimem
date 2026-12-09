@@ -46,7 +46,7 @@ func TestWakeInATurnCountsNothing(t *testing.T) {
 	var asked []Message
 	for i := range WakeBound + 5 {
 		asked = append(asked, ask(t, s, "a", "b", "mid-turn "+string(rune('a'+i))))
-		a, err := s.Wake("b", "s-b", true)
+		a, err := s.Wake("b", "s-b", func() bool { return true })
 		if err != nil || a != WakeNothing {
 			t.Fatalf("message %d in a turn: %v %v", i, a, err)
 		}
@@ -78,14 +78,14 @@ func TestWakeInATurnIsNotFinal(t *testing.T) {
 	s := world(t, "a", "b")
 	wakeOn(t, s, "b", 0)
 	m := ask(t, s, "a", "b", "q")
-	if a, err := s.Wake("b", "s-b", true); err != nil || a != WakeNothing {
+	if a, err := s.Wake("b", "s-b", func() bool { return true }); err != nil || a != WakeNothing {
 		t.Fatal(a, err)
 	}
 	if a := woken(t, s, "b"); a != WakeYes || !slices.Equal(records(t, s, "b"), []string{m.Address + " woke"}) {
 		t.Fatalf("%v %v", a, records(t, s, "b"))
 	}
 	// Final now: a later turn does not turn it back.
-	if a, err := s.Wake("b", "s-b", true); err != nil || a != WakeNothing || !slices.Equal(records(t, s, "b"), []string{m.Address + " woke"}) {
+	if a, err := s.Wake("b", "s-b", func() bool { return true }); err != nil || a != WakeNothing || !slices.Equal(records(t, s, "b"), []string{m.Address + " woke"}) {
 		t.Fatalf("%v %v %v", a, err, records(t, s, "b"))
 	}
 }
@@ -100,7 +100,7 @@ func TestWakeInATurnAtTheBound(t *testing.T) {
 		t.Fatal("the first wake")
 	}
 	m := ask(t, s, "a", "b", "second")
-	if a, err := s.Wake("b", "s-b", true); err != nil || a != WakeNothing || !slices.Contains(records(t, s, "b"), m.Address+" in_turn") {
+	if a, err := s.Wake("b", "s-b", func() bool { return true }); err != nil || a != WakeNothing || !slices.Contains(records(t, s, "b"), m.Address+" in_turn") {
 		t.Fatalf("%v %v %v", a, err, records(t, s, "b"))
 	}
 	if a := woken(t, s, "b"); a != WakeNothing || !slices.Contains(records(t, s, "b"), m.Address+" over") {
@@ -380,5 +380,32 @@ func TestMigrationToVersion8(t *testing.T) {
 	rows.Close()
 	if !slices.Equal(names, []string{"a"}) {
 		t.Fatalf("hold_refused after the migration: %v", names)
+	}
+}
+
+// X1 of the first external review: the release's notice, like the hold's,
+// is never given at the end of a turn. A refused name in a turn at the
+// release gets nothing at the stop; when it is idle, the notice wakes it
+// once, and that wake counts.
+func TestReleaseNoticeInATurn(t *testing.T) {
+	s, now := bounded(t, "a", "b")
+	wakeOn(t, s, "a", 0)
+	heldPair(t, s, now)
+	if _, err := s.Release("local:c1", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	rel := serviceNotices(t, s, "conversation released")
+	if len(rel) != 1 {
+		t.Fatalf("release notices: %+v", rel)
+	}
+	if a, err := s.Wake("a", "s-a", func() bool { return true }); err != nil || a != WakeNothing || !slices.Equal(records(t, s, "a"), []string{rel[0].Address + " in_turn"}) {
+		t.Fatalf("in a turn: %v %v %v", a, err, records(t, s, "a"))
+	}
+	d, err := s.Deliver("a", "s-a", DeliverRequest{Point: PointStop})
+	if err != nil || strings.Contains(d.Text, "conversation released") || recipStatus(t, s, rel[0], "a") != "accepted" {
+		t.Fatalf("the stop gave the release notice: %+v %v", d, err)
+	}
+	if a := woken(t, s, "a"); a != WakeYes || wakeCount(t, s, "a") != 1 || !slices.Equal(records(t, s, "a"), []string{rel[0].Address + " woke"}) {
+		t.Fatalf("idle after the turn: %v counted %d %v", a, wakeCount(t, s, "a"), records(t, s, "a"))
 	}
 }

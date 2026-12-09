@@ -120,6 +120,11 @@ func (s *Store) clockNow() time.Time {
 	return time.Now()
 }
 
+// FaultForTests makes each named step of the store's writes call f, so a
+// test of another package can pause a write at a step or fail it there.
+// Nothing outside tests calls it.
+func (s *Store) FaultForTests(f func(at string) error) { s.fault = f }
+
 func (s *Store) step(name string) error {
 	if s.fault != nil {
 		return s.fault(name)

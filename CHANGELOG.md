@@ -50,8 +50,10 @@ currently 27); a binary refuses a database newer than it understands.
   conversation.
 - The release of a hold now tells each name whose send was refused while
   it was held, and that is still a participant, that sends are accepted
-  again and that the refused send was not delivered. With waking on,
-  that notice wakes the name within its bound. Before, nobody was told,
+  again and that the refused send was not delivered. The name reads it
+  at its next start or prompt; with waking on, the notice wakes it once
+  when it is idle first (after its turn, if it was in one), and that
+  wake counts within its bound. Before, nobody was told,
   and a held sender's waiting session never learned to send again.
   `aimem conversations release` says so after the released line.
 

@@ -76,8 +76,9 @@ func (b *waitBoard) stop() {
 // the counted yes a session would get without marks ("idle"); no mark
 // makes a wake that W3 counts uncounted.
 type turnBoard struct {
-	mu sync.Mutex
-	m  map[[2]string]bool // {name, session}: running
+	mu  sync.Mutex
+	m   map[[2]string]bool // {name, session}: running
+	gen map[string]int64   // name: the claim generation the board last saw
 }
 
 // set records mark for name's session; "" records nothing.
@@ -98,16 +99,26 @@ func (b *turnBoard) set(name, session, mark string) {
 	b.m[k] = true
 }
 
-// forget drops every mark of name but except's: a new claim of the name,
-// or a session the store refused, leaves no turn behind ("" drops all).
-func (b *turnBoard) forget(name, except string) {
+// claimed records a claim of name at generation gen. A claim that changed
+// the holder or the generation (a take-over, a claim after the name was
+// released or disabled, the first claim the board sees) drops every mark
+// of the name, the claiming session's included; the same holder claiming
+// again at the same generation keeps its mark.
+func (b *turnBoard) claimed(name string, gen int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if seen, ok := b.gen[name]; ok && seen == gen {
+		return
+	}
 	for k := range b.m {
-		if k[0] == name && k[1] != except {
+		if k[0] == name {
 			delete(b.m, k)
 		}
 	}
+	if b.gen == nil {
+		b.gen = map[string]int64{}
+	}
+	b.gen[name] = gen
 }
 
 // running reports whether name's session is in a turn by the latest mark.
@@ -176,7 +187,7 @@ func (s *Server) waitMessage(w http.ResponseWriter, r *http.Request) {
 	s.turns.set(name, session, req.Turn)
 	for first := true; ; first = false {
 		changed, stopped := s.waits.next()
-		a, err := db.Wake(name, session, s.turns.running(name, session))
+		a, err := db.Wake(name, session, func() bool { return s.turns.running(name, session) })
 		var ref *msgstore.Refusal
 		if errors.As(err, &ref) {
 			s.turns.set(name, session, msgstore.MarkIdle) // the session does not hold the name: no turn of it stays

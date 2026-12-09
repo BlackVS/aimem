@@ -237,10 +237,11 @@ func (s *Store) Wakes(name string) ([]WakeRecord, error) {
 // Wake is one check of a waiter: the session must hold the name's claim,
 // refused as every call of an agent is before any message is read. Then,
 // in the same transaction, it records what it finds. inTurn is the
-// service's reading of the session's turn: in a turn nothing wakes and
-// nothing counts, since the turn's end gives the messages; each gets a
-// record that says so.
-func (s *Store) Wake(name, session string, inTurn bool) (WakeAnswer, error) {
+// service's reading of the session's turn, asked inside the transaction,
+// after the messages are chosen, so a check that writes after a prompt's
+// mark reads it: in a turn nothing wakes and nothing counts, since the
+// turn's end gives the messages; each gets a record that says so.
+func (s *Store) Wake(name, session string, inTurn func() bool) (WakeAnswer, error) {
 	var out WakeAnswer
 	err := s.write(func(tx *sql.Tx) error {
 		if err := actAs(tx, name, session); err != nil {
@@ -256,7 +257,8 @@ func (s *Store) Wake(name, session string, inTurn bool) (WakeAnswer, error) {
 		}
 		now := s.clockNow().UTC()
 		at := now.Format(timeLayout)
-		if !ws.On || inTurn {
+		running := ws.On && inTurn()
+		if !ws.On || running {
 			reason := WakeInTurn
 			out = WakeNothing
 			if !ws.On {

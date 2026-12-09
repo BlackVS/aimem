@@ -10,7 +10,7 @@ import (
 // woken is the check of b's waiter in a test.
 func woken(t *testing.T, s *Store, name string) WakeAnswer {
 	t.Helper()
-	a, err := s.Wake(name, "s-"+name, false)
+	a, err := s.Wake(name, "s-"+name, func() bool { return false })
 	if err != nil {
 		t.Fatalf("wake check of %s: %v", name, err)
 	}
@@ -130,7 +130,7 @@ func TestWakeTable(t *testing.T) {
 		wakeOn(t, s, "b", 0)
 		ask(t, s, "a", "b", "q")
 		for _, session := range []string{"s-a", "nobody", ""} {
-			_, werr := s.Wake("b", session, false)
+			_, werr := s.Wake("b", session, func() bool { return false })
 			_, derr := s.Deliver("b", session, DeliverRequest{Point: PointPrompt})
 			if werr == nil || derr == nil || werr.Error() != derr.Error() {
 				t.Fatalf("session %q: wake %v, deliver %v", session, werr, derr)
@@ -147,7 +147,7 @@ func TestWakeTable(t *testing.T) {
 			t.Fatal(err)
 		}
 		ask(t, s, "a", "b", "q")
-		if _, err := s.Wake("b", "s-b", false); mustRefuse(t, err, "not_holder") == "" {
+		if _, err := s.Wake("b", "s-b", func() bool { return false }); mustRefuse(t, err, "not_holder") == "" {
 			t.Fatal("no reason")
 		}
 	})
