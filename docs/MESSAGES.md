@@ -329,7 +329,7 @@ Where a session's id comes from depends on its client:
 | --- | --- | --- |
 | Claude Code | `CLAUDE_CODE_SESSION_ID`, which Claude Code gives its MCP servers; it equals the session id its hooks see | In use |
 | OpenCode 2.x | `_meta["ai.opencode/sessionID"]` of each tool call, not the MCP server's environment; it equals the session id OpenCode's plugins see (measured on OpenCode 2.4.2) | In use for `send`, `find` and delivery (aimem's OpenCode plugin) |
-| Codex | `_meta["sessionId"]` of each tool call; it equals the `session_id` Codex's hooks see (measured on codex-cli 0.172.0). The same id inside `_meta["x-codex-turn-metadata"]` is not read, so a Codex that does not send the top-level key is refused as a session without an id | In use for `send`, `find` and delivery (Codex's hooks); a headless run needs the approval below, and the hooks need the person's trust (see "Delivery into a Codex session") |
+| Codex | `_meta["sessionId"]` of each tool call; it equals the `session_id` Codex's hooks see (measured on codex-cli 0.172.0). The same id inside `_meta["x-codex-turn-metadata"]` is not read, so a Codex that does not send the top-level key is refused as a session without an id | In use for `send`, `find` and delivery (Codex's hooks); a woken or headless turn needs the approval in "Letting a woken session reply", and the hooks need the person's trust (see "Delivery into a Codex session") |
 
 The id is read from the source of the client the name is registered for,
 whatever else a request carries: a name registered for OpenCode ignores
@@ -337,22 +337,11 @@ whatever else a request carries: a name registered for OpenCode ignores
 
 **Codex: approving aimem's tools.** A headless `codex exec` refuses an MCP
 tool call that needs approval ("MCP tool call requires approval, but
-approval policy is never"), so `send` and `find` run there only when the
-person approves aimem's tools. There are two ways (both were run on
-codex-cli 0.172.0):
-
-- for one run: `codex exec -c 'mcp_servers.aimem.default_tools_approval_mode="approve"' ...`
-- standing: the key in the table of aimem's server in `~/.codex/config.toml`:
-
-  ```toml
-  [mcp_servers.aimem]
-  default_tools_approval_mode = "approve"
-  ```
-
-The setting approves every tool of aimem's MCP server, not only `send` and
-`find`, and an interactive Codex then stops asking before them too. It
-touches no other server and not Codex's approval policy. It is the
-person's choice: aimem's installers print it and never write it.
+approval policy is never"), and an interactive or woken Codex turn waits
+for an approval nobody gives. `send` and `find` run there without a
+question only where Codex's configuration approves them: see "Letting a
+woken session reply" below for the setting, `aimem permissions`, which
+writes it on the operator's answer, and the form for one headless run.
 
 **Codex: claiming the name.** aimem's `SessionStart` hook claims the name
 for a Codex session at its start and at a resume (`codex exec resume`),
@@ -1112,7 +1101,9 @@ Waking is off for every name until the operator turns it on:
 - `wake on` lets a message wake the name's session. Before you turn it
   on, consider the session's permission mode: a woken turn runs with no
   person present, under the permissions that session already has, and
-  aimem grants it nothing more.
+  aimem grants it nothing more. Its reply needs `send` to run without a
+  question, which is the operator's answer of "Letting a woken session
+  reply" below.
 - `wake bound` is the most wakes of the name in an hour, from 1 to 360;
   the default is 20. The hour is a sliding one.
 - `wake off` stops waking the name. Any caller of the service may turn it
@@ -1171,6 +1162,147 @@ and aimem 0.17.0 moves a store to schema 7 at its first open. aimem
 messages database has schema 7, newer than this binary's 5", and every
 command on names, conversations and messages answers "the messages store
 is unavailable" until the service is upgraded again.
+
+### Letting a woken session reply
+
+A woken turn has no person present, so it can send its reply only when
+its client lets the session call aimem's `send` without asking. Each
+client decides that in its own permission settings, and the operator
+decides it for each client apart: aimem changes such a setting only on
+the operator's answer, and never on its own.
+
+What the answer yes allows: a session of that client may call aimem's two
+message tools without a question. `send` sends messages under the name
+the session holds, to the names it can already address, at the rates the
+waking rules (W1 to W4) and the bounds of conversations allow. `find`
+reads that name's conversations and marks the messages it reads as read.
+The answer allows nothing else: no other tool of aimem (tasks, documents,
+memories), no tool of another server, no command, and no change of the
+client's sandbox, its approval policy for commands, or its permission
+mode. aimem passes no bypass flag. The answer no, or no answer, changes
+nothing in the client's settings.
+
+What aimem writes, the rule each client documents, in the person's
+user-level file only:
+
+| Client | Where | What aimem writes |
+| --- | --- | --- |
+| Claude Code | `~/.claude/settings.json` | `"mcp__aimem__send"` and `"mcp__aimem__find"` at the end of `permissions.allow` |
+| Codex | `~/.codex/config.toml` | the tables `[mcp_servers.aimem.tools.send]` and `[mcp_servers.aimem.tools.find]`, each with `approval_mode = "approve"`, appended at the end of the file under one comment line |
+| OpenCode | nothing | OpenCode's default permissions already allow `aimem_send` and `aimem_find` |
+
+The rules of each client still decide around them:
+
+- **Claude Code** evaluates deny, then ask, then allow, across every
+  settings file: a person's own `deny` or `ask` rule for a tool, in any
+  settings file, still wins. `aimem permissions` reads only the user file,
+  `~/.claude/settings.json`, so it reports such a rule from that file and
+  not one from a project, local or managed settings file. Without the rule,
+  auto mode's classifier refused the call ("Unsanctioned
+  Communication"); with it, a woken session sent its reply in auto,
+  default and dontAsk mode (Claude Code 2.1.337).
+- **Codex**: aimem never writes the server-wide
+  `default_tools_approval_mode`, which would approve every aimem tool.
+  Where a person has it (the line the 0.17.0 notes asked for), the tools
+  count as allowed by the person's own entry, and aimem adds nothing.
+- **OpenCode**: a rule of the person's own that asks or denies the tools
+  still applies; aimem does not read OpenCode's rules to predict it.
+
+The command that shows and changes it:
+
+    aimem permissions
+    aimem permissions allow claude
+    aimem permissions revoke codex
+    aimem permissions allow all
+
+`aimem permissions` shows, per client, whether `send` and `find` run
+without asking and by whose entry ("allowed by aimem", "allowed by your
+own entry", "allowed by aimem and by your own entry", "your own rule
+applies", or "not allowed", where the client asks a person or, with
+nobody to answer, refuses the call), and the answer recorded. Where an
+entry of yours also allows a tool that aimem's entry allows (in Claude
+Code `mcp__aimem`, `mcp__aimem__*` or a second equal entry; in Codex
+`default_tools_approval_mode = "approve"` on aimem's server), revoke
+removes aimem's entry and yours still allows the tool. A `config.toml`
+that starts with a byte-order mark keeps it. `allow` writes aimem's entries where nothing allows a tool yet,
+and changes nothing when it runs again. `revoke` removes exactly the
+entries `allow` wrote and keeps every entry a person added, an identical
+one written before aimem's included. In Codex's `config.toml`, revoke
+removes aimem's two tables only when the file it leaves reads as the
+file before with exactly those tables gone, and differs from it only by
+whole lines of aimem's own: its comment line, the tables' headers, their
+`approval_mode` lines and blank lines between them. It finds the tables
+as aimem wrote them, or by their headers in any form when a table holds
+nothing but its approval; comment and blank lines that introduce the next
+table stay. A table that a person set to another mode is theirs, and
+stays.
+Where aimem's table was changed in a way it cannot undo safely (a key
+added to it, for example), revoke changes nothing, keeps its record,
+and says to remove the tables by hand. The record of the answers and of
+the exact entries aimem wrote is `client-permissions.json` in aimem's
+state directory. A file aimem cannot change safely is left as it was and
+reported: a settings file that is not valid JSON or not UTF-8, a
+`permissions.allow` that is not a list, a `config.toml` that does not
+parse, one where aimem's server or its `tools` is written as an inline
+table or by dotted keys, and a read-only file. Each write
+goes through a temporary file and a rename, so an interruption leaves a
+client's file either as it was or complete. In `config.toml`, every byte
+outside aimem's two tables stays as it was; `settings.json` keeps every
+key and entry in its order, and is written back in its own indentation
+and line endings, with one entry per line, as Claude Code writes it: a
+list written on one line, or a `\u` escape of a printable character,
+comes back in that form, with the same value.
+
+The installers ask. A client install (`install.sh`, `install.ps1`, and
+so the one-line installers) runs `aimem permissions setup` at its end:
+
+- On a terminal it asks once for each of Claude Code and Codex that is
+  installed, which here means that `claude` or `codex` is found on the
+  installer's PATH; for a client it does not find, it prints nothing, and
+  `aimem permissions allow claude` (or `codex`) sets it. It names the
+  tools and what yes allows, and takes no for an answer when the
+  operator just presses Enter. With no answer within 60
+  seconds, or at the end of its input, nothing changes and nothing is
+  recorded, so the next install asks again; after a question with no
+  answer, it asks nothing more in that run, so a line entered late cannot
+  answer the next question. After no it prints one sentence, for example:
+  "Codex: a woken session cannot send its reply: the client asks a person
+  before aimem's send tool runs, or refuses it where nobody can answer;
+  `aimem permissions allow codex` allows send and find without asking."
+- It does not ask again where an answer is recorded, or where a client
+  already allows the tools by a person's own entries, which stay as they
+  are.
+- With no terminal it asks nothing and changes nothing, unless
+  `AIMEM_MESSAGE_TOOLS` gives the answer: a list of clients
+  (`claude,codex`, `all`), which it allows, or `none`, which records the
+  answer no where none is recorded.
+
+```sh
+AIMEM_MESSAGE_TOOLS=claude,codex bash install.sh user
+```
+
+The client uninstall (`install.sh uninstall-user`, `install.ps1
+-UninstallUser`) runs `aimem permissions revoke --forget all` before it
+removes the binary: it takes out aimem's entries and drops the recorded
+answers, so that a later install asks again. A plain `revoke` records
+the answer no, and the installer then does not ask.
+
+**Headless runs.** A headless session has no operator during the
+session, so whatever it needs is set when its home is made, or for each
+run:
+
+- Claude Code, for one run: `claude -p --allowedTools
+  "mcp__aimem__send,mcp__aimem__find" ...`; for a home, the same two
+  entries in `permissions.allow` of that home's settings.
+- Codex, for one run: `codex exec -c
+  'mcp_servers.aimem.tools.send.approval_mode="approve"' -c
+  'mcp_servers.aimem.tools.find.approval_mode="approve"' ...`.
+
+aicrew's member homes do not have it today: aicrew writes a member's
+allow list into the home's `.claude/turn-settings.json` and passes it per
+turn with `--settings` under `--permission-mode dontAsk`, and that list
+holds neither `mcp__aimem__send` nor `mcp__aimem__find`, so a member's
+turn cannot send an aimem message; that is aicrew's matter.
 
 ### The waiter in Claude Code
 
@@ -1591,8 +1723,8 @@ runs under the session's own approval policy and sandbox:
   gives, which keeps it loaded (seen for 80 seconds, until the lab
   declined it; how long Codex keeps it so was not found). Under a policy
   that runs commands without asking, it runs them;
-- with the aimem tools approved, it can also reply and send through
-  aimem.
+- with `send` and `find` approved ("Letting a woken session reply"), it
+  can also reply and send through aimem.
 
 The turn keeps the thread loaded, and its `Stop` arms a new waiter, so a
 further message that may wake, arriving within the unload delay after

@@ -695,13 +695,18 @@ function Install-User {
       [System.IO.File]::AppendAllText($codexToml, "`n[mcp_servers.aimem]`ncommand = `"aimem`"`nargs = [`"mcp`"]`n", $Utf8NoBom)
     }
   }
-  # The approval of aimem's tools is the person's choice: printed, never
-  # written (it would also stop interactive Codex from asking).
-  Say "Codex: a headless codex exec refuses aimem's tools (send, find, ...) unless they are approved: per run -c 'mcp_servers.aimem.default_tools_approval_mode=`"approve`"', or that key under [mcp_servers.aimem] in $(Join-Path $CodexHome 'config.toml') (docs/MESSAGES.md)"
   Say 'Codex wired (first Codex run will ask once to trust the new hooks)'
   Say 'Codex: until a person has trusted these hooks, Codex runs none of them: no message from other agents is delivered and nothing says so (docs/MESSAGES.md)'
 
   & $Exe spool-flush 2>$null | Out-Null
+  # Whether a session may call aimem's message tools (send, find) without
+  # asking is the operator's answer: asked once per client on a console,
+  # default no, or given by AIMEM_MESSAGE_TOOLS; with neither, nothing
+  # changes (docs/MESSAGES.md, "Letting a woken session reply"). aimem
+  # asks only when its input is a console, so a redirected install is
+  # never asked.
+  & $Exe permissions setup
+  if ($LASTEXITCODE -ne 0) { Write-Warning 'aimem permissions setup failed; run it again with: aimem permissions setup' }
   Say 'user install done. Restart running OpenCode, Claude Code, and Codex sessions to activate.'
   Say 'OpenCode 2.x keeps a background server that holds the plugin it loaded: run `opencode service restart` once to load this one.'
 }
@@ -754,6 +759,12 @@ function Wire-Project($dir) {
 function Uninstall-User {
   Unregister-ScheduledTask -TaskName 'aimem-serve' -Confirm:$false -ErrorAction SilentlyContinue
   Unregister-ScheduledTask -TaskName 'aimem-sync' -Confirm:$false -ErrorAction SilentlyContinue
+  # Take out the permission entries aimem wrote while aimem, which reads
+  # its record of them, is still installed; a person's own entries stay.
+  if (Test-Path $Exe) {
+    & $Exe permissions revoke --forget all
+    if ($LASTEXITCODE -ne 0) { Write-Warning "aimem permissions revoke failed; remove aimem's entries by hand (docs/MESSAGES.md)" }
+  }
   Remove-Item $Exe -ErrorAction SilentlyContinue
   Remove-Item (Join-Path $OcPluginDir 'aimem.ts') -ErrorAction SilentlyContinue
   if (Test-Path $ClaudeSettings) {

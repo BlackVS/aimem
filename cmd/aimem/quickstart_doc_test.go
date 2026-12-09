@@ -12,13 +12,14 @@ import (
 // commandUsages are the commands with a usage text of their own; every
 // other command is described in mainUsage.
 var commandUsages = map[string]string{
-	"access":  accessUsage,
-	"docs":    docsUsage,
-	"hub":     hubUsage,
-	"process": processUsage,
-	"project": projectUsage,
-	"skills":  skillsUsage,
-	"token":   tokenUsage,
+	"access":      accessUsage,
+	"docs":        docsUsage,
+	"hub":         hubUsage,
+	"permissions": permissionsUsage,
+	"process":     processUsage,
+	"project":     projectUsage,
+	"skills":      skillsUsage,
+	"token":       tokenUsage,
 }
 
 // docAimemCommands returns every aimem command a guide shows: each line of
