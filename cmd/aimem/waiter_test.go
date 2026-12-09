@@ -749,14 +749,16 @@ func TestDeliverClearsOwed(t *testing.T) {
 // and the waiter armed at the continuation's end stay quiet.
 func TestWaiterOwedClearedAfterArming(t *testing.T) {
 	w := waiterWorld(t, true)
+	clock := useStampClock(t)
 	w.prompt("S1")
-	w.setOwed("S1", time.Now().UTC()) // an earlier waiter's true for B
+	w.setOwed("S1", clock.now().UTC()) // an earlier waiter's true for B
 	w.mail(true, "message B")
 	x := w.waiter("Stop", "S1", nil)
 	x.wait, x.settle = trueOn(nil), refusedSettle
 	gate := gateSettle(t, &x) // X decides after the continuation's end
 	chX := armed(x)
 	token := w.armedAt("S1", "")
+	clock.step() // the Stop's asking begins after the owed answer
 	if out := w.hook("Stop", "S1", nil); !strings.Contains(out, "message B") {
 		t.Fatalf("the end did not deliver B: %q", out)
 	}
