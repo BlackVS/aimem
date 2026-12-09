@@ -17,6 +17,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"aimem/internal/msgstore"
@@ -27,10 +28,19 @@ import (
 )
 
 // stampNow is the clock of the two times the waiter's rule compares: the
-// answer's (the waiter) and the asking's (the delivery). Tests replace it
-// with one clock they step, so that the order of the two does not depend on
-// two reads of the wall clock falling in different ticks.
-var stampNow = time.Now
+// answer's (the waiter) and the asking's (the delivery). It is the wall
+// clock unless a test set stampClockOverride to one clock it steps, so that
+// the order of the two does not depend on two reads of the wall clock
+// falling in different ticks. The override is atomic: a waiter of an
+// earlier test may still read the clock while a test sets it.
+func stampNow() time.Time {
+	if f := stampClockOverride.Load(); f != nil {
+		return (*f)()
+	}
+	return time.Now()
+}
+
+var stampClockOverride atomic.Pointer[func() time.Time]
 
 // waiterLine is the one line that wakes a session. It is fixed text: it
 // carries nothing of a message and asks the model for nothing.

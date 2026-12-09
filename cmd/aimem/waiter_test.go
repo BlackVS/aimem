@@ -520,8 +520,9 @@ type stampClock struct{ at atomic.Int64 }
 func useStampClock(t *testing.T) *stampClock {
 	c := &stampClock{}
 	c.at.Store(time.Now().UnixNano())
-	stampNow = c.now
-	t.Cleanup(func() { stampNow = time.Now })
+	now := c.now
+	stampClockOverride.Store(&now)
+	t.Cleanup(func() { stampClockOverride.Store(nil) })
 	return c
 }
 
