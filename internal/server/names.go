@@ -266,6 +266,7 @@ func (s *Server) claimName(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("name claimed", "name", n.Name, "claim_generation", n.Claim)
+	s.turns.forget(n.Name, req.Session) // a session that lost the name, in a turn or not, leaves no mark
 	s.waits.signal()
 	s.ok(w, n)
 }

@@ -1177,9 +1177,13 @@ prompt or end of a turn, or until a waiter's request says idle, as the
 waiter's own state does. OpenCode's turn is read from the session's
 `time.idle`, a field its plugin documentation does not describe
 (observed on OpenCode 2.4.2), at each asking of the wait, so a stale
-mark lasts at most one asking (about 60 seconds); where the field is
-missing or of another shape, the request carries no turn, and a message
-during an OpenCode turn is then recorded as a wake and counts.
+mark lasts at most one asking (about 60 seconds); where the field cannot
+be read (a failed read, a missing field, one of another shape, or an
+older plugin), the request says idle, and a message during an OpenCode
+turn is then recorded as a wake and counts, as before. A waiter reads
+its turn before it sends the request, so a prompt that comes between
+the reading and the request's arrival is overwritten by the older idle,
+and a message in that turn is a counted wake, as before.
 
 `updated_by` in the settings is the OS user that runs the service. When
 an agent's session turns waking off, it reads

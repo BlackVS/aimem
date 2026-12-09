@@ -138,6 +138,9 @@ func TestWaitTurnPerSession(t *testing.T) {
 	if w := deliverAt(s, "s-other", "prompt", msgstore.MarkRunning); w.Code != 403 {
 		t.Fatalf("a delivery without the claim: %d %s", w.Code, w.Body)
 	}
+	if len(s.turns.m) != 0 {
+		t.Fatalf("a refused session left a mark: %v", s.turns.m)
+	}
 	ask2b(t, s, "q")
 	if w := waitOnce(s, "s-b", ""); w.Body.String() != waitsTrue {
 		t.Fatalf("the holder: %s", w.Body)
@@ -169,5 +172,26 @@ func TestTurnBoardHoldsOnlyTurns(t *testing.T) {
 	b.set("b", "s2", "")
 	if b.running("b", "s1") || !b.running("b", "s2") || b.running("b", "s3") || len(b.m) != 1 {
 		t.Fatalf("board: %v", b.m)
+	}
+}
+
+// A session that loses the name leaves no mark: a new claim drops the old
+// session's turn, so the board does not keep sessions that ended in a turn.
+func TestWaitTurnDroppedAtANewClaim(t *testing.T) {
+	s, db := wakeWorld(t)
+	db.SetWake("b", true, "op")
+	deliverAt(s, "s-b", "prompt", msgstore.MarkRunning)
+	if !s.turns.running("b", "s-b") {
+		t.Fatal("the prompt did not mark the turn")
+	}
+	if w := local(s, "POST", "/v1/names/b/claim", `{"key":"k-b","session":"s-new","take_over":true}`); w.Code != 200 {
+		t.Fatalf("claim: %d %s", w.Code, w.Body)
+	}
+	if len(s.turns.m) != 0 {
+		t.Fatalf("after the new claim: %v", s.turns.m)
+	}
+	ask2b(t, s, "q")
+	if w := waitOnce(s, "s-new", ""); w.Body.String() != waitsTrue {
+		t.Fatalf("the new session: %s", w.Body)
 	}
 }

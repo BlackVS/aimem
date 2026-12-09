@@ -98,6 +98,18 @@ func (b *turnBoard) set(name, session, mark string) {
 	b.m[k] = true
 }
 
+// forget drops every mark of name but except's: a new claim of the name,
+// or a session the store refused, leaves no turn behind ("" drops all).
+func (b *turnBoard) forget(name, except string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for k := range b.m {
+		if k[0] == name && k[1] != except {
+			delete(b.m, k)
+		}
+	}
+}
+
 // running reports whether name's session is in a turn by the latest mark.
 func (b *turnBoard) running(name, session string) bool {
 	b.mu.Lock()
@@ -159,11 +171,16 @@ func (s *Server) waitMessage(w http.ResponseWriter, r *http.Request) {
 	http.NewResponseController(w).SetWriteDeadline(end.Add(LocalDeadline))
 	answer := func(waits bool) { s.ok(w, map[string]bool{"waits": waits}) }
 	// A mark is kept per session, so one from a session that does not
-	// hold the name, which Wake then refuses, reads for no other session.
+	// hold the name reads for no other session; Wake refuses it, and the
+	// mark is dropped then.
 	s.turns.set(name, session, req.Turn)
 	for first := true; ; first = false {
 		changed, stopped := s.waits.next()
 		a, err := db.Wake(name, session, s.turns.running(name, session))
+		var ref *msgstore.Refusal
+		if errors.As(err, &ref) {
+			s.turns.set(name, session, msgstore.MarkIdle) // the session does not hold the name: no turn of it stays
+		}
 		switch {
 		case err != nil && first:
 			s.nameError(w, err)
@@ -171,8 +188,7 @@ func (s *Server) waitMessage(w http.ResponseWriter, r *http.Request) {
 		case err != nil:
 			// The claim was taken over or the store failed while the
 			// request was open: nothing waits for this session.
-			var ref *msgstore.Refusal
-			if !errors.As(err, &ref) {
+			if ref == nil {
 				s.log.Error("wake check", "name", name, "err", err)
 			}
 			answer(false)

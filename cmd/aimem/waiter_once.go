@@ -4,7 +4,9 @@ package main
 // (docs/MESSAGES.md, "The waiter in OpenCode"). The plugin runs it as a
 // child, gives it one JSON line {"session_id","cwd","turn"} on stdin and
 // keeps stdin open; "turn", the session's status as the plugin read it from
-// OpenCode, is optional. It asks POST /v1/messages/wait once and prints one word:
+// OpenCode, is optional. It asks POST /v1/messages/wait once, with the turn
+// running only when the plugin read running and idle otherwise, and prints
+// one word:
 //
 //	waits        the service answered true and recorded the wake
 //	none         the service answered false
@@ -85,8 +87,12 @@ func runWaiterOnce(env onceEnv) (word string, code int) {
 		Session string `json:"session_id"`
 		Cwd     string `json:"cwd"`
 		// Turn is the plugin's reading of OpenCode's own status of the
-		// session; any other value than running or idle, or none, is not
-		// passed on, and the service then reads the session idle.
+		// session. Only running is passed on as running; idle, none (a
+		// failed read, a missing field, an older plugin) or any other value
+		// is sent as idle. The labelled asks mark the session running and
+		// an OpenCode turn that fails sends no stop, so an asking that
+		// carried nothing would leave the idle session read as in a turn;
+		// idle gives v0.18.0's counted yes instead.
 		Turn any `json:"turn"`
 	}
 	if json.Unmarshal(line, &req) != nil || msgstore.ValidSession(req.Session) != nil || req.Cwd == "" {
@@ -117,8 +123,8 @@ func runWaiterOnce(env onceEnv) (word string, code int) {
 		close(gone)
 		cancel()
 	}()
-	body := map[string]any{"name": id.Name, "session": req.Session, "wait_seconds": env.ask}
-	if t, ok := req.Turn.(string); ok && (t == msgstore.MarkRunning || t == msgstore.MarkIdle) {
+	body := map[string]any{"name": id.Name, "session": req.Session, "wait_seconds": env.ask, "turn": msgstore.MarkIdle}
+	if t, ok := req.Turn.(string); ok && t == msgstore.MarkRunning {
 		body["turn"] = t
 	}
 	status, data, err := env.wait(ctx, body)

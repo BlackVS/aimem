@@ -1146,8 +1146,8 @@ async function setupV2(ctx: any) {
   // It reads the field the journal reads after a stream gap (time.idle of
   // ctx.session.get, observed on OpenCode 2.4.2; OpenCode's plugin
   // documentation does not describe it). A failed read, a missing field or
-  // one of another shape gives undefined: the asking then carries no turn,
-  // and the service reads the session idle, never running.
+  // one of another shape gives undefined: `aimem waiter --once` then asks
+  // with idle, so the service reads the session idle, never running.
   const turnNow = async (sid: string): Promise<"running" | "idle" | undefined> => {
     try {
       const res: any = await ctx.session.get({ sessionID: sid })
