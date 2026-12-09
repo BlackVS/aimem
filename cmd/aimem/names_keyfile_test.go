@@ -289,6 +289,9 @@ func TestReissueAfterARegistrationIntoTheSamePath(t *testing.T) {
 	var once sync.Once
 	beforeKeyRename = func() { once.Do(func() { close(paused); <-resume }) }
 	t.Cleanup(func() { beforeKeyRename = func() {} })
+	// A fatal exit below still lets the paused registration go on.
+	letGo := sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(letGo)
 	keyLockForever(t)
 	regDone := make(chan error, 1)
 	go func() {
@@ -313,7 +316,7 @@ func TestReissueAfterARegistrationIntoTheSamePath(t *testing.T) {
 	case <-time.After(hangGuard):
 		t.Fatal("the reissue never reached the key file's lock")
 	}
-	close(resume)
+	letGo()
 	if err := <-regDone; err != nil {
 		t.Fatal(err)
 	}

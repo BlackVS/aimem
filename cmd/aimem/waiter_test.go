@@ -155,16 +155,21 @@ func answer(t *testing.T, ch <-chan bool) bool {
 
 // settleGate holds a waiter's settle until the test opens it: until then
 // the settle's clock stands at a time before the arming, so the settle has
-// not passed however long the test takes; once open, it has.
+// not passed however long the test takes; once open, it has. It also
+// tells when the waiter has entered its settle: the service answered it
+// and it now waits for the turn's verdict.
 type settleGate struct {
-	t0   time.Time
-	open chan struct{}
-	once sync.Once
+	t0      time.Time
+	open    chan struct{}
+	once    sync.Once
+	entered chan struct{}
+	inOnce  sync.Once
 }
 
 func gateSettle(t *testing.T, env *waiterEnv) *settleGate {
-	g := &settleGate{t0: time.Now(), open: make(chan struct{})}
+	g := &settleGate{t0: time.Now(), open: make(chan struct{}), entered: make(chan struct{})}
 	env.now = func() time.Time {
+		g.inOnce.Do(func() { close(g.entered) })
 		select {
 		case <-g.open:
 			return time.Now().Add(time.Hour)
@@ -178,6 +183,19 @@ func gateSettle(t *testing.T, env *waiterEnv) *settleGate {
 }
 
 func (g *settleGate) release() { g.once.Do(func() { close(g.open) }) }
+
+// waitEntered waits until the waiter has entered its settle; a waiter
+// that ends first decided without it.
+func (g *settleGate) waitEntered(t *testing.T, ch <-chan bool) {
+	t.Helper()
+	select {
+	case <-g.entered:
+	case v := <-ch:
+		t.Fatalf("the waiter ended (%v) without waiting out its settle", v)
+	case <-time.After(hangGuard):
+		t.Fatalf("the waiter did not enter its settle within %s", hangGuard)
+	}
+}
 
 // neverAsks is a request that fails the test: the waiter must not ask.
 func neverAsks(t *testing.T) func(context.Context, any) (int, []byte, error) {
@@ -240,13 +258,30 @@ func TestWaiterOff(t *testing.T) {
 	w.mail(true, "off text")
 	env := w.waiter("Stop", "S1", nil)
 	env.life = 2500 * time.Millisecond
-	start := time.Now()
+	// Each request is held open by the service until its wait_seconds (1 s)
+	// and answered false, so a life of 2.5 s has room for at most three. A
+	// waiter that spun, or a service that answered at once, asks many more.
+	// A pause of the machine can only make fewer, down to none when it
+	// outlasts the life; every request made is answered false.
+	var calls atomic.Int32
+	var answers sync.Map
+	env.wait = func(ctx context.Context, body any) (int, []byte, error) {
+		code, data, err := socketWait(ctx, body)
+		answers.Store(calls.Add(1), fmt.Sprintf("%d %s %v", code, strings.TrimSpace(string(data)), err))
+		return code, data, err
+	}
 	if answer(t, armed(env)) {
 		t.Fatal("woke with waking off")
 	}
-	if took := time.Since(start); took < 2*time.Second {
-		t.Fatalf("ended after %s, before its time: a waiter with waking off spun", took)
+	if n := calls.Load(); n > 3 {
+		t.Fatalf("%d requests in a life of %s: a waiter with waking off spun", n, env.life)
 	}
+	answers.Range(func(k, v any) bool {
+		if v != `200 {"waits":false} <nil>` {
+			t.Fatalf("request %v was answered %s, not false after its wait", k, v)
+		}
+		return true
+	})
 	if r := w.wakes(); len(r) != 0 {
 		t.Fatalf("recorded with waking off: %+v", r)
 	}
@@ -367,7 +402,10 @@ func TestWaiterAndARefusedEnd(t *testing.T) {
 	env.settle = refusedSettle
 	gate := gateSettle(t, &env)
 	ch := armed(env) // the message waits already: true at once
-	w.armedAt("S1", "")
+	// The Stop runs only once the waiter has its true and waits in the
+	// settle: a waiter the machine paused before it asked would otherwise
+	// find the message delivered.
+	gate.waitEntered(t, ch)
 	silent(t, ch, refusedSettle/3)
 	out := w.hook("Stop", "S1", nil) // the delivery refuses the end
 	if !strings.Contains(out, `"decision":"block"`) {
@@ -808,6 +846,7 @@ func TestWaiterOldWaiterAtARefusedEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(release) // true now, before the delivery's running write
+	gate.waitEntered(t, ch)
 	silent(t, ch, refusedSettle/3)
 	w.mail(true, "old waiter text")
 	if out := w.hook("Stop", "S1", nil); !strings.Contains(out, `"decision":"block"`) {
@@ -993,18 +1032,23 @@ func TestWaiterServiceRestarts(t *testing.T) {
 	if !answer(t, armed(env)) || calls.Load() != 6 {
 		t.Fatalf("after a restart: %d calls", calls.Load())
 	}
+	// A service that stays away: the waiter ends, and not before its retry
+	// time has passed since the first failed request was made. A pause can
+	// only lengthen that time; it may leave a single request.
 	env = w.waiter("Stop", "S1", nil)
 	calls.Store(0)
+	var firstFailed atomic.Int64
 	env.wait = func(context.Context, any) (int, []byte, error) {
 		calls.Add(1)
+		firstFailed.CompareAndSwap(0, time.Now().UnixNano())
 		return 0, nil, errors.New("dial: connection refused")
 	}
-	start := time.Now()
 	if answer(t, armed(env)) {
 		t.Fatal("woke with no service")
 	}
-	if took := time.Since(start); took < env.retryFor || calls.Load() < 2 {
-		t.Fatalf("gave up after %s and %d calls", took, calls.Load())
+	ended := time.Now()
+	if f := firstFailed.Load(); f == 0 || ended.Sub(time.Unix(0, f)) < env.retryFor {
+		t.Fatalf("gave up %s after the first failed request (%d calls), before its retry time %s", ended.Sub(time.Unix(0, f)), calls.Load(), env.retryFor)
 	}
 }
 
