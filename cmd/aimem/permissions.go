@@ -310,14 +310,21 @@ func permSetup(env permEnv) error {
 			fmt.Fprintf(env.out, "\n%s: no answer; nothing changed.\n%s\n", clientperm.Title(c), permSummary(s))
 			continue
 		}
-		if a := strings.ToLower(strings.TrimSpace(termReplies.ReplaceAllString(line, ""))); a == "y" || a == "yes" {
+		switch permAnswer(line) {
+		case permYes:
 			s, err := clientperm.Allow(env.paths, c, env.now())
 			if err != nil {
 				failed = true
-				fmt.Fprintf(env.out, "%s: %v\n", clientperm.Title(c), err)
+				fmt.Fprintf(env.out, "%s: the answer yes could not be recorded: %v\n", clientperm.Title(c), err)
 				continue
 			}
 			fmt.Fprintln(env.out, permSummary(s))
+			continue
+		case permUnread:
+			// The line's bytes are not echoed: they may hold a terminal's
+			// control sequences.
+			fmt.Fprintf(env.out, "%s: the answer was not read as y, yes, n or no; nothing changed. `aimem permissions allow %s` allows send and find, and the next `aimem permissions setup` at a terminal asks again.\n%s\n",
+				clientperm.Title(c), c, permSummary(s))
 			continue
 		}
 		if err := clientperm.Decline(env.paths, c, env.now()); err != nil {
@@ -333,9 +340,37 @@ func permSetup(env permEnv) error {
 	return nil
 }
 
-// termReplies matches a terminal's replies to the color and cursor queries
-// a terminal library sends at start, which can land in the answer line.
-var termReplies = regexp.MustCompile(`\x1b(\][^\x07\x1b]*(\x07|\x1b\\)|\[[0-9;?]*[A-Za-z])`)
+// termReplies matches a terminal's replies to the queries a shell, a prompt
+// or a terminal library sends at start, which can land in the answer line:
+// every complete control sequence (CSI with any parameter and intermediate
+// bytes), string (OSC, DCS, SOS, PM, APC, ended by BEL or ST) and SS3.
+var termReplies = regexp.MustCompile(`\x1b(?:\[[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]|[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\)|O[\x40-\x7e])`)
+
+type permReply int
+
+const (
+	permUnread permReply = iota
+	permYes
+	permNo
+)
+
+// permAnswer reads a typed line. Only y, yes, n, no (any case, spaces
+// around) and an empty line are answers; an empty line is no only when no
+// terminal reply was removed from it, since a cut reply ending in "ESC ["
+// or "ESC O" takes the typed letter as its final byte. Anything else,
+// control bytes included, is not read as an answer.
+func permAnswer(line string) permReply {
+	rest := termReplies.ReplaceAllString(line, "")
+	switch a := strings.ToLower(strings.TrimSpace(rest)); {
+	case a == "y" || a == "yes":
+		return permYes
+	case a == "n" || a == "no":
+		return permNo
+	case a == "" && rest == line:
+		return permNo
+	}
+	return permUnread
+}
 
 // readLines reads in line by line in the background; the channel closes
 // at the end of the input. Its reader may stay blocked on a terminal when

@@ -233,6 +233,82 @@ func TestPermissionsSetupIgnoresTerminalReplies(t *testing.T) {
 	}
 }
 
+// The table of typed lines (PR description): only y, yes, n, no and a line
+// that is empty with nothing removed from it are answers; a terminal's
+// complete replies around the letter are removed; anything else, control
+// bytes and a reply that swallowed the letter included, is not read.
+func TestPermissionsAnswerTable(t *testing.T) {
+	for _, c := range []struct {
+		name, line string
+		want       permReply
+	}{
+		{"empty", "\n", permNo},
+		{"spaces and CR", "  \r\n", permNo},
+		{"y", "y\n", permYes},
+		{"Y with spaces", " Y \r\n", permYes},
+		{"yes", "yes\n", permYes},
+		{"YES", "YES\n", permYes},
+		{"n", "n\n", permNo},
+		{"no", "No\n", permNo},
+		{"other text", "maybe\n", permUnread},
+		{"yy", "yy\n", permUnread},
+		{"nope", "nope\n", permUnread},
+		{"y with a period", "y.\n", permUnread},
+		{"OSC 11 reply ended by ST, then y", "\x1b]11;rgb:0000/0000/0000\x1b\\y\n", permYes},
+		{"OSC 11 reply ended by BEL, then y", "\x1b]11;rgb:0000/0000/0000\x07y\n", permYes},
+		{"CPR, then y", "\x1b[24;1Ry\n", permYes},
+		{"DA1 reply, then y", "\x1b[?62;22cy\n", permYes},
+		{"DA2 reply, then y", "\x1b[>0;276;0cy\n", permYes},
+		{"y, then a DA2 reply", "y\x1b[>1;10;0c\n", permYes},
+		{"XTVERSION reply (DCS), then y", "\x1bP>|xterm(390)\x1b\\y\n", permYes},
+		{"DECRQM reply, then y", "\x1b[?2026;2$yy\n", permYes},
+		{"bracketed paste around y", "\x1b[200~y\x1b[201~\n", permYes},
+		{"SS3, then n", "\x1bOPn\n", permNo},
+		{"DA2 reply, then n", "\x1b[>0;276;0cn\n", permNo},
+		{"a reply alone", "\x1b[>0;276;0c\n", permUnread},
+		{"a cut CSI that swallowed y", "\x1b[y\n", permUnread},
+		{"a cut SS3 that swallowed y", "\x1bOy\n", permUnread},
+		{"a cut CSI that swallowed the y of yes", "\x1b[yes\n", permUnread},
+		{"a cut OSC reply, then y", "\x1b]11;rgb:0000/0000/0000y\n", permUnread},
+		{"a bare ESC, then y", "\x1by\n", permUnread},
+		{"NUL, then y", "\x00y\n", permUnread},
+		{"ETX, then y", "\x03y\n", permUnread},
+		{"DEL, then n", "\x7fn\n", permUnread},
+		{"a BOM, then y", "\xef\xbb\xbfy\n", permUnread},
+		// The bytes of a fresh login on a test host: the lead byte of a
+		// two-byte UTF-8 letter left before the typed y.
+		{"a half UTF-8 letter, then y", "\xd0y\n", permUnread},
+		{"y, then a half UTF-8 letter", "y\xd0\n", permUnread},
+		{"the Cyrillic letter on the y key", "\xd0\xbd\n", permUnread},
+		{"the Cyrillic letter on the y key, then y", "\xd0\xbdy\n", permUnread},
+		{"a caret echo of a reply", "^[[>0;276;0cy\n", permUnread},
+	} {
+		if got := permAnswer(c.line); got != c.want {
+			t.Errorf("%s (%q): %d, want %d", c.name, c.line, got, c.want)
+		}
+	}
+}
+
+// A line not read as an answer writes nothing, says so without echoing
+// its bytes, lets the next client be asked, and the next setup asks again.
+func TestPermissionsSetupUnreadAnswer(t *testing.T) {
+	w := newPermWorld(t)
+	out := w.run(t, true, "\x1b[y\nn\n", "setup")
+	untouched(t, w)
+	if strings.Contains(out, "\x1b") ||
+		!strings.Contains(out, "Claude Code: the answer was not read as y, yes, n or no; nothing changed. `aimem permissions allow claude` allows send and find, and the next `aimem permissions setup` at a terminal asks again.") ||
+		!strings.Contains(out, permRefused("claude")) || !strings.Contains(out, permQuestion("codex")) {
+		t.Fatalf("setup:\n%s", out)
+	}
+	rec, _ := os.ReadFile(w.paths.Record)
+	if strings.Contains(string(rec), "claude") || !strings.Contains(string(rec), "codex") {
+		t.Fatalf("record:\n%s", rec)
+	}
+	if out := w.run(t, true, "y\n", "setup"); !strings.Contains(out, permQuestion("claude")) || !strings.Contains(w.files(t), "mcp__aimem__send") {
+		t.Fatalf("the next setup did not ask again:\n%s", out)
+	}
+}
+
 // The uninstall's revoke --forget takes out aimem's entries and the
 // recorded answer, so the next install asks again.
 func TestPermissionsRevokeForgetAsksAgain(t *testing.T) {
@@ -328,6 +404,39 @@ func TestPermissionsSummaryMixedOwners(t *testing.T) {
 // answered, and setup fails at the end.
 func TestPermissionsSetupGoesOnAfterAFailedNo(t *testing.T) {
 	w := newPermWorld(t)
+	unwritableRecord(t, w)
+	out, err := w.setup("n\nn\n")
+	if err == nil || strings.Count(out, "the answer no could not be recorded") != 2 {
+		t.Fatalf("setup: %v\n%s", err, out)
+	}
+	untouched(t, w)
+}
+
+// The failure names the answer that was typed: a yes is never reported as
+// "the answer no", and an empty line, which is no, is.
+func TestPermissionsSetupFailureNamesTheAnswer(t *testing.T) {
+	w := newPermWorld(t)
+	unwritableRecord(t, w)
+	out, err := w.setup("y\n\n")
+	if err == nil || !strings.Contains(out, "Claude Code: the answer yes could not be recorded: ") ||
+		!strings.Contains(out, "Codex: the answer no could not be recorded: ") || strings.Count(out, "could not be recorded") != 2 {
+		t.Fatalf("setup: %v\n%s", err, out)
+	}
+}
+
+// setup runs setup at a terminal with input, and returns what it printed.
+func (w *permWorld) setup(input string) (string, error) {
+	var out bytes.Buffer
+	err := runPermissions([]string{"setup"}, permEnv{
+		paths: w.paths, getenv: func(string) string { return "" }, in: strings.NewReader(input), out: &out, terminal: true,
+		present: func(string) bool { return true }, now: time.Now, wait: time.Minute,
+	})
+	return out.String(), err
+}
+
+// unwritableRecord leaves the record readable but not replaceable.
+func unwritableRecord(t *testing.T, w *permWorld) {
+	t.Helper()
 	dir := filepath.Dir(w.paths.Record)
 	os.MkdirAll(dir, 0o755)
 	if err := os.WriteFile(w.paths.Record, []byte("{\"clients\": {}}\n"), 0o644); err != nil {
@@ -350,15 +459,6 @@ func TestPermissionsSetupGoesOnAfterAFailedNo(t *testing.T) {
 			t.Skip("the directory stays writable here (running as root)")
 		}
 	}
-	var out bytes.Buffer
-	err := runPermissions([]string{"setup"}, permEnv{
-		paths: w.paths, getenv: func(string) string { return "" }, in: strings.NewReader("n\nn\n"), out: &out, terminal: true,
-		present: func(string) bool { return true }, now: time.Now, wait: time.Minute,
-	})
-	if err == nil || strings.Count(out.String(), "the answer no could not be recorded") != 2 {
-		t.Fatalf("setup: %v\n%s", err, out.String())
-	}
-	untouched(t, w)
 }
 
 // TestPermissionsSummaryCells prints the summary for every pair of tool

@@ -1261,7 +1261,11 @@ so the one-line installers) runs `aimem permissions setup` at its end:
   installer's PATH; for a client it does not find, it prints nothing, and
   `aimem permissions allow claude` (or `codex`) sets it. It names the
   tools and what yes allows, and takes no for an answer when the
-  operator just presses Enter. With no answer within 60
+  operator just presses Enter. Only `y`, `yes`, `n`, `no` (in any case)
+  and an empty line are answers; a terminal's replies to a shell's
+  queries that land on the same line are removed first. Any other line
+  is not read as an answer: nothing changes and nothing is recorded, the
+  next client is still asked, and the next install asks again. With no answer within 60
   seconds, or at the end of its input, nothing changes and nothing is
   recorded, so the next install asks again; after a question with no
   answer, it asks nothing more in that run, so a line entered late cannot
