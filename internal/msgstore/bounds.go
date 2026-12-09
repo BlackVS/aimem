@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -211,6 +212,9 @@ VALUES(?,?,?,?,?,?,?,1,?,'','',0)`, conv, b.Name, b.Kind, key, b.Limit, from, no
 	if err != nil {
 		return err
 	}
+	if _, err := tx.Exec(`INSERT INTO hold_refused(hold, name) VALUES(?, ?)`, id, from); err != nil {
+		return err
+	}
 	if err := s.step("hold"); err != nil {
 		return err
 	}
@@ -221,7 +225,7 @@ VALUES(?,?,?,?,?,?,?,1,?,'','',0)`, conv, b.Name, b.Kind, key, b.Limit, from, no
 	text := fmt.Sprintf("This conversation is held: %s reached the bound %s (%d). Every send to it is refused until the operator releases it with `aimem conversations release %s`. Reading is not held. Do not answer this notice.",
 		Address(from), b.Name, b.Limit, ConversationAddress(conv))
 	if _, err := tx.Exec(`INSERT INTO messages(conv, seq, id, sender, to_all, subject, body, reply_to, important, reply_required, reply_by, refs, retry_key, content_digest, at, depth)
-VALUES(?,?,?,?,1,?,?,0,1,0,'','[]',?,'',?,0)`, conv, seq, uuidv7.New(), ServiceSender, "conversation held", text, "hold-"+strconv.FormatInt(id, 10), now); err != nil {
+VALUES(?,?,?,?,1,?,?,0,1,0,'','[]',?,'',?,0)`, conv, seq, uuidv7.New(), ServiceSender, "conversation held", text, holdNoticeKey(id), now); err != nil {
 		return err
 	}
 	names, err := participants(tx, conv)
@@ -237,11 +241,15 @@ VALUES(?,?,?,?,1,?,?,0,1,0,'','[]',?,'',?,0)`, conv, seq, uuidv7.New(), ServiceS
 	return err
 }
 
-// countRefused records one more send refused by the hold id. Its error is
-// the write's, which rolls the transaction back; the refusal itself is the
+// countRefused records one more send refused by the hold id, and that
+// from's send was refused, for the notice of the release. Its error is the
+// write's, which rolls the transaction back; the refusal itself is the
 // caller's to return after the commit.
-func (s *Store) countRefused(tx *sql.Tx, id int64) error {
+func (s *Store) countRefused(tx *sql.Tx, id int64, from string) error {
 	if _, err := tx.Exec(`UPDATE holds SET refused = refused + 1, last_refused = ? WHERE id = ?`, s.now(), id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO hold_refused(hold, name) VALUES(?, ?) ON CONFLICT DO NOTHING`, id, from); err != nil {
 		return err
 	}
 	return s.step("refused") // after the write, so a failure here proves the rollback
@@ -250,7 +258,10 @@ func (s *Store) countRefused(tx *sql.Tx, id int64) error {
 // Release ends a conversation's hold. It is the operator's: no tool an
 // agent has calls it. The depth of the next reply counts from here, and
 // when the hold came from a rate bound, the minute and the hour counts of
-// the key that held start from here too; no other count is touched.
+// the key that held start from here too; no other count is touched. The
+// hold's notice is no longer true, so where it was not read it expires;
+// each name whose send the hold refused, and that is still a participant,
+// gets the notice of the release.
 func (s *Store) Release(addr, actor string) (Hold, error) {
 	num, err := ParseConversation(addr)
 	if err != nil {
@@ -280,6 +291,14 @@ func (s *Store) Release(addr, actor string) (Hold, error) {
 			if _, err := tx.Exec(`INSERT INTO count_starts(kind, key, at) VALUES(?,?,?) ON CONFLICT(kind, key) DO UPDATE SET at = excluded.at`, kind, key, now); err != nil {
 				return err
 			}
+		}
+		if _, err := tx.Exec(`UPDATE recipients SET status = 'expired', reason = ?, updated_at = ?
+WHERE conv = ? AND seq = (SELECT seq FROM messages WHERE conv = ? AND sender = ? AND retry_key = ?) AND status IN ('accepted','delivered','noticed')`,
+			"the hold was released", now, num, num, ServiceSender, holdNoticeKey(id)); err != nil {
+			return err
+		}
+		if err := releaseNotice(tx, now, num, id); err != nil {
+			return err
 		}
 		out, err = scanHold(tx.QueryRow(`SELECT `+holdColumns+` FROM holds WHERE id = ?`, id))
 		return err
@@ -353,5 +372,67 @@ CREATE TABLE count_starts(
  at TEXT NOT NULL,
  PRIMARY KEY(kind, key)
 );`)
+	return err
+}
+
+// holdNoticeKey and releaseNoticeKey are the retry keys of the service's
+// notices of hold id: they tell the notices apart from each other and from
+// every agent's message, whose sender is never ServiceSender.
+func holdNoticeKey(id int64) string    { return "hold-" + strconv.FormatInt(id, 10) }
+func releaseNoticeKey(id int64) string { return "release-" + strconv.FormatInt(id, 10) }
+
+// releaseNotice writes the notice of hold id's release to each name whose
+// send the hold refused and that is still a participant; with none, it
+// writes nothing. The notice is the service's, outside every bound: Send's
+// check of the bounds is the only place a hold is made, and the counts of
+// a sender, a pair and a conversation leave ServiceSender out. It is
+// important, so it wakes by W1 and W2 within the name's bound (W3), and its
+// depth is 0, as the hold's notice has.
+func releaseNotice(tx *sql.Tx, now string, conv, id int64) error {
+	rows, err := tx.Query(`SELECT name FROM hold_refused WHERE hold = ? ORDER BY name`, id)
+	if err != nil {
+		return err
+	}
+	var refused []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			rows.Close()
+			return err
+		}
+		refused = append(refused, n)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	current, err := participants(tx, conv)
+	if err != nil {
+		return err
+	}
+	var to []string
+	for _, n := range refused {
+		if slices.Contains(current, n) {
+			to = append(to, n)
+		}
+	}
+	if len(to) == 0 {
+		return nil
+	}
+	var seq int64
+	if err := tx.QueryRow(`SELECT next_seq FROM conversations WHERE num = ?`, conv).Scan(&seq); err != nil {
+		return err
+	}
+	const text = "This conversation is released: sends to it are accepted again. Your send to it was refused while it was held and was not delivered; send it again if it is still needed. Do not answer this notice."
+	if _, err := tx.Exec(`INSERT INTO messages(conv, seq, id, sender, to_all, subject, body, reply_to, important, reply_required, reply_by, refs, retry_key, content_digest, at, depth)
+VALUES(?,?,?,?,0,?,?,0,1,0,'','[]',?,'',?,0)`, conv, seq, uuidv7.New(), ServiceSender, "conversation released", text, releaseNoticeKey(id), now); err != nil {
+		return err
+	}
+	for _, n := range to {
+		if _, err := tx.Exec(`INSERT INTO recipients(conv, seq, name, status, reason, updated_at) VALUES(?,?,?,'accepted','',?)`, conv, seq, n, now); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(`UPDATE conversations SET next_seq = next_seq + 1 WHERE num = ?`, conv)
 	return err
 }

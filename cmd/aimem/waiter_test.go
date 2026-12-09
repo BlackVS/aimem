@@ -284,7 +284,9 @@ func TestWaiterOff(t *testing.T) {
 	if n := woke.Load(); n != 0 {
 		t.Fatalf("%d requests were answered true with waking off", n)
 	}
-	if r := w.wakes(); len(r) != 0 {
+	// The message is recorded as met by waking off, and counts toward
+	// nothing.
+	if r := w.wakes(); len(r) != 1 || r[0].Reason != msgstore.WakeOffReason || r[0].Wake != 0 {
 		t.Fatalf("recorded with waking off: %+v", r)
 	}
 }
@@ -342,20 +344,34 @@ func TestWaiterOrdinaryMessage(t *testing.T) {
 // turn's end leaves without a line; the running turn's end delivers it.
 func TestWaiterLeavesARunningTurn(t *testing.T) {
 	w := waiterWorld(t, true)
-	ch := armed(w.waiter("Stop", "S1", nil))
+	env := w.waiter("Stop", "S1", nil)
+	env.life = 4 * time.Second
+	ch := armed(env)
 	w.armedAt("S1", "")
 	time.Sleep(testSettle)
-	w.prompt("S1") // a turn starts: the delivery marks it running
+	w.prompt("S1") // a turn starts: the delivery marks it running, here and in the service
 	if w.turn("S1") != waitstate.Running {
 		t.Fatal("the prompt did not mark the turn running")
 	}
 	w.mail(true, "mid-turn text")
-	if answer(t, ch) {
-		t.Fatal("the waiter put a line into a running turn")
+	// The service reads the session in a turn: it answers nothing, and
+	// records the message as met by a turn, counted toward nothing.
+	deadline := time.Now().Add(hangGuard)
+	for r := w.wakes(); len(r) != 1 || r[0].Reason != msgstore.WakeInTurn || r[0].Wake != 0; r = w.wakes() {
+		if time.Now().After(deadline) {
+			t.Fatalf("records: %+v", r)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	out := w.hook("Stop", "S1", nil)
 	if !strings.Contains(out, `"decision":"block"`) || !strings.Contains(out, "mid-turn text") {
 		t.Fatalf("the turn's end did not deliver the message: %q", out)
+	}
+	if answer(t, ch) {
+		t.Fatal("the waiter put a line into a running turn")
+	}
+	if r := w.wakes(); len(r) != 1 || r[0].Reason != msgstore.WakeInTurn {
+		t.Fatalf("records after the turn: %+v", r)
 	}
 }
 

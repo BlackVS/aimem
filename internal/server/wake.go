@@ -68,6 +68,66 @@ func (b *waitBoard) stop() {
 	b.stop1.Do(func() { close(b.stopped) })
 }
 
+// turnBoard is the service's reading of each name's session's turn, from
+// the marks its delivery points and its waiter's askings carry; the latest
+// mark wins. It lives in memory only, so a restart reads every turn idle,
+// and it is kept per name and session, so a new claim reads idle.
+// A false mark can only keep a wake from being given ("running") or give
+// the counted yes a session would get without marks ("idle"); no mark
+// makes a wake that W3 counts uncounted.
+type turnBoard struct {
+	mu sync.Mutex
+	m  map[[2]string]bool // {name, session}: running
+}
+
+// set records mark for name's session; "" records nothing.
+func (b *turnBoard) set(name, session, mark string) {
+	if mark != msgstore.MarkRunning && mark != msgstore.MarkIdle {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	k := [2]string{name, session}
+	if mark == msgstore.MarkIdle {
+		delete(b.m, k) // idle reads as no mark, so the board holds only turns
+		return
+	}
+	if b.m == nil {
+		b.m = map[[2]string]bool{}
+	}
+	b.m[k] = true
+}
+
+// drop forgets every mark of name. The service calls it wherever a claim
+// of the name ends or changes hands (a session's end, the operator's
+// disable, a key reissued or revoked, a claim that made another session
+// the holder), so no turn outlives the claim it was marked under.
+func (b *turnBoard) drop(name string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for k := range b.m {
+		if k[0] == name {
+			delete(b.m, k)
+		}
+	}
+}
+
+// running reports whether name's session is in a turn by the latest mark.
+func (b *turnBoard) running(name, session string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.m[[2]string{name, session}]
+}
+
+// validMark refuses a mark that is neither running, idle nor absent.
+func validMark(field, mark string) error {
+	switch mark {
+	case "", msgstore.MarkRunning, msgstore.MarkIdle:
+		return nil
+	}
+	return &msgstore.Refusal{Kind: "invalid", Reason: field + " is running or idle"}
+}
+
 func (s *Server) wakeRoutes() []Route {
 	return []Route{
 		{"POST", "/v1/messages/wait", s.waitMessage, false},
@@ -91,8 +151,14 @@ func (s *Server) waitMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		WaitSeconds int `json:"wait_seconds"`
+		// Turn is the waiter's own reading of its session's turn when it
+		// asked: running, idle, or absent where it could not read one.
+		Turn string `json:"turn"`
 	}
 	name, session, err := decodeAgent(w, r, &req, nil)
+	if err == nil {
+		err = validMark("turn", req.Turn)
+	}
 	if err != nil {
 		s.nameError(w, err)
 		return
@@ -106,9 +172,17 @@ func (s *Server) waitMessage(w http.ResponseWriter, r *http.Request) {
 	// request extends its own deadline past its wait.
 	http.NewResponseController(w).SetWriteDeadline(end.Add(LocalDeadline))
 	answer := func(waits bool) { s.ok(w, map[string]bool{"waits": waits}) }
+	// A mark is kept per session, so one from a session that does not
+	// hold the name reads for no other session; Wake refuses it, and the
+	// mark is dropped then.
+	s.turns.set(name, session, req.Turn)
 	for first := true; ; first = false {
 		changed, stopped := s.waits.next()
-		a, err := db.Wake(name, session)
+		a, err := db.Wake(name, session, func() bool { return s.turns.running(name, session) })
+		var ref *msgstore.Refusal
+		if errors.As(err, &ref) {
+			s.turns.set(name, session, msgstore.MarkIdle) // the session does not hold the name: no turn of it stays
+		}
 		switch {
 		case err != nil && first:
 			s.nameError(w, err)
@@ -116,8 +190,7 @@ func (s *Server) waitMessage(w http.ResponseWriter, r *http.Request) {
 		case err != nil:
 			// The claim was taken over or the store failed while the
 			// request was open: nothing waits for this session.
-			var ref *msgstore.Refusal
-			if !errors.As(err, &ref) {
+			if ref == nil {
 				s.log.Error("wake check", "name", name, "err", err)
 			}
 			answer(false)

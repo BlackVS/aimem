@@ -257,14 +257,36 @@ func (s *Server) deliverMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	var req msgstore.DeliverRequest
 	name, session, err := decodeAgent(w, r, &req, nil)
+	if err == nil {
+		err = validMark("mark", req.Mark)
+	}
 	if err != nil {
 		s.nameError(w, err)
 		return
 	}
+	// A prompt's running is marked before its delivery, so a wake check
+	// that starts once this request has reached the service reads it. A
+	// delivery the store refuses for the session takes back a mark it set
+	// (the session's wait is refused too); one that fails or comes too late
+	// keeps it, since the turn began at the prompt whatever the delivery did.
+	wasRunning := s.turns.running(name, session)
+	if req.Mark == msgstore.MarkRunning {
+		s.turns.set(name, session, msgstore.MarkRunning)
+	}
 	d, err := db.Deliver(name, session, req)
 	if err != nil {
+		var ref *msgstore.Refusal
+		if req.Mark == msgstore.MarkRunning && !wasRunning && errors.As(err, &ref) {
+			s.turns.set(name, session, msgstore.MarkIdle)
+		}
 		s.nameError(w, err)
 		return
+	}
+	// A stop that refused the turn's end sets nothing: the turn goes on,
+	// and the end of its continuation reaches the service only as the
+	// idle of the waiter armed there.
+	if !(req.Point == msgstore.PointStop && d.Refuse && d.Text != "") {
+		s.turns.set(name, session, req.Mark)
 	}
 	s.ok(w, d)
 }

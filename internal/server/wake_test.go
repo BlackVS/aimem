@@ -97,7 +97,8 @@ func TestWaitAnswers(t *testing.T) {
 	if w := local(s, "POST", "/v1/messages/wait", `{"name":"b","session":"s-b","wait_seconds":1}`); w.Code != 200 || w.Body.String() != "{\"waits\":false}\n" || time.Since(start) < time.Second {
 		t.Fatalf("waking off: %d %q after %v", w.Code, w.Body, time.Since(start))
 	}
-	if rs, _ := db.Wakes("b"); len(rs) != 0 {
+	// The message is recorded as met by waking off, counted toward nothing.
+	if rs, _ := db.Wakes("b"); len(rs) != 1 || rs[0].Reason != msgstore.WakeOffReason || rs[0].Over || rs[0].Wake != 0 {
 		t.Fatalf("recorded while off: %v", rs)
 	}
 	db.SetWake("b", true, "op")
@@ -164,7 +165,7 @@ func TestWaitWhileOpen(t *testing.T) {
 		if w == nil || w.Body.String() != "{\"waits\":false}\n" || time.Since(start) < 2*time.Second {
 			t.Fatalf("after off: %v after %v", w, time.Since(start))
 		}
-		if rs, _ := db.Wakes("b"); len(rs) != 0 {
+		if rs, _ := db.Wakes("b"); len(rs) != 1 || rs[0].Reason != msgstore.WakeOffReason {
 			t.Fatalf("recorded while off: %v", rs)
 		}
 	})

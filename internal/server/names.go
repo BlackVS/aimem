@@ -183,6 +183,9 @@ func (s *Server) setNameState(w http.ResponseWriter, r *http.Request) {
 		s.nameError(w, err)
 		return
 	}
+	if n.State == "disabled" {
+		s.turns.drop(n.Name) // a disable ends the claim; an enable leaves the holder as it is
+	}
 	s.log.Info("name state", "name", n.Name, "state", n.State)
 	s.waits.signal()
 	s.ok(w, n)
@@ -214,6 +217,7 @@ func (s *Server) reissueNameKey(w http.ResponseWriter, r *http.Request) {
 		s.nameError(w, err)
 		return
 	}
+	s.turns.drop(n.Name) // a reissue ends the claim
 	s.log.Info("name key reissued", "name", n.Name, "key_generation", n.KeyGeneration)
 	s.waits.signal()
 	s.ok(w, n)
@@ -229,6 +233,7 @@ func (s *Server) revokeNameKey(w http.ResponseWriter, r *http.Request) {
 		s.nameError(w, err)
 		return
 	}
+	s.turns.drop(n.Name) // a revoke ends the claim
 	s.log.Info("name key revoked", "name", n.Name)
 	s.waits.signal()
 	s.ok(w, n)
@@ -266,6 +271,9 @@ func (s *Server) claimName(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("name claimed", "name", n.Name, "claim_generation", n.Claim)
+	if n.HolderChanged {
+		s.turns.drop(n.Name) // a new holder starts with no turn; a repeat claim keeps its own
+	}
 	s.waits.signal()
 	s.ok(w, n)
 }
@@ -289,6 +297,7 @@ func (s *Server) releaseName(w http.ResponseWriter, r *http.Request) {
 		s.nameError(w, err)
 		return
 	}
+	s.turns.drop(n.Name) // the session's end ends its claim and its turn
 	s.log.Info("name released", "name", n.Name, "claim_generation", n.Claim)
 	s.waits.signal()
 	s.ok(w, n)

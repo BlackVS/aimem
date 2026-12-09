@@ -237,3 +237,58 @@ func TestWaiterOnceLongPath(t *testing.T) {
 		t.Errorf("a long path: %q %d, want the no-name answer", word, code)
 	}
 }
+
+// The plugin's reading of OpenCode's status reaches the service as running
+// only when it says running; an absent field, or one of any other value or
+// shape, is sent as idle, so a failed read never leaves a turn standing.
+func TestWaiterOnceTurn(t *testing.T) {
+	w := waiterWorld(t, true)
+	for _, c := range []struct{ field, want string }{
+		{``, "idle"},
+		{`,"turn":"running"`, "running"},
+		{`,"turn":"idle"`, "idle"},
+		{`,"turn":"busy"`, "idle"},
+		{`,"turn":1`, "idle"},
+		{`,"turn":{"type":"running"}`, "idle"},
+		{`,"turn":null`, "idle"},
+	} {
+		var sent map[string]any
+		wait := func(ctx context.Context, body any) (int, []byte, error) {
+			sent = body.(map[string]any)
+			return 200, []byte(`{"waits":false}`), nil
+		}
+		line := `{"session_id":"S1","cwd":` + jsonString(w.checkout) + c.field + "}\n"
+		// stdin stays open until the run returns, as the plugin keeps it:
+		// an end of stdin is the plugin letting go, which gives no word.
+		r, pw := io.Pipe()
+		go pw.Write([]byte(line))
+		env := onceEnv{wait: wait, root: w.root, getenv: func(k string) string { return w.env[k] }, in: r, ask: 1}
+		word, code := runWaiterOnce(env)
+		pw.Close()
+		if word != onceNone || code != 0 {
+			t.Fatalf("%s: %q %d", c.field, word, code)
+		}
+		if got, _ := sent["turn"].(string); got != c.want {
+			t.Fatalf("%s: sent %v", c.field, sent)
+		}
+	}
+}
+
+// Row 2 for OpenCode with the plugin's read failed: a labelled context ask
+// marks the session running, the turn fails and sends no stop, and the
+// next asking comes with no turn, as the plugin sends it when it could not
+// read OpenCode's status. A message then wakes the idle session at that
+// asking, as in v0.18.0: the read that failed never leaves a turn standing.
+func TestWaiterOnceUnreadTurnWakes(t *testing.T) {
+	w := waiterWorld(t, true)
+	w.hook("UserPromptSubmit", "S1", map[string]any{"aimem_point": msgstore.TurnContext})
+	w.mail(true, "after a failed turn")
+	run := w.once("S1", 2)
+	defer run.close()
+	if word, code := onceResult(t, run); word != onceWaits || code != 0 {
+		t.Fatalf("the idle session after a turn without a stop: %q %d", word, code)
+	}
+	if r := w.wakes(); len(r) != 1 || r[0].Reason != msgstore.WakeWoke {
+		t.Fatalf("wakes: %+v", r)
+	}
+}

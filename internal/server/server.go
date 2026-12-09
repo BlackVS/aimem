@@ -70,6 +70,7 @@ type Server struct {
 	// waits tells the open wake requests that something changed or that
 	// the service stops (wake.go).
 	waits        waitBoard
+	turns        turnBoard
 	muxOnce      sync.Once
 	mux          http.Handler // route-table handler for in-process task dispatch
 	ordOnce      sync.Once

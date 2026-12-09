@@ -206,8 +206,10 @@ func TestConversationsChainDepthScenario(t *testing.T) {
 	if code, body := w.send("worker", map[string]any{"conversation": "local:c1", "reply_to": 21, "subject": "re", "text": "t", "idempotency_key": "r21"}); code != 200 {
 		t.Fatalf("the next reply after the release: %d %s", code, body)
 	}
-	if code, body = namesFind(t, "worker", map[string]any{"conversation": "local:c1"}); code != 200 || strings.Count(body, `"from":"_service"`) != 1 {
-		t.Fatalf("one notice: %d %s", code, body)
+	// The hold's notice, and the release's to the two names whose sends
+	// it refused (worker's reply past the depth, arch's send while held).
+	if code, body = namesFind(t, "worker", map[string]any{"conversation": "local:c1"}); code != 200 || strings.Count(body, `"from":"_service"`) != 2 || !strings.Contains(body, `"subject":"conversation released"`) {
+		t.Fatalf("the notices: %d %s", code, body)
 	}
 }
 
@@ -224,7 +226,7 @@ func releaseHold(t *testing.T, w *namesWorld, arg, wantOut string, refused int64
 	t.Helper()
 	out, err := w.conv("release", arg)
 	if err == nil {
-		if !strings.Contains(out, wantOut) || !strings.Contains(out, fmt.Sprintf("sends refused while held: %d", refused)) {
+		if !strings.Contains(out, wantOut) || !strings.Contains(out, fmt.Sprintf("sends refused while held: %d", refused)) || !strings.Contains(out, releaseNext) {
 			t.Fatalf("release: %q", out)
 		}
 		return

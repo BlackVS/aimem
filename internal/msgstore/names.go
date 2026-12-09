@@ -122,9 +122,14 @@ type Name struct {
 	// ReleasedBy is the session whose end released the claim, while no
 	// claim followed; that session takes the claim back unchanged.
 	ReleasedBy string `json:"released_by,omitempty"`
-	ReleasedAt string `json:"released_at,omitempty"`
-	CreatedAt  string `json:"created_at"`
-	UpdatedAt  string `json:"updated_at"`
+	// HolderChanged is set by ClaimAs when the claim made the session the
+	// holder (a fresh claim, a take-back, a take-over, a gone holder
+	// replaced), and not when the session already held the name. It is
+	// the service's, never sent.
+	HolderChanged bool   `json:"-"`
+	ReleasedAt    string `json:"released_at,omitempty"`
+	CreatedAt     string `json:"created_at"`
+	UpdatedAt     string `json:"updated_at"`
 }
 
 // Event is one record of a name's history.
@@ -555,6 +560,7 @@ func (s *Store) ClaimAs(name, key, session string, takeOver bool, proc procid.Pr
 			return err
 		}
 		out, err = get(tx, name)
+		out.HolderChanged = true
 		return err
 	})
 	if err != nil {

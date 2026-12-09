@@ -61,7 +61,18 @@ type DeliverRequest struct {
 	Point    string `json:"point"`
 	Deadline string `json:"deadline,omitempty"`
 	Turn     string `json:"turn,omitempty"`
+	// Mark is what this point says of the session's turn, for the
+	// service's reading of it when a waiter asks (MarkRunning, MarkIdle,
+	// or "" for nothing). The store does not keep it.
+	Mark string `json:"mark,omitempty"`
 }
+
+// The marks of a session's turn: a delivery point's (DeliverRequest.Mark)
+// and a waiter's own reading at each asking.
+const (
+	MarkRunning = "running"
+	MarkIdle    = "idle"
+)
 
 // The OpenCode plugin's labels of its asks. It asks the person's prompt
 // as a start when it is the session's first ask in its process, and asks

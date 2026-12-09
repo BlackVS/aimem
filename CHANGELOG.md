@@ -13,7 +13,49 @@ currently 27); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- The messages store moves to schema 8 at its first open. aimem 0.18.0
+  and earlier then refuse to open it.
+- An older service refuses the new optional fields of a delivery
+  (`mark`) and of a wait (`turn`). The installers stop the service
+  before they replace the binary and start it after, so a hook or a
+  waiter of the new binary never meets the old service process; while
+  the service is stopped it finds no service, as in any upgrade. A
+  waiter already running from the old binary sends neither field. Where
+  the binary is replaced by other means while the old service runs, a
+  delivery point shows its no-messages line with the refusal, and a
+  waiter of the new binary is refused and ends until the session arms
+  it again, until the service is restarted.
+
 ### Fixed
+
+- A message that meets a session in a turn no longer wakes it or counts
+  toward its hourly bound of wakes: the turn's own delivery points give
+  it. The service knows a turn from the delivery points (a prompt marks
+  it running; the end of a turn, and a start not after a compaction,
+  mark it idle) and from the waiter's own reading, which in OpenCode is
+  the session's `time.idle`. Before, twenty messages during one long
+  turn used up the bound, and the next message after the turn woke
+  nobody for the rest of the hour. `aimem names wakes` now says what each
+  message met: a wake, the bound, a turn, or waking off; only a wake
+  counts. The limit: an interrupted turn reads as in a turn until the
+  next prompt or end of a turn; where OpenCode's `time.idle` cannot
+  be read, the waiter says idle and a message during an OpenCode turn
+  counts as before; and a prompt that comes between a waiter's reading
+  of its turn and its request is overwritten by that older idle.
+- The service's notice that a conversation is held no longer wakes a
+  session, and the release of a hold expires that notice wherever it
+  was not read yet, so nobody reads "held" about a released
+  conversation.
+- The release of a hold now tells each name whose send was refused while
+  it was held, and that is still a participant, that sends are accepted
+  again and that the refused send was not delivered. The name reads it
+  at its next start or prompt; with waking on, the notice wakes it once
+  when it is idle first (after its turn, if it was in one), and that
+  wake counts within its bound. Before, nobody was told,
+  and a held sender's waiting session never learned to send again.
+  `aimem conversations release` says so after the released line.
 
 - `aimem permissions setup` records the answer no only for `n`, `no` or
   an empty line. A line that is neither yes nor no, such as one with a

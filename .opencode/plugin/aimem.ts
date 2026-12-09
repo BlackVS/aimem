@@ -446,7 +446,7 @@ type WaitWord = "waits" | "none" | "refused" | "unsupported" | "unavailable"
 // this mode (unsupported); any other run without one of the words, one
 // past WAIT_RUN_MS, and no aimem found at all (an upgrade replaces the
 // file, and Windows has none in place for a moment) are unavailable.
-function askWait(directory: string, sessionID: string, signal: AbortSignal): Promise<{ word: WaitWord; ms: number } | undefined> {
+function askWait(directory: string, sessionID: string, signal: AbortSignal, turn?: "running" | "idle"): Promise<{ word: WaitWord; ms: number } | undefined> {
   return new Promise((resolve) => {
     const started = Date.now()
     let done = false
@@ -489,7 +489,7 @@ function askWait(directory: string, sessionID: string, signal: AbortSignal): Pro
         finish(code !== 0 && code !== null ? "unsupported" : "unavailable")
       })
       child.stdin.on("error", () => {})
-      child.stdin.write(JSON.stringify({ session_id: sessionID, cwd: directory }) + "\n")
+      child.stdin.write(JSON.stringify({ session_id: sessionID, cwd: directory, ...(turn ? { turn } : {}) }) + "\n")
     } catch {
       finish("unavailable")
     }
@@ -1054,7 +1054,15 @@ async function setupV2(ctx: any) {
   // the person's prompt, so they are labelled. Without it no ask is
   // labelled, and the service marks nothing for the repeat.
   let promptHooked = false
+  // lastAsk is when the latest labelled prompt or context ask of a session
+  // began: the service reads the session in a turn from it, and the
+  // waiter's reading of OpenCode's status (turnNow) is judged against it.
+  const lastAsk = new Map<string, number>()
   const ask = async (sid: string, point: "prompt" | "context" | "stop") => {
+    if (promptHooked && point !== "stop") {
+      lastAsk.set(sid, Date.now())
+      bounded(lastAsk)
+    }
     const start = point === "prompt" ? !claimed.has(sid) || reclaim.has(sid) : point === "context" && !claimed.has(sid)
     const event = point === "stop" ? "Stop" : start ? "SessionStart" : "UserPromptSubmit"
     const a = await askDeliver(directory, event, sid, promptHooked && point !== "stop" ? point : undefined)
@@ -1131,6 +1139,27 @@ async function setupV2(ctx: any) {
         r()
       }
     })
+  // turnNow is the session's turn as OpenCode itself says at an asking of
+  // the wait: idle when the session went idle at or after the latest
+  // labelled ask (the turn that ask was part of has ended, a failed or an
+  // interrupted one included), running when it went idle only before it.
+  // It reads the field the journal reads after a stream gap (time.idle of
+  // ctx.session.get, observed on OpenCode 2.4.2; OpenCode's plugin
+  // documentation does not describe it). A failed read, a missing field or
+  // one of another shape gives undefined: `aimem waiter --once` then asks
+  // with idle, so the service reads the session idle, never running.
+  const turnNow = async (sid: string): Promise<"running" | "idle" | undefined> => {
+    try {
+      const res: any = await ctx.session.get({ sessionID: sid })
+      const info = res?.data ?? res
+      const idle = info?.time?.idle
+      if (typeof idle !== "number" || !Number.isFinite(idle)) return undefined
+      const since = lastAsk.get(sid)
+      return since !== undefined && idle < since ? "running" : "idle"
+    } catch {
+      return undefined
+    }
+  }
   const wake = async (sid: string): Promise<boolean> => {
     remember(sid, WAKE_LINE) // before the call: its item may be enqueued before it returns
     try {
@@ -1154,7 +1183,7 @@ async function setupV2(ctx: any) {
         while (!stop.signal.aborted) {
           if (backoff) await pause(backoff, stop.signal)
           if (stop.signal.aborted) return
-          const r = await askWait(directory, sid, stop.signal)
+          const r = await askWait(directory, sid, stop.signal, await turnNow(sid))
           if (!r) return
           if (r.word === "refused") return
           if (r.word === "unsupported") {
