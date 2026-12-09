@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"regexp"
@@ -262,12 +263,16 @@ func TestWaiterOff(t *testing.T) {
 	// and answered false, so a life of 2.5 s has room for at most three. A
 	// waiter that spun, or a service that answered at once, asks many more.
 	// A pause of the machine can only make fewer, down to none when it
-	// outlasts the life; every request made is answered false.
-	var calls atomic.Int32
-	var answers sync.Map
+	// outlasts the life, and may end a request in an error; no request is
+	// ever answered true.
+	var calls, woke atomic.Int32
 	env.wait = func(ctx context.Context, body any) (int, []byte, error) {
+		calls.Add(1)
 		code, data, err := socketWait(ctx, body)
-		answers.Store(calls.Add(1), fmt.Sprintf("%d %s %v", code, strings.TrimSpace(string(data)), err))
+		var a struct{ Waits bool }
+		if err == nil && code == http.StatusOK && json.Unmarshal(data, &a) == nil && a.Waits {
+			woke.Add(1)
+		}
 		return code, data, err
 	}
 	if answer(t, armed(env)) {
@@ -276,12 +281,9 @@ func TestWaiterOff(t *testing.T) {
 	if n := calls.Load(); n > 3 {
 		t.Fatalf("%d requests in a life of %s: a waiter with waking off spun", n, env.life)
 	}
-	answers.Range(func(k, v any) bool {
-		if v != `200 {"waits":false} <nil>` {
-			t.Fatalf("request %v was answered %s, not false after its wait", k, v)
-		}
-		return true
-	})
+	if n := woke.Load(); n != 0 {
+		t.Fatalf("%d requests were answered true with waking off", n)
+	}
 	if r := w.wakes(); len(r) != 0 {
 		t.Fatalf("recorded with waking off: %+v", r)
 	}

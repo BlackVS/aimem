@@ -615,6 +615,12 @@ func (s *Server) pin(w http.ResponseWriter, r *http.Request) {
 	s.ok(w, map[string]any{"id": r.PathValue("id"), "pinned": pinned})
 }
 
+// LocalDeadline bounds the local socket's reads and writes, and the wake
+// request's write past its wait. It is a var only so that test mains whose
+// in-process services the machine may pause can raise it; no request,
+// command or configuration changes it.
+var LocalDeadline = 30 * time.Second
+
 // ListenAndServe serves on the Unix socket until the listener is closed.
 // It manages the clean-shutdown sentinel: removed while running, written on
 // graceful stop by the caller via WriteSentinel.
@@ -643,7 +649,7 @@ func (s *Server) ListenAndServe(root string) (*http.Server, net.Listener, error)
 		ln.Close()
 		return nil, nil, err
 	}
-	srv := &http.Server{Handler: s.localTeamGate(s.LocalHandler()), ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, ConnContext: withConn}
+	srv := &http.Server{Handler: s.localTeamGate(s.LocalHandler()), ReadTimeout: LocalDeadline, WriteTimeout: LocalDeadline, ConnContext: withConn}
 	// A stop ends the open wake requests, which Shutdown would wait for.
 	srv.RegisterOnShutdown(s.waits.stop)
 	go func() {

@@ -104,7 +104,7 @@ func (s *Server) waitMessage(w http.ResponseWriter, r *http.Request) {
 	end := time.Now().Add(time.Duration(req.WaitSeconds) * time.Second)
 	// The socket's server cuts a response after its write timeout; this
 	// request extends its own deadline past its wait.
-	http.NewResponseController(w).SetWriteDeadline(end.Add(30 * time.Second))
+	http.NewResponseController(w).SetWriteDeadline(end.Add(LocalDeadline))
 	answer := func(waits bool) { s.ok(w, map[string]bool{"waits": waits}) }
 	for first := true; ; first = false {
 		changed, stopped := s.waits.next()
