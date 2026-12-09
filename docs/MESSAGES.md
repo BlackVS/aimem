@@ -1131,7 +1131,9 @@ Waking is off for every name until the operator turns it on:
   (`waking off (not counted)`). Only a wake counts toward the bound. A
   record of a turn or of waking off is replaced by what the message
   meets later, so a message that no turn gave can still wake the idle
-  session.
+  session. A record is written when the name's waiter asks the service,
+  so a message that comes while no session of the name has a waiter
+  (none is open) gets none until one asks.
 
 `wake on` and `wake bound` are a person's commands, refused from an
 agent's session exactly as the release of a hold is (rule W4, "Who may
