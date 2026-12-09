@@ -55,6 +55,9 @@ type permEnv struct {
 	present  func(client string) bool // the client is installed
 	now      func() time.Time
 	wait     time.Duration // how long a question waits for its answer
+	// after starts a question's wait; nil is time.After. Tests end a wait
+	// on an event instead of the clock.
+	after func(time.Duration) <-chan time.Time
 }
 
 // permAnswerWait is how long the installer's question waits. A terminal
@@ -248,8 +251,16 @@ func permSummary(s clientperm.ClientState) string {
 	case !sendAllowed:
 		then = "a woken session cannot send its reply"
 	}
-	if askable(s) {
-		then += fmt.Sprintf("; `aimem permissions allow %s` allows what is not allowed", s.Client)
+	// allow writes aimem's entries only for the tools no rule decides; a
+	// person's own rule, a deny included, still applies to the others.
+	var open []string
+	for _, t := range s.Tools {
+		if t.State == clientperm.StateNotSet {
+			open = append(open, t.Tool)
+		}
+	}
+	if len(open) > 0 {
+		then += fmt.Sprintf("; `aimem permissions allow %s` allows %s", s.Client, strings.Join(open, " and "))
 	}
 	return fmt.Sprintf("%s: %s; so %s.", title, strings.Join(parts, "; "), then)
 }
@@ -296,21 +307,16 @@ func permSetup(env permEnv) error {
 			fmt.Fprintf(env.out, "%s: not asked, since the question before had no answer; nothing changed.\n%s\n", clientperm.Title(c), permSummary(s))
 			continue
 		}
-		fmt.Fprint(env.out, permQuestion(c))
 		if answers == nil {
 			answers = readLines(env.in)
 		}
-		line, ok := "", false
-		select {
-		case line, ok = <-answers:
-		case <-time.After(env.wait):
-		}
+		reply, ok := permAsk(env, c, answers)
 		if !ok {
 			unanswered = true
 			fmt.Fprintf(env.out, "\n%s: no answer; nothing changed.\n%s\n", clientperm.Title(c), permSummary(s))
 			continue
 		}
-		switch permAnswer(line) {
+		switch reply {
 		case permYes:
 			s, err := clientperm.Allow(env.paths, c, env.now())
 			if err != nil {
@@ -321,10 +327,8 @@ func permSetup(env permEnv) error {
 			fmt.Fprintln(env.out, permSummary(s))
 			continue
 		case permUnread:
-			// The line's bytes are not echoed: they may hold a terminal's
-			// control sequences.
-			fmt.Fprintf(env.out, "%s: the answer was not read as y, yes, n or no; nothing changed. `aimem permissions allow %s` allows send and find, and the next `aimem permissions setup` at a terminal asks again.\n%s\n",
-				clientperm.Title(c), c, permSummary(s))
+			fmt.Fprintf(env.out, "%s: the answer was not read as y, yes, n or no %d times; nothing changed, and the next `aimem permissions setup` at a terminal asks again.\n%s\n",
+				clientperm.Title(c), permAskings, permSummary(s))
 			continue
 		}
 		if err := clientperm.Decline(env.paths, c, env.now()); err != nil {
@@ -346,6 +350,40 @@ func permSetup(env permEnv) error {
 // bytes), string (OSC, DCS, SOS, PM, APC, ended by BEL or ST) and SS3.
 var termReplies = regexp.MustCompile(`\x1b(?:\[[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]|[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\)|O[\x40-\x7e])`)
 
+// permAskings is how many times one client's question is asked when its
+// lines are not read as an answer.
+const permAskings = 3
+
+// permAsk asks client's question until a line is read as an answer, at
+// most permAskings times, each asking with its own wait. ok is false when
+// a wait ends without a line or the input ends. The lines' bytes are never
+// echoed: they may hold a terminal's control sequences.
+func permAsk(env permEnv, client string, answers <-chan string) (reply permReply, ok bool) {
+	after := env.after
+	if after == nil {
+		after = time.After
+	}
+	for k := 1; k <= permAskings; k++ {
+		if k > 1 {
+			fmt.Fprintf(env.out, "%s: the answer was not read as y, yes, n or no; asked again (%d of %d).\n", clientperm.Title(client), k, permAskings)
+		}
+		fmt.Fprint(env.out, permQuestion(client))
+		line := ""
+		select {
+		case line, ok = <-answers:
+		case <-after(env.wait):
+			ok = false
+		}
+		if !ok {
+			return permUnread, false
+		}
+		if reply = permAnswer(line); reply != permUnread {
+			return reply, true
+		}
+	}
+	return permUnread, true
+}
+
 type permReply int
 
 const (
@@ -354,14 +392,22 @@ const (
 	permNo
 )
 
-// permAnswer reads a typed line. Only y, yes, n, no (any case, spaces
-// around) and an empty line are answers; an empty line is no only when no
-// terminal reply was removed from it, since a cut reply ending in "ESC ["
-// or "ESC O" takes the typed letter as its final byte. Anything else,
-// control bytes included, is not read as an answer.
+// permAnswer reads a typed line. Only y, yes, n, no (ASCII letters in any
+// case, with spaces, CR and LF around) and an empty line are answers; an
+// empty line is no only when no terminal reply was removed from it, since a
+// cut reply ending in "ESC [" or "ESC O" takes the typed letter as its final
+// byte. Anything else, any other control or non-ASCII byte included, is not
+// read as an answer: only those three bytes are trimmed and only A to Z are
+// lowered, so no other byte can turn into an answer.
 func permAnswer(line string) permReply {
 	rest := termReplies.ReplaceAllString(line, "")
-	switch a := strings.ToLower(strings.TrimSpace(rest)); {
+	lower := func(r rune) rune {
+		if 'A' <= r && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}
+	switch a := strings.Map(lower, strings.Trim(rest, " \r\n")); {
 	case a == "y" || a == "yes":
 		return permYes
 	case a == "n" || a == "no":

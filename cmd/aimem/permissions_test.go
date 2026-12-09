@@ -281,6 +281,18 @@ func TestPermissionsAnswerTable(t *testing.T) {
 		{"y, then a half UTF-8 letter", "y\xd0\n", permUnread},
 		{"the Cyrillic letter on the y key", "\xd0\xbd\n", permUnread},
 		{"the Cyrillic letter on the y key, then y", "\xd0\xbdy\n", permUnread},
+		// Only space, CR and LF are trimmed (external review, return 1).
+		{"a vertical tab alone", "\v\n", permUnread},
+		{"a vertical tab, then y", "\vy\n", permUnread},
+		{"a form feed, then y", "\fy\n", permUnread},
+		{"a tab, then y", "\ty\n", permUnread},
+		{"a no-break space, then y", "\xc2\xa0y\n", permUnread},
+		{"NEL, then y", "\xc2\x85y\n", permUnread},
+		// SS3 takes a final byte 0x40-0x7E only.
+		{"ESC O !, then y", "\x1bO!y\n", permUnread},
+		// Only A to Z are lowered: the long s folds to s under EqualFold.
+		{"yes with a long s", "ye\xc5\xbf\n", permUnread},
+		{"the Kelvin sign", "\xe2\x84\xaa\n", permUnread},
 		{"a caret echo of a reply", "^[[>0;276;0cy\n", permUnread},
 	} {
 		if got := permAnswer(c.line); got != c.want {
@@ -289,23 +301,115 @@ func TestPermissionsAnswerTable(t *testing.T) {
 	}
 }
 
-// A line not read as an answer writes nothing, says so without echoing
-// its bytes, lets the next client be asked, and the next setup asks again.
-func TestPermissionsSetupUnreadAnswer(t *testing.T) {
+const permReask2 = "Claude Code: the answer was not read as y, yes, n or no; asked again (2 of 3).\n"
+const permReask3 = "Claude Code: the answer was not read as y, yes, n or no; asked again (3 of 3).\n"
+const permUnread3 = "Claude Code: the answer was not read as y, yes, n or no 3 times; nothing changed, and the next `aimem permissions setup` at a terminal asks again.\n"
+
+// A line not read as an answer writes nothing and the same question is
+// asked again at once; an answer at the second asking is taken as usual,
+// an empty line there included.
+func TestPermissionsSetupAsksAgain(t *testing.T) {
 	w := newPermWorld(t)
-	out := w.run(t, true, "\x1b[y\nn\n", "setup")
-	untouched(t, w)
-	if strings.Contains(out, "\x1b") ||
-		!strings.Contains(out, "Claude Code: the answer was not read as y, yes, n or no; nothing changed. `aimem permissions allow claude` allows send and find, and the next `aimem permissions setup` at a terminal asks again.") ||
-		!strings.Contains(out, permRefused("claude")) || !strings.Contains(out, permQuestion("codex")) {
+	out := w.run(t, true, "\x1b[y\ny\nn\n", "setup")
+	if !strings.Contains(out, permReask2) || strings.Contains(out, permReask3) || strings.Count(out, permQuestion("claude")) != 2 ||
+		!strings.Contains(w.files(t), "mcp__aimem__send") || strings.Contains(out, "\x1b") {
 		t.Fatalf("setup:\n%s", out)
 	}
-	rec, _ := os.ReadFile(w.paths.Record)
-	if strings.Contains(string(rec), "claude") || !strings.Contains(string(rec), "codex") {
-		t.Fatalf("record:\n%s", rec)
+
+	w = newPermWorld(t)
+	out = w.run(t, true, "maybe\n\nn\n", "setup")
+	untouched(t, w)
+	if rec, _ := os.ReadFile(w.paths.Record); !strings.Contains(out, permReask2) || !strings.Contains(string(rec), "claude") {
+		t.Fatalf("an empty line at the second asking was not no:\n%s\n%s", out, rec)
 	}
-	if out := w.run(t, true, "y\n", "setup"); !strings.Contains(out, permQuestion("claude")) || !strings.Contains(w.files(t), "mcp__aimem__send") {
+}
+
+// After a third line not read as an answer nothing changes for that
+// client, one sentence says so, and the NEXT line belongs to the next
+// client's question: four unread lines and a y give the y to Codex, never
+// a fourth asking of Claude Code. The next setup asks Claude Code again.
+func TestPermissionsSetupThreeUnreadLines(t *testing.T) {
+	w := newPermWorld(t)
+	out := w.run(t, true, "\x1b[y\nyy\n\xd0y\nmaybe\ny\n", "setup")
+	if strings.Count(out, permQuestion("claude")) != 3 || !strings.Contains(out, permReask3) || !strings.Contains(out, permUnread3+permRefused("claude")+"\n") ||
+		strings.Contains(out, "(4 of 3)") || strings.Contains(out, "\x1b") || strings.Contains(out, "\xd0") {
+		t.Fatalf("setup:\n%s", out)
+	}
+	// Codex got "maybe" (asked again), then y.
+	if f := w.files(t); strings.Contains(f, "mcp__aimem__send") || !strings.Contains(f, "[mcp_servers.aimem.tools.send]") {
+		t.Fatalf("files:\n%s", f)
+	}
+	if rec, _ := os.ReadFile(w.paths.Record); strings.Contains(string(rec), "claude") {
+		t.Fatalf("Claude Code's answer was recorded:\n%s", rec)
+	}
+	if out := w.run(t, true, "n\n", "setup"); !strings.Contains(out, permQuestion("claude")) {
 		t.Fatalf("the next setup did not ask again:\n%s", out)
+	}
+}
+
+// The end of input at a repeated asking is no answer: nothing changes, and
+// no later client is asked.
+func TestPermissionsSetupInputEndsWhileAskingAgain(t *testing.T) {
+	w := newPermWorld(t)
+	out := w.run(t, true, "maybe\n", "setup")
+	untouched(t, w)
+	if !strings.Contains(out, permReask2) || !strings.Contains(out, "Claude Code: no answer; nothing changed.") ||
+		!strings.Contains(out, "Codex: not asked, since the question before had no answer; nothing changed.") {
+		t.Fatalf("setup:\n%s", out)
+	}
+	if b, _ := os.ReadFile(w.paths.Record); len(b) != 0 {
+		t.Fatalf("recorded:\n%s", b)
+	}
+}
+
+// A wait that ends at a repeated asking is no answer: the second asking's
+// wait is ended by the test, not by the clock, while the reader is still
+// open; a line entered after it cannot answer Codex, which is not asked.
+func TestPermissionsSetupWaitEndsWhileAskingAgain(t *testing.T) {
+	w := newPermWorld(t)
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { pw.Close() })
+	go pw.Write([]byte("maybe\n"))
+	ended := make(chan time.Time)
+	close(ended)
+	waits := 0
+	var buf bytes.Buffer
+	err := runPermissions([]string{"setup"}, permEnv{
+		paths: w.paths, getenv: func(string) string { return "" }, in: pr, out: &buf, terminal: true,
+		present: func(string) bool { return true }, now: time.Now, wait: time.Minute,
+		after: func(time.Duration) <-chan time.Time {
+			if waits++; waits == 1 {
+				return nil // the first asking waits for its line
+			}
+			return ended
+		},
+	})
+	out := buf.String()
+	if err != nil || waits != 2 || !strings.Contains(out, permReask2) || !strings.Contains(out, "Claude Code: no answer; nothing changed.") ||
+		!strings.Contains(out, "Codex: not asked, since the question before had no answer; nothing changed.") {
+		t.Fatalf("%v (%d waits)\n%s", err, waits, out)
+	}
+	untouched(t, w)
+}
+
+// With a person's deny of send, the sentences promise nothing that allow
+// cannot do: the third unread line's sentence names no command, and the
+// summary offers allow for find alone.
+func TestPermissionsSetupUnreadWithADenyOfSend(t *testing.T) {
+	w := newPermWorld(t)
+	deny := "{\n  \"permissions\": {\n    \"deny\": [\n      \"mcp__aimem__send\"\n    ]\n  }\n}\n"
+	os.WriteFile(w.paths.ClaudeSettings, []byte(deny), 0o644)
+	out := w.run(t, true, "x\nx\nx\nn\n", "setup")
+	if !strings.Contains(out, permUnread3) || !strings.Contains(out, "`aimem permissions allow claude` allows find.") {
+		t.Fatalf("setup:\n%s", out)
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "Claude Code") && strings.Contains(l, "allows send") {
+			t.Fatalf("a Claude Code sentence promises send: %s", l)
+		}
+	}
+	if b, _ := os.ReadFile(w.paths.ClaudeSettings); string(b) != deny {
+		t.Fatalf("the settings changed:\n%s", b)
 	}
 }
 
