@@ -13,6 +13,14 @@ currently 27); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+## [0.18.0] — 2026-12-09
+
+A minor release: a new command, `aimem permissions`, and a new question in
+the client install. No schema changes: the project schema stays at 27, the
+access schema at 10 and the messages store at schema 7. A woken Claude
+Code or Codex session can now reply without a prompt, once the person
+allows aimem's `send` and `find` for that client.
+
 ### Upgrade notes
 
 - **The installer asks whether a woken session may reply.** A client
