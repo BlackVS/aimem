@@ -13,6 +13,22 @@ currently 27); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Fixed
+
+- `aimem permissions setup` records the answer no only for `n`, `no` or
+  an empty line. A line that is neither yes nor no, such as one with a
+  byte a terminal left before the typed letter, now changes nothing and
+  the same question is asked again at once, up to three times; after the
+  third, nothing changes for that client and the next setup asks again.
+  Before, such a line was recorded as no. More kinds of terminal replies
+  are removed from the answer line, so a `y` typed after them reads as
+  yes; no other byte is trimmed or folded. Where an answer cannot be
+  recorded, the message names the answer typed (yes or no). Where one of
+  `send` and `find` is already allowed, or decided by a person's own
+  rule, the question asks about the other alone and no longer promises
+  what a yes cannot allow; the summary after a client whose tools differ
+  names exactly what `aimem permissions allow` would allow.
+
 ## [0.18.0] — 2026-12-09
 
 A minor release: a new command, `aimem permissions`, and a new question in

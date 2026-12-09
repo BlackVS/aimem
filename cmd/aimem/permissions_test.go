@@ -233,6 +233,186 @@ func TestPermissionsSetupIgnoresTerminalReplies(t *testing.T) {
 	}
 }
 
+// The table of typed lines (PR description): only y, yes, n, no and a line
+// that is empty with nothing removed from it are answers; a terminal's
+// complete replies around the letter are removed; anything else, control
+// bytes and a reply that swallowed the letter included, is not read.
+func TestPermissionsAnswerTable(t *testing.T) {
+	for _, c := range []struct {
+		name, line string
+		want       permReply
+	}{
+		{"empty", "\n", permNo},
+		{"spaces and CR", "  \r\n", permNo},
+		{"y", "y\n", permYes},
+		{"Y with spaces", " Y \r\n", permYes},
+		{"yes", "yes\n", permYes},
+		{"YES", "YES\n", permYes},
+		{"n", "n\n", permNo},
+		{"no", "No\n", permNo},
+		{"other text", "maybe\n", permUnread},
+		{"yy", "yy\n", permUnread},
+		{"nope", "nope\n", permUnread},
+		{"y with a period", "y.\n", permUnread},
+		{"OSC 11 reply ended by ST, then y", "\x1b]11;rgb:0000/0000/0000\x1b\\y\n", permYes},
+		{"OSC 11 reply ended by BEL, then y", "\x1b]11;rgb:0000/0000/0000\x07y\n", permYes},
+		{"CPR, then y", "\x1b[24;1Ry\n", permYes},
+		{"DA1 reply, then y", "\x1b[?62;22cy\n", permYes},
+		{"DA2 reply, then y", "\x1b[>0;276;0cy\n", permYes},
+		{"y, then a DA2 reply", "y\x1b[>1;10;0c\n", permYes},
+		{"XTVERSION reply (DCS), then y", "\x1bP>|xterm(390)\x1b\\y\n", permYes},
+		{"DECRQM reply, then y", "\x1b[?2026;2$yy\n", permYes},
+		{"bracketed paste around y", "\x1b[200~y\x1b[201~\n", permYes},
+		{"SS3, then n", "\x1bOPn\n", permNo},
+		{"DA2 reply, then n", "\x1b[>0;276;0cn\n", permNo},
+		{"a reply alone", "\x1b[>0;276;0c\n", permUnread},
+		{"a cut CSI that swallowed y", "\x1b[y\n", permUnread},
+		{"a cut SS3 that swallowed y", "\x1bOy\n", permUnread},
+		{"a cut CSI that swallowed the y of yes", "\x1b[yes\n", permUnread},
+		{"a cut OSC reply, then y", "\x1b]11;rgb:0000/0000/0000y\n", permUnread},
+		{"a bare ESC, then y", "\x1by\n", permUnread},
+		{"NUL, then y", "\x00y\n", permUnread},
+		{"ETX, then y", "\x03y\n", permUnread},
+		{"DEL, then n", "\x7fn\n", permUnread},
+		{"a BOM, then y", "\xef\xbb\xbfy\n", permUnread},
+		// The bytes of a fresh login on a test host: the lead byte of a
+		// two-byte UTF-8 letter left before the typed y.
+		{"a half UTF-8 letter, then y", "\xd0y\n", permUnread},
+		{"y, then a half UTF-8 letter", "y\xd0\n", permUnread},
+		{"the Cyrillic letter on the y key", "\xd0\xbd\n", permUnread},
+		{"the Cyrillic letter on the y key, then y", "\xd0\xbdy\n", permUnread},
+		// Only space, CR and LF are trimmed (external review, return 1).
+		{"a vertical tab alone", "\v\n", permUnread},
+		{"a vertical tab, then y", "\vy\n", permUnread},
+		{"a form feed, then y", "\fy\n", permUnread},
+		{"a tab, then y", "\ty\n", permUnread},
+		{"a no-break space, then y", "\xc2\xa0y\n", permUnread},
+		{"NEL, then y", "\xc2\x85y\n", permUnread},
+		// SS3 takes a final byte 0x40-0x7E only.
+		{"ESC O !, then y", "\x1bO!y\n", permUnread},
+		// Only A to Z are lowered: the long s folds to s under EqualFold.
+		{"yes with a long s", "ye\xc5\xbf\n", permUnread},
+		{"the Kelvin sign", "\xe2\x84\xaa\n", permUnread},
+		{"a caret echo of a reply", "^[[>0;276;0cy\n", permUnread},
+	} {
+		if got := permAnswer(c.line); got != c.want {
+			t.Errorf("%s (%q): %d, want %d", c.name, c.line, got, c.want)
+		}
+	}
+}
+
+const permReask2 = "Claude Code: the answer was not read as y, yes, n or no; asked again (2 of 3).\n"
+const permReask3 = "Claude Code: the answer was not read as y, yes, n or no; asked again (3 of 3).\n"
+const permUnread3 = "Claude Code: the answer was not read as y, yes, n or no 3 times; nothing changed, and the next `aimem permissions setup` at a terminal asks again.\n"
+
+// A line not read as an answer writes nothing and the same question is
+// asked again at once; an answer at the second asking is taken as usual,
+// an empty line there included.
+func TestPermissionsSetupAsksAgain(t *testing.T) {
+	w := newPermWorld(t)
+	out := w.run(t, true, "\x1b[y\ny\nn\n", "setup")
+	if !strings.Contains(out, permReask2) || strings.Contains(out, permReask3) || strings.Count(out, permQuestion("claude")) != 2 ||
+		!strings.Contains(w.files(t), "mcp__aimem__send") || strings.Contains(out, "\x1b") {
+		t.Fatalf("setup:\n%s", out)
+	}
+
+	w = newPermWorld(t)
+	out = w.run(t, true, "maybe\n\nn\n", "setup")
+	untouched(t, w)
+	if rec, _ := os.ReadFile(w.paths.Record); !strings.Contains(out, permReask2) || !strings.Contains(string(rec), "claude") {
+		t.Fatalf("an empty line at the second asking was not no:\n%s\n%s", out, rec)
+	}
+}
+
+// After a third line not read as an answer nothing changes for that
+// client, one sentence says so, and the NEXT line belongs to the next
+// client's question: four unread lines and a y give the y to Codex, never
+// a fourth asking of Claude Code. The next setup asks Claude Code again.
+func TestPermissionsSetupThreeUnreadLines(t *testing.T) {
+	w := newPermWorld(t)
+	out := w.run(t, true, "\x1b[y\nyy\n\xd0y\nmaybe\ny\n", "setup")
+	if strings.Count(out, permQuestion("claude")) != 3 || !strings.Contains(out, permReask3) || !strings.Contains(out, permUnread3+permRefused("claude")+"\n") ||
+		strings.Contains(out, "(4 of 3)") || strings.Contains(out, "\x1b") || strings.Contains(out, "\xd0") {
+		t.Fatalf("setup:\n%s", out)
+	}
+	// Codex got "maybe" (asked again), then y.
+	if f := w.files(t); strings.Contains(f, "mcp__aimem__send") || !strings.Contains(f, "[mcp_servers.aimem.tools.send]") {
+		t.Fatalf("files:\n%s", f)
+	}
+	if rec, _ := os.ReadFile(w.paths.Record); strings.Contains(string(rec), "claude") {
+		t.Fatalf("Claude Code's answer was recorded:\n%s", rec)
+	}
+	if out := w.run(t, true, "n\n", "setup"); !strings.Contains(out, permQuestion("claude")) {
+		t.Fatalf("the next setup did not ask again:\n%s", out)
+	}
+}
+
+// The end of input at a repeated asking is no answer: nothing changes, and
+// no later client is asked.
+func TestPermissionsSetupInputEndsWhileAskingAgain(t *testing.T) {
+	w := newPermWorld(t)
+	out := w.run(t, true, "maybe\n", "setup")
+	untouched(t, w)
+	if !strings.Contains(out, permReask2) || !strings.Contains(out, "Claude Code: no answer; nothing changed.") ||
+		!strings.Contains(out, "Codex: not asked, since the question before had no answer; nothing changed.") {
+		t.Fatalf("setup:\n%s", out)
+	}
+	if b, _ := os.ReadFile(w.paths.Record); len(b) != 0 {
+		t.Fatalf("recorded:\n%s", b)
+	}
+}
+
+// A wait that ends at a repeated asking is no answer: the second asking's
+// wait is ended by the test, not by the clock, while the reader is still
+// open; a line entered after it cannot answer Codex, which is not asked.
+func TestPermissionsSetupWaitEndsWhileAskingAgain(t *testing.T) {
+	w := newPermWorld(t)
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { pw.Close() })
+	go pw.Write([]byte("maybe\n"))
+	ended := make(chan time.Time)
+	close(ended)
+	waits := 0
+	var buf bytes.Buffer
+	err := runPermissions([]string{"setup"}, permEnv{
+		paths: w.paths, getenv: func(string) string { return "" }, in: pr, out: &buf, terminal: true,
+		present: func(string) bool { return true }, now: time.Now, wait: time.Minute,
+		after: func(time.Duration) <-chan time.Time {
+			if waits++; waits == 1 {
+				return nil // the first asking waits for its line
+			}
+			return ended
+		},
+	})
+	out := buf.String()
+	if err != nil || waits != 2 || !strings.Contains(out, permReask2) || !strings.Contains(out, "Claude Code: no answer; nothing changed.") ||
+		!strings.Contains(out, "Codex: not asked, since the question before had no answer; nothing changed.") {
+		t.Fatalf("%v (%d waits)\n%s", err, waits, out)
+	}
+	untouched(t, w)
+}
+
+// With a person's deny of send, the sentences promise nothing that allow
+// cannot do: the third unread line's sentence names no command, and the
+// summary offers allow for find alone.
+func TestPermissionsSetupUnreadWithADenyOfSend(t *testing.T) {
+	w := newPermWorld(t)
+	deny := "{\n  \"permissions\": {\n    \"deny\": [\n      \"mcp__aimem__send\"\n    ]\n  }\n}\n"
+	os.WriteFile(w.paths.ClaudeSettings, []byte(deny), 0o644)
+	out := w.run(t, true, "x\nx\nx\nn\n", "setup")
+	if !strings.Contains(out, permUnread3) || !strings.Contains(out, "`aimem permissions allow claude` allows find.") {
+		t.Fatalf("setup:\n%s", out)
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "Claude Code") && strings.Contains(l, "allows send") {
+			t.Fatalf("a Claude Code sentence promises send: %s", l)
+		}
+	}
+	if b, _ := os.ReadFile(w.paths.ClaudeSettings); string(b) != deny {
+		t.Fatalf("the settings changed:\n%s", b)
+	}
+}
+
 // The uninstall's revoke --forget takes out aimem's entries and the
 // recorded answer, so the next install asks again.
 func TestPermissionsRevokeForgetAsksAgain(t *testing.T) {
@@ -328,6 +508,39 @@ func TestPermissionsSummaryMixedOwners(t *testing.T) {
 // answered, and setup fails at the end.
 func TestPermissionsSetupGoesOnAfterAFailedNo(t *testing.T) {
 	w := newPermWorld(t)
+	unwritableRecord(t, w)
+	out, err := w.setup("n\nn\n")
+	if err == nil || strings.Count(out, "the answer no could not be recorded") != 2 {
+		t.Fatalf("setup: %v\n%s", err, out)
+	}
+	untouched(t, w)
+}
+
+// The failure names the answer that was typed: a yes is never reported as
+// "the answer no", and an empty line, which is no, is.
+func TestPermissionsSetupFailureNamesTheAnswer(t *testing.T) {
+	w := newPermWorld(t)
+	unwritableRecord(t, w)
+	out, err := w.setup("y\n\n")
+	if err == nil || !strings.Contains(out, "Claude Code: the answer yes could not be recorded: ") ||
+		!strings.Contains(out, "Codex: the answer no could not be recorded: ") || strings.Count(out, "could not be recorded") != 2 {
+		t.Fatalf("setup: %v\n%s", err, out)
+	}
+}
+
+// setup runs setup at a terminal with input, and returns what it printed.
+func (w *permWorld) setup(input string) (string, error) {
+	var out bytes.Buffer
+	err := runPermissions([]string{"setup"}, permEnv{
+		paths: w.paths, getenv: func(string) string { return "" }, in: strings.NewReader(input), out: &out, terminal: true,
+		present: func(string) bool { return true }, now: time.Now, wait: time.Minute,
+	})
+	return out.String(), err
+}
+
+// unwritableRecord leaves the record readable but not replaceable.
+func unwritableRecord(t *testing.T, w *permWorld) {
+	t.Helper()
 	dir := filepath.Dir(w.paths.Record)
 	os.MkdirAll(dir, 0o755)
 	if err := os.WriteFile(w.paths.Record, []byte("{\"clients\": {}}\n"), 0o644); err != nil {
@@ -350,15 +563,6 @@ func TestPermissionsSetupGoesOnAfterAFailedNo(t *testing.T) {
 			t.Skip("the directory stays writable here (running as root)")
 		}
 	}
-	var out bytes.Buffer
-	err := runPermissions([]string{"setup"}, permEnv{
-		paths: w.paths, getenv: func(string) string { return "" }, in: strings.NewReader("n\nn\n"), out: &out, terminal: true,
-		present: func(string) bool { return true }, now: time.Now, wait: time.Minute,
-	})
-	if err == nil || strings.Count(out.String(), "the answer no could not be recorded") != 2 {
-		t.Fatalf("setup: %v\n%s", err, out.String())
-	}
-	untouched(t, w)
 }
 
 // TestPermissionsSummaryCells prints the summary for every pair of tool
@@ -406,6 +610,95 @@ func TestPermissionsSummaryCells(t *testing.T) {
 					t.Errorf("allow offer: %s", cell)
 				}
 			}
+		}
+	}
+}
+
+// TestPermissionsQuestionCells reads the question in every cell setup asks
+// in (a tool unset): it names only the tools a yes would write, says what a
+// yes lets a turn do only for those, and says the other tool stays as it is.
+func TestPermissionsQuestionCells(t *testing.T) {
+	states := []string{clientperm.StateAimem, clientperm.StateOwn, clientperm.StateBoth, clientperm.StateNotSet, clientperm.StateOwnWin}
+	for _, client := range []string{"claude", "codex"} {
+		for _, send := range states {
+			for _, find := range states {
+				if send != clientperm.StateNotSet && find != clientperm.StateNotSet {
+					continue // not asked
+				}
+				s := clientperm.ClientState{Client: client, Tools: []clientperm.ToolState{
+					{Tool: "send", State: send, Detail: "d"}, {Tool: "find", State: find, Detail: "d"},
+				}}
+				q := permQuestionFor(s)
+				cell := client + " " + send + " / " + find + ": " + q
+				t.Log(cell)
+				if send == clientperm.StateNotSet && find == clientperm.StateNotSet {
+					if q != permQuestion(client) {
+						t.Errorf("both unset: %s", cell)
+					}
+					continue
+				}
+				if strings.Contains(q, "send messages") != (send == clientperm.StateNotSet) ||
+					strings.Contains(q, "read that name's conversations") != (find == clientperm.StateNotSet) {
+					t.Errorf("what yes lets a turn do: %s", cell)
+				}
+				other, otherState := "find", find
+				if send != clientperm.StateNotSet {
+					other, otherState = "send", send
+				}
+				if !strings.Contains(q, "use aimem's "+map[string]string{"send": "find", "find": "send"}[other]+" without asking?") ||
+					!strings.Contains(q, other+" is already "+otherState+" and stays so") && !strings.Contains(q, "your own rule for "+other+" stays as it is") {
+					t.Errorf("the other tool: %s", cell)
+				}
+				if strings.Contains(q, "may not be able to send its reply") != (otherState == clientperm.StateOwnWin && other == "send") {
+					t.Errorf("reply: %s", cell)
+				}
+				if strings.Contains(q, "Nothing else is allowed") || !strings.Contains(q, "takes back aimem's entries") {
+					t.Errorf("revoke: %s", cell)
+				}
+			}
+		}
+	}
+}
+
+// With a person's deny of send, every question setup prints asks about find
+// alone, and a yes writes find only.
+func TestPermissionsSetupQuestionWithADenyOfSend(t *testing.T) {
+	w := newPermWorld(t)
+	os.WriteFile(w.paths.ClaudeSettings, []byte("{\n  \"permissions\": {\n    \"deny\": [\n      \"mcp__aimem__send\"\n    ]\n  }\n}\n"), 0o644)
+	out := w.run(t, true, "maybe\ny\nn\n", "setup")
+	if !strings.Contains(out, permReask2) || strings.Count(out, "Claude Code: may a session use aimem's find without asking?") != 2 {
+		t.Fatalf("setup:\n%s", out)
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "Claude Code: may a session") && (strings.Contains(l, "send messages") || strings.Contains(l, "send and find")) {
+			t.Fatalf("a question promises send: %s", l)
+		}
+	}
+	b, _ := os.ReadFile(w.paths.ClaudeSettings)
+	if !strings.Contains(string(b), "mcp__aimem__find") || strings.Count(string(b), "mcp__aimem__send") != 1 {
+		t.Fatalf("settings:\n%s", b)
+	}
+}
+
+// Where both tools are decided by the person's own rules, setup asks
+// nothing for that client and changes nothing.
+func TestPermissionsSetupDoesNotAskWhereOwnRulesDecideBoth(t *testing.T) {
+	for _, settings := range []string{
+		"{\n  \"permissions\": {\n    \"deny\": [\n      \"mcp__aimem__send\",\n      \"mcp__aimem__find\"\n    ]\n  }\n}\n",
+		"{\n  \"permissions\": {\n    \"allow\": [\n      \"mcp__aimem__send\"\n    ],\n    \"deny\": [\n      \"mcp__aimem__find\"\n    ]\n  }\n}\n",
+		"{\n  \"permissions\": {\n    \"allow\": [\n      \"mcp__aimem__send\",\n      \"mcp__aimem__find\"\n    ]\n  }\n}\n",
+	} {
+		w := newPermWorld(t)
+		os.WriteFile(w.paths.ClaudeSettings, []byte(settings), 0o644)
+		out := w.run(t, true, "y\nn\n", "setup")
+		if strings.Contains(out, "Claude Code: may a session") || !strings.Contains(out, permQuestion("codex")) {
+			t.Fatalf("setup asked Claude Code, or did not reach Codex:\n%s", out)
+		}
+		if b, _ := os.ReadFile(w.paths.ClaudeSettings); string(b) != settings {
+			t.Fatalf("settings changed:\n%s", b)
+		}
+		if rec, _ := os.ReadFile(w.paths.Record); strings.Contains(string(rec), "claude") {
+			t.Fatalf("recorded:\n%s", rec)
 		}
 	}
 }
