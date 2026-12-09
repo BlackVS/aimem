@@ -945,7 +945,8 @@ func (s *Server) addTaskComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// In team mode a comment is a coordinator's triage write: role checked,
-	// and refused on a held task (DESIGN-AIFORGE-PILOT-1 §4).
+	// and refused on a held task unless the coordinator's own team holds it
+	// (DESIGN-AIFORGE-PILOT-1 §4). Personal mode checks no hold.
 	team, ok := s.authorizeTriageWrite(w, r, project)
 	if !ok {
 		return
@@ -964,11 +965,14 @@ func (s *Server) addTaskComment(w http.ResponseWriter, r *http.Request) {
 		s.refuseText(w, ref)
 		return
 	}
-	add := db.AddTaskComment
+	var c store.TaskComment
+	var err error
 	if team {
-		add = db.AddTaskCommentUnheld
+		tc, _ := teamContextFrom(r.Context())
+		c, err = db.AddTaskCommentAsTeam(r.PathValue("id"), body.Body, taskActor(r), key, tc.ServiceID, tc.TeamID)
+	} else {
+		c, err = db.AddTaskComment(r.PathValue("id"), body.Body, taskActor(r), key)
 	}
-	c, err := add(r.PathValue("id"), body.Body, taskActor(r), key)
 	if err != nil {
 		if team && heldTask(err) {
 			s.teamTaskHeld(w, r, project)

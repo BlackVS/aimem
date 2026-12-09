@@ -28,6 +28,16 @@ currently 27); a binary refuses a database newer than it understands.
   waiter of the new binary is refused and ends until the session arms
   it again, until the service is restarted.
 
+### Changed
+
+- In team mode, a coordinator of the team that holds a task may add a
+  comment to it, so an escalation's request is on the board while the
+  team waits for its answer. The hold's binding decides: a team binding
+  of the same service and team. The comment changes no state, field,
+  revision, holder or fence. A coordinator of another team is still
+  refused with `task_held`, every other team role with
+  `role_forbidden`, and personal mode keeps its answers.
+
 ### Fixed
 
 - A message that meets a session in a turn no longer wakes it or counts
