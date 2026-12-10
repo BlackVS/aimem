@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"aimem/internal/adapter"
 	"aimem/internal/server"
 	"aimem/internal/store"
 )
@@ -295,5 +296,78 @@ func TestProjectFlagAlias(t *testing.T) {
 	p = projectFlag(fs, "project id")
 	if err := fs.Parse([]string{"--project", "beta"}); err != nil || *p != "beta" {
 		t.Fatalf("--project: %q %v", *p, err)
+	}
+}
+
+// A failed or malformed read of the review gates is never a success: gates
+// show and project show both fail, after project show has printed the rest.
+// On a machine with hubs configured and none the default, gates show from
+// an unbound directory does not read this host's store: the source is
+// ambiguous.
+func TestProjectGatesUnknownIsAFailure(t *testing.T) {
+	reg := projectService(t)
+	db, err := reg.Open("example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	run := func(args ...string) (string, error) {
+		return stdoutOf(t, func() error { return projectNamespaceCmd(args) })
+	}
+	if _, err := run("gates", "set", "--project", "example", "--external", "none"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.MetaTx(func(_ func(string) (string, error), set func(string, string) error) error {
+		return set("review_gates", `{"external_review":"required"}`)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := run("show", "--project", "example")
+	if err == nil || !strings.Contains(err.Error(), "unknown, not") || !strings.Contains(out, "review gates: unknown") || !strings.Contains(out, "tasks:") {
+		t.Fatalf("project show with an unreadable record: %v\n%s", err, out)
+	}
+	if out, err := run("gates", "show", "--project", "example"); err == nil || strings.Contains(out, "external review: required") {
+		t.Fatalf("gates show with an unreadable record: %v\n%s", err, out)
+	}
+	if err := db.MetaTx(func(_ func(string) (string, error), set func(string, string) error) error {
+		return set("review_gates", `{"external_review":"none"}`)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run("show", "--project", "example"); err != nil || !strings.Contains(out, "review gates: external review: none") {
+		t.Fatalf("project show: %v\n%s", err, out)
+	}
+
+	if err := adapter.SaveHubs(stateRoot(), map[string]*adapter.HubConfig{
+		"one": {URL: "https://one.example.org", Token: "t1"},
+		"two": {URL: "https://two.example.org", Token: "t2"},
+	}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run("gates", "show", "--project", "example"); err == nil || !strings.Contains(err.Error(), "none is the default") || strings.Contains(out, "external review") {
+		t.Fatalf("gates show with hubs and no default: %v\n%s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(stateRoot(), "hub.json"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run("gates", "show", "--project", "example"); err == nil || !strings.Contains(err.Error(), "cannot be read as one") || strings.Contains(out, "external review") {
+		t.Fatalf("gates show with an unreadable hub list: %v\n%s", err, out)
+	}
+}
+
+// A hub list with every hub removed is no hub: gates show reads this host's
+// store.
+func TestProjectGatesShowWithAnEmptyHubList(t *testing.T) {
+	reg := projectService(t)
+	if _, err := reg.Open("example"); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	if err := adapter.SaveHubs(stateRoot(), map[string]*adapter.HubConfig{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	out, err := stdoutOf(t, func() error { return projectNamespaceCmd([]string{"gates", "show", "--project", "example"}) })
+	if err != nil || !strings.Contains(out, "not set: unknown") {
+		t.Fatalf("gates show with an empty hub list: %v\n%s", err, out)
 	}
 }

@@ -377,6 +377,30 @@ var taskToolNames = func() map[string]bool {
 
 func isTaskTool(name string) bool { return taskToolNames[name] }
 
+// reviewGatesTool reads a project's review gates. It is a task tool for its
+// credential and its listing in a team, but it is listed and served also
+// for a project whose tasks are off: the record is the project's, not its
+// tasks'.
+const reviewGatesTool = "project_review_gates"
+
+// reviewGatesPath says whether path is a project's review gates read,
+// /v1/projects/{p}/review-gates with no query.
+func reviewGatesPath(path string) bool {
+	rest, ok := strings.CutPrefix(path, "/v1/projects/")
+	p, ok2 := strings.CutSuffix(rest, "/review-gates")
+	return ok && ok2 && p != "" && !strings.ContainsAny(p, "/?#")
+}
+
+// taskToolDef is the definition of the named task tool.
+func taskToolDef(name string) map[string]any {
+	for _, d := range taskToolDefs {
+		if d["name"] == name {
+			return d
+		}
+	}
+	panic("no task tool " + name)
+}
+
 // taskArgs are the task-tool arguments: the editable content is the
 // storage type itself (one spelling, so a new field cannot be dropped on
 // the way through), plus addressing, paging and the retry key. Decoded
@@ -1076,10 +1100,15 @@ func taskCallerIn(dir, root string) (TaskCallFunc, error) {
 	}
 	call := hubCaller(selected.Hub.URL, selected.Token, client)
 	return func(ctx context.Context, method, path string, headers map[string]string, body []byte) (int, []byte, error) {
-		checkCtx, cancel := context.WithTimeout(ctx, taskCheckTimeout)
-		defer cancel()
-		if err := selected.Validate(checkCtx); err != nil {
-			return 0, nil, err
+		// The review gates read is authorized by the hub as a read: a
+		// project-local credential whose grant was reduced to read still
+		// reads it, so the write check before task calls is not made.
+		if !(method == http.MethodGet && reviewGatesPath(path)) {
+			checkCtx, cancel := context.WithTimeout(ctx, taskCheckTimeout)
+			defer cancel()
+			if err := selected.Validate(checkCtx); err != nil {
+				return 0, nil, err
+			}
 		}
 		status, raw, err := call(ctx, method, path, headers, body)
 		if err == nil && status == http.StatusUnauthorized {

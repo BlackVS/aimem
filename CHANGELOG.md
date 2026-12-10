@@ -25,10 +25,15 @@ currently 27); a binary refuses a database newer than it understands.
   none. Every change is kept in the project's history with the values
   before and after. A session reads the record with `aimem project gates
   show` in its checkout or in a team conversation, and with the
-  read-only `project_review_gates` MCP tool; `aimem project show` prints
-  it too. A project without the record answers "not set", which means
-  unknown: the session asks the person, and never reads it as "no
-  external review". Only an admin writes it: an ordinary token, a team
+  read-only `project_review_gates` MCP tool, also for a project whose
+  tasks are off; `aimem project show` prints it too. A checkout reads with
+  its own task credential, never the hub entry's checkpoint token, and a
+  grant reduced to read still reads it. A project without the record
+  answers "not set", which means unknown: the session asks the person,
+  and never reads it as "no external review". A read that fails, a
+  malformed record, or a machine with several hubs and none selected is
+  an error and a failing exit status, never a policy. The history of
+  changes is an admin's. Only an admin writes it: an ordinary token, a team
   session and every MCP client are refused, and there is no write tool.
   The record does not name whose other reviews count and holds no review
   count; a pull request still needs a review from an identity other than

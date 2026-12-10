@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"aimem/internal/adapter"
+	"aimem/internal/hubtest"
 	"aimem/internal/reviewgates"
 )
 
@@ -74,5 +76,63 @@ func TestReadReviewGatesUnderATeamSession(t *testing.T) {
 	}
 	if inner.bearers["Bearer checkpoint-secret"] {
 		t.Fatal("the checkpoint token was sent in team mode")
+	}
+}
+
+// The checkout reads with its individual task credential in both
+// configurations: the hub entry's task credential, never its checkpoint
+// token; and a project-local credential, which reads also once its grant
+// is reduced to read. A record no set could store is malformed, never a
+// policy.
+func TestReadReviewGatesCredentialAndRecord(t *testing.T) {
+	noGit(t)
+	for _, local := range []bool{false, true} {
+		h := &fakeHub{}
+		dir, root, _ := checkout(t, h, local)
+		h.change(func(h *fakeHub) {
+			h.noGrant = true // a grant reduced to read: task_write false
+			h.reviewGates = map[string]any{"project": "alpha", "status": "set", "review_gates": map[string]any{"external_review": "none"}}
+		})
+		got, err := ReadReviewGates(dir, root, "")
+		if err != nil || got.ReviewGates == nil || got.ReviewGates.ExternalReview != reviewgates.None {
+			t.Fatalf("local=%v, read grant: %+v %v", local, got, err)
+		}
+		h.mu.Lock()
+		bearers := h.bearers
+		h.mu.Unlock()
+		want := "Bearer aimem_user_global"
+		if local {
+			want = "Bearer " + projectSecret
+		}
+		if bearers["Bearer checkpoint"] || !bearers[want] {
+			t.Fatalf("local=%v: the read must present %q and never the checkpoint token: %v", local, want, bearers)
+		}
+		for _, bad := range []map[string]any{
+			{"project": "alpha", "status": "set", "review_gates": map[string]any{}},
+			{"project": "alpha", "status": "set", "review_gates": map[string]any{"external_review": "required"}},
+			{"project": "alpha", "status": "set", "review_gates": map[string]any{"external_review": "none", "external_reviewer": "x"}},
+			{"project": "alpha", "status": "not_set", "review_gates": map[string]any{"external_review": "none"}},
+		} {
+			h.change(func(h *fakeHub) { h.reviewGates = bad })
+			if got, err := ReadReviewGates(dir, root, ""); err == nil || got != nil || !strings.Contains(err.Error(), "malformed") {
+				t.Fatalf("local=%v, %v: %+v %v", local, bad, got, err)
+			}
+		}
+	}
+
+	// A hub entry without a task credential has nothing to read with: the
+	// checkpoint token is not substituted.
+	h := &fakeHub{}
+	dir, root, ts := checkout(t, h, false)
+	if err := adapter.SaveHubs(root, map[string]*adapter.HubConfig{"hub": {URL: ts.URL, Pin: hubtest.Pin(ts), Token: "checkpoint"}}, "hub"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadReviewGates(dir, root, ""); err == nil || got != nil {
+		t.Fatalf("no task credential: %+v %v", got, err)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.bearers["Bearer checkpoint"] {
+		t.Fatal("the checkpoint token was sent")
 	}
 }

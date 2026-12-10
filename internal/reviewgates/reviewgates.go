@@ -95,14 +95,24 @@ func (g Gates) Validate(hasRepository bool) error {
 	return nil
 }
 
-// Line is the record in one line of text, the not-set wording when g is nil.
+// CheckStored checks a record read back from the hub or a store: its
+// fields as Validate checks them, without the repository, since a stored
+// required record outlives a cleared repository.
+func (g Gates) CheckStored() error {
+	return g.Validate(true)
+}
+
+// Line is the record in one line of text, the not-set wording when g is
+// nil. A record CheckStored refuses is never shown as a policy.
 func Line(g *Gates) string {
-	switch {
-	case g == nil:
+	if g == nil {
 		return NotSetNote
-	case g.ExternalReview == None:
-		return "external review: none"
-	default:
-		return "external review: required, posted from the forge account " + g.ExternalReviewer
 	}
+	if err := g.CheckStored(); err != nil {
+		return "malformed (" + err.Error() + "): unknown, ask the person"
+	}
+	if g.ExternalReview == None {
+		return "external review: none"
+	}
+	return "external review: required, posted from the forge account " + g.ExternalReviewer
 }

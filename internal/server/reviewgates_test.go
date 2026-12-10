@@ -220,3 +220,89 @@ func TestProjectReviewGatesOutliveTheRepository(t *testing.T) {
 		t.Fatalf("read after the repository was cleared: %d %s", r.status, r.body)
 	}
 }
+
+// A malformed admin body is refused before the store is touched: the record
+// and its history are what they were. The history is an admin's, also for
+// the legacy writer role the read rule admits, and a stored record no set
+// could write is a hub error, never relayed as a policy.
+func TestProjectReviewGatesRefusalsLeaveNoTrace(t *testing.T) {
+	g := newTeamRig(t)
+	put := func(body string) identityResp {
+		return g.call(t, g.tls, "PUT", "/v1/projects/alpha/review-gates", g.env, nil, body, true)
+	}
+	if r := put(`{"external_review":"none"}`); r.status != 200 {
+		t.Fatalf("set: %d %s", r.status, r.body)
+	}
+	read := func() (string, int) {
+		r := g.call(t, g.tls, "GET", "/v1/projects/alpha/review-gates?history=1", g.env, nil, "", true)
+		var b reviewGatesBody
+		if r.status != 200 || json.Unmarshal(r.body, &b) != nil || b.ReviewGates == nil {
+			t.Fatalf("read: %d %s", r.status, r.body)
+		}
+		return b.ReviewGates.ExternalReview, len(b.History)
+	}
+	for _, bad := range []string{
+		`{"clear":true}{"clear":true}`,
+		`{"clear":true} {}`,
+		`{"clear":true} x`,
+		`{"clear":true,"external_review":""}`,
+		`{"clear":true,"external_reviewer":""}`,
+		`{"clear":true,"external_review":null}`,
+		`{"clear":true,"external_reviewer":null}`,
+		`{"clear":false}`,
+		`{"clear":null}`,
+		`{"clear":"yes"}`,
+		`{"external_review":null}`,
+		`{"external_review":"required","external_reviewer":null}`,
+		`{"external_review":"none","external_reviewer":5}`,
+		`{"external_review":"none"}{"external_review":"none"}`,
+		`null`,
+		`[]`,
+		``,
+	} {
+		if r := put(bad); r.status != 400 {
+			t.Fatalf("malformed body accepted: %d %s (%s)", r.status, r.body, bad)
+		}
+		if ext, n := read(); ext != reviewgates.None || n != 1 {
+			t.Fatalf("a refused body (%s) changed the record or its history: %s, %d entries", bad, ext, n)
+		}
+	}
+
+	writer, wd, _ := NewTokenSecret()
+	if err := SaveTokens(g.s.reg.Root(), []TokenEntry{{Name: "old-writer", Role: "writer", SHA256: wd}}); err != nil {
+		t.Fatal(err)
+	}
+	g.secrets = append(g.secrets, writer)
+	if r := g.call(t, g.tls, "GET", "/v1/projects/alpha/review-gates", writer, nil, "", true); r.status != 200 || !strings.Contains(string(r.body), `"status":"set"`) {
+		t.Fatalf("the legacy writer's plain read: %d %s", r.status, r.body)
+	}
+	if r := g.call(t, g.tls, "GET", "/v1/projects/alpha/review-gates?history=1", writer, nil, "", true); r.status != 403 || strings.Contains(string(r.body), "history\"") {
+		t.Fatalf("the legacy writer read the history: %d %s", r.status, r.body)
+	}
+	if r := g.call(t, g.tls, "PUT", "/v1/projects/alpha/review-gates", writer, nil, `{"clear":true}`, true); r.status != 403 {
+		t.Fatalf("the legacy writer cleared the review gates: %d %s", r.status, r.body)
+	}
+
+	db, err := g.s.reg.OpenExisting("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stored := range []string{`{}`, `{"external_review":"required"}`, `{"external_review":"optional"}`} {
+		if err := db.MetaTx(func(_ func(string) (string, error), set func(string, string) error) error {
+			return set(reviewGatesMetaKey, stored)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if r := g.call(t, g.tls, "GET", "/v1/projects/alpha/review-gates", g.alice, nil, "", true); r.status != 500 || strings.Contains(string(r.body), `"status"`) {
+			t.Fatalf("a malformed stored record (%s) was answered: %d %s", stored, r.status, r.body)
+		}
+	}
+	// An admin replaces a malformed record.
+	if r := put(`{"external_review":"none"}`); r.status != 200 {
+		t.Fatalf("set over a malformed record: %d %s", r.status, r.body)
+	}
+	if ext, _ := read(); ext != reviewgates.None {
+		t.Fatalf("after the repair: %s", ext)
+	}
+	g.assertNoSecretLeak(t)
+}

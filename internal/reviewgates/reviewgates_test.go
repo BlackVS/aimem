@@ -58,4 +58,21 @@ func TestLine(t *testing.T) {
 			t.Errorf("Line(%+v) = %q, want %q", g, got, want)
 		}
 	}
+	// A record no set could store is never shown as a policy.
+	for _, g := range []*Gates{{}, {ExternalReview: Required}, {ExternalReview: None, ExternalReviewer: "x"}, {ExternalReview: "optional"}} {
+		if got := Line(g); !strings.HasPrefix(got, "malformed (") || strings.Contains(got, "external review: required") {
+			t.Errorf("Line(%+v) = %q, want malformed", g, got)
+		}
+		if g.CheckStored() == nil {
+			t.Errorf("CheckStored(%+v) accepted", g)
+		}
+	}
+	if err := (Gates{ExternalReview: Required, ExternalReviewer: "review-bot"}).CheckStored(); err != nil {
+		t.Errorf("a stored required record whose repository was cleared: %v", err)
+	}
+	for g, want := range map[*Gates]string{} {
+		if got := Line(g); got != want {
+			t.Errorf("Line(%+v) = %q, want %q", g, got, want)
+		}
+	}
 }

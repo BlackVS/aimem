@@ -463,6 +463,23 @@ func TestFacadeTaskStateListing(t *testing.T) {
 	if !strings.Contains(string(resp), "isError") || !strings.Contains(string(resp), "not enabled") {
 		t.Fatalf("hidden tool called by name: %s", resp)
 	}
+	// A project's review gates are read with its tasks off: listed, and
+	// served by name through the task credential.
+	var gatesPath string
+	off.taskSetup = func() (TaskCallFunc, error) {
+		return func(_ context.Context, method, path string, _ map[string]string, _ []byte) (int, []byte, error) {
+			gatesPath = method + " " + path
+			return 200, []byte(`{"project":"alpha","status":"set","review_gates":{"external_review":"none"}}`), nil
+		}, nil
+	}
+	if out := list(off); !strings.Contains(out, `"project_review_gates"`) || strings.Contains(out, `"project_repository"`) {
+		t.Fatalf("disabled must list the review gates read alone of the task tools: %s", out)
+	}
+	resp = off.handle(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"project_review_gates","arguments":{}}}`))
+	if strings.Contains(string(resp), "isError\":true") || strings.Contains(string(resp), "not enabled") || !strings.Contains(string(resp), "external_review") ||
+		gatesPath != "GET /v1/projects/alpha/review-gates" {
+		t.Fatalf("review gates with tasks off: %s (%s)", resp, gatesPath)
+	}
 	// The probe against a hub.
 	var enabled atomic.Bool
 	var say atomic.Int32 // 0: answer with tasks_enabled; 1: omit it (older hub); 2: 500

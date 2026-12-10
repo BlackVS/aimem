@@ -431,8 +431,15 @@ func projectShowCmd(args []string) error {
 	var gates struct {
 		ReviewGates *reviewgates.Gates `json:"review_gates"`
 	}
+	// A failed read is shown, and the command still fails once the other
+	// details are printed: unknown is never an exit status of success.
+	var gatesErr error
 	if err := localJSON(http.MethodGet, base+"/review-gates", nil, &gates); err != nil {
+		gatesErr = fmt.Errorf("project %s's review gates could not be read: %w; unknown, not \"no external review\"", *p, err)
 		fmt.Fprintf(w, "review gates: unknown (%v)\n", err)
+	} else if g := gates.ReviewGates; g != nil && g.CheckStored() != nil {
+		gatesErr = fmt.Errorf("project %s's review gates are malformed: %w; unknown, not \"no external review\"", *p, g.CheckStored())
+		fmt.Fprintf(w, "review gates: %s\n", reviewgates.Line(g))
 	} else {
 		fmt.Fprintf(w, "review gates: %s\n", reviewgates.Line(gates.ReviewGates))
 		if g := gates.ReviewGates; g != nil && g.SetBy != "" {
@@ -462,7 +469,7 @@ func projectShowCmd(args []string) error {
 	}
 	if len(grants.Grants) == 0 {
 		fmt.Fprintln(w, "grants:     (none)")
-		return nil
+		return gatesErr
 	}
 	fmt.Fprintln(w, "grants:")
 	for _, g := range grants.Grants {
@@ -486,7 +493,7 @@ func projectShowCmd(args []string) error {
 			fmt.Fprintf(w, "  %-12s %s (%s)%s\n", g.Kind, g.Name, g.ID, state)
 		}
 	}
-	return nil
+	return gatesErr
 }
 
 // localJSON calls the local service and decodes a 200 answer into out; any

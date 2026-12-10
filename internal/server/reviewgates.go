@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -52,6 +53,12 @@ func (s *Server) getReviewGates(w http.ResponseWriter, r *http.Request) {
 	if s.projectReadDenied(w, r, "review gates", history) {
 		return
 	}
+	// The read rule admits every non-user role before its history check;
+	// the history (previous policies and their actors) is an admin's.
+	if id, ok := IdentityFrom(r.Context()); history && ok && id.Role != "admin" {
+		s.fail(w, http.StatusForbidden, fmt.Errorf("token %q has role %q; the review gates history needs an admin token", id.Name, id.Role))
+		return
+	}
 	db := s.processProject(w, r)
 	if db == nil {
 		return
@@ -62,6 +69,13 @@ func (s *Server) getReviewGates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cur, err := decodeReviewGates(v)
+	if err == nil && cur != nil {
+		// A record no set could store is never answered as a policy. A
+		// set or clear still replaces it, keeping it in the history.
+		if cerr := cur.CheckStored(); cerr != nil {
+			err = fmt.Errorf("stored review gates are malformed: %w", cerr)
+		}
+	}
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, err)
 		return
@@ -95,27 +109,60 @@ func (s *Server) putReviewGates(w http.ResponseWriter, r *http.Request) {
 	if db == nil {
 		return
 	}
-	var req struct {
-		ExternalReview   string `json:"external_review"`
-		ExternalReviewer string `json:"external_reviewer"`
-		Clear            bool   `json:"clear"`
-	}
+	// The body is one JSON object and nothing after it. Its fields are read
+	// by presence, so clear with any other field (null or empty included)
+	// is refused, and each present field must hold its own type.
+	var fields map[string]json.RawMessage
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
-		s.fail(w, http.StatusBadRequest, fmt.Errorf("invalid JSON body: %w", err))
+	if err := dec.Decode(&fields); err != nil || fields == nil {
+		s.fail(w, http.StatusBadRequest, fmt.Errorf("invalid JSON body: one object: %v", err))
 		return
 	}
-	if req.Clear && (req.ExternalReview != "" || req.ExternalReviewer != "") {
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		s.fail(w, http.StatusBadRequest, errors.New("invalid JSON body: one object, and nothing after it"))
+		return
+	}
+	var external, reviewer string
+	var clearing bool
+	for k, v := range fields {
+		var err error
+		switch k {
+		case "external_review":
+			err = json.Unmarshal(v, &external)
+		case "external_reviewer":
+			err = json.Unmarshal(v, &reviewer)
+		case "clear":
+			err = json.Unmarshal(v, &clearing)
+			if err == nil && !clearing {
+				err = errors.New("must be true; to set, send external_review instead")
+			}
+		default:
+			err = errors.New("unknown field")
+		}
+		if err == nil && string(v) == "null" {
+			err = errors.New("must not be null")
+		}
+		if err != nil {
+			s.fail(w, http.StatusBadRequest, fmt.Errorf("invalid JSON body: field %q: %v", k, err))
+			return
+		}
+	}
+	_, hasExternal := fields["external_review"]
+	_, hasReviewer := fields["external_reviewer"]
+	switch {
+	case clearing && (hasExternal || hasReviewer):
 		s.fail(w, http.StatusBadRequest, errors.New("clear takes no external_review or external_reviewer"))
+		return
+	case !clearing && !hasExternal:
+		s.fail(w, http.StatusBadRequest, errors.New("external_review is required (required or none), or clear"))
 		return
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	by := taskActor(r).Name
 	var next *reviewgates.Gates
 	change := reviewgates.Change{Action: reviewgates.ActionClear, At: now, By: by}
-	if !req.Clear {
-		next = &reviewgates.Gates{ExternalReview: req.ExternalReview, ExternalReviewer: req.ExternalReviewer, SetAt: now, SetBy: by}
+	if !clearing {
+		next = &reviewgates.Gates{ExternalReview: external, ExternalReviewer: reviewer, SetAt: now, SetBy: by}
 		change.Action, change.New = reviewgates.ActionSet, next
 		// The fields alone, before the store is read: the repository check
 		// follows inside the step.
@@ -132,7 +179,7 @@ func (s *Server) putReviewGates(w http.ResponseWriter, r *http.Request) {
 		if change.Old, err = decodeReviewGates(v); err != nil {
 			return err
 		}
-		if req.Clear && change.Old == nil {
+		if clearing && change.Old == nil {
 			return errNoReviewGates
 		}
 		value := ""

@@ -11,9 +11,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 
 	"aimem/internal/adapter"
 	"aimem/internal/reviewgates"
+	"aimem/internal/taskcred"
 	"aimem/internal/teamsession"
 )
 
@@ -26,9 +28,12 @@ type ReviewGates struct {
 	Note        string             `json:"note,omitempty"`
 }
 
-// ReadReviewGates reads the project's review gates from the hub. The
-// credential is selected as ReadPin selects it, and a team conversation
-// never falls back to the checkout's credential.
+// ReadReviewGates reads the project's review gates from the hub. A team
+// conversation reads under the team's grant and never falls back to the
+// checkout's credential. A checkout reads with its task credential, the
+// individual one the task tools use (project-local, or the hub entry's
+// task credential), never the entry's checkpoint token; the read is
+// authorized by the hub as a read, so a grant reduced to read still reads.
 func ReadReviewGates(dir, root, projectID string) (*ReviewGates, error) {
 	if path := os.Getenv(teamsession.EnvVar); path != "" {
 		tc, err := teamConnect(path, dir, root, projectID)
@@ -37,12 +42,20 @@ func ReadReviewGates(dir, root, projectID string) (*ReviewGates, error) {
 		}
 		return readReviewGates(tc.hub, tc.client, tc.project, teamPinFix)
 	}
-	r := &Result{Project: projectID}
-	hub, client, ok := r.connect(dir, root)
-	if !ok {
-		return nil, pinError(r.Detail, r.Fix)
+	selected, err := taskcred.Resolve(dir, root)
+	if err != nil {
+		return nil, pinError("no credential to read the review gates with: "+err.Error(), credentialFix)
 	}
-	return readReviewGates(hub, client, r.Project, credentialFix)
+	client, err := selected.Client()
+	if err != nil {
+		return nil, pinError(err.Error(), "re-add the hub entry with an https URL and its pin or CA (aimem hub add NAME URL TOKEN --pin sha256-BASE64 or --ca-file PATH)")
+	}
+	if projectID == "" {
+		projectID = selected.Project
+	}
+	hub := *selected.Hub
+	hub.Token = selected.Token
+	return readReviewGates(&hub, client, projectID, credentialFix)
 }
 
 func readReviewGates(hub *adapter.HubConfig, client *http.Client, id, fix string) (*ReviewGates, error) {
@@ -54,11 +67,26 @@ func readReviewGates(hub *adapter.HubConfig, client *http.Client, id, fix string
 		}
 		return nil, pinError("project "+id+"'s review gates could not be read: "+err.Error(), "")
 	}
-	switch {
-	case out.Status == reviewgates.StatusNotSet && out.ReviewGates == nil:
-	case out.Status == reviewgates.StatusSet && out.ReviewGates != nil:
-	default:
-		return nil, errors.New("project " + id + "'s review gates: the hub's answer is malformed (status " + out.Status + ")")
+	if err := out.Check(); err != nil {
+		return nil, errors.New("project " + id + "'s review gates: the hub's answer is malformed: " + err.Error())
 	}
 	return &out, nil
+}
+
+// Check refuses an answer whose status and record disagree, or whose
+// record is not one the hub could have stored.
+func (g *ReviewGates) Check() error {
+	switch g.Status {
+	case reviewgates.StatusNotSet:
+		if g.ReviewGates != nil {
+			return errors.New("status not_set with a record")
+		}
+		return nil
+	case reviewgates.StatusSet:
+		if g.ReviewGates == nil {
+			return errors.New("status set without a record")
+		}
+		return g.ReviewGates.CheckStored()
+	}
+	return errors.New("unknown status " + strconv.Quote(g.Status))
 }

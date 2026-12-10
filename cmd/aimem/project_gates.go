@@ -6,9 +6,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 
 	"aimem/internal/adapter"
 	"aimem/internal/ident"
@@ -79,13 +81,9 @@ func projectGatesShow(args []string, w io.Writer) error {
 		return errors.New(projectUsage)
 	}
 	var ans *processctx.ReviewGates
-	local := false
-	if os.Getenv(teamsession.EnvVar) == "" {
-		if name, err := ident.ProjectHubNameStrict("."); err == nil && name == "" {
-			if _, hub := adapter.ResolveHub(stateRoot(), ""); hub == nil {
-				local = true
-			}
-		}
+	local, err := readsLocalStore(stateRoot())
+	if err != nil {
+		return fmt.Errorf("%w; unknown, not \"no external review\"", err)
 	}
 	if local {
 		proj, err := projectOrCurrent(*p)
@@ -96,9 +94,11 @@ func projectGatesShow(args []string, w io.Writer) error {
 		if err := localJSON(http.MethodGet, "/v1/projects/"+url.PathEscape(proj)+"/review-gates", nil, &out); err != nil {
 			return fmt.Errorf("project %s's review gates could not be read from this host's store: %w; unknown, not \"no external review\"", proj, err)
 		}
+		if err := out.Check(); err != nil {
+			return fmt.Errorf("project %s's review gates on this host's store are malformed: %w; unknown, not \"no external review\"", proj, err)
+		}
 		ans = &out
 	} else {
-		var err error
 		if ans, err = processctx.ReadReviewGates(".", stateRoot(), *p); err != nil {
 			return fmt.Errorf("%w; unknown, not \"no external review\"", err)
 		}
@@ -110,4 +110,39 @@ func projectGatesShow(args []string, w io.Writer) error {
 	}
 	fmt.Fprintf(w, "review gates for project %s: %s\n", ans.Project, reviewgates.Line(ans.ReviewGates))
 	return nil
+}
+
+// readsLocalStore says whether gates show reads this host's store: only
+// outside a team conversation, in a directory with no hub binding, on a
+// machine with no hub configured at all. Hubs configured with none
+// selected as the default, or a hub list that cannot be read, is not "no
+// hub": the source is ambiguous, and the answer is an error.
+func readsLocalStore(root string) (bool, error) {
+	if os.Getenv(teamsession.EnvVar) != "" {
+		return false, nil
+	}
+	name, err := ident.ProjectHubNameStrict(".")
+	if err != nil || name != "" {
+		return false, nil
+	}
+	if _, hub := adapter.ResolveHub(root, ""); hub != nil {
+		return false, nil
+	}
+	hubs, _ := adapter.LoadHubs(root)
+	if len(hubs) > 0 {
+		return false, fmt.Errorf("this machine has %d hubs configured and none is the default, and this directory binds none: name the hub in the checkout's .aimem.json, or set a default (aimem hub default NAME)", len(hubs))
+	}
+	// LoadHubs answers no hub also for a list it cannot read: only a missing
+	// list, or one that parses (every hub removed), is no hub.
+	path := filepath.Join(root, "hub.json")
+	raw, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return true, nil
+	case err != nil:
+		return false, fmt.Errorf("this machine's hub list (%s) cannot be read: %w", path, err)
+	case !json.Valid(raw):
+		return false, fmt.Errorf("this machine's hub list (%s) cannot be read as one: fix it, or name the hub in the checkout's .aimem.json", path)
+	}
+	return true, nil
 }
