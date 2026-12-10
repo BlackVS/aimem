@@ -801,6 +801,72 @@
         }
       }
     },
+    "/v1/projects/{p}/review-gates": {
+      "get": {
+        "summary": "The project's review gates (whether an external review is done, and from which forge account)",
+        "description": "A project property beside the repository (internal/reviewgates). status is set or not_set; not_set means the record is absent: unknown, never \"no external review\", and the answer carries the note a reader follows (ask the person). review_gates holds external_review (required or none), external_reviewer (the forge account the external review is posted from, present when required), set_at and set_by. The record describes review on a forge; a project with no forge records none. It does not name whose other reviews count and holds no review count: a consumer derives the count from external_review and the review rule, which counts a review only from an identity other than the pull request's author. An ordinary user token needs a live grant on the project (the repository's rule); an unknown project answers as one without a grant. A team session reads it under its profile's live grant (grant_denied otherwise, ?history refused with invalid_request). ?history=1 (admin only) adds the recorded changes, newest first, each with its action (project.review_gates.set or project.review_gates.clear), time, actor and the values before and after.",
+        "x-role": "writer",
+        "x-team-mode": "Team mode: served to a verified session under the linked team access profile's live grant on the project, over TLS terminated by the hub, never under the caller's personal grants. Refusals use the envelope with active_mode team: grant_denied (no profile grant, a reserved or unknown project), invalid_request (?history=1), context_unavailable (503, retryable), context_stale, identity_mismatch.",
+        "parameters": [
+          {
+            "name": "p",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "history",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "status, the review gates or null (and the history)"
+          },
+          "403": {
+            "description": "an ordinary token without a live grant on the project, or asking for the history"
+          },
+          "404": {
+            "description": "unknown project (admin)"
+          }
+        }
+      },
+      "put": {
+        "summary": "Set or clear the project's review gates (admin)",
+        "description": "Body: external_review (required or none) and, with required, external_reviewer (the forge account the external review is posted from: letters, digits, '.', '_' and '-', at most 100 characters, an optional [bot] suffix); none takes no external_reviewer. required needs the project's repository (409 without it): the external reviewer is an account on its forge; none needs no repository. {\"clear\":true} clears, after which the project reads not_set. Every change is recorded in the project's review gates history in the same storage step.",
+        "x-role": "admin",
+        "parameters": [
+          {
+            "name": "p",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the action, the new review gates and the previous ones"
+          },
+          "400": {
+            "description": "malformed review gates"
+          },
+          "404": {
+            "description": "unknown project, or clear with nothing set"
+          },
+          "409": {
+            "description": "external_review required for a project with no repository"
+          }
+        }
+      }
+    },
     "/v1/projects/{p}/grants": {
       "get": {
         "summary": "Who is granted the project: users, groups and team profiles (admin)",

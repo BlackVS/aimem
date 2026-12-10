@@ -13,6 +13,41 @@ currently 27); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Added
+
+- **A project's review gates on the hub.** A person records, for each
+  project, whether an external reviewer reviews its pull requests
+  (`external_review`: `required` or `none`) and, when required, the forge
+  account the external review is posted from (`external_reviewer`):
+  `aimem project gates set|clear` on the hub host, as the repository is
+  set. `required` needs the project's repository, since that account is
+  on its forge; `none` does not, so a project with no forge records
+  none. Every change is kept in the project's history with the values
+  before and after. A session reads the record with `aimem project gates
+  show` in its checkout or in a team conversation, and with the
+  read-only `project_review_gates` MCP tool, also for a project whose
+  tasks are off; `aimem project show` prints it too. A checkout reads with
+  its own task credential, never the hub entry's checkpoint token, and a
+  grant reduced to read still reads it. A project without the record
+  answers "not set", which means unknown: the session asks the person,
+  and never reads it as "no external review". A read that fails or is
+  cut short, and an answer that disagrees with itself, are an error and a
+  failing exit status, never a policy. Outside a checkout, `gates show`
+  reads this host's store only on a machine with no hub list; any other
+  state of the list it cannot settle (unreadable, malformed, a null
+  entry, several hubs and none selected) is an error. The history of
+  changes is an admin's. Only an admin writes it: an ordinary token, a team
+  session and every MCP client are refused, and there is no write tool.
+  The record does not name whose other reviews count and holds no review
+  count; a pull request still needs a review from an identity other than
+  its author. Routes: `GET` and `PUT /v1/projects/{p}/review-gates`.
+
+### Upgrade notes
+
+- The review gates are a new key of each project database's meta table:
+  no schema change and no migration. An older hub never reads the key,
+  so moving back to it leaves the record in place, unread.
+
 ## [0.19.0] — 2026-12-09
 
 A minor release: `messages.db` moves from schema 7 to schema 8, and it is

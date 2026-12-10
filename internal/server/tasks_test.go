@@ -426,6 +426,7 @@ func TestOrdinaryTokenGateMatrix(t *testing.T) {
 		"GET /v1/projects/{p}/process/set",                               // the stored process set, grant-checked in the handler (TestProcessSet*)
 		"GET /v1/projects/{p}/skills", "GET /v1/projects/{p}/skills/set", // the hub-served skills sets, grant-checked in the handler (TestSkills*)
 		"GET /v1/projects/{p}/repository",                                                                                               // the project's repository, grant-checked in the handler (TestProjectRepository*)
+		"GET /v1/projects/{p}/review-gates",                                                                                             // the project's review gates, grant-checked in the handler (TestProjectReviewGates*)
 		"GET /v1/projects/{p}/epics", "POST /v1/projects/{p}/epics", "GET /v1/projects/{p}/epics/{e}", "PUT /v1/projects/{p}/epics/{e}", // epics (TestEpicRoutes)
 		"GET /v1/access/directory", // the identity directory (TestAccessDirectory)
 		// the feature routes, under the task read and write checks (TestFeatureRoutes*)

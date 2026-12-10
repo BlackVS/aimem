@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -115,6 +116,91 @@ func TestProjectRepoSetShowClear(t *testing.T) {
 	}
 }
 
+// The review gates on the hub host: set, show and clear through the local
+// socket. none needs no repository; required does, with the forge account.
+// show in a directory with no hub binding on a machine with no hub reads
+// this host's store, and "not set" is printed as unknown, never as no
+// external review.
+func TestProjectGatesSetShowClear(t *testing.T) {
+	reg := projectService(t)
+	if _, err := reg.Open("example"); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	run := func(args ...string) (string, error) {
+		return stdoutOf(t, func() error { return projectNamespaceCmd(args) })
+	}
+	out, err := run("gates", "show", "--project", "example")
+	if err != nil || out != "review gates for project example: not set: unknown, ask the person; never read it as \"no external review\"\n" {
+		t.Fatalf("show, not set: %v\n%q", err, out)
+	}
+	out, err = run("gates", "show", "--project", "example", "--json")
+	if err != nil || !strings.Contains(out, `"status": "not_set"`) || !strings.Contains(out, `"review_gates": null`) {
+		t.Fatalf("show --json, not set: %v\n%s", err, out)
+	}
+	if _, err := run("gates", "set", "--project", "example", "--external", "required", "--reviewer", "review-bot"); err == nil ||
+		!strings.Contains(err.Error(), "HTTP 409") || !strings.Contains(err.Error(), "aimem project repo set") {
+		t.Fatalf("required without a repository: %v", err)
+	}
+	out, err = run("gates", "set", "--project", "example", "--external", "none")
+	if err != nil || !strings.Contains(out, "project.review_gates.set") || !strings.Contains(out, "previous: not set") || !strings.Contains(out, "now:      external review: none") {
+		t.Fatalf("set none: %v\n%s", err, out)
+	}
+	if _, err := run("repo", "set", "--project", "example", "--kind", "github", "--url", "https://github.com/example/example.git"); err != nil {
+		t.Fatal(err)
+	}
+	out, err = run("gates", "set", "--project", "example", "--external", "required", "--reviewer", "review-bot")
+	if err != nil || !strings.Contains(out, "previous: external review: none") || !strings.Contains(out, "now:      external review: required, posted from the forge account review-bot") {
+		t.Fatalf("set required: %v\n%s", err, out)
+	}
+	out, err = run("gates", "show", "-p", "example")
+	if err != nil || out != "review gates for project example: external review: required, posted from the forge account review-bot\n" {
+		t.Fatalf("show: %v\n%q", err, out)
+	}
+	// A repository moved to another forge, or cleared, leaves the review
+	// gates naming an account of the old one: the admin is told.
+	const stale = "the review gates still name the forge account review-bot as the external reviewer: check them (aimem project gates show --project example)"
+	out, err = run("repo", "set", "--project", "example", "--kind", "gitea", "--url", "https://forge.example.org/example/example.git")
+	if err != nil || !strings.Contains(out, stale) {
+		t.Fatalf("repo set with required gates: %v\n%s", err, out)
+	}
+	out, err = run("repo", "clear", "--project", "example")
+	if err != nil || !strings.Contains(out, stale) {
+		t.Fatalf("repo clear with required gates: %v\n%s", err, out)
+	}
+	if _, err := run("repo", "set", "--project", "example", "--kind", "github", "--url", "https://github.com/example/example.git"); err != nil {
+		t.Fatal(err)
+	}
+	out, err = run("show", "--project", "example")
+	if err != nil || !strings.Contains(out, "review gates: external review: required, posted from the forge account review-bot") {
+		t.Fatalf("project show: %v\n%s", err, out)
+	}
+	out, err = run("gates", "clear", "--project", "example")
+	if err != nil || !strings.Contains(out, "project.review_gates.clear") || !strings.Contains(out, "now:      not set") {
+		t.Fatalf("clear: %v\n%s", err, out)
+	}
+	if _, err := run("gates", "clear", "--project", "example"); err == nil || !strings.Contains(err.Error(), "no review gates are set") {
+		t.Fatalf("second clear: %v", err)
+	}
+	if _, err := run("gates", "show", "--project", "nope"); err == nil || !strings.Contains(err.Error(), `unknown, not "no external review"`) {
+		t.Fatalf("show of an unknown project: %v", err)
+	}
+	for _, args := range [][]string{
+		{"gates", "set", "--project", "example"},
+		{"gates", "set", "--external", "none"},
+		{"gates", "set", "--project", "example", "--external", "maybe"},
+		{"gates", "set", "--project", "example", "--external", "none", "--reviewer", "review-bot"},
+		{"gates", "clear", "--project", "example", "--external", "none"},
+		{"gates", "show", "--project", "example", "extra"},
+		{"gates"},
+		{"gates", "list"},
+	} {
+		if _, err := run(args...); err == nil {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+}
+
 // Tasks on with no process is an unfinished setup: `tasks on` says the
 // project is not ready for work and names the selection command, with the
 // three values explained while the hub uses no process and with the values
@@ -210,5 +296,173 @@ func TestProjectFlagAlias(t *testing.T) {
 	p = projectFlag(fs, "project id")
 	if err := fs.Parse([]string{"--project", "beta"}); err != nil || *p != "beta" {
 		t.Fatalf("--project: %q %v", *p, err)
+	}
+}
+
+// A failed or malformed read of the review gates is never a success: gates
+// show and project show both fail, after project show has printed the rest.
+// On a machine with hubs configured and none the default, gates show from
+// an unbound directory does not read this host's store: the source is
+// ambiguous.
+func TestProjectGatesUnknownIsAFailure(t *testing.T) {
+	reg := projectService(t)
+	db, err := reg.Open("example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	run := func(args ...string) (string, error) {
+		return stdoutOf(t, func() error { return projectNamespaceCmd(args) })
+	}
+	if _, err := run("gates", "set", "--project", "example", "--external", "none"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.MetaTx(func(_ func(string) (string, error), set func(string, string) error) error {
+		return set("review_gates", `{"external_review":"required"}`)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := run("show", "--project", "example")
+	if err == nil || !strings.Contains(err.Error(), "unknown, not") || !strings.Contains(out, "review gates: unknown") || !strings.Contains(out, "tasks:") {
+		t.Fatalf("project show with an unreadable record: %v\n%s", err, out)
+	}
+	if out, err := run("gates", "show", "--project", "example"); err == nil || strings.Contains(out, "external review: required") {
+		t.Fatalf("gates show with an unreadable record: %v\n%s", err, out)
+	}
+	if err := db.MetaTx(func(_ func(string) (string, error), set func(string, string) error) error {
+		return set("review_gates", `{"external_review":"none"}`)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run("show", "--project", "example"); err != nil || !strings.Contains(out, "review gates: external review: none") {
+		t.Fatalf("project show: %v\n%s", err, out)
+	}
+
+	// gates show reads this host's store only when the hub list does not
+	// exist. Every other state of the list is an error, or (a default hub)
+	// a read through that hub, which fails here: the local record (none)
+	// is never printed.
+	path := filepath.Join(stateRoot(), "hub.json")
+	for list, want := range map[string]string{
+		"":                           "cannot be used",
+		"{not json":                  "cannot be used",
+		"[]":                         "cannot be used",
+		"null":                       "lists no hub",
+		"{}":                         "lists no hub",
+		`{"hubs":{}}`:                "lists no hub",
+		`{"hubs":[]}`:                "cannot be used",
+		`{"hubs":{"one":5}}`:         "cannot be used",
+		`{"hubs":{"one":{"url":5}}}`: "cannot be used",
+		`{"default":7}`:              "cannot be used",
+		`{"hubs":{"one":null}}`:      `hub "one" is null`,
+		`{"hubs":{"one":{}}}`:        `hub "one" has no url`,
+		`{"hubs":{"one":{"url":"https://one.example.org"}},"default":"two"}`:                                 `names no listed hub`,
+		`{"hubs":{"one":{"url":"https://one.example.org"},"two":{"url":"https://two.example.org"}}}`:         "none is the default",
+		`{"hubs":{"one":{"url":"https://127.0.0.1:1"}}}`:                                                     "unknown, not",
+		`{"hubs":{"one":{"url":"https://127.0.0.1:1"},"two":{"url":"https://127.0.0.1:2"}},"default":"two"}`: "unknown, not",
+	} {
+		if err := os.WriteFile(path, []byte(list), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := run("gates", "show", "--project", "example"); err == nil || !strings.Contains(err.Error(), want) ||
+			!strings.Contains(err.Error(), "unknown, not") || strings.Contains(out, "external review") {
+			t.Fatalf("gates show with the hub list %q: %v\n%s", list, err, out)
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run("gates", "show", "--project", "example"); err == nil || !strings.Contains(err.Error(), "cannot be used") || strings.Contains(out, "external review") {
+		t.Fatalf("gates show with a directory for the hub list: %v\n%s", err, out)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run("gates", "show", "--project", "example"); err != nil || !strings.Contains(out, "external review: none") {
+		t.Fatalf("gates show with no hub list: %v\n%s", err, out)
+	}
+}
+
+// Every local reader checks the answer as the client read does: an answer
+// that parses but disagrees with itself fails project show and gates show,
+// and the repo set hint says the review gates could not be read.
+func TestProjectGatesLocalReadersRefuseAContradictoryAnswer(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("AIMEM_STATE_DIR", root)
+	sockDir, err := os.MkdirTemp("", "apc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(sockDir) })
+	t.Setenv("AIMEM_SOCKET", filepath.Join(sockDir, "s"))
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	reg, err := store.NewRegistry(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reg.Close() })
+	if _, err := reg.Open("example"); err != nil {
+		t.Fatal(err)
+	}
+	s := server.New(reg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	t.Cleanup(func() { s.Close() })
+	inner := s.Handler()
+	answer := `{"project":"example","status":"not_set","review_gates":{"external_review":"none"}}`
+	ln, err := net.Listen("unix", server.SocketPath(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cut := false // the answer ends one byte short of its declared length
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/review-gates") {
+			w.Header().Set("Content-Type", "application/json")
+			if cut {
+				w.Header().Set("Content-Length", strconv.Itoa(len(answer)+1))
+			}
+			io.WriteString(w, answer)
+			return
+		}
+		inner.ServeHTTP(w, r)
+	})}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	t.Chdir(t.TempDir())
+	run := func(args ...string) (string, error) {
+		return stdoutOf(t, func() error { return projectNamespaceCmd(args) })
+	}
+	for _, bad := range []string{
+		answer,
+		`{"project":"example","status":"set","review_gates":{}}`,
+		`{"project":"example","status":"none"}`,
+		`{"project":"example","status":"set","review_gates":{"external_review":"required"}}`,
+		`[]`,
+	} {
+		answer = bad
+		out, err := run("show", "--project", "example")
+		if err == nil || !strings.Contains(err.Error(), "malformed") && !strings.Contains(err.Error(), "not a review gates answer") ||
+			strings.Contains(out, "external review: none") || !strings.Contains(out, "review gates: unknown") {
+			t.Fatalf("project show with %s: %v\n%s", bad, err, out)
+		}
+		if out, err := run("gates", "show", "--project", "example"); err == nil || strings.Contains(out, "external review") {
+			t.Fatalf("gates show with %s: %v\n%s", bad, err, out)
+		}
+		out, err = run("repo", "set", "--project", "example", "--kind", "github", "--url", "https://github.com/example/example.git")
+		if err != nil || !strings.Contains(out, "the review gates could not be read") {
+			t.Fatalf("repo set with %s: %v\n%s", bad, err, out)
+		}
+	}
+
+	// A valid answer cut short after its closing brace is a failed read.
+	answer, cut = `{"project":"example","status":"set","review_gates":{"external_review":"none"}}`, true
+	out, err := run("show", "--project", "example")
+	if err == nil || !strings.Contains(err.Error(), "could not be read") || strings.Contains(out, "external review: none") {
+		t.Fatalf("project show with a cut answer: %v\n%s", err, out)
+	}
+	if out, err := run("gates", "show", "--project", "example"); err == nil || strings.Contains(out, "external review") {
+		t.Fatalf("gates show with a cut answer: %v\n%s", err, out)
 	}
 }

@@ -179,7 +179,10 @@ func (s *srv) handle(ctx context.Context, raw []byte) []byte {
 			return reply(req.ID, map[string]any{"tools": append(tools, guidanceToolDefs...)}, nil)
 		}
 		if s.taskState == taskStateDisabled {
+			// A project's review gates are read whether or not it keeps
+			// tasks on the hub.
 			tools := append(append([]map[string]any{}, toolDefs...), s.messageTools()...)
+			tools = append(tools, taskToolDef(reviewGatesTool))
 			return reply(req.ID, map[string]any{"tools": append(tools, guidanceToolDefs...)}, nil)
 		}
 		tools := append(append([]map[string]any{}, toolDefs...), taskSetDefs(s.teamsOn(), nil)...)
@@ -406,7 +409,7 @@ func (s *srv) toolCall(ctx context.Context, req rpcRequest) []byte {
 		text, err = s.teamToolCall(ctx, head.Name, head.Arguments)
 	case isGuidanceTool(head.Name):
 		text, err = guidanceTool(head.Name, head.Arguments)
-	case (isTaskTool(head.Name) || isOnboardTool(head.Name) || isProcessTool(head.Name)) && s.taskState == taskStateDisabled:
+	case (isTaskTool(head.Name) && head.Name != reviewGatesTool || isOnboardTool(head.Name) || isProcessTool(head.Name)) && s.taskState == taskStateDisabled:
 		// Hidden tools stay hidden when called by name.
 		err = errors.New("tasks are not enabled for this project (as of this session's start); an admin enables them on the hub, then restart the session")
 		if reservationTools[head.Name] {

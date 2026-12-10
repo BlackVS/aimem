@@ -217,8 +217,33 @@ aimem project show --project my-project
 ```
 
 `--kind` is `github`, `gitea` or `gitlab`. `aimem project show` prints
-the repository, the process, when the hub lacks a required skill the
-warning above, and the readiness checklist.
+the repository, the review gates, the process, when the hub lacks a
+required skill the warning above, and the readiness checklist.
+
+**The review gates.** Record whether an external reviewer reviews this
+project's pull requests, so that no session asks for a review nobody
+answers. With an external reviewer, name the forge account its reviews
+are posted from (the project needs its repository first, since that
+account is on its forge):
+
+```sh
+aimem project gates set --project my-project --external required --reviewer review-bot
+```
+
+Without one, or for a project with no forge at all:
+
+```sh
+aimem project gates set --project my-project --external none
+```
+
+A session reads the record with `aimem project gates show` in its
+checkout, or with the `project_review_gates` MCP tool. Until it is set,
+the answer is "not set": unknown, and the session asks you; it is never
+read as "no external review". The record does not name whose other
+reviews count and holds no count: a pull request still needs a review
+from an identity other than its author, the external one where the
+record says required. `aimem project gates clear --project my-project`
+removes the record.
 
 ## 3. On the workstation
 

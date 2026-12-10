@@ -463,6 +463,23 @@ func TestFacadeTaskStateListing(t *testing.T) {
 	if !strings.Contains(string(resp), "isError") || !strings.Contains(string(resp), "not enabled") {
 		t.Fatalf("hidden tool called by name: %s", resp)
 	}
+	// A project's review gates are read with its tasks off: listed, and
+	// served by name through the task credential.
+	var gatesPath string
+	off.taskSetup = func() (TaskCallFunc, error) {
+		return func(_ context.Context, method, path string, _ map[string]string, _ []byte) (int, []byte, error) {
+			gatesPath = method + " " + path
+			return 200, []byte(`{"project":"alpha","status":"set","review_gates":{"external_review":"none"}}`), nil
+		}, nil
+	}
+	if out := list(off); !strings.Contains(out, `"project_review_gates"`) || strings.Contains(out, `"project_repository"`) {
+		t.Fatalf("disabled must list the review gates read alone of the task tools: %s", out)
+	}
+	resp = off.handle(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"project_review_gates","arguments":{}}}`))
+	if strings.Contains(string(resp), "isError\":true") || strings.Contains(string(resp), "not enabled") || !strings.Contains(string(resp), "external_review") ||
+		gatesPath != "GET /v1/projects/alpha/review-gates" {
+		t.Fatalf("review gates with tasks off: %s (%s)", resp, gatesPath)
+	}
 	// The probe against a hub.
 	var enabled atomic.Bool
 	var say atomic.Int32 // 0: answer with tasks_enabled; 1: omit it (older hub); 2: 500
@@ -845,6 +862,47 @@ func TestMCPProjectRepository(t *testing.T) {
 	text, isErr = toolText(f.rpc(t, f.alice, "tools/call", map[string]any{"name": "project_repository", "arguments": map[string]any{"project": "beta"}}))
 	if !isErr {
 		t.Fatalf("read of an ungranted project: %s", text)
+	}
+}
+
+// project_review_gates reads the project's review gates under the caller's
+// own grant: not set reads as not_set with its note, a set record reads as
+// set, a user without a grant is refused, and the tool has no write.
+func TestMCPProjectReviewGates(t *testing.T) {
+	f := newHub(t)
+	call := func(bearer string, args map[string]any) (string, bool) {
+		return toolText(f.rpc(t, bearer, "tools/call", map[string]any{"name": "project_review_gates", "arguments": args}))
+	}
+	text, isErr := call(f.alice, map[string]any{"project": "alpha"})
+	if isErr || !strings.Contains(text, `"status": "not_set"`) || !strings.Contains(text, "never read it as") || !strings.Contains(text, `"review_gates": null`) {
+		t.Fatalf("not set: %v %s", isErr, text)
+	}
+	req := httptest.NewRequest("PUT", "/v1/projects/alpha/review-gates", strings.NewReader(`{"external_review":"none"}`))
+	req.Header.Set("Authorization", "Bearer "+f.env)
+	rec := httptest.NewRecorder()
+	f.h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("set the review gates: %d %s", rec.Code, rec.Body)
+	}
+	text, isErr = call(f.alice, map[string]any{"project": "alpha"})
+	if isErr || !strings.Contains(text, `"status": "set"`) || !strings.Contains(text, `"external_review": "none"`) {
+		t.Fatalf("granted read: %v %s", isErr, text)
+	}
+	text, isErr = call(f.stranger, map[string]any{"project": "alpha"})
+	if !isErr || strings.Contains(text, "external_review") {
+		t.Fatalf("read without a grant: %v %s", isErr, text)
+	}
+	if text, isErr = call(f.alice, map[string]any{"project": "beta"}); !isErr {
+		t.Fatalf("read of an ungranted project: %s", text)
+	}
+	// The tool takes only the project: a value in the arguments is not a write.
+	text, isErr = call(f.alice, map[string]any{"project": "alpha", "external_review": "required", "external_reviewer": "x"})
+	if !isErr && !strings.Contains(text, `"external_review": "none"`) {
+		t.Fatalf("arguments changed the record: %s", text)
+	}
+	text, _ = call(f.alice, map[string]any{"project": "alpha"})
+	if !strings.Contains(text, `"external_review": "none"`) {
+		t.Fatalf("the record changed through MCP: %s", text)
 	}
 }
 

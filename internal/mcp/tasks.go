@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"aimem/internal/ident"
+	"aimem/internal/reviewgates"
 	"aimem/internal/store"
 	"aimem/internal/taskcred"
 	"aimem/internal/teamsession"
@@ -117,6 +118,17 @@ var taskToolDefs = append([]map[string]any{
 		"description": "The project's one repository: its forge kind, clone URL, host (the credential a member needs is named by it, " +
 			"with the port when the URL has one) and the access members need. Null when none is set. In a team conversation it reads a " +
 			"project the team is granted.",
+		"inputSchema": objSchema(map[string]any{
+			"project": prop("string", "project id (defaults to the current project)"),
+		}),
+	},
+	{
+		"name": "project_review_gates",
+		"description": "The project's review gates: whether an external review is done for its pull requests (external_review: " +
+			"required or none) and, when required, the forge account the external review is posted from (external_reviewer). " +
+			"Read-only; a person sets it on the hub. status not_set means unknown: ask the person, and never read it as no external " +
+			"review. A project with no forge records none. The record does not name whose other reviews count and holds no count. " +
+			"In a team conversation it reads a project the team is granted.",
 		"inputSchema": objSchema(map[string]any{
 			"project": prop("string", "project id (defaults to the current project)"),
 		}),
@@ -366,6 +378,30 @@ var taskToolNames = func() map[string]bool {
 
 func isTaskTool(name string) bool { return taskToolNames[name] }
 
+// reviewGatesTool reads a project's review gates. It is a task tool for its
+// credential and its listing in a team, but it is listed and served also
+// for a project whose tasks are off: the record is the project's, not its
+// tasks'.
+const reviewGatesTool = "project_review_gates"
+
+// reviewGatesPath says whether path is a project's review gates read,
+// /v1/projects/{p}/review-gates with no query.
+func reviewGatesPath(path string) bool {
+	rest, ok := strings.CutPrefix(path, "/v1/projects/")
+	p, ok2 := strings.CutSuffix(rest, "/review-gates")
+	return ok && ok2 && p != "" && !strings.ContainsAny(p, "/?#")
+}
+
+// taskToolDef is the definition of the named task tool.
+func taskToolDef(name string) map[string]any {
+	for _, d := range taskToolDefs {
+		if d["name"] == name {
+			return d
+		}
+	}
+	panic("no task tool " + name)
+}
+
 // taskArgs are the task-tool arguments: the editable content is the
 // storage type itself (one spelling, so a new field cannot be dropped on
 // the way through), plus addressing, paging and the retry key. Decoded
@@ -600,6 +636,21 @@ func (s *srv) taskTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", err
 		}
 		return call("GET", "/v1/projects/"+url.PathEscape(p)+"/repository", nil, "")
+	case "project_review_gates":
+		p, err := project()
+		if err != nil {
+			return "", err
+		}
+		text, err := call("GET", "/v1/projects/"+url.PathEscape(p)+"/review-gates", nil, "")
+		if err != nil {
+			return "", err
+		}
+		// Relayed only once it is a review gates answer that agrees with
+		// itself: anything else is unknown, never a policy.
+		if _, err := reviewgates.Decode([]byte(text)); err != nil {
+			return "", fmt.Errorf("project %s's review gates: %w; unknown, not \"no external review\"", p, err)
+		}
+		return text, nil
 	case "list_tasks", "search_tasks":
 		p, err := project()
 		if err != nil {
@@ -1059,10 +1110,15 @@ func taskCallerIn(dir, root string) (TaskCallFunc, error) {
 	}
 	call := hubCaller(selected.Hub.URL, selected.Token, client)
 	return func(ctx context.Context, method, path string, headers map[string]string, body []byte) (int, []byte, error) {
-		checkCtx, cancel := context.WithTimeout(ctx, taskCheckTimeout)
-		defer cancel()
-		if err := selected.Validate(checkCtx); err != nil {
-			return 0, nil, err
+		// The review gates read is authorized by the hub as a read: a
+		// project-local credential whose grant was reduced to read still
+		// reads it, so the write check before task calls is not made.
+		if !(method == http.MethodGet && reviewGatesPath(path)) {
+			checkCtx, cancel := context.WithTimeout(ctx, taskCheckTimeout)
+			defer cancel()
+			if err := selected.Validate(checkCtx); err != nil {
+				return 0, nil, err
+			}
 		}
 		status, raw, err := call(ctx, method, path, headers, body)
 		if err == nil && status == http.StatusUnauthorized {
