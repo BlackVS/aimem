@@ -153,6 +153,16 @@ func projectRepoCmd(verb string, args []string) error {
 	fmt.Printf("%s for project %q\n", out.Action, *p)
 	fmt.Printf("  previous: %s\n", out.Previous.line())
 	fmt.Printf("  now:      %s\n", out.Repository.line())
+	// The review gates' external reviewer is an account on the repository's
+	// forge: a changed or cleared repository leaves it naming the old one.
+	var gates struct {
+		ReviewGates *reviewgates.Gates `json:"review_gates"`
+	}
+	if err := localJSON(http.MethodGet, "/v1/projects/"+url.PathEscape(*p)+"/review-gates", nil, &gates); err != nil {
+		fmt.Printf("  the review gates could not be read (%v): check them with aimem project gates show --project %s\n", err, *p)
+	} else if g := gates.ReviewGates; g != nil && g.ExternalReview == reviewgates.Required {
+		fmt.Printf("  the review gates still name the forge account %s as the external reviewer: check them (aimem project gates show --project %s)\n", g.ExternalReviewer, *p)
+	}
 	return nil
 }
 

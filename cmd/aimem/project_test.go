@@ -156,6 +156,20 @@ func TestProjectGatesSetShowClear(t *testing.T) {
 	if err != nil || out != "review gates for project example: external review: required, posted from the forge account review-bot\n" {
 		t.Fatalf("show: %v\n%q", err, out)
 	}
+	// A repository moved to another forge, or cleared, leaves the review
+	// gates naming an account of the old one: the admin is told.
+	const stale = "the review gates still name the forge account review-bot as the external reviewer: check them (aimem project gates show --project example)"
+	out, err = run("repo", "set", "--project", "example", "--kind", "gitea", "--url", "https://forge.example.org/example/example.git")
+	if err != nil || !strings.Contains(out, stale) {
+		t.Fatalf("repo set with required gates: %v\n%s", err, out)
+	}
+	out, err = run("repo", "clear", "--project", "example")
+	if err != nil || !strings.Contains(out, stale) {
+		t.Fatalf("repo clear with required gates: %v\n%s", err, out)
+	}
+	if _, err := run("repo", "set", "--project", "example", "--kind", "github", "--url", "https://github.com/example/example.git"); err != nil {
+		t.Fatal(err)
+	}
 	out, err = run("show", "--project", "example")
 	if err != nil || !strings.Contains(out, "review gates: external review: required, posted from the forge account review-bot") {
 		t.Fatalf("project show: %v\n%s", err, out)
