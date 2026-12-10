@@ -84,7 +84,11 @@ type fakeHub struct {
 	// then white space, with a last byte that is not white space when the
 	// length is over the readers' limit (a prefix that parses alone).
 	reviewGatesPad int
-	bearers        map[string]bool // every Authorization header received
+	// identityShape and processShape spoil those answers, whatever their
+	// status: "cut" ends the body one byte short of its declared length,
+	// "over" pads it past the readers' limit with a parsing prefix.
+	identityShape, processShape string
+	bearers                     map[string]bool // every Authorization header received
 }
 
 // padded is raw, then white space to n bytes in all; over the readers'
@@ -95,6 +99,20 @@ func padded(raw []byte, n int) []byte {
 		body[len(body)-1] = 'x'
 	}
 	return body
+}
+
+// writeShaped answers status with v as JSON, spoiled by shape (see
+// fakeHub.identityShape).
+func writeShaped(w http.ResponseWriter, status int, v any, shape string) {
+	raw, _ := json.Marshal(v)
+	switch shape {
+	case "cut":
+		w.Header().Set("Content-Length", strconv.Itoa(len(raw)+1))
+	case "over":
+		raw = padded(raw, maxAnswer+1)
+	}
+	w.WriteHeader(status)
+	w.Write(raw)
 }
 
 func (h *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -112,15 +130,14 @@ func (h *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/v1/access/identity":
 		if h.identityStatus != 0 {
-			w.WriteHeader(h.identityStatus)
-			json.NewEncoder(w).Encode(map[string]string{"error": "token revoked"})
+			writeShaped(w, h.identityStatus, map[string]string{"error": "token revoked"}, h.identityShape)
 			return
 		}
 		answer := map[string]any{"scope": "project", "task_write": !h.noGrant, "tasks_enabled": h.tasksEnabled}
 		if h.omitTaskWrite {
 			delete(answer, "task_write")
 		}
-		json.NewEncoder(w).Encode(answer)
+		writeShaped(w, http.StatusOK, answer, h.identityShape)
 	case strings.HasSuffix(r.URL.Path, "/review-gates"):
 		if h.reviewGatesStatus != 0 {
 			w.WriteHeader(h.reviewGatesStatus)
@@ -200,16 +217,14 @@ func (h *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write(raw)
 	case strings.HasSuffix(r.URL.Path, "/process"):
 		if h.processStatus != 0 {
-			w.WriteHeader(h.processStatus)
-			json.NewEncoder(w).Encode(map[string]string{"error": "token revoked"})
+			writeShaped(w, h.processStatus, map[string]string{"error": "token revoked"}, h.processShape)
 			return
 		}
 		if h.ref == nil {
-			w.WriteHeader(http.StatusNotFound)
-			json.NewEncoder(w).Encode(map[string]string{"error": "no process reference selected for this project; an admin selects one (aimem process select … on the hub host)"})
+			writeShaped(w, http.StatusNotFound, map[string]string{"error": "no process reference selected for this project; an admin selects one (aimem process select … on the hub host)"}, h.processShape)
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]any{"project": "alpha", "current": h.ref})
+		writeShaped(w, http.StatusOK, map[string]any{"project": "alpha", "current": h.ref}, h.processShape)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -681,5 +696,80 @@ func TestIdentityNotFoundIsADenialThatNamesBothCauses(t *testing.T) {
 		if text, _ := Bootstrap(dir, root, "", false); strings.Contains(text, "secret policy") {
 			t.Errorf("local=%v: the hook served the cached selection: %q", local, text)
 		}
+	}
+}
+
+// An answer the hub sent but whose body was cut short or is over the limit
+// is a failed read, whatever its status: never a refusal, a "not found" or
+// a definite answer, and never an outage, so the last-observed selection
+// and the pinned cache do not stand in for it. Only a hub that could not
+// be asked (a gateway's 503, a closed listener) is an outage.
+func TestUnreadableAnswerIsNeitherARefusalNorAnOutage(t *testing.T) {
+	h := &fakeHub{}
+	h.change(ready)
+	dir, root, ts := checkout(t, h, false)
+	cache(t, root, selection, "# Handbook\n\ncached rules\n")
+	writeLast(t, root, selection, "2026-09-24T00:00:00Z")
+	type spoil struct {
+		name string
+		f    func(h *fakeHub)
+	}
+	reset := func(h *fakeHub) {
+		ready(h)
+		h.identityShape, h.processShape, h.processStatus = "", "", 0
+	}
+	identity := []spoil{
+		{"identity 403 over the limit", func(h *fakeHub) { h.identityStatus, h.identityShape = http.StatusForbidden, "over" }},
+		{"identity 403 cut short", func(h *fakeHub) { h.identityStatus, h.identityShape = http.StatusForbidden, "cut" }},
+		{"identity 200 over the limit", func(h *fakeHub) { h.identityShape = "over" }},
+		{"identity 200 cut short", func(h *fakeHub) { h.identityShape = "cut" }},
+	}
+	selectionReads := []spoil{
+		{"selection 403 over the limit", func(h *fakeHub) { h.processStatus, h.processShape = http.StatusForbidden, "over" }},
+		{"selection 403 cut short", func(h *fakeHub) { h.processStatus, h.processShape = http.StatusForbidden, "cut" }},
+		{"selection 404 cut short", func(h *fakeHub) { h.ref, h.processShape = nil, "cut" }},
+		{"selection 404 over the limit", func(h *fakeHub) { h.ref, h.processShape = nil, "over" }},
+		{"selection 200 over the limit", func(h *fakeHub) { h.processShape = "over" }},
+		{"selection 200 cut short", func(h *fakeHub) { h.processShape = "cut" }},
+	}
+	unreadable := func(name string, r *Result) {
+		t.Helper()
+		if r.State != Unavailable || r.FromLastObserved || r.Set != nil || strings.Contains(r.Unit, "cached rules") ||
+			!strings.Contains(r.Detail, "could not be read") {
+			t.Errorf("%s: %s %q fix %q observed %v", name, r.State, r.Detail, r.Fix, r.FromLastObserved)
+		}
+	}
+	for _, c := range append(identity, selectionReads...) {
+		h.change(reset)
+		h.change(c.f)
+		unreadable("Load, "+c.name, Load(dir, root, ""))
+		unreadable("LoadRef, "+c.name, LoadRef(dir, root, "", selection))
+	}
+
+	// The pin reports the failed read, never that nothing is selected.
+	b := bundle("# Handbook\n")
+	sel := selection
+	sel.Digest = b.Digest()
+	for _, c := range selectionReads {
+		h.change(reset)
+		h.change(func(h *fakeHub) { h.ref, h.set = &sel, b })
+		h.change(c.f)
+		pin, err := ReadPin(dir, root, "")
+		if err == nil || pin != nil || !strings.Contains(err.Error(), "could not be read") ||
+			strings.Contains(err.Error(), "no process is selected") || strings.Contains(err.Error(), "refused") {
+			t.Errorf("pin, %s: %+v %v", c.name, pin, err)
+		}
+	}
+
+	// Control: a hub that cannot be asked is an outage, and the
+	// last-observed selection is used, saying so.
+	h.change(reset)
+	h.change(func(h *fakeHub) { h.gatewayStatus = http.StatusServiceUnavailable })
+	if r := Load(dir, root, ""); r.State != LastObserved || !r.FromLastObserved || !strings.Contains(r.Unit, "cached rules") {
+		t.Errorf("gateway 503: %+v", r)
+	}
+	ts.Close()
+	if r := Load(dir, root, ""); r.State != LastObserved || !r.FromLastObserved || !strings.Contains(r.Unit, "cached rules") {
+		t.Errorf("hub closed: %+v", r)
 	}
 }

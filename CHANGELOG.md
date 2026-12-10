@@ -77,7 +77,10 @@ currently 27); a binary refuses a database newer than it understands.
   one none. The MCP tool returns the checked answer, not the hub's text.
 - The CLI's reads from the local service and from the hub refuse an
   answer longer than 1 MiB instead of reading its first 1 MiB, which
-  could parse as a whole answer.
+  could parse as a whole answer. A hub answer that is cut short or over
+  the limit is a failed read whatever its status: never a refusal, a "no
+  process is selected", or an outage that lets the last-observed or the
+  pinned process stand in for the hub's answer.
 
 ### Upgrade notes
 
