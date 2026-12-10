@@ -73,7 +73,11 @@ type fakeHub struct {
 	// The If-None-Match of the last set read; the hub answers 304 to the
 	// set's own strong ETag, as internal/server's route does.
 	setIfNoneMatch string
-	bearers        map[string]bool // every Authorization header received
+	// The review gates answer (any JSON value) and a status to force
+	// instead; nil answers status not_set.
+	reviewGates       any
+	reviewGatesStatus int
+	bearers           map[string]bool // every Authorization header received
 }
 
 func (h *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -100,6 +104,17 @@ func (h *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			delete(answer, "task_write")
 		}
 		json.NewEncoder(w).Encode(answer)
+	case strings.HasSuffix(r.URL.Path, "/review-gates"):
+		if h.reviewGatesStatus != 0 {
+			w.WriteHeader(h.reviewGatesStatus)
+			json.NewEncoder(w).Encode(map[string]string{"error": "refused"})
+			return
+		}
+		if h.reviewGates == nil {
+			json.NewEncoder(w).Encode(map[string]any{"project": "alpha", "status": "not_set", "review_gates": nil, "note": "not set"})
+			return
+		}
+		json.NewEncoder(w).Encode(h.reviewGates)
 	case strings.HasSuffix(r.URL.Path, "/process/set"):
 		h.setCalls.Add(1)
 		if h.setDrop {

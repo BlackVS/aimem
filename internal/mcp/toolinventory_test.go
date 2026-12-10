@@ -41,7 +41,7 @@ func toolGroup(name string) string {
 	case "recall_memory", "remember", "forget_memory", "review_memories", "confirm_memory", "search_journal",
 		"get_design_doc", "list_docs", "read_doc", "update_doc", "list_records", "get_record", "put_record":
 		return "knowledge"
-	case "list_tasks", "search_tasks", "get_task", "create_task", "update_task", "project_repository", "triage_task",
+	case "list_tasks", "search_tasks", "get_task", "create_task", "update_task", "project_repository", "project_review_gates", "triage_task",
 		"get_task_history", "list_task_comments", "get_task_comment", "add_task_comment",
 		"list_epics", "get_epic", "create_epic", "update_epic",
 		"set_feature", "confirm_feature_task", "list_features":
@@ -116,7 +116,7 @@ func wantSets() map[string]map[string]bool {
 		"tasks-only":              tasksOnly,
 		"tasks-only, tools=teams": with(tasksOnly, work...),
 		"team member": {"list_tasks": true, "search_tasks": true, "get_task": true, "get_task_history": true, "list_task_comments": true,
-			"get_task_comment": true, "add_task_comment": true, "triage_task": true, "project_repository": true, "list_epics": true,
+			"get_task_comment": true, "add_task_comment": true, "triage_task": true, "project_repository": true, "project_review_gates": true, "list_epics": true,
 			"get_epic": true, "list_features": true, "recall_memory": true, "list_docs": true, "read_doc": true,
 			"writing_rule": true, "session_context": true, "write_report": true},
 	}

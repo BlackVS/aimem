@@ -848,6 +848,47 @@ func TestMCPProjectRepository(t *testing.T) {
 	}
 }
 
+// project_review_gates reads the project's review gates under the caller's
+// own grant: not set reads as not_set with its note, a set record reads as
+// set, a user without a grant is refused, and the tool has no write.
+func TestMCPProjectReviewGates(t *testing.T) {
+	f := newHub(t)
+	call := func(bearer string, args map[string]any) (string, bool) {
+		return toolText(f.rpc(t, bearer, "tools/call", map[string]any{"name": "project_review_gates", "arguments": args}))
+	}
+	text, isErr := call(f.alice, map[string]any{"project": "alpha"})
+	if isErr || !strings.Contains(text, `"status": "not_set"`) || !strings.Contains(text, "never read it as") || !strings.Contains(text, `"review_gates": null`) {
+		t.Fatalf("not set: %v %s", isErr, text)
+	}
+	req := httptest.NewRequest("PUT", "/v1/projects/alpha/review-gates", strings.NewReader(`{"external_review":"none"}`))
+	req.Header.Set("Authorization", "Bearer "+f.env)
+	rec := httptest.NewRecorder()
+	f.h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("set the review gates: %d %s", rec.Code, rec.Body)
+	}
+	text, isErr = call(f.alice, map[string]any{"project": "alpha"})
+	if isErr || !strings.Contains(text, `"status": "set"`) || !strings.Contains(text, `"external_review": "none"`) {
+		t.Fatalf("granted read: %v %s", isErr, text)
+	}
+	text, isErr = call(f.stranger, map[string]any{"project": "alpha"})
+	if !isErr || strings.Contains(text, "external_review") {
+		t.Fatalf("read without a grant: %v %s", isErr, text)
+	}
+	if text, isErr = call(f.alice, map[string]any{"project": "beta"}); !isErr {
+		t.Fatalf("read of an ungranted project: %s", text)
+	}
+	// The tool takes only the project: a value in the arguments is not a write.
+	text, isErr = call(f.alice, map[string]any{"project": "alpha", "external_review": "required", "external_reviewer": "x"})
+	if !isErr && !strings.Contains(text, `"external_review": "none"`) {
+		t.Fatalf("arguments changed the record: %s", text)
+	}
+	text, _ = call(f.alice, map[string]any{"project": "alpha"})
+	if !strings.Contains(text, `"external_review": "none"`) {
+		t.Fatalf("the record changed through MCP: %s", text)
+	}
+}
+
 // required_capability travels through create_task and update_task as a
 // field of the content: set, read back, refused when malformed, and
 // cleared by an update that omits it.

@@ -37,6 +37,8 @@ var teamReadTools = map[string]bool{
 	"list_features": true,
 	// The project's repository under the profile's grant (DESIGN-AIFORGE-PILOT-1 §1).
 	"project_repository": true,
+	// The project's review gates under the same rule (internal/reviewgates).
+	"project_review_gates": true,
 }
 
 // teamTriageTools are the coordinator's triage writes (DESIGN-AIFORGE-PILOT-1

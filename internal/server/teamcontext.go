@@ -72,6 +72,8 @@ var teamRoutes = append(append([]string{
 	// and the process reference and stored set under the same rule
 	// (DESIGN-portable-team-context 1d; the reference for `aimem process pin`).
 	"GET /v1/projects/{p}/repository",
+	// The project's review gates under the same rule (internal/reviewgates).
+	"GET /v1/projects/{p}/review-gates",
 	"GET /v1/projects/{p}/process",
 	"GET /v1/projects/{p}/process/set",
 	// The hub-served skills sets under the same rule (increment 1e).

@@ -115,6 +115,77 @@ func TestProjectRepoSetShowClear(t *testing.T) {
 	}
 }
 
+// The review gates on the hub host: set, show and clear through the local
+// socket. none needs no repository; required does, with the forge account.
+// show in a directory with no hub binding on a machine with no hub reads
+// this host's store, and "not set" is printed as unknown, never as no
+// external review.
+func TestProjectGatesSetShowClear(t *testing.T) {
+	reg := projectService(t)
+	if _, err := reg.Open("example"); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	run := func(args ...string) (string, error) {
+		return stdoutOf(t, func() error { return projectNamespaceCmd(args) })
+	}
+	out, err := run("gates", "show", "--project", "example")
+	if err != nil || out != "review gates for project example: not set: unknown, ask the person; never read it as \"no external review\"\n" {
+		t.Fatalf("show, not set: %v\n%q", err, out)
+	}
+	out, err = run("gates", "show", "--project", "example", "--json")
+	if err != nil || !strings.Contains(out, `"status": "not_set"`) || !strings.Contains(out, `"review_gates": null`) {
+		t.Fatalf("show --json, not set: %v\n%s", err, out)
+	}
+	if _, err := run("gates", "set", "--project", "example", "--external", "required", "--reviewer", "review-bot"); err == nil ||
+		!strings.Contains(err.Error(), "HTTP 409") || !strings.Contains(err.Error(), "aimem project repo set") {
+		t.Fatalf("required without a repository: %v", err)
+	}
+	out, err = run("gates", "set", "--project", "example", "--external", "none")
+	if err != nil || !strings.Contains(out, "project.review_gates.set") || !strings.Contains(out, "previous: not set") || !strings.Contains(out, "now:      external review: none") {
+		t.Fatalf("set none: %v\n%s", err, out)
+	}
+	if _, err := run("repo", "set", "--project", "example", "--kind", "github", "--url", "https://github.com/example/example.git"); err != nil {
+		t.Fatal(err)
+	}
+	out, err = run("gates", "set", "--project", "example", "--external", "required", "--reviewer", "review-bot")
+	if err != nil || !strings.Contains(out, "previous: external review: none") || !strings.Contains(out, "now:      external review: required, posted from the forge account review-bot") {
+		t.Fatalf("set required: %v\n%s", err, out)
+	}
+	out, err = run("gates", "show", "-p", "example")
+	if err != nil || out != "review gates for project example: external review: required, posted from the forge account review-bot\n" {
+		t.Fatalf("show: %v\n%q", err, out)
+	}
+	out, err = run("show", "--project", "example")
+	if err != nil || !strings.Contains(out, "review gates: external review: required, posted from the forge account review-bot") {
+		t.Fatalf("project show: %v\n%s", err, out)
+	}
+	out, err = run("gates", "clear", "--project", "example")
+	if err != nil || !strings.Contains(out, "project.review_gates.clear") || !strings.Contains(out, "now:      not set") {
+		t.Fatalf("clear: %v\n%s", err, out)
+	}
+	if _, err := run("gates", "clear", "--project", "example"); err == nil || !strings.Contains(err.Error(), "no review gates are set") {
+		t.Fatalf("second clear: %v", err)
+	}
+	if _, err := run("gates", "show", "--project", "nope"); err == nil || !strings.Contains(err.Error(), `unknown, not "no external review"`) {
+		t.Fatalf("show of an unknown project: %v", err)
+	}
+	for _, args := range [][]string{
+		{"gates", "set", "--project", "example"},
+		{"gates", "set", "--external", "none"},
+		{"gates", "set", "--project", "example", "--external", "maybe"},
+		{"gates", "set", "--project", "example", "--external", "none", "--reviewer", "review-bot"},
+		{"gates", "clear", "--project", "example", "--external", "none"},
+		{"gates", "show", "--project", "example", "extra"},
+		{"gates"},
+		{"gates", "list"},
+	} {
+		if _, err := run(args...); err == nil {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+}
+
 // Tasks on with no process is an unfinished setup: `tasks on` says the
 // project is not ready for work and names the selection command, with the
 // three values explained while the hub uses no process and with the values

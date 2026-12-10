@@ -122,6 +122,17 @@ var taskToolDefs = append([]map[string]any{
 		}),
 	},
 	{
+		"name": "project_review_gates",
+		"description": "The project's review gates: whether an external review is done for its pull requests (external_review: " +
+			"required or none) and, when required, the forge account the external review is posted from (external_reviewer). " +
+			"Read-only; a person sets it on the hub. status not_set means unknown: ask the person, and never read it as no external " +
+			"review. A project with no forge records none. The record does not name whose other reviews count and holds no count. " +
+			"In a team conversation it reads a project the team is granted.",
+		"inputSchema": objSchema(map[string]any{
+			"project": prop("string", "project id (defaults to the current project)"),
+		}),
+	},
+	{
 		"name": "triage_task",
 		"description": "Triage a task: move it between BACKLOG and READY, set its next_action, or both, changing nothing else " +
 			"(a partial update, unlike update_task). Send the expected_revision you read; a stale revision returns the current task. " +
@@ -600,6 +611,12 @@ func (s *srv) taskTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", err
 		}
 		return call("GET", "/v1/projects/"+url.PathEscape(p)+"/repository", nil, "")
+	case "project_review_gates":
+		p, err := project()
+		if err != nil {
+			return "", err
+		}
+		return call("GET", "/v1/projects/"+url.PathEscape(p)+"/review-gates", nil, "")
 	case "list_tasks", "search_tasks":
 		p, err := project()
 		if err != nil {

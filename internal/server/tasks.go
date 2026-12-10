@@ -101,6 +101,11 @@ var taskRoutes = map[string]bool{
 // surface and, through the project_repository tool, on /mcp.
 const repositoryReadRoute = "GET /v1/projects/{p}/repository"
 
+// reviewGatesReadRoute is the project review gates read, under the
+// repository's rule: on the ordinary surface and, through the
+// project_review_gates tool, on /mcp.
+const reviewGatesReadRoute = "GET /v1/projects/{p}/review-gates"
+
 // isIdentityRead is the caller's own identity (GET /v1/access/identity),
 // which list_tasks' mine reads for the caller's user id. Every token may
 // already call it directly (the bearer middleware exempts it from the
@@ -128,6 +133,7 @@ var ordinaryRoutes = func() map[string]bool {
 	m["GET /v1/projects"] = true
 	m["GET /v1/projects/{p}/process"] = true // the selected process reference; the handler requires a grant on the project, history and the selector are admin reads
 	m[repositoryReadRoute] = true            // the project's repository; the handler requires a grant on the project
+	m[reviewGatesReadRoute] = true           // the project's review gates; the handler requires a grant on the project
 	m[processSetReadRoute] = true            // the stored process set; the handler requires a grant on the project
 	m[skillsIndexReadRoute] = true           // the imported skills sets and the effective skills; the handler requires a grant on the project
 	m[skillsSetReadRoute] = true             // one skills set's files; the handler requires a grant on the project
@@ -1039,8 +1045,8 @@ func (s *Server) MCPPrincipal(r *http.Request) (func(ctx context.Context, method
 		if err != nil {
 			return 0, nil, err
 		}
-		if _, pattern := s.ordinaryMux().Handler(req); !canonicalPath(req) || !(taskRoutes[pattern] || knowledgeRoute[pattern] || pattern == repositoryReadRoute || pattern == processSetReadRoute || isIdentityRead(req)) {
-			return 0, nil, errors.New("not a task, project repository, process set or pilot knowledge route")
+		if _, pattern := s.ordinaryMux().Handler(req); !canonicalPath(req) || !(taskRoutes[pattern] || knowledgeRoute[pattern] || pattern == repositoryReadRoute || pattern == reviewGatesReadRoute || pattern == processSetReadRoute || isIdentityRead(req)) {
+			return 0, nil, errors.New("not a task, project repository, review gates, process set or pilot knowledge route")
 		}
 		req.Header.Set("Content-Type", "application/json")
 		for k, v := range headers {

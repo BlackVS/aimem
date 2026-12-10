@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"aimem/internal/process"
+	"aimem/internal/reviewgates"
 	"aimem/internal/skills"
 	"aimem/internal/store"
 )
@@ -34,6 +35,10 @@ func projectFlag(fs *flag.FlagSet, usage string) *string {
 
 const projectUsage = `usage: aimem project repo set --project <p> --kind github|gitea|gitlab --url <clone URL> [--access write|read]
        aimem project repo clear --project <p>
+       aimem project gates set --project <p> --external required --reviewer <forge account>
+       aimem project gates set --project <p> --external none
+       aimem project gates clear --project <p>
+       aimem project gates show [--project <p>] [--json]
        aimem project show --project <p>
        aimem project list | id [dir] | drop --project <p> --yes
        aimem project onboard <p> --user <name> [--process <repo> <tag>] [--manifest <path>]
@@ -48,6 +53,18 @@ The repository is the one repository the project's work happens in:
 --kind is the forge's API dialect, the host of --url names the credential
 a member needs, and --access is what members need (write, the default, or
 read). The hub stores no default branch: the forge owns it.
+gates set|clear run on the hub host (admin) and record the project's
+review gates: --external required, with --reviewer the forge account the
+external review is posted from (the project needs its repository first,
+since that account is on its forge), or --external none (a project with
+no forge records none). The record does not name whose other reviews
+count and holds no review count: a pull request needs a review from an
+identity other than its author, the external one where required.
+gates show runs on any machine: in a checkout it reads through the
+project's hub with the checkout's credential, in a team conversation
+with the team's, and on the hub host with no hub binding it reads this
+host's store. "not set" means unknown: ask the person; it is never "no
+external review". A failed read is an error, never a default.
 onboard runs on the hub host (admin) and does the hub side of a new
 project in one command: it turns tasks on, selects the process (the one
 --process names, else the hub's default, else it leaves the step open),
@@ -63,6 +80,9 @@ project's readiness checklist.
 Examples, one per command:
   aimem project repo set --project example --kind github --url https://github.com/example/example.git
   aimem project repo clear --project example
+  aimem project gates set --project example --external required --reviewer example-reviewer
+  aimem project gates clear --project example
+  aimem project gates show --project example
   aimem project show --project example
   aimem project onboard example --user pilot-worker --output example.token
   aimem project list
@@ -87,6 +107,10 @@ func projectNamespaceCmd(args []string) error {
 	case "repo":
 		if len(args) > 1 && (args[1] == "set" || args[1] == "clear") {
 			return projectRepoCmd(args[1], args[2:])
+		}
+	case "gates":
+		if len(args) > 1 && (args[1] == "set" || args[1] == "clear" || args[1] == "show") {
+			return projectGatesCmd(args[1], args[2:])
 		}
 	}
 	return errors.New(projectUsage)
@@ -393,6 +417,17 @@ func projectShowCmd(args []string) error {
 	fmt.Fprintf(w, "repository: %s\n", repo.Repository.line())
 	if r := repo.Repository; r != nil && r.SetBy != "" {
 		fmt.Fprintf(w, "  set %s by %s\n", r.SetAt, r.SetBy)
+	}
+	var gates struct {
+		ReviewGates *reviewgates.Gates `json:"review_gates"`
+	}
+	if err := localJSON(http.MethodGet, base+"/review-gates", nil, &gates); err != nil {
+		fmt.Fprintf(w, "review gates: unknown (%v)\n", err)
+	} else {
+		fmt.Fprintf(w, "review gates: %s\n", reviewgates.Line(gates.ReviewGates))
+		if g := gates.ReviewGates; g != nil && g.SetBy != "" {
+			fmt.Fprintf(w, "  set %s by %s\n", g.SetAt, g.SetBy)
+		}
 	}
 	if tasksOn {
 		fmt.Fprintln(w, "tasks:      on")
