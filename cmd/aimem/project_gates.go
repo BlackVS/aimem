@@ -81,9 +81,14 @@ func projectGatesShow(args []string, w io.Writer) error {
 		return errors.New(projectUsage)
 	}
 	var ans *processctx.ReviewGates
-	local, err := readsLocalStore(stateRoot())
-	if err != nil {
-		return fmt.Errorf("%w; unknown, not \"no external review\"", err)
+	// A team conversation reads through the team's hub, never this host's
+	// store.
+	local := false
+	var err error
+	if os.Getenv(teamsession.EnvVar) == "" {
+		if local, err = readsLocalStore(".", stateRoot()); err != nil {
+			return fmt.Errorf("%w; unknown, not \"no external review\"", err)
+		}
 	}
 	if local {
 		proj, err := projectOrCurrent(*p)
@@ -114,25 +119,23 @@ func localReviewGates(project string) (*reviewgates.Answer, error) {
 	if err := localJSON(http.MethodGet, "/v1/projects/"+url.PathEscape(project)+"/review-gates", nil, &raw); err != nil {
 		return nil, fmt.Errorf("project %s's review gates could not be read from this host's store: %w; unknown, not \"no external review\"", project, err)
 	}
-	ans, err := reviewgates.Decode(raw)
+	ans, err := reviewgates.Decode(raw, project)
 	if err != nil {
 		return nil, fmt.Errorf("project %s's review gates on this host's store: %w; unknown, not \"no external review\"", project, err)
 	}
 	return ans, nil
 }
 
-// readsLocalStore says whether gates show reads this host's store, from
-// one load of the hub list and no inference: only outside a team
-// conversation, in a directory with no hub binding, when the hub list does
-// not exist. A default hub is read through (false). Every other outcome is
-// an error that says the answer is unknown: a list that cannot be read or
-// decoded, a null or malformed entry, a default naming no listed hub, an
-// empty list, or several hubs with none selected.
-func readsLocalStore(root string) (bool, error) {
-	if os.Getenv(teamsession.EnvVar) != "" {
-		return false, nil
-	}
-	name, err := ident.ProjectHubNameStrict(".")
+// readsLocalStore says whether a read in dir (gates show, process show)
+// goes to this host's store, from the checkout's binding and one load of
+// the hub list, and no inference: only in a directory with no hub binding,
+// when the hub list does not exist. A default hub is read through (false).
+// Every other outcome is an error that names it: a list that cannot be
+// read or decoded, a null or malformed entry, a default naming no listed
+// hub, an empty list, or several hubs with none selected. A team
+// conversation is the caller's decision, not this one's.
+func readsLocalStore(dir, root string) (bool, error) {
+	name, err := ident.ProjectHubNameStrict(dir)
 	if err != nil || name != "" {
 		return false, nil
 	}

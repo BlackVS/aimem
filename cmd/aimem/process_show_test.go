@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"aimem/internal/process"
+	"aimem/internal/teamsession"
 )
 
 func TestProcessShowReadsThisHostsStoreWithoutABinding(t *testing.T) {
@@ -91,5 +92,87 @@ func TestProcessShowReadsThisHostsStoreWithoutABinding(t *testing.T) {
 	out, err = show("-p", "example")
 	if err == nil || !strings.Contains(err.Error(), "no hub is configured for this checkout") || strings.TrimSpace(out) != "" {
 		t.Fatalf("show in a bound checkout: %v\n%q", err, out)
+	}
+}
+
+// process show reads this host's store only in a directory with no hub
+// binding when the hub list does not exist; every other state of the list
+// is an error that names it, or (a default hub) a read through that hub,
+// and this host's selection is never printed for it. A team conversation
+// decides the same way: the binding and the list only.
+func TestProcessShowDecidesFromTheBindingAndTheHubList(t *testing.T) {
+	reg := projectService(t)
+	t.Chdir(t.TempDir())
+	if _, err := reg.Open("example"); err != nil {
+		t.Fatal(err)
+	}
+	const repo = "https://example.com/team/process.git"
+	const manifest = "process/manifest.json"
+	commit := strings.Repeat("ab", 20)
+	archive, _ := exportFixture(t, repo, commit, manifest)
+	if _, err := stdoutOf(t, func() error {
+		return processCmd([]string{"select", repo, commit, manifest, "--commit", "--from-archive", archive, "-p", "example"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	show := func() (string, error) {
+		t.Helper()
+		return stdoutOf(t, func() error { return processCmd([]string{"show", "-p", "example"}) })
+	}
+	path := filepath.Join(stateRoot(), "hub.json")
+	for _, team := range []bool{false, true} {
+		if team {
+			t.Setenv(teamsession.EnvVar, filepath.Join(t.TempDir(), "team-session.json"))
+		}
+		// No hub list: this host's store, as today.
+		if out, err := show(); err != nil || !strings.Contains(out, "Exported rules.") {
+			t.Fatalf("team=%v, no hub list: %v\n%s", team, err, out)
+		}
+		for list, want := range map[string]string{
+			"":                           "cannot be used",
+			"{not json":                  "cannot be used",
+			"null":                       "lists no hub",
+			`{"hubs":{}}`:                "lists no hub",
+			`{"hubs":{"one":null}}`:      `hub "one" is null`,
+			`{"hubs":{"one":{}}}`:        `hub "one" has no url`,
+			`{"hubs":{"one":{"url":5}}}`: "cannot be used",
+			`{"hubs":{"one":{"url":"https://one.example.org"}},"default":"two"}`:                         "names no listed hub",
+			`{"hubs":{"one":{"url":"https://one.example.org"},"two":{"url":"https://two.example.org"}}}`: "none is the default",
+			// A default hub (one hub, or a named default) is read through:
+			// here it cannot be reached, which is an error too.
+			`{"hubs":{"one":{"url":"https://127.0.0.1:1"}}}`:                                                     "",
+			`{"hubs":{"one":{"url":"https://127.0.0.1:1"},"two":{"url":"https://127.0.0.1:2"}},"default":"two"}`: "",
+		} {
+			if err := os.WriteFile(path, []byte(list), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out, err := show()
+			if strings.Contains(out, "Exported rules.") {
+				t.Fatalf("team=%v, hub list %q printed this host's selection: %v\n%s", team, list, err, out)
+			}
+			if want == "" {
+				// The hub path, as a session there gets it: the hub's
+				// state, here unreachable.
+				if !strings.Contains(out, "process context unavailable: hub unreachable") {
+					t.Fatalf("team=%v, hub list %q did not read through the hub: %v\n%s", team, list, err, out)
+				}
+				continue
+			}
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("team=%v, hub list %q: %v\n%s", team, list, err, out)
+			}
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := show(); err == nil || !strings.Contains(err.Error(), "cannot be used") || strings.Contains(out, "Exported rules.") {
+			t.Fatalf("team=%v, a directory for the hub list: %v\n%s", team, err, out)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

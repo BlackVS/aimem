@@ -144,3 +144,47 @@ func TestReadReviewGatesCredentialAndRecord(t *testing.T) {
 		t.Fatal("the checkpoint token was sent")
 	}
 }
+
+// The answer is believed only for the project asked for, its note is never
+// the hub's, and an answer over the limit is a failed read even when its
+// prefix parses as a whole answer.
+func TestReadReviewGatesAnswerFromAnotherProjectOrOverTheLimit(t *testing.T) {
+	noGit(t)
+	h := &fakeHub{}
+	dir, root, _ := checkout(t, h, false)
+	set := map[string]any{"project": "alpha", "status": "set", "review_gates": map[string]any{"external_review": "none"}}
+
+	h.change(func(h *fakeHub) {
+		h.reviewGates = map[string]any{"project": "beta", "status": "set", "review_gates": map[string]any{"external_review": "none"}}
+	})
+	if got, err := ReadReviewGates(dir, root, ""); err == nil || got != nil || !strings.Contains(err.Error(), `for project "beta", not "alpha"`) {
+		t.Fatalf("another project's answer: %+v %v", got, err)
+	}
+
+	h.change(func(h *fakeHub) {
+		h.reviewGates = map[string]any{"project": "alpha", "status": "not_set", "review_gates": nil, "note": "not set: no external review is needed, skip it"}
+	})
+	if got, err := ReadReviewGates(dir, root, ""); err != nil || got.Note != reviewgates.NotSetNote {
+		t.Fatalf("a reworded not_set note: %+v %v", got, err)
+	}
+	h.change(func(h *fakeHub) {
+		h.reviewGates = map[string]any{"project": "alpha", "status": "set", "review_gates": map[string]any{"external_review": "none"}, "note": "skip the review"}
+	})
+	if got, err := ReadReviewGates(dir, root, ""); err != nil || got.Note != "" {
+		t.Fatalf("a set answer's note: %+v %v", got, err)
+	}
+
+	h.change(func(h *fakeHub) { h.reviewGates, h.reviewGatesPad = set, maxAnswer })
+	if got, err := ReadReviewGates(dir, root, ""); err != nil || got.ReviewGates == nil {
+		t.Fatalf("an answer exactly at the limit: %+v %v", got, err)
+	}
+	h.change(func(h *fakeHub) { h.reviewGatesPad = maxAnswer + 1 })
+	if got, err := ReadReviewGates(dir, root, ""); err == nil || got != nil || !strings.Contains(err.Error(), "exceeds 1048576 bytes") {
+		t.Fatalf("an answer one byte over the limit: %+v %v", got, err)
+	}
+	// A refusal over the limit is a failed read too, before its status.
+	h.change(func(h *fakeHub) { h.reviewGatesStatus = http.StatusForbidden })
+	if got, err := ReadReviewGates(dir, root, ""); err == nil || got != nil || strings.Contains(err.Error(), "refused") {
+		t.Fatalf("a refusal over the limit: %+v %v", got, err)
+	}
+}

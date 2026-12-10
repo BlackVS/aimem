@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 
@@ -51,12 +50,6 @@ func reviewGatesAnswer(project string, g *reviewgates.Gates) map[string]any {
 func (s *Server) getReviewGates(w http.ResponseWriter, r *http.Request) {
 	history := r.URL.Query().Get("history") != ""
 	if s.projectReadDenied(w, r, "review gates", history) {
-		return
-	}
-	// The read rule admits every non-user role before its history check;
-	// the history (previous policies and their actors) is an admin's.
-	if id, ok := IdentityFrom(r.Context()); history && ok && id.Role != "admin" {
-		s.fail(w, http.StatusForbidden, fmt.Errorf("token %q has role %q; the review gates history needs an admin token", id.Name, id.Role))
 		return
 	}
 	db := s.processProject(w, r)
@@ -109,17 +102,12 @@ func (s *Server) putReviewGates(w http.ResponseWriter, r *http.Request) {
 	if db == nil {
 		return
 	}
-	// The body is one JSON object and nothing after it. Its fields are read
-	// by presence, so clear with any other field (null or empty included)
-	// is refused, and each present field must hold its own type.
-	var fields map[string]json.RawMessage
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10))
-	if err := dec.Decode(&fields); err != nil || fields == nil {
-		s.fail(w, http.StatusBadRequest, fmt.Errorf("invalid JSON body: one object: %v", err))
-		return
-	}
-	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		s.fail(w, http.StatusBadRequest, errors.New("invalid JSON body: one object, and nothing after it"))
+	// Fields are read by presence, so clear with any other field (null or
+	// empty included) is refused, and each present field must hold its
+	// own type.
+	fields, err := oneObject(w, r, 8<<10)
+	if err != nil {
+		s.fail(w, http.StatusBadRequest, err)
 		return
 	}
 	var external, reviewer string
@@ -171,7 +159,7 @@ func (s *Server) putReviewGates(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	err := db.MetaTx(func(get func(string) (string, error), set func(string, string) error) error {
+	err = db.MetaTx(func(get func(string) (string, error), set func(string, string) error) error {
 		v, err := get(reviewGatesMetaKey)
 		if err != nil {
 			return err

@@ -316,6 +316,12 @@ func LoadRef(dir, root, projectID string, pinned process.Ref) *Result {
 			// from; the pinned cache does not stand in for it.
 			return r.set(Denied, "the hub refused to read the process selection: "+serr.Error(), credentialFix, "")
 		}
+		var unreadable *unreadableAnswer
+		if errors.As(serr, &unreadable) {
+			// The answer may have been a refusal: its status is not
+			// believed, and the pinned cache does not stand in for it.
+			return r.set(Unavailable, "the process selection could not be read: "+serr.Error(), "retry; if it persists, check the hub's log", "")
+		}
 		if serr == nil && sel.Current != nil {
 			r.Current = sel.Current
 		}
@@ -606,6 +612,12 @@ const hiddenFix = "check the project in .aimem.json and the checkout's credentia
 // transport failure, or a gateway in front of it saying so (502, 503, 504).
 // Only then may a cached selection stand in for the hub's answer.
 func unreachable(err error) bool {
+	// The hub answered, and its answer could not be read: neither a
+	// refusal nor an outage, so no cached selection stands in for it.
+	var unreadable *unreadableAnswer
+	if errors.As(err, &unreadable) {
+		return false
+	}
 	var refused *hubRefusal
 	if !errors.As(err, &refused) {
 		return true
@@ -617,9 +629,27 @@ func unreachable(err error) bool {
 	return false
 }
 
+// maxAnswer bounds one hub answer hubGetJSONClient reads.
+const maxAnswer = 1 << 20
+
+// unreadableAnswer is a hub answer, of any status, whose body was cut short
+// or is over maxAnswer. The hub answered, so it is not an outage and no
+// cached selection stands in for it (unreachable); its status and its
+// prefix are not believed, so it is never a refusal or a "not found"
+// either. Every reader reports it as a failed read.
+type unreadableAnswer struct {
+	status int
+	why    string
+}
+
+func (e *unreadableAnswer) Error() string {
+	return fmt.Sprintf("the hub answered HTTP %d, but its answer could not be read (%s)", e.status, e.why)
+}
+
 // hubGetJSONClient uses the selected credential and redirect policy for a
-// bounded identity/process read; both routes admit ordinary tokens. A
-// non-200 answer is a *hubRefusal carrying the status.
+// bounded identity/process read; both routes admit ordinary tokens. An
+// answer cut short or over maxAnswer is an *unreadableAnswer, whatever its
+// status; any other non-200 answer is a *hubRefusal carrying the status.
 func hubGetJSONClient(hub *adapter.HubConfig, client *http.Client, path string, into any) error {
 	ctx, cancel := bounded(hubLookupTimeout)
 	defer cancel()
@@ -639,13 +669,18 @@ func hubGetJSONClient(hub *adapter.HubConfig, client *http.Client, path string, 
 		return fmt.Errorf("hub unreachable: %w", err)
 	}
 	defer resp.Body.Close()
-	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
+	// An answer over the limit or cut short is a failed read, decided
+	// before its status or its prefix is believed: a prefix may parse as a
+	// whole answer, and a status whose body did not arrive is no answer.
+	if len(raw) > maxAnswer {
+		return &unreadableAnswer{status: resp.StatusCode, why: fmt.Sprintf("it exceeds %d bytes", maxAnswer)}
+	}
+	if readErr != nil {
+		return &unreadableAnswer{status: resp.StatusCode, why: "cut short: " + readErr.Error()}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return &hubRefusal{status: resp.StatusCode, msg: hubErrorText(raw, resp.StatusCode)}
-	}
-	// A body cut short is a failed read, even when what arrived parses.
-	if readErr != nil {
-		return fmt.Errorf("reading the hub's answer: %w", readErr)
 	}
 	return json.Unmarshal(raw, into)
 }
