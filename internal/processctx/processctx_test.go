@@ -1,6 +1,7 @@
 package processctx
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -78,8 +79,22 @@ type fakeHub struct {
 	// instead; nil answers status not_set.
 	reviewGates       any
 	reviewGatesStatus int
-	reviewGatesCut    bool            // the answer's body ends one byte short of its length
-	bearers           map[string]bool // every Authorization header received
+	reviewGatesCut    bool // the answer's body ends one byte short of its length
+	// reviewGatesPad, when set, is the answer's whole length: the object,
+	// then white space, with a last byte that is not white space when the
+	// length is over the readers' limit (a prefix that parses alone).
+	reviewGatesPad int
+	bearers        map[string]bool // every Authorization header received
+}
+
+// padded is raw, then white space to n bytes in all; over the readers'
+// limit, its last byte is not white space, so only the prefix parses.
+func padded(raw []byte, n int) []byte {
+	body := append(raw, bytes.Repeat([]byte(" "), n-len(raw))...)
+	if n > maxAnswer {
+		body[len(body)-1] = 'x'
+	}
+	return body
 }
 
 func (h *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -109,11 +124,20 @@ func (h *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(r.URL.Path, "/review-gates"):
 		if h.reviewGatesStatus != 0 {
 			w.WriteHeader(h.reviewGatesStatus)
+			if h.reviewGatesPad > 0 {
+				w.Write(padded([]byte(`{"error":"refused"}`), h.reviewGatesPad))
+				return
+			}
 			json.NewEncoder(w).Encode(map[string]string{"error": "refused"})
 			return
 		}
 		if h.reviewGates == nil {
 			json.NewEncoder(w).Encode(map[string]any{"project": "alpha", "status": "not_set", "review_gates": nil, "note": "not set"})
+			return
+		}
+		if h.reviewGatesPad > 0 {
+			raw, _ := json.Marshal(h.reviewGates)
+			w.Write(padded(raw, h.reviewGatesPad))
 			return
 		}
 		if h.reviewGatesCut {

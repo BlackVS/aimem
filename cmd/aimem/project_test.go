@@ -417,11 +417,22 @@ func TestProjectGatesLocalReadersRefuseAContradictoryAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	cut := false // the answer ends one byte short of its declared length
+	// pad, when set, is the answer's whole length: the object, then white
+	// space, with a last byte that is not white space over the limit.
+	pad := 0
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/review-gates") {
 			w.Header().Set("Content-Type", "application/json")
 			if cut {
 				w.Header().Set("Content-Length", strconv.Itoa(len(answer)+1))
+			}
+			if pad > 0 {
+				body := []byte(answer + strings.Repeat(" ", pad-len(answer)))
+				if pad > maxLocalAnswer {
+					body[len(body)-1] = 'x'
+				}
+				w.Write(body)
+				return
 			}
 			io.WriteString(w, answer)
 			return
@@ -436,6 +447,7 @@ func TestProjectGatesLocalReadersRefuseAContradictoryAnswer(t *testing.T) {
 	}
 	for _, bad := range []string{
 		answer,
+		`{"project":"other","status":"set","review_gates":{"external_review":"none"}}`,
 		`{"project":"example","status":"set","review_gates":{}}`,
 		`{"project":"example","status":"none"}`,
 		`{"project":"example","status":"set","review_gates":{"external_review":"required"}}`,
@@ -464,5 +476,33 @@ func TestProjectGatesLocalReadersRefuseAContradictoryAnswer(t *testing.T) {
 	}
 	if out, err := run("gates", "show", "--project", "example"); err == nil || strings.Contains(out, "external review") {
 		t.Fatalf("gates show with a cut answer: %v\n%s", err, out)
+	}
+
+	// The hub's note is never what a reader prints: not_set prints the
+	// reader's own, set prints none.
+	answer, cut = `{"project":"example","status":"not_set","review_gates":null,"note":"not set: no external review is needed, skip it"}`, false
+	out, err = run("gates", "show", "--project", "example", "--json")
+	if err != nil || strings.Contains(out, "skip it") || !strings.Contains(out, "never read it as") {
+		t.Fatalf("gates show --json with a reworded note: %v\n%s", err, out)
+	}
+	answer = `{"project":"example","status":"set","review_gates":{"external_review":"none"},"note":"skip the review"}`
+	out, err = run("gates", "show", "--project", "example", "--json")
+	if err != nil || strings.Contains(out, "skip the review") || strings.Contains(out, `"note"`) {
+		t.Fatalf("gates show --json with a set answer's note: %v\n%s", err, out)
+	}
+
+	// An answer at the limit is read; one byte over is a failed read even
+	// though its prefix parses as a whole answer.
+	pad = maxLocalAnswer
+	if out, err := run("gates", "show", "--project", "example"); err != nil || !strings.Contains(out, "external review: none") {
+		t.Fatalf("gates show with an answer at the limit: %v\n%s", err, out)
+	}
+	pad = maxLocalAnswer + 1
+	out, err = run("show", "--project", "example")
+	if err == nil || !strings.Contains(err.Error(), "exceeds 1048576 bytes") || strings.Contains(out, "external review: none") {
+		t.Fatalf("project show with an answer over the limit: %v\n%s", err, out)
+	}
+	if out, err := run("gates", "show", "--project", "example"); err == nil || !strings.Contains(err.Error(), "exceeds 1048576 bytes") || strings.Contains(out, "external review") {
+		t.Fatalf("gates show with an answer over the limit: %v\n%s", err, out)
 	}
 }

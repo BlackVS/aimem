@@ -487,6 +487,9 @@ func projectShowCmd(args []string) error {
 	return gatesErr
 }
 
+// maxLocalAnswer bounds one answer localJSON reads.
+const maxLocalAnswer = 1 << 20
+
 // localJSON calls the local service and decodes a 200 answer into out; any
 // other status is an error carrying the service's message.
 func localJSON(method, path string, body []byte, out any) error {
@@ -506,10 +509,14 @@ func localJSON(method, path string, body []byte, out any) error {
 		return fmt.Errorf("%w (is the local aimem service running?)", err)
 	}
 	defer resp.Body.Close()
-	// A body cut short is a failed read, even when what arrived parses.
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	// A body cut short, or one over the limit, is a failed read, even when
+	// what arrived parses.
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxLocalAnswer+1))
 	if err != nil {
 		return fmt.Errorf("reading the local service's answer (HTTP %d): %w", resp.StatusCode, err)
+	}
+	if len(data) > maxLocalAnswer {
+		return fmt.Errorf("the local service's answer (HTTP %d) exceeds %d bytes", resp.StatusCode, maxLocalAnswer)
 	}
 	if resp.StatusCode != http.StatusOK {
 		var e struct {

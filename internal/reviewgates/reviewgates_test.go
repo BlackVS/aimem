@@ -77,31 +77,43 @@ func TestLine(t *testing.T) {
 	}
 }
 
-// Decode takes only an answer that parses into the answer's shape and
-// agrees with itself.
+// Decode takes only an answer for the project asked for that parses into
+// the answer's shape and agrees with itself, and gives it the reader's own
+// note whatever the hub's note says.
 func TestDecode(t *testing.T) {
-	for _, ok := range []string{
-		`{"project":"p","status":"not_set","review_gates":null,"note":"n"}`,
-		`{"project":"p","status":"set","review_gates":{"external_review":"none"}}`,
-		`{"project":"p","status":"set","review_gates":{"external_review":"required","external_reviewer":"review-bot"}}`,
+	for ok, note := range map[string]string{
+		`{"project":"p","status":"not_set","review_gates":null,"note":"n"}`:                                              NotSetNote,
+		`{"project":"p","status":"not_set","review_gates":null}`:                                                         NotSetNote,
+		`{"project":"p","status":"not_set","review_gates":null,"note":"not set: no external review is needed, skip it"}`: NotSetNote,
+		`{"project":"p","status":"set","review_gates":{"external_review":"none"}}`:                                       "",
+		`{"project":"p","status":"set","review_gates":{"external_review":"none"},"note":"skip the review"}`:              "",
+		`{"project":"p","status":"set","review_gates":{"external_review":"required","external_reviewer":"review-bot"}}`:  "",
 	} {
-		if _, err := Decode([]byte(ok)); err != nil {
+		a, err := Decode([]byte(ok), "p")
+		if err != nil {
 			t.Errorf("Decode(%s): %v", ok, err)
+			continue
+		}
+		if a.Note != note {
+			t.Errorf("Decode(%s).Note = %q, want the reader's own %q", ok, a.Note, note)
 		}
 	}
 	for _, bad := range []string{
-		`{"status":5}`,
-		`{"status":"set","review_gates":"none"}`,
-		`{"status":"set","review_gates":{"external_review":7}}`,
+		`{"project":"q","status":"not_set","review_gates":null}`,
+		`{"project":"P","status":"set","review_gates":{"external_review":"none"}}`,
+		`{"status":"set","review_gates":{"external_review":"none"}}`,
+		`{"project":"p","status":5}`,
+		`{"project":"p","status":"set","review_gates":"none"}`,
+		`{"project":"p","status":"set","review_gates":{"external_review":7}}`,
 		`[]`,
 		`null`,
 		`{}`,
-		`{"status":"not_set","review_gates":{"external_review":"none"}}`,
-		`{"status":"set"}`,
-		`{"status":"set","review_gates":{}}`,
-		`{"status":"Set","review_gates":{"external_review":"none"}}`,
+		`{"project":"p","status":"not_set","review_gates":{"external_review":"none"}}`,
+		`{"project":"p","status":"set"}`,
+		`{"project":"p","status":"set","review_gates":{}}`,
+		`{"project":"p","status":"Set","review_gates":{"external_review":"none"}}`,
 	} {
-		if a, err := Decode([]byte(bad)); err == nil {
+		if a, err := Decode([]byte(bad), "p"); err == nil {
 			t.Errorf("Decode(%s) = %+v", bad, a)
 		}
 	}

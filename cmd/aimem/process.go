@@ -33,7 +33,6 @@ import (
 	"strings"
 	"unicode"
 
-	"aimem/internal/adapter"
 	"aimem/internal/ident"
 	"aimem/internal/process"
 	"aimem/internal/processctx"
@@ -615,10 +614,16 @@ func processBootstrap(dir, projectID string, full bool) (string, *process.Set) {
 // select do. An outcome with nothing to print is an error, never an
 // empty success.
 func processShowText(dir, projectID string, full bool) (string, *process.Set, error) {
-	if name, err := ident.ProjectHubNameStrict(dir); err == nil && name == "" {
-		if _, hub := adapter.ResolveHub(stateRoot(), ""); hub == nil {
-			return storedProcessBootstrap(dir, projectID, full)
-		}
+	// This host's store only in a directory with no hub binding on a
+	// machine with no hub list; a list that names no usable hub is an
+	// error, never this host's store. A team conversation decides the
+	// same way (its start step runs process show).
+	local, err := readsLocalStore(dir, stateRoot())
+	if err != nil {
+		return "", nil, fmt.Errorf("process show: %w", err)
+	}
+	if local {
+		return storedProcessBootstrap(dir, projectID, full)
 	}
 	r := processctx.Load(dir, stateRoot(), projectID)
 	text, set := r.Bootstrap(dir, full)

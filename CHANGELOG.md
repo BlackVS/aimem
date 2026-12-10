@@ -42,6 +42,43 @@ currently 27); a binary refuses a database newer than it understands.
   count; a pull request still needs a review from an identity other than
   its author. Routes: `GET` and `PUT /v1/projects/{p}/review-gates`.
 
+### Changed
+
+- `aimem process pin` reads with the checkout's task credential, the one
+  the task tools use (the project-local credential, or the hub entry's
+  task credential), never the hub entry's checkpoint token, and with no
+  write check: a grant reduced to read now reads the pin, and the hub's
+  answer decides. **A hub entry that has only a checkpoint token is now
+  refused** with the command that adds a task credential (`aimem hub
+  task-token NAME <ordinary-token>`); before, it read the pin with the
+  checkpoint token.
+
+### Fixed
+
+- The process selection's and the repository's history, and who selected
+  the process, are answered only to an admin token and the local socket,
+  as the documents say. A legacy writer token was answered both
+  histories and told who selected.
+- `PUT /v1/projects/{p}/repository` refuses a body with anything after
+  its object, a `null` field, `clear` that is not `true`, and `clear`
+  beside any other field, an empty one included; the record and its
+  history are unchanged. `PUT /v1/projects/{p}/process` refuses a body
+  with anything after its object. `aimem project repo` sends neither.
+- `aimem process show` outside a checkout bound to a hub reads this
+  host's store only when the machine has no hub list. A hub list that
+  names no hub it can use (unreadable or malformed, empty, a null entry,
+  several hubs and none the default) is an error that names it; before,
+  it fell back to this host's store, which may hold another project of
+  the same name. A team conversation decides the same way.
+- A review gates answer for another project than the one asked for is an
+  error in every reader (`gates show`, `project show`, the
+  `project_review_gates` MCP tool), and no reader shows or relays a note
+  from the hub: a not-set answer carries the reader's own note, and a set
+  one none. The MCP tool returns the checked answer, not the hub's text.
+- The CLI's reads from the local service and from the hub refuse an
+  answer longer than 1 MiB instead of reading its first 1 MiB, which
+  could parse as a whole answer.
+
 ### Upgrade notes
 
 - The review gates are a new key of each project database's meta table:

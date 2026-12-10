@@ -645,12 +645,19 @@ func (s *srv) taskTool(ctx context.Context, name string, raw json.RawMessage) (s
 		if err != nil {
 			return "", err
 		}
-		// Relayed only once it is a review gates answer that agrees with
-		// itself: anything else is unknown, never a policy.
-		if _, err := reviewgates.Decode([]byte(text)); err != nil {
+		// Relayed only once it is a review gates answer for p that agrees
+		// with itself, and re-encoded: the hub's own text (its note
+		// included) is never relayed. Anything else is unknown, never a
+		// policy.
+		ans, err := reviewgates.Decode([]byte(text), p)
+		if err != nil {
 			return "", fmt.Errorf("project %s's review gates: %w; unknown, not \"no external review\"", p, err)
 		}
-		return text, nil
+		out, err := json.MarshalIndent(ans, "", "  ")
+		if err != nil {
+			return "", err
+		}
+		return string(out), nil
 	case "list_tasks", "search_tasks":
 		p, err := project()
 		if err != nil {

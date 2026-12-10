@@ -18,8 +18,8 @@ import (
 	"aimem/internal/teamsession"
 )
 
-// ReviewGates is the hub's answer (reviewgates.Answer), checked before it
-// is returned.
+// ReviewGates is the hub's answer (reviewgates.Answer), accepted for the
+// project asked for before it is returned, with the reader's own note.
 type ReviewGates = reviewgates.Answer
 
 // ReadReviewGates reads the project's review gates from the hub. A team
@@ -36,20 +36,33 @@ func ReadReviewGates(dir, root, projectID string) (*ReviewGates, error) {
 		}
 		return readReviewGates(tc.hub, tc.client, tc.project, teamPinFix)
 	}
+	hub, client, id, err := taskReadHub(dir, root, projectID, "the review gates")
+	if err != nil {
+		return nil, err
+	}
+	return readReviewGates(hub, client, id, credentialFix)
+}
+
+// taskReadHub selects the hub and the credential a checkout reads a project
+// property with: the task credential the task tools use (project-local, or
+// the hub entry's task credential), never the entry's checkpoint token,
+// and no write check, so the hub's answer alone authorizes the read and a
+// grant reduced to read still reads. what names the read in an error.
+func taskReadHub(dir, root, projectID, what string) (*adapter.HubConfig, *http.Client, string, error) {
 	selected, err := taskcred.Resolve(dir, root)
 	if err != nil {
-		return nil, pinError("no credential to read the review gates with: "+err.Error(), credentialFix)
+		return nil, nil, "", pinError("no credential to read "+what+" with: "+err.Error(), credentialFix)
 	}
 	client, err := selected.Client()
 	if err != nil {
-		return nil, pinError(err.Error(), "re-add the hub entry with an https URL and its pin or CA (aimem hub add NAME URL TOKEN --pin sha256-BASE64 or --ca-file PATH)")
+		return nil, nil, "", pinError(err.Error(), "re-add the hub entry with an https URL and its pin or CA (aimem hub add NAME URL TOKEN --pin sha256-BASE64 or --ca-file PATH)")
 	}
 	if projectID == "" {
 		projectID = selected.Project
 	}
 	hub := *selected.Hub
 	hub.Token = selected.Token
-	return readReviewGates(&hub, client, projectID, credentialFix)
+	return &hub, client, projectID, nil
 }
 
 func readReviewGates(hub *adapter.HubConfig, client *http.Client, id, fix string) (*ReviewGates, error) {
@@ -61,7 +74,7 @@ func readReviewGates(hub *adapter.HubConfig, client *http.Client, id, fix string
 		}
 		return nil, pinError("project "+id+"'s review gates could not be read: "+err.Error(), "")
 	}
-	if err := out.Check(); err != nil {
+	if err := out.Accept(id); err != nil {
 		return nil, errors.New("project " + id + "'s review gates: the hub's answer is malformed: " + err.Error())
 	}
 	return &out, nil

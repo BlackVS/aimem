@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -90,15 +91,18 @@ func (s *Server) projectReadDenied(w http.ResponseWriter, r *http.Request, what 
 		}
 		return s.teamGrantDenied(w, r, p)
 	}
+	// History is an admin read for every role: the local socket carries
+	// no identity and passes; any other role (a legacy writer, a peer)
+	// is refused it, as a user is.
+	if history && ok && id.Role != "admin" {
+		s.fail(w, http.StatusForbidden, fmt.Errorf("token %q has role %q; the %s history needs an admin token", id.Name, id.Role, what))
+		return true
+	}
 	if !ok || id.Role != "user" {
 		return false
 	}
 	if store.IsReservedProject(p) {
 		s.fail(w, http.StatusBadRequest, store.ErrTaskReservedScope)
-		return true
-	}
-	if history {
-		s.fail(w, http.StatusForbidden, errors.New("the "+what+" history is an admin read"))
 		return true
 	}
 	instance, err := s.knowledgeInstance(p)
@@ -174,29 +178,53 @@ func (s *Server) putRepository(w http.ResponseWriter, r *http.Request) {
 	if db == nil {
 		return
 	}
-	var req struct {
-		Kind   string `json:"kind"`
-		URL    string `json:"url"`
-		Access string `json:"access"`
-		Clear  bool   `json:"clear"`
-	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
-		s.fail(w, http.StatusBadRequest, fmt.Errorf("invalid JSON body: %w", err))
+	// Fields are read by presence, as the review gates write reads them:
+	// clear with any other field (null or empty included) is refused, and
+	// each present field must hold its own type.
+	fields, err := oneObject(w, r, 8<<10)
+	if err != nil {
+		s.fail(w, http.StatusBadRequest, err)
 		return
 	}
+	var kind, cloneURL, access string
+	var clearing bool
+	for k, v := range fields {
+		var err error
+		switch k {
+		case "kind":
+			err = json.Unmarshal(v, &kind)
+		case "url":
+			err = json.Unmarshal(v, &cloneURL)
+		case "access":
+			err = json.Unmarshal(v, &access)
+		case "clear":
+			err = json.Unmarshal(v, &clearing)
+			if err == nil && !clearing {
+				err = errors.New("must be true; to set, send kind and url instead")
+			}
+		default:
+			err = errors.New("unknown field")
+		}
+		if err == nil && string(v) == "null" {
+			err = errors.New("must not be null")
+		}
+		if err != nil {
+			s.fail(w, http.StatusBadRequest, fmt.Errorf("invalid JSON body: field %q: %v", k, err))
+			return
+		}
+	}
+	_, hasAccess := fields["access"]
 	now := time.Now().UTC().Format(time.RFC3339)
 	by := taskActor(r).Name
 	var next *projectrepo.Repository
-	if req.Clear {
-		if req.Kind != "" || req.URL != "" || req.Access != "" {
+	if clearing {
+		if len(fields) != 1 {
 			s.fail(w, http.StatusBadRequest, errors.New("clear takes no kind, url or access"))
 			return
 		}
 	} else {
-		next = &projectrepo.Repository{Kind: req.Kind, URL: req.URL, Access: req.Access, SetAt: now, SetBy: by}
-		if next.Access == "" {
+		next = &projectrepo.Repository{Kind: kind, URL: cloneURL, Access: access, SetAt: now, SetBy: by}
+		if !hasAccess {
 			next.Access = "write"
 		}
 		if err := next.Validate(); err != nil {
@@ -205,10 +233,10 @@ func (s *Server) putRepository(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	change := projectrepo.Change{Action: projectrepo.ActionSet, At: now, By: by, New: next}
-	if req.Clear {
+	if clearing {
 		change.Action = projectrepo.ActionClear
 	}
-	err := db.MetaTx(func(get func(string) (string, error), set func(string, string) error) error {
+	err = db.MetaTx(func(get func(string) (string, error), set func(string, string) error) error {
 		v, err := get(repositoryMetaKey)
 		if err != nil {
 			return err
@@ -216,7 +244,7 @@ func (s *Server) putRepository(w http.ResponseWriter, r *http.Request) {
 		if change.Old, err = decodeRepository(v); err != nil {
 			return err
 		}
-		if req.Clear && change.Old == nil {
+		if clearing && change.Old == nil {
 			return errNoRepository
 		}
 		value := ""
@@ -285,4 +313,29 @@ func (s *Server) getProjectGrants(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.ok(w, map[string]any{"project": p, "instance": instance, "grants": grants})
+}
+
+// oneObject reads a request body that is one JSON object and nothing after
+// it, as its fields. Anything else (another value after the object, null,
+// an array, a string) is an error a write refuses before it changes
+// anything.
+func oneObject(w http.ResponseWriter, r *http.Request, limit int64) (map[string]json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	if err := dec.Decode(&fields); err != nil || fields == nil {
+		return nil, fmt.Errorf("invalid JSON body: one object: %v", err)
+	}
+	if err := nothingAfter(dec); err != nil {
+		return nil, err
+	}
+	return fields, nil
+}
+
+// nothingAfter refuses a body with anything but white space after the
+// value dec has read.
+func nothingAfter(dec *json.Decoder) error {
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return errors.New("invalid JSON body: one object, and nothing after it")
+	}
+	return nil
 }

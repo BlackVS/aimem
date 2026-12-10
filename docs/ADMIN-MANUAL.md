@@ -1208,8 +1208,10 @@ reads through `AIMEM_PROCESS_FORGE_TOKEN(S)` above. The selection's log
 line records `userinfo=none`. A token with a grant on the project reads
 the current selection (repository, ref, commit, manifest, digest, name,
 when); a token without one is refused, as for the set. The history, the
-kept sets and who selected are admin reads (`process show --full` and
-`process list` on the hub host).
+kept sets and who selected are admin reads: an admin token or the local
+socket (`process show --full` and `process list` on the hub host). Every
+other token, a legacy writer token included, is refused the history and
+is not told who selected; the repository's history follows the same rule.
 
 The manifest is JSON (`version` 1 or 2): `handbook` (Markdown path),
 `checklists` (task state to a JSON file of `{state, items:[{id,text}]}`),
@@ -1261,11 +1263,15 @@ refused and nothing is stored.
 `aimem process show` prints what a session receives for the project. In
 a checkout bound to a hub, or on a machine with a default hub, it asks
 that hub with this machine's credential, exactly as the session-start hook
-does. In a directory with no hub binding, on a machine with no hub
-configured, such as the service user's home on the hub host where
-`select` runs, it reads the project's selection and its stored set from
-this host's service, as `list` and `select` do, and prints the same unit;
-`--full` and `--template` work there too. A project with no selection, or
+does. In a directory with no hub binding, on a machine with no hub list
+(no `hub.json` in the state directory), such as the service user's home
+on the hub host where `select` runs, it reads the project's selection and
+its stored set from this host's service, as `list` and `select` do, and
+prints the same unit; `--full` and `--template` work there too. A hub
+list that names no hub it can use (unreadable or malformed, empty, a null
+entry, or several hubs and none the default) is an error that names it,
+never this host's store, which may hold another project of the same name.
+A project with no selection, or
 a selection without a stored set, is an error that says so, never an
 empty line.
 
@@ -1278,10 +1284,15 @@ as an offer names it, for a coordinator that fills offers from the hub:
 
 `instruction_digest` is `sha256:` and the SHA-256 of the manifest file's
 exact bytes at that commit; `set_digest` is the digest of the whole
-stored set. The command runs with the checkout's credential, which needs
-the project grant (the reference and the set are served under it), reads
-the hub's stored set, checks it against the selection's digest, and needs
-no Git and no route to the process repository. It caches nothing. A
+stored set. The command runs with the checkout's task credential, the one
+the task tools use (the project-local credential, or the hub entry's task
+credential set with `aimem hub task-token`), never the entry's checkpoint
+token. It needs the project grant, and a grant reduced to read is enough:
+the hub's answer decides (the reference and the set are served under it).
+A hub entry without a task credential is refused with the command that
+adds one. The command reads the hub's stored set, checks it against the
+selection's digest, and needs no Git and no route to the process
+repository. It caches nothing. A
 project with no selection, a selection without a stored set, a set that
 does not match, or a refused credential is an error with a non-zero exit.
 

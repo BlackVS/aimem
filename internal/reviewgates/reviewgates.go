@@ -130,9 +130,14 @@ type Answer struct {
 	Note        string `json:"note,omitempty"`
 }
 
-// Check refuses an answer whose status and record disagree, whose status
-// is unknown, or whose record CheckStored refuses.
-func (a *Answer) Check() error {
+// Check refuses an answer for another project than the one asked for, one
+// whose status and record disagree, whose status is unknown, or whose
+// record CheckStored refuses. The note is not checked: no reader shows the
+// hub's note (see Accept).
+func (a *Answer) Check(project string) error {
+	if a.Project != project {
+		return fmt.Errorf("the answer is for project %q, not %q", a.Project, project)
+	}
 	switch a.Status {
 	case StatusNotSet:
 		if a.ReviewGates != nil {
@@ -148,13 +153,28 @@ func (a *Answer) Check() error {
 	return fmt.Errorf("unknown status %q", a.Status)
 }
 
-// Decode reads an answer from raw and checks it.
-func Decode(raw []byte) (*Answer, error) {
+// Accept checks the answer for project and replaces its note with the
+// reader's own: NotSetNote for not_set, none for set. The status decides
+// what a reader says; a note that came from the hub is never shown or
+// relayed, so a reworded or misleading one cannot reach the person.
+func (a *Answer) Accept(project string) error {
+	if err := a.Check(project); err != nil {
+		return err
+	}
+	a.Note = ""
+	if a.Status == StatusNotSet {
+		a.Note = NotSetNote
+	}
+	return nil
+}
+
+// Decode reads an answer for project from raw and accepts it.
+func Decode(raw []byte, project string) (*Answer, error) {
 	var a Answer
 	if err := json.Unmarshal(raw, &a); err != nil {
 		return nil, fmt.Errorf("the answer is not a review gates answer: %w", err)
 	}
-	if err := a.Check(); err != nil {
+	if err := a.Accept(project); err != nil {
 		return nil, fmt.Errorf("the answer is malformed: %w", err)
 	}
 	return &a, nil

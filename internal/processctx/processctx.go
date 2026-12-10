@@ -617,6 +617,9 @@ func unreachable(err error) bool {
 	return false
 }
 
+// maxAnswer bounds one hub answer hubGetJSONClient reads.
+const maxAnswer = 1 << 20
+
 // hubGetJSONClient uses the selected credential and redirect policy for a
 // bounded identity/process read; both routes admit ordinary tokens. A
 // non-200 answer is a *hubRefusal carrying the status.
@@ -639,7 +642,12 @@ func hubGetJSONClient(hub *adapter.HubConfig, client *http.Client, path string, 
 		return fmt.Errorf("hub unreachable: %w", err)
 	}
 	defer resp.Body.Close()
-	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
+	// An answer over the limit is a failed read, before its status or its
+	// prefix is believed: a prefix may parse as a whole answer.
+	if len(raw) > maxAnswer {
+		return fmt.Errorf("the hub's answer exceeds %d bytes", maxAnswer)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return &hubRefusal{status: resp.StatusCode, msg: hubErrorText(raw, resp.StatusCode)}
 	}
