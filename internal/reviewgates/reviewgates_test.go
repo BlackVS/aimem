@@ -76,3 +76,33 @@ func TestLine(t *testing.T) {
 		}
 	}
 }
+
+// Decode takes only an answer that parses into the answer's shape and
+// agrees with itself.
+func TestDecode(t *testing.T) {
+	for _, ok := range []string{
+		`{"project":"p","status":"not_set","review_gates":null,"note":"n"}`,
+		`{"project":"p","status":"set","review_gates":{"external_review":"none"}}`,
+		`{"project":"p","status":"set","review_gates":{"external_review":"required","external_reviewer":"review-bot"}}`,
+	} {
+		if _, err := Decode([]byte(ok)); err != nil {
+			t.Errorf("Decode(%s): %v", ok, err)
+		}
+	}
+	for _, bad := range []string{
+		`{"status":5}`,
+		`{"status":"set","review_gates":"none"}`,
+		`{"status":"set","review_gates":{"external_review":7}}`,
+		`[]`,
+		`null`,
+		`{}`,
+		`{"status":"not_set","review_gates":{"external_review":"none"}}`,
+		`{"status":"set"}`,
+		`{"status":"set","review_gates":{}}`,
+		`{"status":"Set","review_gates":{"external_review":"none"}}`,
+	} {
+		if a, err := Decode([]byte(bad)); err == nil {
+			t.Errorf("Decode(%s) = %+v", bad, a)
+		}
+	}
+}

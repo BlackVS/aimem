@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -130,6 +131,22 @@ type hubsFile struct {
 const DefaultHubName = "default"
 
 func hubConfigPath(root string) string { return filepath.Join(root, "hub.json") }
+
+// ReadableHubList says whether root's hub list, when it exists, decodes as
+// one: LoadHubs answers "no hub" also for a list it cannot decode, which a
+// reader that must tell "no hub" from "unknown" cannot take. A missing list
+// is readable (no hub).
+func ReadableHubList(root string) error {
+	raw, err := os.ReadFile(hubConfigPath(root))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var f hubsFile
+	return json.Unmarshal(raw, &f)
+}
 
 // LoadHubs returns every configured hub and the default hub's name.
 // A nil map means no hub is configured.

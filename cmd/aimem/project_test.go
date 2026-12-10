@@ -347,11 +347,82 @@ func TestProjectGatesUnknownIsAFailure(t *testing.T) {
 	if out, err := run("gates", "show", "--project", "example"); err == nil || !strings.Contains(err.Error(), "none is the default") || strings.Contains(out, "external review") {
 		t.Fatalf("gates show with hubs and no default: %v\n%s", err, out)
 	}
-	if err := os.WriteFile(filepath.Join(stateRoot(), "hub.json"), []byte("{not json"), 0o600); err != nil {
+	// A hub list that does not parse, or parses with the wrong shape, is not
+	// "no hub": the local record (none) must not be printed.
+	for _, list := range []string{"{not json", `{"hubs":[]}`, `{"hubs":{"one":5}}`, `{"default":7}`, `[]`} {
+		if err := os.WriteFile(filepath.Join(stateRoot(), "hub.json"), []byte(list), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := run("gates", "show", "--project", "example"); err == nil || !strings.Contains(err.Error(), "cannot be read as one") || strings.Contains(out, "external review") {
+			t.Fatalf("gates show with the hub list %s: %v\n%s", list, err, out)
+		}
+	}
+}
+
+// Every local reader checks the answer as the client read does: an answer
+// that parses but disagrees with itself fails project show and gates show,
+// and the repo set hint says the review gates could not be read.
+func TestProjectGatesLocalReadersRefuseAContradictoryAnswer(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("AIMEM_STATE_DIR", root)
+	sockDir, err := os.MkdirTemp("", "apc")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if out, err := run("gates", "show", "--project", "example"); err == nil || !strings.Contains(err.Error(), "cannot be read as one") || strings.Contains(out, "external review") {
-		t.Fatalf("gates show with an unreadable hub list: %v\n%s", err, out)
+	t.Cleanup(func() { os.RemoveAll(sockDir) })
+	t.Setenv("AIMEM_SOCKET", filepath.Join(sockDir, "s"))
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	reg, err := store.NewRegistry(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reg.Close() })
+	if _, err := reg.Open("example"); err != nil {
+		t.Fatal(err)
+	}
+	s := server.New(reg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	t.Cleanup(func() { s.Close() })
+	inner := s.Handler()
+	answer := `{"project":"example","status":"not_set","review_gates":{"external_review":"none"}}`
+	ln, err := net.Listen("unix", server.SocketPath(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/review-gates") {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, answer)
+			return
+		}
+		inner.ServeHTTP(w, r)
+	})}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	t.Chdir(t.TempDir())
+	run := func(args ...string) (string, error) {
+		return stdoutOf(t, func() error { return projectNamespaceCmd(args) })
+	}
+	for _, bad := range []string{
+		answer,
+		`{"project":"example","status":"set","review_gates":{}}`,
+		`{"project":"example","status":"none"}`,
+		`{"project":"example","status":"set","review_gates":{"external_review":"required"}}`,
+		`[]`,
+	} {
+		answer = bad
+		out, err := run("show", "--project", "example")
+		if err == nil || !strings.Contains(err.Error(), "malformed") && !strings.Contains(err.Error(), "not a review gates answer") ||
+			strings.Contains(out, "external review: none") || !strings.Contains(out, "review gates: unknown") {
+			t.Fatalf("project show with %s: %v\n%s", bad, err, out)
+		}
+		if out, err := run("gates", "show", "--project", "example"); err == nil || strings.Contains(out, "external review") {
+			t.Fatalf("gates show with %s: %v\n%s", bad, err, out)
+		}
+		out, err = run("repo", "set", "--project", "example", "--kind", "github", "--url", "https://github.com/example/example.git")
+		if err != nil || !strings.Contains(out, "the review gates could not be read") {
+			t.Fatalf("repo set with %s: %v\n%s", bad, err, out)
+		}
 	}
 }
 

@@ -155,10 +155,7 @@ func projectRepoCmd(verb string, args []string) error {
 	fmt.Printf("  now:      %s\n", out.Repository.line())
 	// The review gates' external reviewer is an account on the repository's
 	// forge: a changed or cleared repository leaves it naming the old one.
-	var gates struct {
-		ReviewGates *reviewgates.Gates `json:"review_gates"`
-	}
-	if err := localJSON(http.MethodGet, "/v1/projects/"+url.PathEscape(*p)+"/review-gates", nil, &gates); err != nil {
+	if gates, err := localReviewGates(*p); err != nil {
 		fmt.Printf("  the review gates could not be read (%v): check them with aimem project gates show --project %s\n", err, *p)
 	} else if g := gates.ReviewGates; g != nil && g.ExternalReview == reviewgates.Required {
 		fmt.Printf("  the review gates still name the forge account %s as the external reviewer: check them (aimem project gates show --project %s)\n", g.ExternalReviewer, *p)
@@ -428,18 +425,12 @@ func projectShowCmd(args []string) error {
 	if r := repo.Repository; r != nil && r.SetBy != "" {
 		fmt.Fprintf(w, "  set %s by %s\n", r.SetAt, r.SetBy)
 	}
-	var gates struct {
-		ReviewGates *reviewgates.Gates `json:"review_gates"`
-	}
-	// A failed read is shown, and the command still fails once the other
-	// details are printed: unknown is never an exit status of success.
-	var gatesErr error
-	if err := localJSON(http.MethodGet, base+"/review-gates", nil, &gates); err != nil {
-		gatesErr = fmt.Errorf("project %s's review gates could not be read: %w; unknown, not \"no external review\"", *p, err)
-		fmt.Fprintf(w, "review gates: unknown (%v)\n", err)
-	} else if g := gates.ReviewGates; g != nil && g.CheckStored() != nil {
-		gatesErr = fmt.Errorf("project %s's review gates are malformed: %w; unknown, not \"no external review\"", *p, g.CheckStored())
-		fmt.Fprintf(w, "review gates: %s\n", reviewgates.Line(g))
+	// A failed or malformed read is shown, and the command still fails once
+	// the other details are printed: unknown is never an exit status of
+	// success.
+	gates, gatesErr := localReviewGates(*p)
+	if gatesErr != nil {
+		fmt.Fprintf(w, "review gates: unknown (%v)\n", gatesErr)
 	} else {
 		fmt.Fprintf(w, "review gates: %s\n", reviewgates.Line(gates.ReviewGates))
 		if g := gates.ReviewGates; g != nil && g.SetBy != "" {

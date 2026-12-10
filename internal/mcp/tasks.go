@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"aimem/internal/ident"
+	"aimem/internal/reviewgates"
 	"aimem/internal/store"
 	"aimem/internal/taskcred"
 	"aimem/internal/teamsession"
@@ -640,7 +641,16 @@ func (s *srv) taskTool(ctx context.Context, name string, raw json.RawMessage) (s
 		if err != nil {
 			return "", err
 		}
-		return call("GET", "/v1/projects/"+url.PathEscape(p)+"/review-gates", nil, "")
+		text, err := call("GET", "/v1/projects/"+url.PathEscape(p)+"/review-gates", nil, "")
+		if err != nil {
+			return "", err
+		}
+		// Relayed only once it is a review gates answer that agrees with
+		// itself: anything else is unknown, never a policy.
+		if _, err := reviewgates.Decode([]byte(text)); err != nil {
+			return "", fmt.Errorf("project %s's review gates: %w; unknown, not \"no external review\"", p, err)
+		}
+		return text, nil
 	case "list_tasks", "search_tasks":
 		p, err := project()
 		if err != nil {

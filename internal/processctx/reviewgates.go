@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strconv"
 
 	"aimem/internal/adapter"
 	"aimem/internal/reviewgates"
@@ -19,14 +18,9 @@ import (
 	"aimem/internal/teamsession"
 )
 
-// ReviewGates is the hub's answer: Status set or not_set, and the record
-// when set.
-type ReviewGates struct {
-	Project     string             `json:"project"`
-	Status      string             `json:"status"`
-	ReviewGates *reviewgates.Gates `json:"review_gates"`
-	Note        string             `json:"note,omitempty"`
-}
+// ReviewGates is the hub's answer (reviewgates.Answer), checked before it
+// is returned.
+type ReviewGates = reviewgates.Answer
 
 // ReadReviewGates reads the project's review gates from the hub. A team
 // conversation reads under the team's grant and never falls back to the
@@ -71,22 +65,4 @@ func readReviewGates(hub *adapter.HubConfig, client *http.Client, id, fix string
 		return nil, errors.New("project " + id + "'s review gates: the hub's answer is malformed: " + err.Error())
 	}
 	return &out, nil
-}
-
-// Check refuses an answer whose status and record disagree, or whose
-// record is not one the hub could have stored.
-func (g *ReviewGates) Check() error {
-	switch g.Status {
-	case reviewgates.StatusNotSet:
-		if g.ReviewGates != nil {
-			return errors.New("status not_set with a record")
-		}
-		return nil
-	case reviewgates.StatusSet:
-		if g.ReviewGates == nil {
-			return errors.New("status set without a record")
-		}
-		return g.ReviewGates.CheckStored()
-	}
-	return errors.New("unknown status " + strconv.Quote(g.Status))
 }

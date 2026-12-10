@@ -64,3 +64,32 @@ func TestReviewGatesReadWithAReadGrant(t *testing.T) {
 		}
 	}
 }
+
+// The tool relays the hub's answer only once it is a review gates answer
+// that agrees with itself; every mode reaches it through taskTool.
+func TestReviewGatesToolRefusesAMalformedAnswer(t *testing.T) {
+	answer := ""
+	s := &srv{project: "alpha", taskSetup: func() (TaskCallFunc, error) {
+		return func(context.Context, string, string, map[string]string, []byte) (int, []byte, error) {
+			return 200, []byte(answer), nil
+		}, nil
+	}}
+	for _, bad := range []string{
+		`{"project":"alpha","status":"not_set","review_gates":{"external_review":"none"}}`,
+		`{"project":"alpha","status":"set","review_gates":{}}`,
+		`{"project":"alpha","status":"set","review_gates":null}`,
+		`{"project":"alpha","status":"none"}`,
+		`{"project":"alpha","status":"set","review_gates":{"external_review":"none","external_reviewer":"x"}}`,
+		`[]`,
+	} {
+		answer = bad
+		if text, err := s.taskTool(context.Background(), "project_review_gates", []byte(`{}`)); err == nil || text != "" ||
+			!strings.Contains(err.Error(), "unknown, not") {
+			t.Fatalf("%s relayed: %q %v", bad, text, err)
+		}
+	}
+	answer = `{"project":"alpha","status":"not_set","review_gates":null,"note":"x"}`
+	if text, err := s.taskTool(context.Background(), "project_review_gates", []byte(`{}`)); err != nil || !strings.Contains(text, `"not_set"`) {
+		t.Fatalf("not set: %q %v", text, err)
+	}
+}

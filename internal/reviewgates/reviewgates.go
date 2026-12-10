@@ -13,6 +13,7 @@
 package reviewgates
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -115,4 +116,46 @@ func Line(g *Gates) string {
 		return "external review: none"
 	}
 	return "external review: required, posted from the forge account " + g.ExternalReviewer
+}
+
+// Answer is the hub's answer to a read: Status set or not_set, the record
+// when set, and the note a not-set answer carries. Every reader decodes the
+// answer into it and calls Check before it reports anything: an answer that
+// parses but disagrees with itself, or holds a record no set could store,
+// is an error, never a policy.
+type Answer struct {
+	Project     string `json:"project"`
+	Status      string `json:"status"`
+	ReviewGates *Gates `json:"review_gates"`
+	Note        string `json:"note,omitempty"`
+}
+
+// Check refuses an answer whose status and record disagree, whose status
+// is unknown, or whose record CheckStored refuses.
+func (a *Answer) Check() error {
+	switch a.Status {
+	case StatusNotSet:
+		if a.ReviewGates != nil {
+			return errors.New("status not_set with a record")
+		}
+		return nil
+	case StatusSet:
+		if a.ReviewGates == nil {
+			return errors.New("status set without a record")
+		}
+		return a.ReviewGates.CheckStored()
+	}
+	return fmt.Errorf("unknown status %q", a.Status)
+}
+
+// Decode reads an answer from raw and checks it.
+func Decode(raw []byte) (*Answer, error) {
+	var a Answer
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return nil, fmt.Errorf("the answer is not a review gates answer: %w", err)
+	}
+	if err := a.Check(); err != nil {
+		return nil, fmt.Errorf("the answer is malformed: %w", err)
+	}
+	return &a, nil
 }

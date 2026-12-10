@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -90,14 +89,9 @@ func projectGatesShow(args []string, w io.Writer) error {
 		if err != nil {
 			return err
 		}
-		var out processctx.ReviewGates
-		if err := localJSON(http.MethodGet, "/v1/projects/"+url.PathEscape(proj)+"/review-gates", nil, &out); err != nil {
-			return fmt.Errorf("project %s's review gates could not be read from this host's store: %w; unknown, not \"no external review\"", proj, err)
+		if ans, err = localReviewGates(proj); err != nil {
+			return err
 		}
-		if err := out.Check(); err != nil {
-			return fmt.Errorf("project %s's review gates on this host's store are malformed: %w; unknown, not \"no external review\"", proj, err)
-		}
-		ans = &out
 	} else {
 		if ans, err = processctx.ReadReviewGates(".", stateRoot(), *p); err != nil {
 			return fmt.Errorf("%w; unknown, not \"no external review\"", err)
@@ -110,6 +104,20 @@ func projectGatesShow(args []string, w io.Writer) error {
 	}
 	fmt.Fprintf(w, "review gates for project %s: %s\n", ans.Project, reviewgates.Line(ans.ReviewGates))
 	return nil
+}
+
+// localReviewGates reads a project's review gates from this host's store
+// over the local socket, checked as every reader checks the hub's answer.
+func localReviewGates(project string) (*reviewgates.Answer, error) {
+	var raw json.RawMessage
+	if err := localJSON(http.MethodGet, "/v1/projects/"+url.PathEscape(project)+"/review-gates", nil, &raw); err != nil {
+		return nil, fmt.Errorf("project %s's review gates could not be read from this host's store: %w; unknown, not \"no external review\"", project, err)
+	}
+	ans, err := reviewgates.Decode(raw)
+	if err != nil {
+		return nil, fmt.Errorf("project %s's review gates on this host's store: %w; unknown, not \"no external review\"", project, err)
+	}
+	return ans, nil
 }
 
 // readsLocalStore says whether gates show reads this host's store: only
@@ -132,17 +140,10 @@ func readsLocalStore(root string) (bool, error) {
 	if len(hubs) > 0 {
 		return false, fmt.Errorf("this machine has %d hubs configured and none is the default, and this directory binds none: name the hub in the checkout's .aimem.json, or set a default (aimem hub default NAME)", len(hubs))
 	}
-	// LoadHubs answers no hub also for a list it cannot read: only a missing
-	// list, or one that parses (every hub removed), is no hub.
-	path := filepath.Join(root, "hub.json")
-	raw, err := os.ReadFile(path)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return true, nil
-	case err != nil:
-		return false, fmt.Errorf("this machine's hub list (%s) cannot be read: %w", path, err)
-	case !json.Valid(raw):
-		return false, fmt.Errorf("this machine's hub list (%s) cannot be read as one: fix it, or name the hub in the checkout's .aimem.json", path)
+	// LoadHubs answers no hub also for a list it cannot decode: only a
+	// missing list, or one that decodes (every hub removed), is no hub.
+	if err := adapter.ReadableHubList(root); err != nil {
+		return false, fmt.Errorf("this machine's hub list (%s) cannot be read as one (%v): fix it, or name the hub in the checkout's .aimem.json", filepath.Join(root, "hub.json"), err)
 	}
 	return true, nil
 }
