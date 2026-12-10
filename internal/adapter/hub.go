@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -132,20 +131,52 @@ const DefaultHubName = "default"
 
 func hubConfigPath(root string) string { return filepath.Join(root, "hub.json") }
 
-// ReadableHubList says whether root's hub list, when it exists, decodes as
-// one: LoadHubs answers "no hub" also for a list it cannot decode, which a
-// reader that must tell "no hub" from "unknown" cannot take. A missing list
-// is readable (no hub).
-func ReadableHubList(root string) error {
-	raw, err := os.ReadFile(hubConfigPath(root))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
+// LoadHubsStrict reads root's hub list once and reports what LoadHubs
+// forgives, for a reader that must tell "no hub" from "unknown". A missing
+// list is an error wrapping fs.ErrNotExist. A list that cannot be read or
+// decoded into its own shape, an entry that is null or has no URL, and a
+// default that names no listed hub are errors. Otherwise it answers the
+// hubs and the default as LoadHubs would: a legacy flat list is the hub
+// named DefaultHubName, and a single hub with no default is the default.
+func LoadHubsStrict(root string) (map[string]*HubConfig, string, error) {
+	path := hubConfigPath(root)
+	raw, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		return nil, "", fmt.Errorf("hub list %s: %w", path, err)
 	}
 	var f hubsFile
-	return json.Unmarshal(raw, &f)
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return nil, "", fmt.Errorf("hub list %s does not decode: %w", path, err)
+	}
+	hubs := map[string]*HubConfig{}
+	for name, h := range f.Hubs {
+		switch {
+		case h == nil:
+			return nil, "", fmt.Errorf("hub list %s: hub %q is null", path, name)
+		case h.URL == "":
+			return nil, "", fmt.Errorf("hub list %s: hub %q has no url", path, name)
+		}
+		hubs[name] = h
+	}
+	def := f.Default
+	if f.URL != "" {
+		if _, ok := hubs[DefaultHubName]; !ok {
+			hubs[DefaultHubName] = &HubConfig{URL: f.URL, Token: f.Token, Sync: f.Sync}
+		}
+		if def == "" {
+			def = DefaultHubName
+		}
+	}
+	if def != "" {
+		if _, ok := hubs[def]; !ok {
+			return nil, "", fmt.Errorf("hub list %s: the default %q names no listed hub", path, def)
+		}
+	} else if len(hubs) == 1 {
+		for name := range hubs {
+			def = name
+		}
+	}
+	return hubs, def, nil
 }
 
 // LoadHubs returns every configured hub and the default hub's name.

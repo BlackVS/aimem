@@ -639,9 +639,13 @@ func hubGetJSONClient(hub *adapter.HubConfig, client *http.Client, path string, 
 		return fmt.Errorf("hub unreachable: %w", err)
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
 		return &hubRefusal{status: resp.StatusCode, msg: hubErrorText(raw, resp.StatusCode)}
+	}
+	// A body cut short is a failed read, even when what arrived parses.
+	if readErr != nil {
+		return fmt.Errorf("reading the hub's answer: %w", readErr)
 	}
 	return json.Unmarshal(raw, into)
 }

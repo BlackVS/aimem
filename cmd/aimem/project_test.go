@@ -8,10 +8,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
-	"aimem/internal/adapter"
 	"aimem/internal/server"
 	"aimem/internal/store"
 )
@@ -338,24 +338,51 @@ func TestProjectGatesUnknownIsAFailure(t *testing.T) {
 		t.Fatalf("project show: %v\n%s", err, out)
 	}
 
-	if err := adapter.SaveHubs(stateRoot(), map[string]*adapter.HubConfig{
-		"one": {URL: "https://one.example.org", Token: "t1"},
-		"two": {URL: "https://two.example.org", Token: "t2"},
-	}, ""); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := run("gates", "show", "--project", "example"); err == nil || !strings.Contains(err.Error(), "none is the default") || strings.Contains(out, "external review") {
-		t.Fatalf("gates show with hubs and no default: %v\n%s", err, out)
-	}
-	// A hub list that does not parse, or parses with the wrong shape, is not
-	// "no hub": the local record (none) must not be printed.
-	for _, list := range []string{"{not json", `{"hubs":[]}`, `{"hubs":{"one":5}}`, `{"default":7}`, `[]`} {
-		if err := os.WriteFile(filepath.Join(stateRoot(), "hub.json"), []byte(list), 0o600); err != nil {
+	// gates show reads this host's store only when the hub list does not
+	// exist. Every other state of the list is an error, or (a default hub)
+	// a read through that hub, which fails here: the local record (none)
+	// is never printed.
+	path := filepath.Join(stateRoot(), "hub.json")
+	for list, want := range map[string]string{
+		"":                           "cannot be used",
+		"{not json":                  "cannot be used",
+		"[]":                         "cannot be used",
+		"null":                       "lists no hub",
+		"{}":                         "lists no hub",
+		`{"hubs":{}}`:                "lists no hub",
+		`{"hubs":[]}`:                "cannot be used",
+		`{"hubs":{"one":5}}`:         "cannot be used",
+		`{"hubs":{"one":{"url":5}}}`: "cannot be used",
+		`{"default":7}`:              "cannot be used",
+		`{"hubs":{"one":null}}`:      `hub "one" is null`,
+		`{"hubs":{"one":{}}}`:        `hub "one" has no url`,
+		`{"hubs":{"one":{"url":"https://one.example.org"}},"default":"two"}`:                                 `names no listed hub`,
+		`{"hubs":{"one":{"url":"https://one.example.org"},"two":{"url":"https://two.example.org"}}}`:         "none is the default",
+		`{"hubs":{"one":{"url":"https://127.0.0.1:1"}}}`:                                                     "unknown, not",
+		`{"hubs":{"one":{"url":"https://127.0.0.1:1"},"two":{"url":"https://127.0.0.1:2"}},"default":"two"}`: "unknown, not",
+	} {
+		if err := os.WriteFile(path, []byte(list), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if out, err := run("gates", "show", "--project", "example"); err == nil || !strings.Contains(err.Error(), "cannot be read as one") || strings.Contains(out, "external review") {
-			t.Fatalf("gates show with the hub list %s: %v\n%s", list, err, out)
+		if out, err := run("gates", "show", "--project", "example"); err == nil || !strings.Contains(err.Error(), want) ||
+			!strings.Contains(err.Error(), "unknown, not") || strings.Contains(out, "external review") {
+			t.Fatalf("gates show with the hub list %q: %v\n%s", list, err, out)
 		}
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run("gates", "show", "--project", "example"); err == nil || !strings.Contains(err.Error(), "cannot be used") || strings.Contains(out, "external review") {
+		t.Fatalf("gates show with a directory for the hub list: %v\n%s", err, out)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run("gates", "show", "--project", "example"); err != nil || !strings.Contains(out, "external review: none") {
+		t.Fatalf("gates show with no hub list: %v\n%s", err, out)
 	}
 }
 
@@ -389,9 +416,13 @@ func TestProjectGatesLocalReadersRefuseAContradictoryAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cut := false // the answer ends one byte short of its declared length
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/review-gates") {
 			w.Header().Set("Content-Type", "application/json")
+			if cut {
+				w.Header().Set("Content-Length", strconv.Itoa(len(answer)+1))
+			}
 			io.WriteString(w, answer)
 			return
 		}
@@ -424,21 +455,14 @@ func TestProjectGatesLocalReadersRefuseAContradictoryAnswer(t *testing.T) {
 			t.Fatalf("repo set with %s: %v\n%s", bad, err, out)
 		}
 	}
-}
 
-// A hub list with every hub removed is no hub: gates show reads this host's
-// store.
-func TestProjectGatesShowWithAnEmptyHubList(t *testing.T) {
-	reg := projectService(t)
-	if _, err := reg.Open("example"); err != nil {
-		t.Fatal(err)
+	// A valid answer cut short after its closing brace is a failed read.
+	answer, cut = `{"project":"example","status":"set","review_gates":{"external_review":"none"}}`, true
+	out, err := run("show", "--project", "example")
+	if err == nil || !strings.Contains(err.Error(), "could not be read") || strings.Contains(out, "external review: none") {
+		t.Fatalf("project show with a cut answer: %v\n%s", err, out)
 	}
-	t.Chdir(t.TempDir())
-	if err := adapter.SaveHubs(stateRoot(), map[string]*adapter.HubConfig{}, ""); err != nil {
-		t.Fatal(err)
-	}
-	out, err := stdoutOf(t, func() error { return projectNamespaceCmd([]string{"gates", "show", "--project", "example"}) })
-	if err != nil || !strings.Contains(out, "not set: unknown") {
-		t.Fatalf("gates show with an empty hub list: %v\n%s", err, out)
+	if out, err := run("gates", "show", "--project", "example"); err == nil || strings.Contains(out, "external review") {
+		t.Fatalf("gates show with a cut answer: %v\n%s", err, out)
 	}
 }

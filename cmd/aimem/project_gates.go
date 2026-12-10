@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -120,11 +121,13 @@ func localReviewGates(project string) (*reviewgates.Answer, error) {
 	return ans, nil
 }
 
-// readsLocalStore says whether gates show reads this host's store: only
-// outside a team conversation, in a directory with no hub binding, on a
-// machine with no hub configured at all. Hubs configured with none
-// selected as the default, or a hub list that cannot be read, is not "no
-// hub": the source is ambiguous, and the answer is an error.
+// readsLocalStore says whether gates show reads this host's store, from
+// one load of the hub list and no inference: only outside a team
+// conversation, in a directory with no hub binding, when the hub list does
+// not exist. A default hub is read through (false). Every other outcome is
+// an error that says the answer is unknown: a list that cannot be read or
+// decoded, a null or malformed entry, a default naming no listed hub, an
+// empty list, or several hubs with none selected.
 func readsLocalStore(root string) (bool, error) {
 	if os.Getenv(teamsession.EnvVar) != "" {
 		return false, nil
@@ -133,17 +136,16 @@ func readsLocalStore(root string) (bool, error) {
 	if err != nil || name != "" {
 		return false, nil
 	}
-	if _, hub := adapter.ResolveHub(root, ""); hub != nil {
-		return false, nil
-	}
-	hubs, _ := adapter.LoadHubs(root)
-	if len(hubs) > 0 {
+	hubs, def, err := adapter.LoadHubsStrict(root)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return true, nil
+	case err != nil:
+		return false, fmt.Errorf("this machine's hub list cannot be used (%v): fix it, or name the hub in the checkout's .aimem.json", err)
+	case len(hubs) == 0:
+		return false, fmt.Errorf("this machine's hub list (%s) lists no hub: remove the file if this machine has no hub, or add one", filepath.Join(root, "hub.json"))
+	case def == "":
 		return false, fmt.Errorf("this machine has %d hubs configured and none is the default, and this directory binds none: name the hub in the checkout's .aimem.json, or set a default (aimem hub default NAME)", len(hubs))
 	}
-	// LoadHubs answers no hub also for a list it cannot decode: only a
-	// missing list, or one that decodes (every hub removed), is no hub.
-	if err := adapter.ReadableHubList(root); err != nil {
-		return false, fmt.Errorf("this machine's hub list (%s) cannot be read as one (%v): fix it, or name the hub in the checkout's .aimem.json", filepath.Join(root, "hub.json"), err)
-	}
-	return true, nil
+	return false, nil
 }

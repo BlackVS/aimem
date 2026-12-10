@@ -506,7 +506,11 @@ func localJSON(method, path string, body []byte, out any) error {
 		return fmt.Errorf("%w (is the local aimem service running?)", err)
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	// A body cut short is a failed read, even when what arrived parses.
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return fmt.Errorf("reading the local service's answer (HTTP %d): %w", resp.StatusCode, err)
+	}
 	if resp.StatusCode != http.StatusOK {
 		var e struct {
 			Error string `json:"error"`

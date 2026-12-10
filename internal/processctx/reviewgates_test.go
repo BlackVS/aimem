@@ -43,6 +43,14 @@ func TestReadReviewGates(t *testing.T) {
 	fails("set without a record", "malformed")
 	h.change(func(h *fakeHub) { h.reviewGates = map[string]any{"project": "alpha", "status": "none"} })
 	fails("unknown status", "malformed")
+	// An answer cut short after its closing brace parses, and is still a
+	// failed read.
+	h.change(func(h *fakeHub) {
+		h.reviewGatesCut = true
+		h.reviewGates = map[string]any{"project": "alpha", "status": "set", "review_gates": map[string]any{"external_review": "none"}}
+	})
+	fails("cut short", "could not be read")
+	h.change(func(h *fakeHub) { h.reviewGatesCut = false })
 	h.change(func(h *fakeHub) { h.reviewGates, h.reviewGatesStatus = nil, http.StatusForbidden })
 	fails("refused", "the hub refused to read project alpha's review gates")
 	h.change(func(h *fakeHub) { h.reviewGatesStatus = http.StatusBadGateway })

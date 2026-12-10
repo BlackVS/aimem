@@ -30,9 +30,12 @@ currently 27); a binary refuses a database newer than it understands.
   its own task credential, never the hub entry's checkpoint token, and a
   grant reduced to read still reads it. A project without the record
   answers "not set", which means unknown: the session asks the person,
-  and never reads it as "no external review". A read that fails, a
-  malformed record, or a machine with several hubs and none selected is
-  an error and a failing exit status, never a policy. The history of
+  and never reads it as "no external review". A read that fails or is
+  cut short, and an answer that disagrees with itself, are an error and a
+  failing exit status, never a policy. Outside a checkout, `gates show`
+  reads this host's store only on a machine with no hub list; any other
+  state of the list it cannot settle (unreadable, malformed, a null
+  entry, several hubs and none selected) is an error. The history of
   changes is an admin's. Only an admin writes it: an ordinary token, a team
   session and every MCP client are refused, and there is no write tool.
   The record does not name whose other reviews count and holds no review

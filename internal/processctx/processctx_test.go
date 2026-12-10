@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -77,6 +78,7 @@ type fakeHub struct {
 	// instead; nil answers status not_set.
 	reviewGates       any
 	reviewGatesStatus int
+	reviewGatesCut    bool            // the answer's body ends one byte short of its length
 	bearers           map[string]bool // every Authorization header received
 }
 
@@ -112,6 +114,14 @@ func (h *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if h.reviewGates == nil {
 			json.NewEncoder(w).Encode(map[string]any{"project": "alpha", "status": "not_set", "review_gates": nil, "note": "not set"})
+			return
+		}
+		if h.reviewGatesCut {
+			// The whole object arrives, and the connection ends before the
+			// declared length: the reader sees valid JSON and an error.
+			raw, _ := json.Marshal(h.reviewGates)
+			w.Header().Set("Content-Length", strconv.Itoa(len(raw)+1))
+			w.Write(raw)
 			return
 		}
 		json.NewEncoder(w).Encode(h.reviewGates)
