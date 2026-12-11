@@ -13,6 +13,17 @@ currently 27); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+## [0.20.0] — 2026-12-10
+
+A minor release: a project's review gates on the hub, with a new route
+pair (`GET` and `PUT /v1/projects/{p}/review-gates`), the `aimem project
+gates` command and the read-only `project_review_gates` MCP tool. The
+process and repository reads and writes now follow the same rules. No
+schema changes: the project schema stays at 27, the access schema at 10,
+and `messages.db` at 8. **Two behavior changes** are named under Upgrade
+notes: `aimem process pin` with a hub entry that has only a checkpoint
+token, and `aimem process show` with a hub list that names no usable hub.
+
 ### Added
 
 - **A project's review gates on the hub.** A person records, for each
@@ -84,6 +95,25 @@ currently 27); a binary refuses a database newer than it understands.
 
 ### Upgrade notes
 
+- **Hubs first, then workstations.** The review gates route, the admin
+  rule on the process and repository histories and the stricter write
+  bodies are the hub's. A workstation on 0.20.0 asking a 0.19.0 hub for
+  the review gates gets an error, which it reports as unknown, never as
+  "no external review". Upgrade each hub with its one-liner, then each
+  workstation with the one-line install for this version.
+- **Behavior change: `aimem process pin` needs a task credential.** It
+  reads with the checkout's task credential, never the hub entry's
+  checkpoint token. A hub entry that has only a checkpoint token is now
+  refused with the command that adds one: `aimem hub task-token NAME
+  <ordinary-token>`. A coordinator that fills offers with `process pin`
+  sets the task credential before the upgrade.
+- **Behavior change: `aimem process show` outside a bound checkout.** It
+  reads this host's store only when the machine has no hub list
+  (`hub.json`). A hub list that names no hub it can use (unreadable or
+  malformed, empty, a null entry, several hubs and none the default) is
+  now an error that names it; before, it read this host's store. Name
+  the hub in the checkout's `.aimem.json`, set a default (`aimem hub
+  default NAME`), or remove an empty list.
 - The review gates are a new key of each project database's meta table:
   no schema change and no migration. An older hub never reads the key,
   so moving back to it leaves the record in place, unread.
