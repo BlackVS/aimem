@@ -28,6 +28,9 @@ func TestReviewToolsAgainstAnOlderHub(t *testing.T) {
 		{"mux 404", http.StatusNotFound, "404 page not found\n", true},
 		{"mux 405", http.StatusMethodNotAllowed, "Method Not Allowed\n", true},
 		{"ordinary token gate", http.StatusForbidden, `{"error":"ordinary token is not authorized for this endpoint"}`, true},
+		// v0.20.0's team gate, as a disposable v0.20.0 hub answered both review routes in team mode.
+		{"v0.20.0 team gate", http.StatusForbidden, `{"code":"team_operation_unsupported","message":"This operation is not available in team mode.","active_mode":"team","retryable":false,"next_action":"Use the aicrew flow for this work; team mode does not serve this operation.","correlation_id":"01a26630-840c-7000-a165-f358a00b8b93"}`, true},
+		{"another team refusal", http.StatusForbidden, `{"code":"grant_denied","message":"x","active_mode":"team","retryable":false}`, false},
 		{"the new hub's task 404", http.StatusNotFound, `{"error":"task not found"}`, false},
 		{"the new hub's refusal", http.StatusForbidden, `{"error":"not_a_team_member: the caller holds no role in this team and is not in its team conversation"}`, false},
 	} {
@@ -156,6 +159,26 @@ func TestReviewCommandTeam(t *testing.T) {
 	for _, rec := range h.requests() {
 		if rec.handle != teamHandle('R') {
 			t.Fatalf("a team CLI call went without the session's handle: %+v", rec)
+		}
+	}
+	// A v0.20.0 hub refuses the review routes to a team conversation with
+	// its team gate's code: the caller is told to upgrade the hub.
+	h.custom = func(w http.ResponseWriter, r *http.Request, _ string) bool {
+		if r.URL.Path != "/v1/tasks/t-1/reviews" {
+			return false
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		w.Write([]byte(`{"code":"team_operation_unsupported","message":"This operation is not available in team mode.","active_mode":"team","retryable":false,"next_action":"Use the aicrew flow for this work; team mode does not serve this operation.","correlation_id":"c"}`))
+		return true
+	}
+	for name, args := range map[string]map[string]any{
+		listReviewsTool: {"id": "t-1"},
+		addReviewTool: {"id": "t-1", "pull_request": "https://forge.example/o/r/pull/1", "head": strings.Repeat("ab", 20),
+			"verdict": "READY_FOR_HUMAN_MERGE", "level": "high", "body": "x", "idempotency_key": "k2"},
+	} {
+		if _, err := reviewCommand(context.Background(), s, name, args); err == nil || err.Error() != errOlderReviewHub {
+			t.Fatalf("%s against v0.20.0's team gate: %v", name, err)
 		}
 	}
 	before := len(h.requests())

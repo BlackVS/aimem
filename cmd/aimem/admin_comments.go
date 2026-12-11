@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"aimem/internal/mcp"
 	"aimem/internal/store"
 )
 
@@ -306,7 +307,7 @@ func adminCall(c *identityClient, method, path string, body any) (adminFound, in
 	var raw []byte
 	if body != nil {
 		var err error
-		if raw, err = json.Marshal(body); err != nil {
+		if raw, err = mcp.PlainJSON(body); err != nil {
 			return adminFound{}, 0, err
 		}
 	}

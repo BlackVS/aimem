@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -140,6 +141,11 @@ func TestTaskReviewTeamMode(t *testing.T) {
 		"a user_id in the body":  {"user_id": g.bobID},
 		"a token_id in the body": {"token_id": g.bobTok},
 		"roles in the body":      {"roles": []string{"reviewer"}},
+		// D5: a selector is refused when present, whatever its value.
+		"an empty team_id":    {"team_id": ""},
+		"a null service_id":   {"service_id": json.RawMessage("null")},
+		"an empty service_id": {"service_id": ""},
+		"a null team_id":      {"team_id": json.RawMessage("null")},
 	} {
 		if r := g.write(t, g.alice, g.teamMember(t, "team-1", "worker", "agent-w", "sess-w"), g.alphaTask, reviewBody(over)); r.status != 400 {
 			t.Fatalf("%s: %d %s", name, r.status, r.body)
@@ -234,6 +240,18 @@ func TestTaskReviewPersonalMode(t *testing.T) {
 		t.Fatalf("a team without her role: %d %s", r.status, r.body)
 	}
 	g.auditHas(t, "task_review.write.refused.not_a_team_member", "user:"+g.carolID, "team=team-2")
+	// A credential pasted into the selectors by mistake: the refusal is
+	// audited, and its row names neither selector, only that they name
+	// nothing registered on the hub.
+	if r := g.write(t, g.carol, nil, g.alphaTask, reviewBody(map[string]any{"service_id": g.carol2, "team_id": g.carol2})); r.status != 403 {
+		t.Fatalf("a pasted credential: %d %s", r.status, r.body)
+	}
+	g.auditHas(t, "task_review.write.refused.not_a_team_member", "user:"+g.carolID, "service=unregistered team=unregistered")
+	for _, ev := range g.audit(t) {
+		if strings.Contains(ev.Subject, g.carol2) || strings.Contains(ev.Subject, g.carol2[len(g.carol2)-16:]) {
+			t.Fatalf("the audit holds the pasted credential: %s %s", ev.Action, ev.Subject)
+		}
+	}
 	// Roles in two teams: she must name one.
 	g.assign(t, "team-2", g.carolID, "architect")
 	if r := g.write(t, g.carol, nil, g.alphaTask, reviewBody(nil)); r.status != 400 || !strings.Contains(string(r.body), "more than one team") {
@@ -358,14 +376,21 @@ func TestTaskReviewChange(t *testing.T) {
 		got.Record.PullRequest != v.Record.PullRequest || got.Writer != v.Writer || got.Team != v.Team || got.Sequence != v.Sequence {
 		t.Fatalf("after the change: %d %s", r.status, r.body)
 	}
-	changes := 0
+	// The same change again, as a caller cut off after the store's commit
+	// and before the audit would send it: nothing changes, and the call is
+	// audited, so a change whose first audit was lost still has a row.
+	r = g.call(t, g.tls, "POST", change, g.env, nil, `{"form":"redacted","reason":"not ours"}`, true)
+	if r.status != 200 || !strings.Contains(string(r.body), `"written":false`) {
+		t.Fatalf("redact again: %d %s", r.status, r.body)
+	}
+	var changes []string
 	for _, ev := range g.audit(t) {
 		if ev.Action == "task_review.change" && strings.HasPrefix(ev.Actor, "admin:") && strings.Contains(ev.Subject, "review="+v.ID) && strings.Contains(ev.Subject, "form=redacted") {
-			changes++
+			changes = append(changes, ev.Subject[strings.LastIndex(ev.Subject, " ")+1:])
 		}
 	}
-	if changes != 1 {
-		t.Fatalf("task_review.change audits: %d", changes)
+	if !slices.Contains(changes, "written=true") || !slices.Contains(changes, "written=false") || len(changes) != 2 {
+		t.Fatalf("task_review.change audits: %v", changes)
 	}
 }
 
@@ -552,4 +577,26 @@ func TestReviewPeerReads(t *testing.T) {
 	g.auditHas(t, "review.read", "peer:aicrew-example", "team=team-1", "reviews=3")
 	g.auditHas(t, "review.read.task", "peer:aicrew-example", "team=team-1", "project=alpha")
 	g.assertNoSecretLeak(t)
+}
+
+// Every answer that carries a review body writes <, > and & as they are:
+// escaped, each takes six bytes, and 200 records of 64 KiB would pass the
+// 32 MiB a client reads (the bound itself is tested in internal/mcp).
+func TestReviewAnswersAreNotHTMLEscaped(t *testing.T) {
+	g := newReviewRig(t)
+	g.assign(t, "team-1", g.carolID, "reviewer")
+	const text = "if a < b && c > d"
+	plain := func(name string, r identityResp) {
+		t.Helper()
+		if r.status/100 != 2 || !strings.Contains(string(r.body), text) {
+			t.Fatalf("%s: %d %s", name, r.status, r.body)
+		}
+	}
+	created := g.write(t, g.carol, nil, g.alphaTask, reviewBody(map[string]any{"body": text}))
+	plain("the write's answer", created)
+	v := decodeReview(t, created)
+	plain("the list", g.call(t, g.tls, "GET", "/v1/tasks/"+g.alphaTask+"/reviews", g.carol, nil, "", true))
+	plain("one record", g.call(t, g.tls, "GET", "/v1/tasks/"+g.alphaTask+"/reviews/"+v.ID, g.carol, nil, "", true))
+	plain("the peer feed", g.reviewFeed(t, g.reviewRead, "aicrew-example", "team-1", ""))
+	plain("the peer task read", g.call(t, g.tls, "GET", "/v1/identity/peers/aicrew-example/review-reads/team-1/tasks/alpha/"+g.alphaTask, g.reviewRead, v1, "", true))
 }

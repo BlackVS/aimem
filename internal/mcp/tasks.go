@@ -569,7 +569,7 @@ func (s *srv) taskTool(ctx context.Context, name string, raw json.RawMessage) (s
 	call := func(method, path string, body any, key string) (string, error) {
 		var payload []byte
 		if body != nil {
-			payload, _ = json.Marshal(body)
+			payload, _ = PlainJSON(body)
 		}
 		headers := map[string]string{}
 		if key != "" {
@@ -1141,6 +1141,14 @@ func identityRoleFacts(ctx context.Context, call TaskCallFunc) roleFacts {
 	return roleFacts{may: id.MayTakeRoles, holds: id.HoldsRoles}
 }
 
+// startIdentityPath reports whether METHOD and PATH are the session
+// start's identity read, GET /v1/access/identity with or without its
+// project query.
+func startIdentityPath(method, path string) bool {
+	rest, ok := strings.CutPrefix(path, "/v1/access/identity")
+	return ok && method == http.MethodGet && (rest == "" || strings.HasPrefix(rest, "?project=") && !strings.ContainsAny(rest, "&#"))
+}
+
 // taskCallerIn resolves dir's hub binding strictly: a .aimem.json that
 // exists but cannot be parsed is a refusal, never a silent trip to the
 // default hub with that hub's credential (the fail-open read the capture
@@ -1164,8 +1172,10 @@ func taskCallerIn(dir, root string) (TaskCallFunc, error) {
 		// reads it, so the write check before task calls is not made. Nor
 		// is it made for the role calls, which the hub decides for the
 		// caller's user whatever the project grant, nor for the review
-		// record calls, which a read grant authorizes (01a263fc, D6).
-		if !(method == http.MethodGet && reviewGatesPath(path)) && !rolePath(method, path) && !reviewPath(method, path) {
+		// record calls, which a read grant authorizes (01a263fc, D6), nor for
+		// the session start's identity read, which only reads the caller's
+		// own facts (a reviewer with a read grant must see holds_roles).
+		if !(method == http.MethodGet && reviewGatesPath(path)) && !rolePath(method, path) && !reviewPath(method, path) && !startIdentityPath(method, path) {
 			checkCtx, cancel := context.WithTimeout(ctx, taskCheckTimeout)
 			defer cancel()
 			if err := selected.Validate(checkCtx); err != nil {
@@ -1180,6 +1190,20 @@ func taskCallerIn(dir, root string) (TaskCallFunc, error) {
 		}
 		return status, raw, err
 	}, nil
+}
+
+// PlainJSON encodes V without HTML escaping: a review body (Markdown, at
+// most 64 KiB) with <, > and & escaped to six bytes each would outgrow the
+// hub's 256 KiB request bound; plain, it at most doubles (writeReviewJSON
+// in the hub states the classes).
+func PlainJSON(v any) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(b.Bytes(), []byte{'\n'}), nil
 }
 
 // maxTaskResponseBytes bounds one hub response. The largest legal page is

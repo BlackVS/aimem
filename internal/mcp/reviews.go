@@ -124,14 +124,24 @@ func reviewPath(method, path string) bool {
 }
 
 // olderReviewHub recognises a hub without review records from its answer
-// to a review route: a plain 404 or 405 from its route mux, or the
-// ordinary-token gate's 403 for a path it does not list.
+// to a review route: a plain 404 or 405 from its route mux, the
+// ordinary-token gate's 403 for a path it does not list, or, to a team
+// conversation, the team gate's 403 team_operation_unsupported, which
+// v0.20.0 answers both review routes (observed on a disposable hub). A
+// hub with review records serves both routes in team mode, so that code
+// on them means an older hub.
 func olderReviewHub(status int, resp []byte) bool {
 	switch status {
 	case http.StatusNotFound, http.StatusMethodNotAllowed:
 		return !bytes.Contains(resp, []byte(`"error"`))
 	case http.StatusForbidden:
-		return bytes.Contains(resp, []byte("ordinary token is not authorized for this endpoint"))
+		if bytes.Contains(resp, []byte("ordinary token is not authorized for this endpoint")) {
+			return true
+		}
+		var r struct {
+			Code string `json:"code"`
+		}
+		return json.Unmarshal(resp, &r) == nil && r.Code == "team_operation_unsupported"
 	}
 	return false
 }

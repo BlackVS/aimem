@@ -36,7 +36,9 @@ currently 28); a binary refuses a database newer than it understands.
     always list them, and by name they work everywhere.
   - Nobody changes or deletes a record except the hub administrator, who
     can redact or edit its body only: `aimem admin reviews find|redact|edit`,
-    as for comments, audited as `task_review.change`.
+    as for comments. Every such call is audited as `task_review.change`,
+    with whether it wrote; repeating a change writes nothing again and
+    records it.
   - aicrew reads the records of its team's projects with a new peer
     operation, `review.read`: a feed with a cursor and one task's records,
     each with the writer's architect and reviewer roles in the team as of

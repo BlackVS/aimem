@@ -9,6 +9,7 @@ package server
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -32,8 +33,8 @@ const (
 // field, a writer, user, token or roles field among them, is refused as
 // unknown: the writer is never read from the body.
 type reviewRequest struct {
-	ServiceID   string                 `json:"service_id"`
-	TeamID      string                 `json:"team_id"`
+	ServiceID   selector               `json:"service_id"`
+	TeamID      selector               `json:"team_id"`
 	PullRequest string                 `json:"pull_request"`
 	AttemptID   string                 `json:"attempt_id"`
 	Subject     store.ReviewSubject    `json:"subject"`
@@ -53,6 +54,22 @@ type reviewView struct {
 type peerReviewView struct {
 	reviewView
 	WriterRoles []string `json:"writer_roles"`
+}
+
+// selector is a team selector of the body that remembers whether the body
+// carried it: a team conversation refuses one that is present, even as ""
+// or null (D5). In personal mode "" and null mean no selector.
+type selector struct {
+	set bool
+	v   string
+}
+
+func (s *selector) UnmarshalJSON(b []byte) error {
+	s.set = true
+	if string(b) == "null" {
+		return nil
+	}
+	return json.Unmarshal(b, &s.v)
 }
 
 var errNotATeamMember = errors.New("not_a_team_member: the caller holds no role in this team and is not in its team conversation")
@@ -91,7 +108,7 @@ func (s *Server) addTaskReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("task review added", "project", project, "task", v.TaskID, "review", v.ID, "actor", taskActor(r).Name, "verdict", v.Record.Verdict)
-	s.created(w, reviewView{v, project})
+	writeReviewJSON(w, http.StatusCreated, reviewView{v, project})
 }
 
 // reviewWriter decides who writes and for which team. In team mode the
@@ -102,7 +119,7 @@ func (s *Server) addTaskReview(w http.ResponseWriter, r *http.Request) {
 // audited.
 func (s *Server) reviewWriter(w http.ResponseWriter, r *http.Request, project string, body reviewRequest) (store.ReviewTeam, store.ReviewContext, bool) {
 	if tc, team := teamContextFrom(r.Context()); team {
-		if body.ServiceID != "" || body.TeamID != "" {
+		if body.ServiceID.set || body.TeamID.set {
 			s.fail(w, http.StatusBadRequest, errors.New("service_id and team_id: a team conversation writes for its own verified team; leave them out"))
 			return store.ReviewTeam{}, store.ReviewContext{}, false
 		}
@@ -120,12 +137,13 @@ func (s *Server) reviewWriter(w http.ResponseWriter, r *http.Request, project st
 	if id.Role != "user" || id.UserID == "" {
 		actor = "credential:" + id.Name
 	}
-	subject := fmt.Sprintf("service=%s team=%s project=%s task=%s", body.ServiceID, body.TeamID, project, r.PathValue("id"))
 	db, err := s.openAccess(false)
 	if err != nil {
 		s.fail(w, http.StatusServiceUnavailable, errors.New("access store unavailable"))
 		return store.ReviewTeam{}, store.ReviewContext{}, false
 	}
+	wantService, wantTeam := body.ServiceID.v, body.TeamID.v
+	subject := fmt.Sprintf("%s project=%s task=%s", reviewSelectorSubject(db, wantService, wantTeam), project, r.PathValue("id"))
 	refuse := func(status int, code string, err error) (store.ReviewTeam, store.ReviewContext, bool) {
 		if aerr := db.RecordTeamRequest(actor, "task_review.write.refused."+code, subject); aerr != nil {
 			s.log.Error("task review audit", "code", code, "err", aerr)
@@ -142,7 +160,7 @@ func (s *Server) reviewWriter(w http.ResponseWriter, r *http.Request, project st
 	}
 	teams := map[store.ReviewTeam]bool{}
 	for _, role := range roles {
-		if (body.ServiceID == "" || role.ServiceID == body.ServiceID) && (body.TeamID == "" || role.TeamID == body.TeamID) {
+		if (wantService == "" || role.ServiceID == wantService) && (wantTeam == "" || role.TeamID == wantTeam) {
 			teams[store.ReviewTeam{ServiceID: role.ServiceID, TeamID: role.TeamID}] = true
 		}
 	}
@@ -165,6 +183,53 @@ func (s *Server) reviewWriter(w http.ResponseWriter, r *http.Request, project st
 		return refuse(http.StatusNotFound, "not_found", store.ErrTaskNotFound)
 	}
 	return team, store.ReviewContext{Mode: store.ReviewModePersonal}, true
+}
+
+// reviewSelectorSubject names the body's selectors for a refusal's audit
+// row only as far as they name what is registered on this hub: a peer, and
+// a team profile of that peer. Any other text is stored as "unregistered",
+// so a credential pasted into a selector by mistake never reaches the
+// audit; the identifier grammar alone would admit a token.
+func reviewSelectorSubject(db *access.Store, serviceID, teamID string) string {
+	service, team := selectorMark(serviceID), selectorMark(teamID)
+	peers, err := db.ListIdentityPeers()
+	if err != nil {
+		return "service=" + service + " team=" + team
+	}
+	for _, p := range peers {
+		if serviceID != "" && p.ServiceID != serviceID {
+			continue
+		}
+		if serviceID != "" {
+			service = serviceID
+		}
+		if _, err := db.TeamProfileByKey(p.ServiceID, teamID); teamID != "" && err == nil {
+			team = teamID
+		}
+	}
+	return "service=" + service + " team=" + team
+}
+
+func selectorMark(v string) string {
+	if v == "" {
+		return ""
+	}
+	return "unregistered"
+}
+
+// writeReviewJSON answers V without HTML escaping. A review body is
+// Markdown, where <, > and & are common, and the default encoder writes
+// each as six bytes. Without it a body grows at most twofold on the wire:
+// the store refuses invalid UTF-8 and every control character but \n, \r
+// and \t, which with " and \ take two bytes, and U+2028 and U+2029 take
+// six for their three. So 200 records of 64 KiB stay inside the 32 MiB a
+// client reads (MaxTaskReviews).
+func writeReviewJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	enc.Encode(v)
 }
 
 // teamGrantsProject reports whether the team's enabled profile is granted
@@ -201,7 +266,7 @@ func (s *Server) listTaskReviews(w http.ResponseWriter, r *http.Request) {
 	for _, v := range list {
 		out = append(out, reviewView{v, project})
 	}
-	s.ok(w, map[string]any{"project": project, "task_id": r.PathValue("id"), "reviews": out})
+	writeReviewJSON(w, http.StatusOK, map[string]any{"project": project, "task_id": r.PathValue("id"), "reviews": out})
 }
 
 // getTaskReview is GET /v1/tasks/{id}/reviews/{rid}.
@@ -215,7 +280,7 @@ func (s *Server) getTaskReview(w http.ResponseWriter, r *http.Request) {
 		s.taskError(w, err)
 		return
 	}
-	s.ok(w, reviewView{v, project})
+	writeReviewJSON(w, http.StatusOK, reviewView{v, project})
 }
 
 // adminReview is what the administrator sees of a review record: the
@@ -282,14 +347,22 @@ func (s *Server) adminChangeReview(w http.ResponseWriter, r *http.Request) {
 		s.taskError(w, err)
 		return
 	}
+	// Every call that reached the store is audited, with whether it wrote:
+	// a change whose audit was lost (the call cut off after the store's
+	// commit, or the audit insert failing) is recorded by the retry, which
+	// answers written=false and changes nothing again. A failed audit
+	// insert answers 500, so the caller retries. A hub that has no access
+	// store yet creates it here, as its other audited admin writes do.
+	adb, err := s.openAccess(true)
+	if err == nil {
+		err = adb.RecordTeamRequest("admin:"+admin, "task_review.change", fmt.Sprintf("project=%s task=%s review=%s form=%s written=%t", project, v.TaskID, v.ID, req.Form, written))
+	}
+	if err != nil {
+		s.log.Error("task review change audit", "review", v.ID, "err", err)
+		s.fail(w, http.StatusInternalServerError, errors.New("the change was not audited; repeat the same request, which changes nothing again and records it"))
+		return
+	}
 	if written {
-		adb, err := s.openAccess(false)
-		if err == nil {
-			err = adb.RecordTeamRequest("admin:"+admin, "task_review.change", fmt.Sprintf("project=%s task=%s review=%s form=%s", project, v.TaskID, v.ID, req.Form))
-		}
-		if err != nil {
-			s.log.Error("task review change audit", "review", v.ID, "err", err)
-		}
 		s.log.Info("task review changed by the hub administrator", "project", project, "task", v.TaskID, "review", v.ID, "form", req.Form, "admin", admin)
 	}
 	s.ok(w, struct {
@@ -440,7 +513,7 @@ func (s *Server) readReviewFeed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	s.ok(w, out)
+	writeReviewJSON(w, http.StatusOK, out)
 }
 
 // readReviewTask is GET /v1/identity/peers/{service_id}/review-reads/{team_id}/tasks/{project}/{task_id}:
@@ -499,5 +572,5 @@ func (s *Server) readReviewTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	s.ok(w, map[string]any{"service_id": peer.ServiceID, "team_id": p.TeamID, "project": project, "task_id": taskID, "reviews": peerReviews(project, list, roles)})
+	writeReviewJSON(w, http.StatusOK, map[string]any{"service_id": peer.ServiceID, "team_id": p.TeamID, "project": project, "task_id": taskID, "reviews": peerReviews(project, list, roles)})
 }

@@ -191,6 +191,11 @@ func (s *srv) handle(ctx context.Context, raw []byte) []byte {
 			// tasks on the hub.
 			tools := append(append([]map[string]any{}, toolDefs...), s.messageTools()...)
 			tools = append(tools, taskToolDef(reviewGatesTool))
+			// The review record tools address their task by id, any
+			// project's, and are listed to a role holder as elsewhere.
+			if s.local == nil || s.roleFactsOf(ctx).holds {
+				tools = append(tools, reviewToolDefs...)
+			}
 			tools = append(tools, roles...)
 			return reply(req.ID, map[string]any{"tools": append(tools, guidanceToolDefs...)}, nil)
 		}
@@ -422,8 +427,10 @@ func (s *srv) toolCall(ctx context.Context, req rpcRequest) []byte {
 	case isRoleTool(head.Name):
 		// No project is read: served whether or not its tasks are on.
 		text, err = s.roleTool(ctx, head.Name, head.Arguments)
-	case (isTaskTool(head.Name) && head.Name != reviewGatesTool || isOnboardTool(head.Name) || isProcessTool(head.Name)) && s.taskState == taskStateDisabled:
-		// Hidden tools stay hidden when called by name.
+	case (isTaskTool(head.Name) && head.Name != reviewGatesTool && !reviewTools[head.Name] || isOnboardTool(head.Name) || isProcessTool(head.Name)) && s.taskState == taskStateDisabled:
+		// Hidden tools stay hidden when called by name. The review record
+		// tools name their task, which may be another project's: the hub
+		// decides them per task.
 		err = errors.New("tasks are not enabled for this project (as of this session's start); an admin enables them on the hub, then restart the session")
 		if reservationTools[head.Name] {
 			err = newReservationRefusal("task_unavailable", err.Error(), "", false, "")

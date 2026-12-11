@@ -394,11 +394,11 @@ context; any writer field in the request is refused.
 | --- | --- | --- |
 | A member in a team conversation, any role | Yes, for its own verified team, on a task of a project granted to it, also under another's reservation | Yes, under the team's grant |
 | A user with a role in the team, personal session, ordinary token | Yes, with a grant on the project, read or write; the project must be granted to the team | Yes, with a grant on the project |
-| A user without a role in the team | No: 403 `not_a_team_member`, audited | Yes, with a grant on the project |
+| A user without a role in the team | No: 403 `not_a_team_member`, audited; the row names a `service_id` or `team_id` of the body only when it is registered on the hub, else `unregistered` | Yes, with a grant on the project |
 | A user without a grant on the project | No: 404, as the task answers that user | No: 404 |
 | A token whose own scope is read-only | No: 403, not audited | Yes, under its user's grant |
 | A token scoped to another project | No: 404 | No: 404 |
-| The hub administrator | Through `POST /v1/admin/reviews/{rid}/change` only: the body, redacted or edited as a comment's, with the same steps; audited as `task_review.change`. `GET /v1/admin/reviews/{rid}` finds a record without its body | Yes |
+| The hub administrator | Through `POST /v1/admin/reviews/{rid}/change` only: the body, redacted or edited as a comment's, with the same steps; every call that reaches the record is audited as `task_review.change` with `written=true` or `false`, so a repeat records a change whose first audit was lost, and a failed audit answers 500. `GET /v1/admin/reviews/{rid}` finds a record without its body | Yes |
 | The team service, `review.read` | No | Its team's granted projects, with each writer's roles in the team as of the read (docs/DESIGN-AIFORGE-IDENTITY-WIRE.md) |
 
 No route changes or deletes a record for anyone else. A role grants no access
