@@ -434,6 +434,9 @@ func TestOrdinaryTokenGateMatrix(t *testing.T) {
 		// the pilot's knowledge reads, grant-checked in the handler (TestKnowledgeReads*)
 		"GET /v1/projects/{p}/memories/recall", "GET /v1/projects/{p}/docs", "GET /v1/projects/{p}/docs/{name}",
 		"POST /v1/identity/proofs", // identity.v1 proof receipt over TLS only (TestIdentityRoutes*)
+		// the caller's own team roles and its takings; the store requires the
+		// administrator's mark and a shared grant for a taking (TestTeamRole*)
+		"GET /v1/access/roles", "POST /v1/access/roles/takings", "DELETE /v1/access/roles/takings/{id}",
 		// the member reservation routes; the C5 authorizer refuses every
 		// credential but an individual's (TestReservationRoutes*)
 		"POST /v1/projects/{p}/tasks/{task_id}/reservation/claim", "POST /v1/projects/{p}/tasks/{task_id}/reservation/transfer",

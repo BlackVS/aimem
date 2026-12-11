@@ -59,6 +59,9 @@ func teamMode(r *http.Request) bool {
 // aicrew is contacted.
 var teamRoutes = append(append([]string{
 	"GET /v1/access/identity",
+	// The member's own team roles (session_context reports them); a
+	// taking is not part of a team conversation.
+	"GET /v1/access/roles",
 	"GET /v1/projects/{p}/tasks",
 	"GET /v1/projects/{p}/tasks/counts",
 	"GET /v1/tasks/{id}",
@@ -367,6 +370,7 @@ func (s *Server) teamContextReport(w http.ResponseWriter, r *http.Request, id Id
 		},
 		"task_read": "granted-projects", "task_write": teamTaskWrite(tc.Role), "projects": projects,
 		"knowledge": "read", "doc_write": teamReportPrefix + "*", "correlation_id": tc.CorrelationID,
+		"may_take_roles": false, // a team conversation never takes a role
 	}
 	if project := r.URL.Query().Get("project"); project != "" {
 		pdb, err := s.reg.OpenExisting(project)

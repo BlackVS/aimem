@@ -368,6 +368,35 @@ curl -s -H @coordinator.auth "https://hub.example.test:8443/v1/access/identity?p
 
 `task_write: false` is expected. The member has no personal grant on the project, and in team mode only the profile's grant counts. Outside team mode this token also reads no tasks of the project: without a personal grant the project answers as not found. Give a personal grant (`aimem access grant add --project pilot --user-name NAME`) only if the member should also work in the project outside the team.
 
+## 6a. Team roles: architect and reviewer
+
+A team role says who, in a team, is the architect or a reviewer. It grants no access of its own: a project is still read under the team's grant, and a member's personal grants are never used in a team session. Only the hub administrator assigns a role; aicrew reads who holds one (`team.read`) and assigns none.
+
+```sh
+aimem identity team role-set --peer aicrew-example --team-name pilot --user-name pilot-coordinator --roles architect $HUB
+aimem identity team roles --peer aicrew-example --team-name pilot $HUB
+```
+
+**Expected:**
+
+```
+user 01a0…-… in team pilot (0190…-…) of aicrew-example: roles architect (were none)
+team pilot (0190…-…) of aicrew-example:
+  architect pilot-coordinator (01a0…-…), assigned
+```
+
+`--roles reviewer` or `--roles architect,reviewer` sets another set; the set replaces what the administrator assigned before. `aimem identity team role-clear ... --user-name NAME` removes every assigned role of that user in the team, also while the team profile is disabled, so the role does not come back when it is enabled again. A role kept in a new set keeps who assigned it and when.
+
+**A role for a time.** The operator may also let a user take a role from the user's own session for at most 24 hours, for example to review one pull request:
+
+```sh
+aimem access role-taking --user-name pilot-coordinator --allowed on
+```
+
+Every personal session of that user then lists the MCP tools `take_team_role` and `end_team_role`: the mark is per user, and the hub cannot tell one of the user's sessions from another, so mark only the operator's own user. A role is taken only in a team that is granted a live project the user holds a grant on; any other team answers `team_not_found`. A team conversation never takes a role: the hub refuses the taking routes there, by name too. `--allowed off` unmarks the user and ends no taking already made.
+
+**Reading them.** A user reads its own roles with `aimem roles` or the MCP tool `my_roles`. A personal session's start names them when the user holds a role or may take one; in a team conversation `session_context` reports them, marking the conversation's own team.
+
 ## 7. Linking each member through an identity proof
 
 **The member does this, not the operator.** aicrew's client drives it at onboarding and at every session start:
@@ -405,6 +434,7 @@ Each refusal names the conversation and exits 1. Run without `AIMEM_TEAM_SESSION
 | aicrew's six credentials | `aimem identity cred list aicrew-example $HUB` shows `identity.redeem`, `reservation.read`, `team.register`, `team.read`, `board.read` and `task.read` active |
 | Team profile and grant | `aimem identity team grants --peer aicrew-example --team-name pilot $HUB` lists `pilot` |
 | Member tokens | `GET /v1/access/identity` answers `scope: user` for each member |
+| Team roles | `aimem identity team roles --peer aicrew-example --team-name pilot $HUB` lists the architect and the reviewers |
 | Member homes, before the first proof | with each home's `AIMEM_STATE_DIR` and `AIMEM_SOCKET`, `aimem hub credential pilot-hub` answers `set, active, scope user`; `~/.config/aimem/env` sets neither variable |
 | Hub token | `grep -c $'\r'` prints `0` for every file the hub service's environment comes from |
 | Members linked | a member's session start is audited as `team.verified` |

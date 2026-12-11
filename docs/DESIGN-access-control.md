@@ -174,6 +174,22 @@ before schema 10 migrated as write grants. `aimem access grant add --read`
 (`PUT /v1/projects/{p}/access/{kind}/{id}?access=read`) makes a read grant;
 granting a subject already granted sets the access the request names.
 
+**Team roles** (access schema 11, task 01a263ce-90bf). A user holds the
+role architect or reviewer in an aicrew team profile, assigned by the hub
+administrator (`team_roles`) or taken for at most 24 hours from the user's
+own session (`team_role_takings`). A role grants no read or write: it names
+who reviews and who decides in that team, for the team service and for the
+hub's later review records. Only the administrator assigns; no peer
+operation does. A user takes a role only when the administrator marked it
+(`users.may_take_roles`), only with its own live user-scoped token, and only
+in an enabled team whose profile grants a live project (one the hub holds
+now) the user holds a grant on; any other team answers `team_not_found`,
+the same as an unknown one. A team conversation never takes a role. Every
+assignment, taking and ending is audited in the existing audit table, and
+so is a refused taking (not marked, no such team) and a refused ending (not
+the caller's taking); a usage error, such as an unknown role or minutes out
+of range, is answered and not audited.
+
 A write requires both a current write grant (directly or through an access
 group) and the token's write-project restriction to match the task's actual
 project.

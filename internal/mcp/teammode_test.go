@@ -153,6 +153,8 @@ func TestTeamModeToolListMatchesHubTeamRoutes(t *testing.T) {
 		"list_epics": "GET /v1/projects/{p}/epics", "get_epic": "GET /v1/projects/{p}/epics/{e}",
 		"list_features":    "GET /v1/projects/{p}/epics/{e}/features",
 		sessionContextTool: "GET /v1/access/identity",
+		// The member's own team roles; session_context reads them too.
+		myRolesTool: "GET /v1/access/roles",
 		// The member reservation tools (C6a).
 		"task_reservation_claim":    "POST /v1/projects/{p}/tasks/{task_id}/reservation/claim",
 		"task_reservation_transfer": "POST /v1/projects/{p}/tasks/{task_id}/reservation/transfer",
@@ -265,7 +267,8 @@ func TestTeamModeCarriesTheHandleAndVerifiesFirst(t *testing.T) {
 			t.Fatalf("a request without the handle or the individual credential: %+v", r)
 		}
 	}
-	if n := len(h.requests()); n != 5 {
+	// session_context reads the roles after it verifies: one request more.
+	if n := len(h.requests()); n != 6 || h.requests()[5].path != "/v1/access/roles" {
 		t.Fatalf("%d requests; a standing verification must not repeat", n)
 	}
 

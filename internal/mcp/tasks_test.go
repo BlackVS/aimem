@@ -207,7 +207,8 @@ func TestRemoteMCPTaskToolsUseTheCallersAuthority(t *testing.T) {
 	// public team guidance only, and hidden tools stay hidden when called by
 	// name.
 	names := toolNames(f.rpc(t, f.alice, "tools/list", nil))
-	if len(names) != len(taskSetDefs(false, reservationHolderTools))+len(scopedKnowledgeToolDefs)+len(guidanceToolDefs) {
+	// my_roles is listed; the two taking tools only for a marked user.
+	if len(names) != len(taskSetDefs(false, reservationHolderTools))+len(scopedKnowledgeToolDefs)+len(guidanceToolDefs)+1 {
 		t.Fatalf("ordinary token tool list: %v", names)
 	}
 	// The URL's tools=teams adds the team protocol's 26 work tools; absent
@@ -226,7 +227,7 @@ func TestRemoteMCPTaskToolsUseTheCallersAuthority(t *testing.T) {
 		}
 	}
 	for _, n := range names {
-		if !isTaskTool(n) && !isGuidanceTool(n) && !scopedKnowledgeTools[n] {
+		if !isTaskTool(n) && !isGuidanceTool(n) && !scopedKnowledgeTools[n] && !isRoleTool(n) {
 			t.Fatalf("legacy tool %q exposed to an ordinary token", n)
 		}
 	}
@@ -235,7 +236,7 @@ func TestRemoteMCPTaskToolsUseTheCallersAuthority(t *testing.T) {
 		t.Fatalf("hidden tool by name: %q %v", text, isErr)
 	}
 	// The admin sees everything.
-	if n := len(toolNames(f.rpc(t, f.env, "tools/list", nil))); n != len(toolDefs)+len(taskSetDefs(false, nil))+len(guidanceToolDefs) {
+	if n := len(toolNames(f.rpc(t, f.env, "tools/list", nil))); n != len(toolDefs)+len(taskSetDefs(false, nil))+len(guidanceToolDefs)+1 {
 		t.Fatalf("admin tool list: %d", n)
 	}
 
@@ -484,7 +485,8 @@ func TestFacadeTaskStateListing(t *testing.T) {
 	var enabled atomic.Bool
 	var say atomic.Int32 // 0: answer with tasks_enabled; 1: omit it (older hub); 2: 500
 	ts := hubtest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/access/identity" || r.URL.Query().Get("project") != "alpha" {
+		// The project's read, and after a failed one the mark's read without a project.
+		if r.URL.Path != "/v1/access/identity" || (r.URL.Query().Get("project") != "alpha" && r.URL.RawQuery != "") {
 			t.Errorf("unexpected probe: %s %s", r.Method, r.URL)
 		}
 		switch say.Load() {

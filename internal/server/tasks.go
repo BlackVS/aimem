@@ -139,6 +139,7 @@ var ordinaryRoutes = func() map[string]bool {
 	m[skillsSetReadRoute] = true             // one skills set's files; the handler requires a grant on the project
 	m["GET /v1/access/directory"] = true     // id, kind, name, enabled of every user and group: what the board labels assignees with
 	m["POST /v1/identity/proofs"] = true     // identity.v1 proof receipt: the handler requires a live user-scoped token and TLS
+	maps.Copy(m, roleRoutes)                 // the caller's own team roles and takings (teamroles.go)
 	return m
 }()
 
@@ -1045,8 +1046,8 @@ func (s *Server) MCPPrincipal(r *http.Request) (func(ctx context.Context, method
 		if err != nil {
 			return 0, nil, err
 		}
-		if _, pattern := s.ordinaryMux().Handler(req); !canonicalPath(req) || !(taskRoutes[pattern] || knowledgeRoute[pattern] || pattern == repositoryReadRoute || pattern == reviewGatesReadRoute || pattern == processSetReadRoute || isIdentityRead(req)) {
-			return 0, nil, errors.New("not a task, project repository, review gates, process set or pilot knowledge route")
+		if _, pattern := s.ordinaryMux().Handler(req); !canonicalPath(req) || !(taskRoutes[pattern] || knowledgeRoute[pattern] || roleRoutes[pattern] || pattern == repositoryReadRoute || pattern == reviewGatesReadRoute || pattern == processSetReadRoute || isIdentityRead(req)) {
+			return 0, nil, errors.New("not a task, project repository, review gates, process set, team role or pilot knowledge route")
 		}
 		req.Header.Set("Content-Type", "application/json")
 		for k, v := range headers {

@@ -1074,29 +1074,57 @@ var taskCheckTimeout = 5 * time.Second
 // hub unreachable, a non-200, or a hub too old to say. Bounded so a slow
 // hub cannot hold the session start.
 func probeTaskState(dir, root, project string) string {
+	state, _ := probeStart(dir, root, project)
+	return state
+}
+
+// probeStart is probeTaskState and, from the same identity answer, whether
+// the credential's user may take a team role (roles.go): anything short of
+// a definite true is false.
+func probeStart(dir, root, project string) (state string, mayTake bool) {
 	if project == "" {
-		return taskStateUnknown
+		return taskStateUnknown, false
 	}
 	call, err := taskCallerIn(dir, root)
 	if err != nil {
-		return taskStateUnknown
+		return taskStateUnknown, false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), taskCheckTimeout)
 	defer cancel()
 	status, body, err := call(ctx, "GET", "/v1/access/identity?project="+url.QueryEscape(project), nil, nil)
 	if err != nil || status != http.StatusOK {
-		return taskStateUnknown
+		// The mark is the user's, not the project's: a project the hub
+		// does not know or does not show the user still has one identity
+		// read without the project decide it.
+		return taskStateUnknown, identityMayTake(ctx, call)
 	}
 	var id struct {
 		TasksEnabled *bool `json:"tasks_enabled"`
+		MayTakeRoles bool  `json:"may_take_roles"`
 	}
-	if json.Unmarshal(body, &id) != nil || id.TasksEnabled == nil {
-		return taskStateUnknown
+	if json.Unmarshal(body, &id) != nil {
+		return taskStateUnknown, false
 	}
-	if *id.TasksEnabled {
-		return taskStateEnabled
+	switch {
+	case id.TasksEnabled == nil:
+		return taskStateUnknown, id.MayTakeRoles
+	case *id.TasksEnabled:
+		return taskStateEnabled, id.MayTakeRoles
 	}
-	return taskStateDisabled
+	return taskStateDisabled, id.MayTakeRoles
+}
+
+// identityMayTake is the may_take_roles of one identity read that names no
+// project; anything short of a definite true is false.
+func identityMayTake(ctx context.Context, call TaskCallFunc) bool {
+	status, body, err := call(ctx, "GET", "/v1/access/identity", nil, nil)
+	if err != nil || status != http.StatusOK {
+		return false
+	}
+	var id struct {
+		MayTakeRoles bool `json:"may_take_roles"`
+	}
+	return json.Unmarshal(body, &id) == nil && id.MayTakeRoles
 }
 
 // taskCallerIn resolves dir's hub binding strictly: a .aimem.json that
@@ -1119,8 +1147,10 @@ func taskCallerIn(dir, root string) (TaskCallFunc, error) {
 	return func(ctx context.Context, method, path string, headers map[string]string, body []byte) (int, []byte, error) {
 		// The review gates read is authorized by the hub as a read: a
 		// project-local credential whose grant was reduced to read still
-		// reads it, so the write check before task calls is not made.
-		if !(method == http.MethodGet && reviewGatesPath(path)) {
+		// reads it, so the write check before task calls is not made. Nor
+		// is it made for the role calls, which the hub decides for the
+		// caller's user whatever the project grant.
+		if !(method == http.MethodGet && reviewGatesPath(path)) && !rolePath(method, path) {
 			checkCtx, cancel := context.WithTimeout(ctx, taskCheckTimeout)
 			defer cancel()
 			if err := selected.Validate(checkCtx); err != nil {

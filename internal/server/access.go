@@ -419,6 +419,14 @@ func (s *Server) accessIdentity(w http.ResponseWriter, r *http.Request) {
 		} else {
 			s.log.Warn("read token label for identity", "err", err)
 		}
+		// Whether the client lists the tools that take a team role; the
+		// hub decides again on every taking. Only a user-scoped token
+		// takes one, so another scope answers false.
+		may, err := db.MayTakeRoles(id.UserID)
+		if err != nil {
+			s.log.Warn("read may_take_roles for identity", "err", err)
+		}
+		out["may_take_roles"] = may && id.Scope == access.ScopeUser
 	}
 	s.ok(w, out)
 }

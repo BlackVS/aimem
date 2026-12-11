@@ -128,7 +128,7 @@ func identityTLS(r *http.Request) bool {
 var identityWireMux = func() *http.ServeMux {
 	m := http.NewServeMux()
 	for _, p := range []string{identityProofPattern, identityRedeemPattern, readReceiptByProofPattern, readReceiptByKeyPattern, readHoldPattern,
-		teamRegisterPattern, teamReadAllPattern, teamReadOnePattern, boardReadPattern, taskReadPattern} {
+		teamRegisterPattern, teamReadAllPattern, teamReadOnePattern, teamRoleHoldersPattern, boardReadPattern, taskReadPattern} {
 		m.HandleFunc(p, func(http.ResponseWriter, *http.Request) {})
 	}
 	return m
@@ -167,7 +167,7 @@ func identityWireRoute(r *http.Request) string {
 		return "read"
 	case teamRegisterPattern:
 		return "team_register"
-	case teamReadAllPattern, teamReadOnePattern:
+	case teamReadAllPattern, teamReadOnePattern, teamRoleHoldersPattern:
 		return "team_read"
 	case boardReadPattern:
 		return "board_read"

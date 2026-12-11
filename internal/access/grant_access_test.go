@@ -67,7 +67,7 @@ func TestAccessSchema10KeepsEveryGrantAWriteGrant(t *testing.T) {
 	}
 	before := answers(s)
 	// Back to schema 9: grants without their access.
-	if _, err := s.db.Exec("ALTER TABLE grants DROP COLUMN access; PRAGMA user_version=9;"); err != nil {
+	if _, err := s.db.Exec("DROP TABLE team_role_takings; DROP TABLE team_roles; ALTER TABLE users DROP COLUMN may_take_roles; ALTER TABLE grants DROP COLUMN access; PRAGMA user_version=9;"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {
@@ -78,7 +78,7 @@ func TestAccessSchema10KeepsEveryGrantAWriteGrant(t *testing.T) {
 			t.Fatal(err)
 		}
 		var version int
-		if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 10 || accessSchema != 10 {
+		if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != accessSchema || accessSchema != 11 {
 			t.Fatalf("schema version %d: %v", version, err)
 		}
 		snap, err := s.Snapshot()

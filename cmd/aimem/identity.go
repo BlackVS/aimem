@@ -30,6 +30,7 @@ import (
 	"strings"
 	"time"
 
+	"aimem/internal/mcp"
 	"aimem/internal/privatefile"
 )
 
@@ -51,6 +52,11 @@ const identityUsage = `usage: aimem identity peer list                          
        aimem identity team grant --peer SERVICE (--team-name NAME | --team-id TEAM) --project PROJECT [hub flags]
        aimem identity team revoke --peer SERVICE (--team-name NAME | --team-id TEAM)
                                  (--project PROJECT | --instance ID) [hub flags]
+       aimem identity team roles --peer SERVICE (--team-name NAME | --team-id TEAM) [hub flags]
+       aimem identity team role-set --peer SERVICE (--team-name NAME | --team-id TEAM)
+                                 (--user-name NAME | --user-id ID) --roles architect|reviewer|architect,reviewer [hub flags]
+       aimem identity team role-clear --peer SERVICE (--team-name NAME | --team-id TEAM)
+                                 (--user-name NAME | --user-id ID) [hub flags]
        aimem identity team create --peer SERVICE --team-id TEAM    [hub flags] (kept for this release)
        aimem identity enroll issue|revoke|list ...                 (aimem identity enroll for its usage)
 
@@ -79,6 +85,9 @@ Examples, one per command:
   aimem identity team grants --peer aicrew-example --team-name pilot --hub https://hub.example.test:8443 --admin-token-file admin.token
   aimem identity team grant --peer aicrew-example --team-name pilot --project example --hub https://hub.example.test:8443 --admin-token-file admin.token
   aimem identity team revoke --peer aicrew-example --team-id 0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b --project example --hub https://hub.example.test:8443 --admin-token-file admin.token
+  aimem identity team roles --peer aicrew-example --team-name pilot --hub https://hub.example.test:8443 --admin-token-file admin.token
+  aimem identity team role-set --peer aicrew-example --team-name pilot --user-name pilot-worker --roles reviewer --hub https://hub.example.test:8443 --admin-token-file admin.token
+  aimem identity team role-clear --peer aicrew-example --team-name pilot --user-name pilot-worker --hub https://hub.example.test:8443 --admin-token-file admin.token
 
 Manage the aicrew identity peer, its credentials and its team access
 profiles through the hub's TLS listener. The local socket is not used: identity routes require TLS
@@ -236,6 +245,7 @@ var identitySlots = map[string][]string{
 	"cred list": {"peer"}, "cred issue": {"peer"}, "cred rotate": {"peer"}, "cred revoke": {"peer", "credential"},
 	"team list": {"peer"}, "team create": {"peer", "team-id"}, "team enable": {"peer", "team-id"}, "team disable": {"peer", "team-id"},
 	"team grants": {"peer", "team-id"}, "team grant": {"peer", "team-id", "project"}, "team revoke": {"peer", "team-id", "project"},
+	"team roles": {"peer", "team-id"}, "team role-set": {"peer", "team-id"}, "team role-clear": {"peer", "team-id"},
 }
 
 func runIdentity(args []string, out io.Writer) error {
@@ -281,6 +291,9 @@ func runIdentity(args []string, out io.Writer) error {
 	}
 	fs.StringVar(named["project"], "p", "", "")
 	teamName := fs.String("team-name", "", "")
+	userID := fs.String("user-id", "", "")
+	userName := fs.String("user-name", "", "")
+	roles := fs.String("roles", "", "")
 	if err := fs.Parse(rest); err != nil {
 		return fmt.Errorf("%v\n\n%s", err, identityUsage)
 	}
@@ -353,6 +366,13 @@ func runIdentity(args []string, out io.Writer) error {
 		if (ent["project"] != "") == (*instance != "") {
 			return fmt.Errorf("team revoke needs exactly one of --project or --instance ID")
 		}
+	case "team role-set", "team role-clear":
+		if (*userID != "") == (*userName != "") {
+			return fmt.Errorf("%s needs exactly one of --user-id or --user-name", cmd)
+		}
+		if cmd == "team role-set" && *roles == "" {
+			return fmt.Errorf("team role-set needs --roles architect, reviewer or architect,reviewer (team role-clear removes them all)")
+		}
 	case "cred issue", "cred rotate":
 		if *output != "" && *secretFile != "" {
 			return fmt.Errorf("--secret-file is the old name of --output; give one of them")
@@ -367,6 +387,10 @@ func runIdentity(args []string, out io.Writer) error {
 		if expiry, err = parseIdentityExpiry(*expires, time.Now()); err != nil {
 			return err
 		}
+	}
+	isRoleCmd := cmd == "team role-set" || cmd == "team role-clear"
+	if !isRoleCmd && (*userID != "" || *userName != "") || cmd != "team role-set" && *roles != "" {
+		return fmt.Errorf("--user-id, --user-name and --roles apply to team role-set and team role-clear only")
 	}
 	if len(slots) > 1 && len(pos) > 0 {
 		// The new form keeps every other flag the command was given (for
@@ -445,6 +469,14 @@ func runIdentity(args []string, out io.Writer) error {
 			return c.teamRevokeInstance(peer, team, *instance, out)
 		}
 		return c.teamRevoke(peer, team, ent["project"], out)
+	case "team roles":
+		return c.teamRoles(peer, team, out)
+	case "team role-set", "team role-clear":
+		var set []string
+		if *roles != "" {
+			set = strings.Split(*roles, ",")
+		}
+		return c.teamRoleSet(peer, team, *userID, *userName, set, out)
 	}
 	return usage
 }
@@ -1109,4 +1141,99 @@ func (c *identityClient) unknownOutcome(service string, known map[string]bool, c
 	}
 	fmt.Fprintln(out, "then issue again.")
 	return fmt.Errorf("issue outcome unknown")
+}
+
+// roleCall is call for a team role route, naming an older hub's answer.
+func (c *identityClient) roleCall(method, path string, body, out any) error {
+	status, data, err := c.do(method, path, body)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK && mcp.OlderHubRoles(status, data) {
+		return fmt.Errorf("the hub does not serve team roles (HTTP %d): upgrade the hub to a release with team roles", status)
+	}
+	if status != http.StatusOK {
+		return c.hubRefusal(status, data)
+	}
+	if out != nil {
+		if err := json.Unmarshal(data, out); err != nil {
+			return fmt.Errorf("unreadable answer from the hub: %w", err)
+		}
+	}
+	return nil
+}
+
+// teamRoles prints who holds a team role in a team profile.
+func (c *identityClient) teamRoles(service string, team teamRef, out io.Writer) error {
+	var resp struct {
+		Holders []struct {
+			UserID   string     `json:"user_id"`
+			UserName string     `json:"user_name"`
+			Role     string     `json:"role"`
+			Source   string     `json:"source"`
+			Until    *time.Time `json:"until"`
+		} `json:"holders"`
+	}
+	if err := c.roleCall("GET", teamPath(service, team.ID)+"/roles", nil, &resp); err != nil {
+		return err
+	}
+	if len(resp.Holders) == 0 {
+		fmt.Fprintf(out, "team %s of %s: no user holds a team role\n", team, service)
+		return nil
+	}
+	fmt.Fprintf(out, "team %s of %s:\n", team, service)
+	for _, h := range resp.Holders {
+		line := fmt.Sprintf("  %-9s %s (%s), %s", h.Role, h.UserName, h.UserID, h.Source)
+		if h.Until != nil {
+			line += " until " + h.Until.UTC().Format(time.RFC3339)
+		}
+		fmt.Fprintln(out, line)
+	}
+	return nil
+}
+
+// teamRoleSet replaces the roles the administrator assigned to one user in a
+// team profile; an empty set revokes them all. Takings are not touched.
+func (c *identityClient) teamRoleSet(service string, team teamRef, userID, userName string, roles []string, out io.Writer) error {
+	if userID == "" {
+		var dir struct {
+			Identities []struct {
+				ID   string `json:"id"`
+				Kind string `json:"kind"`
+				Name string `json:"name"`
+			} `json:"identities"`
+		}
+		if err := c.call("GET", "/v1/access/directory", nil, http.StatusOK, &dir); err != nil {
+			return err
+		}
+		for _, id := range dir.Identities {
+			if id.Kind == "user" && id.Name == userName {
+				if userID != "" {
+					return fmt.Errorf("more than one user is named %q: name it by --user-id", userName)
+				}
+				userID = id.ID
+			}
+		}
+		if userID == "" {
+			return fmt.Errorf("unknown user name %q (aimem access list names the users)", userName)
+		}
+	}
+	if roles == nil {
+		roles = []string{}
+	}
+	var resp struct {
+		Previous []string `json:"previous"`
+		Roles    []string `json:"roles"`
+	}
+	if err := c.roleCall("PUT", teamPath(service, team.ID)+"/roles/"+url.PathEscape(userID), map[string]any{"roles": roles}, &resp); err != nil {
+		return err
+	}
+	show := func(r []string) string {
+		if len(r) == 0 {
+			return "none"
+		}
+		return strings.Join(r, ",")
+	}
+	fmt.Fprintf(out, "user %s in team %s of %s: roles %s (were %s)\n", userID, team, service, show(resp.Roles), show(resp.Previous))
+	return nil
 }

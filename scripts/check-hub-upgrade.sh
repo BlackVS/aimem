@@ -37,7 +37,14 @@ from_schema=$(git show "$FROM:internal/store/store.go" | schema_of)
 to_schema=$(schema_of < internal/store/store.go)
 [ -n "$from_schema" ] && [ -n "$to_schema" ] || fail "cannot read the schema version of $FROM or of the tree"
 [ "$to_schema" -ge "$from_schema" ] || fail "the tree's schema $to_schema is older than $FROM's $from_schema"
-echo "hub upgrade: $FROM (the previous release, schema $from_schema) -> $TO (this tree, $(git rev-parse --short HEAD), schema $to_schema)"
+access_schema_of() { # source of internal/access/store.go: its accessSchema
+  sed -n 's/^const accessSchema = \([0-9][0-9]*\)$/\1/p'
+}
+from_access=$(git show "$FROM:internal/access/store.go" | access_schema_of)
+to_access=$(access_schema_of < internal/access/store.go)
+[ -n "$from_access" ] && [ -n "$to_access" ] || fail "cannot read the access schema version of $FROM or of the tree"
+[ "$to_access" -ge "$from_access" ] || fail "the tree's access schema $to_access is older than $FROM's $from_access"
+echo "hub upgrade: $FROM (the previous release, schema $from_schema, access schema $from_access) -> $TO (this tree, $(git rev-parse --short HEAD), schema $to_schema, access schema $to_access)"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -126,6 +133,8 @@ schemas() {
     echo "$(basename "$(dirname "$db")") $(sqlite3 -readonly "$db" "SELECT value FROM meta WHERE key='schema_version'")"
   done
 }
+# access_schema ROOT: the access store's schema under ROOT.
+access_schema() { sqlite3 -readonly "$1/access.db" "PRAGMA user_version"; }
 # has ROOT TABLE ID: the row ID is in TABLE of some project journal under ROOT.
 has() {
   local db
@@ -169,6 +178,7 @@ echo "ok: task $task, comment $comment, memory $memory, team Pilot ($team) with 
 
 echo "--- the tree's installer upgrades $FROM to $TO"
 stop_hub
+[ "$(access_schema "$STATE")" = "$FROM_ACCESS" ] || fail "the access store is at schema $(access_schema "$STATE") under $FROM, want $FROM_ACCESS"
 before=$(schemas "$STATE")
 [ -n "$before" ] || fail "$FROM wrote no project journal under $STATE"
 echo "$before" | while read -r id v; do [ "$v" = "$FROM_SCHEMA" ] || fail "project $id is at schema $v under $FROM, want $FROM_SCHEMA"; done
@@ -190,6 +200,19 @@ api GET "/v1/projects/$P/memories" | jq -e --arg m "$memory" '[.memories[] | sel
 [ "$(user_id upgrade-worker)" = "$worker" ] || fail "$TO does not read $FROM's user upgrade-worker ($worker)"
 enrolled "$team" "$worker" || fail "$TO does not read team Pilot ($team) with upgrade-worker enrolled"
 echo "ok: the task, its comment, the memory and team Pilot with upgrade-worker read back"
+if [ "$TO_ACCESS" -ge 11 ]; then
+  # Team roles (access schema 11): no user is marked and none holds a role
+  # after the upgrade, and the role routes answer on the upgraded store.
+  [ "$(sqlite3 -readonly "$STATE/access.db" "SELECT count(*) FROM users WHERE may_take_roles <> 0")" = 0 ] || fail "a user is marked to take roles after the upgrade"
+  [ "$(sqlite3 -readonly "$STATE/access.db" "SELECT (SELECT count(*) FROM team_roles) + (SELECT count(*) FROM team_role_takings)")" = 0 ] || fail "a role is held after the upgrade"
+  worker_roles() { curl -sS --fail-with-body -m 20 -H @<(echo "Authorization: Bearer $(cat /tmp/worker.token)") "$URL/v1/access/roles"; }
+  worker_roles | jq -e '.may_take_roles == false and (.roles | length) == 0' > /dev/null || fail "$TO's role read for upgrade-worker: $(worker_roles)"
+  api PUT "/v1/access/users/$worker/role-taking" '{"allowed":true}' > /dev/null
+  [ "$(sqlite3 -readonly "$STATE/access.db" "SELECT may_take_roles FROM users WHERE id='$worker'")" = 1 ] || fail "$TO did not mark upgrade-worker"
+  # The provisioned token is a team member's, not user-scoped: it takes no role.
+  worker_roles | jq -e '.may_take_roles == false' > /dev/null || fail "a token that is not user-scoped may take roles: $(worker_roles)"
+  echo "ok: no role held after the upgrade; upgrade-worker is marked on $TO, and its team token still takes no role"
+fi
 after_memory=$(api POST "/v1/projects/$P/memories" '{"text":"Written by the tree after the upgrade.","kind":"fact"}' | jq -r '.id')
 
 echo "--- the state copy and the schema"
@@ -200,15 +223,21 @@ copies=$(ls -d "$STATE".backup-* 2>/dev/null || true)
 has "$copies" tasks "$task" || fail "the state copy does not hold $FROM's task"
 has "$copies" memories "$memory" || fail "the state copy does not hold $FROM's memory"
 ! has "$copies" memories "$after_memory" || fail "the state copy holds a memory written after the upgrade"
-echo "ok: $copies is $FROM's state, at schema $FROM_SCHEMA"
+[ "$(access_schema "$copies")" = "$FROM_ACCESS" ] || fail "the state copy's access store is at schema $(access_schema "$copies"), want $FROM_ACCESS"
+echo "ok: $copies is $FROM's state, at schema $FROM_SCHEMA and access schema $FROM_ACCESS"
+[ "$(access_schema "$STATE")" = "$TO_ACCESS" ] || fail "the access store is at schema $(access_schema "$STATE") after the upgrade, want $TO_ACCESS"
 schemas "$STATE" | while read -r id v; do [ "$v" = "$TO_SCHEMA" ] || fail "project $id is at schema $v after the upgrade, want $TO_SCHEMA"; done
 if [ "$TO_SCHEMA" -gt "$FROM_SCHEMA" ]; then
   echo "migration: schema $FROM_SCHEMA -> $TO_SCHEMA, and $TO read what $FROM wrote"
 else
   echo "no schema step: $FROM and the tree are both at schema $TO_SCHEMA"
 fi
+if [ "$TO_ACCESS" -gt "$FROM_ACCESS" ]; then
+  echo "access migration: schema $FROM_ACCESS -> $TO_ACCESS"
+fi
 echo "PASS: hub upgrade $FROM -> $TO (this tree), the data read back, the state copy and the schema"
 EOS
 
 docker run --rm -e FROM="$FROM" -e TO="$TO" -e FROM_SCHEMA="$from_schema" -e TO_SCHEMA="$to_schema" \
+  -e FROM_ACCESS="$from_access" -e TO_ACCESS="$to_access" \
   -v "$tmp:/rel:ro" "$IMAGE" timeout 600 bash /rel/run.sh
