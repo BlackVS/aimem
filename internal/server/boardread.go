@@ -42,19 +42,29 @@ type boardCursor struct {
 	Positions map[string]int64 `json:"positions"`
 }
 
-func (c boardCursor) encode() string {
+func (c boardCursor) encode() string { return c.encodeWith(boardCursorPrefix) }
+
+// encodeWith encodes the cursor under a feed's own prefix.
+func (c boardCursor) encodeWith(prefix string) string {
 	b, _ := json.Marshal(c) // map keys marshal sorted: one cursor per state
-	return boardCursorPrefix + base64.RawURLEncoding.EncodeToString(b)
+	return prefix + base64.RawURLEncoding.EncodeToString(b)
 }
 
 var errBoardCursor = errors.New("invalid board cursor")
 
 func decodeBoardCursor(raw, service string) (boardCursor, error) {
+	return decodeCursor(boardCursorPrefix, raw, service)
+}
+
+// decodeCursor decodes a feed's cursor under its prefix; service is what
+// the cursor is bound to (the peer, or for the review feed the peer and
+// the team).
+func decodeCursor(prefix, raw, service string) (boardCursor, error) {
 	c := boardCursor{Service: service, Positions: map[string]int64{}}
 	if raw == "" {
 		return c, nil
 	}
-	enc, ok := strings.CutPrefix(raw, boardCursorPrefix)
+	enc, ok := strings.CutPrefix(raw, prefix)
 	if !ok {
 		return c, errBoardCursor
 	}

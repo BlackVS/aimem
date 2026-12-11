@@ -427,6 +427,14 @@ func (s *Server) accessIdentity(w http.ResponseWriter, r *http.Request) {
 			s.log.Warn("read may_take_roles for identity", "err", err)
 		}
 		out["may_take_roles"] = may && id.Scope == access.ScopeUser
+		// Whether a personal session lists the review record tools: the
+		// user holds a role (assigned, or taken and unexpired) in an
+		// enabled team. The hub decides every write again (01a263fc).
+		roles, err := db.RolesOf(id.UserID)
+		if err != nil {
+			s.log.Warn("read holds_roles for identity", "err", err)
+		}
+		out["holds_roles"] = id.UserID != "" && len(roles) > 0
 	}
 	s.ok(w, out)
 }

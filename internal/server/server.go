@@ -231,6 +231,8 @@ func (s *Server) Routes() []Route {
 		{"GET", strings.TrimPrefix(teamRoleHoldersPattern, "GET "), s.readTeamRoleHolders, false},
 		{"GET", strings.TrimPrefix(boardReadPattern, "GET "), s.readBoard, false},
 		{"GET", strings.TrimPrefix(taskReadPattern, "GET "), s.readTaskText, false},
+		{"GET", strings.TrimPrefix(reviewFeedPattern, "GET "), s.readReviewFeed, false},
+		{"GET", strings.TrimPrefix(reviewTaskPattern, "GET "), s.readReviewTask, false},
 		{"GET", "/v1/identity/peers", s.listIdentityPeers, true},
 		{"POST", "/v1/identity/peers", s.registerIdentityPeer, true},
 		{"PUT", "/v1/identity/peers/{service_id}", s.updateIdentityPeer, true},
@@ -265,6 +267,8 @@ func (s *Server) Routes() []Route {
 		{"GET", "/v1/admin/reservations/{task_id}/recovery", s.recoveryStatus, true},
 		{"GET", "/v1/admin/comments/{id}", s.adminFindComment, true},
 		{"POST", "/v1/admin/comments/{id}/change", s.adminChangeComment, true},
+		{"GET", "/v1/admin/reviews/{rid}", s.adminFindReview, true},
+		{"POST", "/v1/admin/reviews/{rid}/change", s.adminChangeReview, true},
 		{"GET", "/v1/admin/reservations/{task_id}/recovery/receipts/{operation}/{request_key_digest}", s.recoveryReceipts, true},
 		{"GET", "/v1/projects/{p}/tasks", s.listTasks, false},
 		{"GET", "/v1/projects/{p}/tasks/counts", s.countTasks, false},
@@ -276,6 +280,9 @@ func (s *Server) Routes() []Route {
 		{"GET", "/v1/tasks/{id}/comments", s.listTaskComments, false},
 		{"POST", "/v1/tasks/{id}/comments", s.addTaskComment, false},
 		{"GET", "/v1/tasks/{id}/comments/{c}", s.getTaskComment, false},
+		{"GET", "/v1/tasks/{id}/reviews", s.listTaskReviews, false},
+		{"POST", "/v1/tasks/{id}/reviews", s.addTaskReview, false},
+		{"GET", "/v1/tasks/{id}/reviews/{rid}", s.getTaskReview, false},
 		{"PUT", "/v1/tasks/{id}/feature", s.setFeature, false},
 		{"POST", "/v1/tasks/{id}/feature/tasks", s.confirmFeatureTask, false},
 		{"GET", "/v1/projects/{p}/process", s.getProcessRef, false},
@@ -778,7 +785,7 @@ func (s *Server) authWrapper(token string, next http.Handler) http.Handler {
 			case "proof":
 				s.identityRefuse(w, "credential_scope_forbidden")
 				return
-			case "team_register", "team_read", "board_read", "task_read":
+			case "team_register", "team_read", "board_read", "task_read", "review_read":
 				// Another operation's credential on a team operation's
 				// route: refused and audited under its peer.
 				s.teamOpRefuse(w, r, id.Peer, "peer_forbidden")

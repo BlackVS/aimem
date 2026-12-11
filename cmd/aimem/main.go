@@ -126,6 +126,8 @@ func main() {
 		err = metaCmd(args)
 	case "tasks":
 		err = tasksCmd(args)
+	case "task":
+		err = taskCmd(args)
 	case "teams":
 		err = teamsCmd(args)
 	case "names":

@@ -2981,10 +2981,11 @@
                       "team.register",
                       "team.read",
                       "board.read",
-                      "task.read"
+                      "task.read",
+                      "review.read"
                     ],
                     "default": "identity.redeem",
-                    "description": "The one operation the credential permits: identity.v1 redemption, aicrew's read scope, team.register, team.read, board.read (the board feed) or task.read (one task's text). A credential never permits two."
+                    "description": "The one operation the credential permits: identity.v1 redemption, aicrew's read scope, team.register, team.read, board.read (the board feed), task.read (one task's text) or review.read (the review records of one team). A credential never permits two."
                   }
                 }
               }
@@ -11175,6 +11176,380 @@
           },
           "429": {
             "description": "rate_limited"
+          }
+        }
+      }
+    },
+    "/v1/tasks/{id}/reviews": {
+      "get": {
+        "summary": "List a task's review records",
+        "description": "Every review record of the task in its per-task order (task_sequence), each {id, project, task_id, task_sequence, sequence, writer {kind, user_id, token_id, name}, team {service_id, team_id}, context {mode: team|personal, role}, at, changed (null, or {form, at, by, reason} once a hub administrator redacted or edited its body), record {pull_request, attempt_id, subject {kind, value}, verdict, level, owner_risk, body}}. A task holds at most 200 records. No writer roles here: the team service reads them with review.read. Ordinary user tokens may call this route under a read grant on the task's project (a read grant is enough; no write grant is needed). In team mode it is served under the linked team access profile's live grant.",
+        "x-role": "writer",
+        "x-team-mode": "Team mode: with the optional header X-Aimem-Team-Context (an aimem-scoped acs1_ handle from aicrew) and a user-scoped individual bearer, over TLS terminated by the hub only (otherwise tls_required, 403, whatever forwarded headers claim), the hub verifies the session online through aicrew introspection on every request, matches it to the authenticated user and token, and serves the read only under the linked team access profile's live grant, never the caller's personal grants. Refusals use the envelope with active_mode team: context_unavailable (503, retryable), context_stale, identity_mismatch, grant_denied, role_forbidden (403).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "the task id: the full id, or a unique prefix of at least 13 characters (01a17718-4ca9) that starts one task on the hub"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{project, task_id, reviews}"
+          },
+          "401": {
+            "description": "Invalid, expired, revoked or disabled credential"
+          },
+          "404": {
+            "description": "Unknown task, or no read grant on its project"
+          }
+        }
+      },
+      "post": {
+        "summary": "Append a typed review record to a task",
+        "description": "Body is {service_id?, team_id?, pull_request, attempt_id?, subject {kind: head, value: a full commit SHA of 40 or 64 lowercase hex digits}, verdict (READY_FOR_HUMAN_MERGE, RETURN_TO_IMPLEMENTATION or REVIEW_COULD_NOT_RUN), level (low, medium, high, max or ultra), owner_risk (null, or {line} beginning OWNER-RISK:), body (Markdown, at most 64 KiB)}; pull_request is required when the subject is a head. Any other field, a writer, user, token or roles field among them, is refused as unknown (400): the hub stamps the writer (user and token), the team, the context (mode, and in team mode the aicrew role verified at write time), the time, the project-wide sequence and the per-task sequence. Personal mode: the caller is a user holding an assigned role, or a taken and unexpired one, in the team (service_id and team_id name it; either may be left out when the caller's roles name exactly one team), with a read grant on the task's project, and the project granted to that team; otherwise 403 not_a_team_member or 404 for a team without a grant on the project, both audited as task_review.write.refused.<code>. A record is allowed on a task under another's reservation: a review changes no task. Refused on an archived task (409) and past 200 records on the task (409). No route changes or deletes a record; the hub administrator's change is POST /v1/admin/reviews/{rid}/change. Retry keys travel in the Idempotency-Key header.",
+        "x-role": "writer",
+        "x-team-mode": "Team mode: served to every verified role of the session, under the linked team access profile's live grant on the task's project, over TLS terminated by the hub; the team and the role are the verified context's, and a body naming service_id or team_id is refused (400). A task under another team's reservation takes a record. Refusals use the envelope with active_mode team: grant_denied, context_unavailable (503, retryable), context_stale, identity_mismatch.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "the task id: the full id, or a unique prefix of at least 13 characters (01a17718-4ca9) that starts one task on the hub"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The record as stored"
+          },
+          "400": {
+            "description": "Validation failure (an unknown field, a head that is not a full SHA, a head without a pull request, a verdict or level outside its set, an unknown subject kind, a body over 64 KiB, a team named in team mode, more than one team possible, missing Idempotency-Key)"
+          },
+          "401": {
+            "description": "Invalid, expired, revoked or disabled credential"
+          },
+          "403": {
+            "description": "not_a_team_member"
+          },
+          "404": {
+            "description": "Unknown task, no read grant on its project, or the team has no grant on it"
+          },
+          "409": {
+            "description": "Archived task, 200 records already, or an idempotency key reused with different input"
+          },
+          "413": {
+            "description": "Request body larger than 256 KiB"
+          }
+        }
+      }
+    },
+    "/v1/tasks/{id}/reviews/{rid}": {
+      "get": {
+        "summary": "Read one review record",
+        "description": "A record under the wrong task is not found. Ordinary user tokens may call this route under a read grant on the task's project (a read grant is enough; no write grant is needed). In team mode it is served under the linked team access profile's live grant.",
+        "x-role": "writer",
+        "x-team-mode": "Team mode: with the optional header X-Aimem-Team-Context (an aimem-scoped acs1_ handle from aicrew) and a user-scoped individual bearer, over TLS terminated by the hub only (otherwise tls_required, 403, whatever forwarded headers claim), the hub verifies the session online through aicrew introspection on every request, matches it to the authenticated user and token, and serves the read only under the linked team access profile's live grant, never the caller's personal grants. Refusals use the envelope with active_mode team: context_unavailable (503, retryable), context_stale, identity_mismatch, grant_denied, role_forbidden (403).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "the task id: the full id, or a unique prefix of at least 13 characters (01a17718-4ca9) that starts one task on the hub"
+          },
+          {
+            "name": "rid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "the review record's full id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The record"
+          },
+          "401": {
+            "description": "Invalid, expired, revoked or disabled credential"
+          },
+          "404": {
+            "description": "Unknown task or record, or no read grant on its project"
+          }
+        }
+      }
+    },
+    "/v1/admin/reviews/{rid}/change": {
+      "post": {
+        "summary": "Redact or edit a review record's body (hub administrator)",
+        "description": "Body is {form: redacted|edited, text (edited only), reason?}. Only the record's body changes, in a comment change's two forms: it begins with the change line, and changed records the form, the time, the administrator and the reason. The pull request, subject, verdict, level, owner risk, writer, team and context never change, and the record keeps its place in the review feed (an administrator's change does not appear in the feed again; the task read shows the current changed mark). The same residue steps as a comment's change run (written false and the same change again complete them). Audited as task_review.change.",
+        "x-role": "admin",
+        "parameters": [
+          {
+            "name": "rid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "the review record's full id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "form"
+                ],
+                "properties": {
+                  "form": {
+                    "type": "string",
+                    "enum": [
+                      "redacted",
+                      "edited"
+                    ]
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "maxLength": 256
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The record without its body, as the find answers it, with written and residue"
+          },
+          "400": {
+            "description": "Validation failure"
+          },
+          "401": {
+            "description": "Invalid, expired, revoked or disabled credential"
+          },
+          "403": {
+            "description": "Not an admin credential"
+          },
+          "404": {
+            "description": "Unknown record"
+          }
+        }
+      }
+    },
+    "/v1/identity/peers/{service_id}/review-reads/{team_id}": {
+      "get": {
+        "summary": "identity.v1 review.read: the review records on the tasks of one of the calling peer's teams",
+        "description": "identity.v1 review.read: only an aimem_peer_ credential issued for review.read, for the path's service, may call this; every other credential is refused with peer_forbidden. A change feed of the review records on the tasks of the projects granted to the path's team, in each project's insert order, whatever team each record was written for: each {id, project, task_id, task_sequence, sequence, writer, team {service_id, team_id} (the team the record was written for, which may be another team sharing the project), context {mode, role}, at, changed, record, writer_roles} where writer_roles are the writer's architect and reviewer roles in the path's team as of this read: assigned, plus taken and unexpired. The cursor keeps a position per project, is bound to the peer and the team, and an administrator's change to a record does not move it in the feed. Another service's team, an unknown team and a disabled profile are refused with not_found, audited as review.read.refused.not_found. Audited as review.read with the count. Requires TLS terminated by this hub (plain HTTP, a TLS-terminating proxy and the unix socket are refused with tls_required) and X-Aimem-Identity-Version: 1. Bounded with the read scope at 60 calls per minute per credential (rate_limited). Not exposed as an MCP tool.",
+        "x-role": "writer",
+        "x-identity-auth": "peer",
+        "x-requires-tls": true,
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500
+            }
+          },
+          {
+            "name": "X-Aimem-Identity-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{service_id, team_id, reviews, cursor, more}"
+          },
+          "400": {
+            "description": "unsupported_version, invalid_request or invalid_cursor"
+          },
+          "401": {
+            "description": "peer_unauthenticated"
+          },
+          "403": {
+            "description": "tls_required or peer_forbidden"
+          },
+          "404": {
+            "description": "not_found"
+          },
+          "409": {
+            "description": "cursor_ahead"
+          },
+          "429": {
+            "description": "rate_limited"
+          }
+        }
+      }
+    },
+    "/v1/identity/peers/{service_id}/review-reads/{team_id}/tasks/{project}/{task_id}": {
+      "get": {
+        "summary": "identity.v1 review.read: every review record of one task, with the writers' roles as of this read",
+        "description": "identity.v1 review.read, the read the team service's gate check uses: every record of the task in its per-task order (task_sequence), each {id, project, task_id, task_sequence, sequence, writer, team {service_id, team_id} (the team the record was written for, which may be another team sharing the project), context {mode, role}, at, changed, record, writer_roles} where writer_roles are the writer's architect and reviewer roles in the path's team as of this read: assigned, plus taken and unexpired, and each record's current changed mark. A project not granted to the path's team, a reserved or unknown project and an unknown task are refused with the same task_not_found (audited as review.read.refused.task_not_found with the reason); another service's team, an unknown team and a disabled profile with not_found. Audited as review.read.task. Requires TLS terminated by this hub (plain HTTP, a TLS-terminating proxy and the unix socket are refused with tls_required) and X-Aimem-Identity-Version: 1. Bounded with the read scope at 60 calls per minute per credential (rate_limited). Not exposed as an MCP tool.",
+        "x-role": "writer",
+        "x-identity-auth": "peer",
+        "x-requires-tls": true,
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Aimem-Identity-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{service_id, team_id, project, task_id, reviews}"
+          },
+          "400": {
+            "description": "unsupported_version"
+          },
+          "401": {
+            "description": "peer_unauthenticated"
+          },
+          "403": {
+            "description": "tls_required or peer_forbidden"
+          },
+          "404": {
+            "description": "not_found or task_not_found"
+          },
+          "429": {
+            "description": "rate_limited"
+          }
+        }
+      }
+    },
+    "/v1/admin/reviews/{rid}": {
+      "get": {
+        "summary": "Find a review record by its id (hub administrator)",
+        "description": "The hub administrator's lookup of a review record by its id alone, across every project: {id, project, task_id, task_sequence, sequence, writer, team, at, verdict, subject, body_bytes, changed}. Never the body. Not audited. An ordinary token, a peer and a team conversation are refused. Not exposed as an MCP tool.",
+        "x-role": "admin",
+        "parameters": [
+          {
+            "name": "rid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "the review record's full id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The record, without its body"
+          },
+          "403": {
+            "description": "Not the hub administrator's token"
+          },
+          "404": {
+            "description": "No record with this id"
           }
         }
       }

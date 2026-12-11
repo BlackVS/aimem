@@ -152,7 +152,11 @@ func TestTeamRoutesAreTheApprovedMatrix(t *testing.T) {
 		// (01a15e64): a deliberate widening.
 		"GET /v1/projects/{p}/tasks/counts",
 		"GET /v1/tasks/{id}", "GET /v1/tasks/{id}/history",
-		"GET /v1/tasks/{id}/comments", "GET /v1/tasks/{id}/comments/{c}", "GET /v1/projects/{p}/epics", "GET /v1/projects/{p}/epics/{e}",
+		"GET /v1/tasks/{id}/comments", "GET /v1/tasks/{id}/comments/{c}",
+		// Review records: every role writes and reads them, also under
+		// another's reservation (01a263fc, V1 and V15).
+		"GET /v1/tasks/{id}/reviews", "POST /v1/tasks/{id}/reviews", "GET /v1/tasks/{id}/reviews/{rid}",
+		"GET /v1/projects/{p}/epics", "GET /v1/projects/{p}/epics/{e}",
 		// A goal's features, a read like the epic's (DESIGN-feature-record §6).
 		"GET /v1/projects/{p}/epics/{e}/features",
 		// The project's repository under the profile's grant (DESIGN-AIFORGE-PILOT-1 §1),

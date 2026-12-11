@@ -432,6 +432,56 @@ current release. Agents have no tool for
 this, and an ordinary token is refused. The hub cannot tell a person
 from an agent holding the admin token: keep that token for people.
 
+## Review records
+
+A review of a pull request can be kept on the task it delivers, as a typed
+record: the pull request's URL, the full commit SHA reviewed, the verdict
+(`READY_FOR_HUMAN_MERGE`, `RETURN_TO_IMPLEMENTATION` or
+`REVIEW_COULD_NOT_RUN`), the level (`low`, `medium`, `high`, `max` or
+`ultra`), an optional line beginning `OWNER-RISK:`, and the review in
+Markdown (at most 64 KiB). The hub stamps who wrote it (the user and the
+token), the aicrew team it is for, and whether it was written in a team
+conversation (with the member's role there) or in a personal session. aimem
+keeps the records and counts nothing: which review a merge needs is the
+team service's decision.
+
+Who writes one:
+
+- **In a team conversation**, every member, for the conversation's own team,
+  on a task of a project the team is granted. A task another member has
+  reserved takes a record: the author holds the task while a reviewer
+  writes.
+- **In a personal session**, a user who holds the architect or reviewer
+  role in the team (`aimem roles` lists them) and a grant on the task's
+  project. A read grant is enough: a reviewer needs no write grant. A token
+  whose own scope is read-only does not write a record, whatever its user's
+  grant.
+
+```sh
+aimem task review add --task TASK_ID --pr https://forge.example/owner/repo/pull/42 \
+  --head 0123456789abcdef0123456789abcdef01234567 --verdict READY_FOR_HUMAN_MERGE \
+  --level high --body-file review.md --key review-42-0123456
+aimem task review list --task TASK_ID
+```
+
+`--service` and `--team` name the team when you hold roles in more than
+one. `--key` makes a retry safe: the same key and record again answer the
+first write. Without it every run writes a new record. The MCP tools are
+`add_task_review` and `list_task_reviews`. A personal session lists them
+when its user holds a team role at the session's start, so a role given or
+taken later shows them from the next session. Called by name, they work in
+any session, and the hub decides. A team conversation and the hub's `/mcp`
+always list them.
+
+Records are never changed or deleted by their writer or by any agent. The
+hub administrator can redact or edit a record's body, as for a comment
+(above): `aimem admin reviews find|redact|edit RECORD_ID ...` with the same
+hub flags. Only the body changes. The pull request, head, verdict, level,
+owner risk, writer, team and context stay.
+
+A hub older than review records answers "the hub does not support review
+records: upgrade the hub to a release with review records".
+
 ## Disable, revoke, and troubleshoot
 
 Run these on the hub as the service user when needed:

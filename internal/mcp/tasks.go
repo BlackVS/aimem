@@ -276,7 +276,7 @@ var taskToolDefs = append([]map[string]any{
 			"idempotency_key": prop("string", "your unique key for this comment (retry-safe)"),
 		}, "id", "body", "idempotency_key"),
 	},
-}, append(append(teamToolDefs, teamWorkToolDefs...), reservationToolDefs...)...)
+}, append(append(append(reviewToolDefs, teamToolDefs...), teamWorkToolDefs...), reservationToolDefs...)...)
 
 // taskIDArg and commentIDArg describe an id argument: the full id or the
 // short form people write (docs/KANBAN-QUICKSTART.md).
@@ -556,9 +556,12 @@ func (s *srv) taskTool(ctx context.Context, name string, raw json.RawMessage) (s
 	if reservationTools[name] {
 		return callReservationTool(ctx, tasks, s.project, name, raw)
 	}
-	a, err := decodeTaskArgs(raw)
-	if err != nil {
-		return "", err
+	var a taskArgs
+	if !reviewTools[name] {
+		var err error
+		if a, err = decodeTaskArgs(raw); err != nil {
+			return "", err
+		}
 	}
 	if name != "create_epic" && name != "update_epic" && (a.Check != nil || argPresent(raw, "check")) {
 		return "", errors.New("check belongs to an epic (create_epic, update_epic): a feature's check is its acceptance_criteria")
@@ -628,6 +631,9 @@ func (s *srv) taskTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", errors.New("task id is required")
 		}
 		return url.PathEscape(id), nil
+	}
+	if reviewTools[name] {
+		return callReviewTool(name, raw, call, taskID)
 	}
 	switch name {
 	case "project_repository":
@@ -949,6 +955,8 @@ const errOlderHub = "this hub does not serve features: upgrade the hub to a rele
 // ever stored as work by mistake.
 func olderHubAnswer(name string, status int, resp []byte) string {
 	switch {
+	case reviewTools[name] && olderReviewHub(status, resp):
+		return errOlderReviewHub
 	case featureTools[name] && status == http.StatusNotFound && !bytes.Contains(resp, []byte(`"error"`)):
 		return errOlderHub
 	case featureTools[name] && status == http.StatusForbidden && bytes.Contains(resp, []byte("ordinary token is not authorized for this endpoint")):
@@ -1081,13 +1089,13 @@ func probeTaskState(dir, root, project string) string {
 // probeStart is probeTaskState and, from the same identity answer, whether
 // the credential's user may take a team role (roles.go): anything short of
 // a definite true is false.
-func probeStart(dir, root, project string) (state string, mayTake bool) {
+func probeStart(dir, root, project string) (state string, facts roleFacts) {
 	if project == "" {
-		return taskStateUnknown, false
+		return taskStateUnknown, facts
 	}
 	call, err := taskCallerIn(dir, root)
 	if err != nil {
-		return taskStateUnknown, false
+		return taskStateUnknown, facts
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), taskCheckTimeout)
 	defer cancel()
@@ -1096,35 +1104,41 @@ func probeStart(dir, root, project string) (state string, mayTake bool) {
 		// The mark is the user's, not the project's: a project the hub
 		// does not know or does not show the user still has one identity
 		// read without the project decide it.
-		return taskStateUnknown, identityMayTake(ctx, call)
+		return taskStateUnknown, identityRoleFacts(ctx, call)
 	}
 	var id struct {
 		TasksEnabled *bool `json:"tasks_enabled"`
 		MayTakeRoles bool  `json:"may_take_roles"`
+		HoldsRoles   bool  `json:"holds_roles"`
 	}
 	if json.Unmarshal(body, &id) != nil {
-		return taskStateUnknown, false
+		return taskStateUnknown, facts
 	}
+	facts = roleFacts{may: id.MayTakeRoles, holds: id.HoldsRoles}
 	switch {
 	case id.TasksEnabled == nil:
-		return taskStateUnknown, id.MayTakeRoles
+		return taskStateUnknown, facts
 	case *id.TasksEnabled:
-		return taskStateEnabled, id.MayTakeRoles
+		return taskStateEnabled, facts
 	}
-	return taskStateDisabled, id.MayTakeRoles
+	return taskStateDisabled, facts
 }
 
-// identityMayTake is the may_take_roles of one identity read that names no
-// project; anything short of a definite true is false.
-func identityMayTake(ctx context.Context, call TaskCallFunc) bool {
+// identityRoleFacts is may_take_roles and holds_roles of one identity read
+// that names no project; anything short of a definite true is false.
+func identityRoleFacts(ctx context.Context, call TaskCallFunc) roleFacts {
 	status, body, err := call(ctx, "GET", "/v1/access/identity", nil, nil)
 	if err != nil || status != http.StatusOK {
-		return false
+		return roleFacts{}
 	}
 	var id struct {
 		MayTakeRoles bool `json:"may_take_roles"`
+		HoldsRoles   bool `json:"holds_roles"`
 	}
-	return json.Unmarshal(body, &id) == nil && id.MayTakeRoles
+	if json.Unmarshal(body, &id) != nil {
+		return roleFacts{}
+	}
+	return roleFacts{may: id.MayTakeRoles, holds: id.HoldsRoles}
 }
 
 // taskCallerIn resolves dir's hub binding strictly: a .aimem.json that
@@ -1149,8 +1163,9 @@ func taskCallerIn(dir, root string) (TaskCallFunc, error) {
 		// project-local credential whose grant was reduced to read still
 		// reads it, so the write check before task calls is not made. Nor
 		// is it made for the role calls, which the hub decides for the
-		// caller's user whatever the project grant.
-		if !(method == http.MethodGet && reviewGatesPath(path)) && !rolePath(method, path) {
+		// caller's user whatever the project grant, nor for the review
+		// record calls, which a read grant authorizes (01a263fc, D6).
+		if !(method == http.MethodGet && reviewGatesPath(path)) && !rolePath(method, path) && !reviewPath(method, path) {
 			checkCtx, cancel := context.WithTimeout(ctx, taskCheckTimeout)
 			defer cancel()
 			if err := selected.Validate(checkCtx); err != nil {

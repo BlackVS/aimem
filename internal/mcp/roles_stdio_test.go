@@ -55,8 +55,8 @@ func TestStdioRoleMarkWithoutTheProject(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, ".aimem.json"), []byte(`{"project":"`+c.project+`","hub":"home"}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if state, may := probeStart(dir, root, c.project); state != c.state || !may {
-			t.Fatalf("%s: state %q, may take %v", c.project, state, may)
+		if state, facts := probeStart(dir, root, c.project); state != c.state || !facts.may {
+			t.Fatalf("%s: state %q, may take %v", c.project, state, facts.may)
 		}
 	}
 	// Unmarked, the fallback read answers false.
@@ -65,8 +65,8 @@ func TestStdioRoleMarkWithoutTheProject(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".aimem.json"), []byte(`{"project":"ghost","hub":"home"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if state, may := probeStart(dir, root, "ghost"); state != taskStateUnknown || may {
-		t.Fatalf("unmarked: state %q, may take %v", state, may)
+	if state, facts := probeStart(dir, root, "ghost"); state != taskStateUnknown || facts.may {
+		t.Fatalf("unmarked: state %q, may take %v", state, facts.may)
 	}
 }
 

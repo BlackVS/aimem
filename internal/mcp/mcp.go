@@ -38,9 +38,9 @@ func Serve(api *http.Client, projectID string, groups []string) error {
 		// A team conversation: nothing personal is probed or served.
 		s = newTeamSrv(path, mcpStateRoot(), projectID)
 	} else {
-		state, mayTake := probeStart(".", mcpStateRoot(), projectID)
+		state, facts := probeStart(".", mcpStateRoot(), projectID)
 		s = &srv{api: api, project: projectID, groups: groups, taskSetup: localTaskCaller,
-			taskState: state, mayTake: &mayTake, local: &localCheckout{dir: ".", root: mcpStateRoot()}}
+			taskState: state, mayTake: &facts.may, holdsRoles: &facts.holds, local: &localCheckout{dir: ".", root: mcpStateRoot()}}
 	}
 	return s.serve(os.Stdin, os.Stdout)
 }
@@ -107,6 +107,9 @@ type srv struct {
 	getenv func(string) string
 	// mayTake caches the hub's may_take_roles for this facade (roles.go).
 	mayTake *bool
+	// holdsRoles caches the hub's holds_roles: a personal session lists
+	// the review record tools only for a role holder (reviews.go).
+	holdsRoles *bool
 }
 
 // newTeamSrv is the facade of a team conversation: no local API client, no
@@ -191,7 +194,7 @@ func (s *srv) handle(ctx context.Context, raw []byte) []byte {
 			tools = append(tools, roles...)
 			return reply(req.ID, map[string]any{"tools": append(tools, guidanceToolDefs...)}, nil)
 		}
-		tools := append(append([]map[string]any{}, toolDefs...), taskSetDefs(s.teamsOn(), nil)...)
+		tools := append(append([]map[string]any{}, toolDefs...), s.personalTaskDefs(ctx)...)
 		tools = append(tools, roles...)
 		if s.local != nil {
 			tools = append(tools, onboardToolDefs...)

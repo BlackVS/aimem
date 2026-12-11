@@ -213,6 +213,18 @@ if [ "$TO_ACCESS" -ge 11 ]; then
   worker_roles | jq -e '.may_take_roles == false' > /dev/null || fail "a token that is not user-scoped may take roles: $(worker_roles)"
   echo "ok: no role held after the upgrade; upgrade-worker is marked on $TO, and its team token still takes no role"
 fi
+if [ "$TO_ACCESS" -ge 12 ] && [ "$TO_SCHEMA" -ge 28 ]; then
+  # Review records (project schema 28, access schema 12): every project has
+  # the empty records table, the task's records read answers an empty list,
+  # and the peer credential table allows review.read.
+  for db in "$STATE"/projects/*/journal.db; do
+    [ "$(sqlite3 -readonly "$db" "SELECT count(*) FROM task_reviews")" = 0 ] || fail "$db holds review records after the upgrade"
+  done
+  api GET "/v1/tasks/$task/reviews" | jq -e '.reviews == []' > /dev/null || fail "$TO's review read of task $task: $(api GET "/v1/tasks/$task/reviews")"
+  sqlite3 -readonly "$STATE/access.db" "SELECT sql FROM sqlite_master WHERE name = 'identity_peer_credentials'" | grep -q "'review.read'" ||
+    fail "the peer credential table does not allow review.read after the upgrade"
+  echo "ok: no review record after the upgrade, the task's records read answers, and review.read credentials are allowed"
+fi
 after_memory=$(api POST "/v1/projects/$P/memories" '{"text":"Written by the tree after the upgrade.","kind":"fact"}' | jq -r '.id')
 
 echo "--- the state copy and the schema"

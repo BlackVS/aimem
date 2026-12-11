@@ -498,7 +498,7 @@ func identityNewForm(cmd string, slots []string, ent map[string]string, extra []
 var identityHubFlags = map[string]bool{"hub": true, "admin-token-file": true, "hub-ca-file": true, "hub-pin": true}
 
 // identityOperations are the operations a peer credential can be issued for.
-var identityOperations = []string{"identity.redeem", "reservation.read", "team.register", "team.read", "board.read", "task.read"}
+var identityOperations = []string{"identity.redeem", "reservation.read", "team.register", "team.read", "board.read", "task.read", "review.read"}
 
 type identityTeam struct {
 	ProfileID string `json:"profile_id"`

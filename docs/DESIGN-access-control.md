@@ -372,6 +372,7 @@ same mechanism:
 | Kind | Removable by a person today | Increment |
 | --- | --- | --- |
 | A task comment | No | This section |
+| A task's review record | No | Done with the records (task 01a263fc): the body only, below |
 | A task's fields | The fields, with `update_task`; every revision stays in `task_history` | M: a history revision and the task's index row |
 | An epic | The fields; `epic_history` keeps revisions | S |
 | A document | `update_doc`; `doc_revisions` keeps revisions | S |
@@ -380,6 +381,28 @@ same mechanism:
 | A collection record | `col_revisions` keeps revisions | S |
 | A team message | No | S |
 | A new comment whose body begins like a change line | Not a change: only the `changed` field tells it apart, so a reader of the body alone can take it for one | S: when a comment is added, refuse or mark a body that begins like a change line |
+
+### Review records (task 01a263fc)
+
+A task's review record is the typed record of one review of a pull request:
+the pull request's URL, the full commit SHA reviewed, the verdict, the
+level, an optional owner-risk line and the body. It is appended only, like a
+comment. The hub stamps the writer (user and token), the aicrew team and the
+context; any writer field in the request is refused.
+
+| Caller | Writes a record | Reads a task's records |
+| --- | --- | --- |
+| A member in a team conversation, any role | Yes, for its own verified team, on a task of a project granted to it, also under another's reservation | Yes, under the team's grant |
+| A user with a role in the team, personal session, ordinary token | Yes, with a grant on the project, read or write; the project must be granted to the team | Yes, with a grant on the project |
+| A user without a role in the team | No: 403 `not_a_team_member`, audited | Yes, with a grant on the project |
+| A user without a grant on the project | No: 404, as the task answers that user | No: 404 |
+| A token whose own scope is read-only | No: 403, not audited | Yes, under its user's grant |
+| A token scoped to another project | No: 404 | No: 404 |
+| The hub administrator | Through `POST /v1/admin/reviews/{rid}/change` only: the body, redacted or edited as a comment's, with the same steps; audited as `task_review.change`. `GET /v1/admin/reviews/{rid}` finds a record without its body | Yes |
+| The team service, `review.read` | No | Its team's granted projects, with each writer's roles in the team as of the read (docs/DESIGN-AIFORGE-IDENTITY-WIRE.md) |
+
+No route changes or deletes a record for anyone else. A role grants no access
+of its own: a personal-session writer needs both the role and the grant.
 
 ## Token Management
 

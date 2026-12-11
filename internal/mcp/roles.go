@@ -85,26 +85,27 @@ const roleProbeTimeout = 5 * time.Second
 // a credential of its own. Anything short of a definite true is false: the
 // tools are then not listed, and the hub still decides a call by name.
 func (s *srv) mayTakeRoles(ctx context.Context) bool {
+	return s.roleFactsOf(ctx).may
+}
+
+// roleFacts are the identity answer's two role facts: whether the user may
+// take a role, and whether it holds one (the review tools' listing).
+type roleFacts struct{ may, holds bool }
+
+// roleFactsOf reads both once per facade, as mayTakeRoles describes.
+func (s *srv) roleFactsOf(ctx context.Context) roleFacts {
 	if s.mayTake != nil {
-		return *s.mayTake
+		return roleFacts{may: *s.mayTake, holds: s.holdsRoles != nil && *s.holdsRoles}
 	}
-	may := false
-	defer func() { s.mayTake = &may }()
-	tasks := s.tasks
-	if tasks == nil {
-		return false
+	var facts roleFacts
+	defer func() { s.mayTake, s.holdsRoles = &facts.may, &facts.holds }()
+	if s.tasks == nil {
+		return facts
 	}
 	ctx, cancel := context.WithTimeout(ctx, roleProbeTimeout)
 	defer cancel()
-	status, body, err := tasks(ctx, "GET", "/v1/access/identity", nil, nil)
-	if err != nil || status != http.StatusOK {
-		return false
-	}
-	var id struct {
-		May bool `json:"may_take_roles"`
-	}
-	may = json.Unmarshal(body, &id) == nil && id.May
-	return may
+	facts = identityRoleFacts(ctx, s.tasks)
+	return facts
 }
 
 // rolePath reports whether METHOD and PATH are one of the role tools'

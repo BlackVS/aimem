@@ -128,7 +128,7 @@ func identityTLS(r *http.Request) bool {
 var identityWireMux = func() *http.ServeMux {
 	m := http.NewServeMux()
 	for _, p := range []string{identityProofPattern, identityRedeemPattern, readReceiptByProofPattern, readReceiptByKeyPattern, readHoldPattern,
-		teamRegisterPattern, teamReadAllPattern, teamReadOnePattern, teamRoleHoldersPattern, boardReadPattern, taskReadPattern} {
+		teamRegisterPattern, teamReadAllPattern, teamReadOnePattern, teamRoleHoldersPattern, boardReadPattern, taskReadPattern, reviewFeedPattern, reviewTaskPattern} {
 		m.HandleFunc(p, func(http.ResponseWriter, *http.Request) {})
 	}
 	return m
@@ -173,6 +173,8 @@ func identityWireRoute(r *http.Request) string {
 		return "board_read"
 	case taskReadPattern:
 		return "task_read"
+	case reviewFeedPattern, reviewTaskPattern:
+		return "review_read"
 	}
 	return ""
 }
@@ -184,7 +186,7 @@ var gateAuthHook func(*http.Request)
 // identityUnauthenticated is the envelope code for a wire request whose bearer
 // is missing, unknown, or not the kind of credential the route requires.
 var identityUnauthenticated = map[string]string{"proof": "invalid_credential", "redeem": "peer_unauthenticated", "read": "peer_unauthenticated",
-	"team_register": "peer_unauthenticated", "team_read": "peer_unauthenticated", "board_read": "peer_unauthenticated", "task_read": "peer_unauthenticated"}
+	"team_register": "peer_unauthenticated", "team_read": "peer_unauthenticated", "board_read": "peer_unauthenticated", "task_read": "peer_unauthenticated", "review_read": "peer_unauthenticated"}
 
 // peerOperationRoutes is the whole surface of a peer credential, by the one
 // operation it permits: redemption's POST shape, or the read scope's three
@@ -192,7 +194,8 @@ var identityUnauthenticated = map[string]string{"proof": "invalid_credential", "
 // peer.
 var peerOperationRoutes = map[string]string{access.PeerOperationRedeem: "redeem", access.PeerOperationReservationRead: "read",
 	access.PeerOperationTeamRegister: "team_register", access.PeerOperationTeamRead: "team_read",
-	access.PeerOperationBoardRead: "board_read", access.PeerOperationTaskRead: "task_read"}
+	access.PeerOperationBoardRead: "board_read", access.PeerOperationTaskRead: "task_read",
+	access.PeerOperationReviewRead: "review_read"}
 
 func peerRouteAllowed(r *http.Request, p access.PeerIdentity) bool {
 	route := peerOperationRoutes[p.Operation]

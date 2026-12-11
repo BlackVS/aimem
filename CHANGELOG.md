@@ -9,12 +9,44 @@ upgrading a fleet.
 The format follows [Keep a Changelog](https://keepachangelog.com/1.1.0/);
 this project does not yet promise semantic versioning. The on-disk schema
 version is tracked separately (`currentSchema` in `internal/store/store.go`,
-currently 27); a binary refuses a database newer than it understands.
+currently 28); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
 ### Added
 
+- **Review records on a task.** A review of a pull request is kept on the
+  task it delivers as a typed record: the pull request's URL, the full
+  commit SHA reviewed, the verdict (`READY_FOR_HUMAN_MERGE`,
+  `RETURN_TO_IMPLEMENTATION` or `REVIEW_COULD_NOT_RUN`), the level, an
+  optional `OWNER-RISK:` line and the body. The hub stamps the writer
+  (user and token), the aicrew team and the context (team conversation
+  with the member's role, or personal session). aimem stores them and
+  counts nothing (docs/KANBAN-QUICKSTART.md, "Review records").
+  - Who writes: every member in a team conversation, for its own team, also
+    on a task another member reserved; in a personal session, a user with
+    an architect or reviewer role in the team and a grant on the project,
+    a read grant being enough. A token whose own scope is read-only writes
+    none. A user without a role is refused `not_a_team_member` and a team
+    not granted the project gets 404, both audited.
+  - `aimem task review add|list` and the MCP tools `add_task_review` and
+    `list_task_reviews`. A personal session lists the two tools only when
+    its user holds a team role at the session's start (the identity
+    answer's new `holds_roles`); a team conversation and the hub's `/mcp`
+    always list them, and by name they work everywhere.
+  - Nobody changes or deletes a record except the hub administrator, who
+    can redact or edit its body only: `aimem admin reviews find|redact|edit`,
+    as for comments, audited as `task_review.change`.
+  - aicrew reads the records of its team's projects with a new peer
+    operation, `review.read`: a feed with a cursor and one task's records,
+    each with the writer's architect and reviewer roles in the team as of
+    the read. `aimem identity peer provision` writes its credential into
+    `aimem-review-read.token`.
+  - New routes: `POST` and `GET /v1/tasks/{id}/reviews`,
+    `GET /v1/tasks/{id}/reviews/{rid}`, `GET /v1/admin/reviews/{rid}`,
+    `POST /v1/admin/reviews/{rid}/change` (admin), and
+    `GET /v1/identity/peers/{service_id}/review-reads/{team_id}` with
+    `…/tasks/{project}/{task_id}` (`review.read`, TLS).
 - **Team roles: architect and reviewer.** The hub administrator assigns a
   user the role architect or reviewer in an aicrew team profile
   (`aimem identity team roles|role-set|role-clear`, over the hub's TLS
@@ -41,6 +73,23 @@ currently 27); a binary refuses a database newer than it understands.
 
 ### Upgrade notes
 
+- **The project schema moves from 27 to 28 and the access schema from 11
+  to 12**, both one way, in the same release as the step from 10 to 11
+  below, so a hub on v0.20.0 takes all three in one upgrade. Project
+  schema 28 adds the table `task_reviews`, empty. Access schema 12
+  rebuilds the peer credential table so its operation check allows
+  `review.read`, keeping every credential with its operation. An older
+  binary still starts on the upgraded state but opens neither store: every
+  access request answers 500 `access store unavailable` (its log: "access
+  schema 12 is newer than supported schema 10"), and each project's store
+  is refused as newer than the binary. To go back, restore the state copy
+  the hub installer made. Upgrade the hub before the clients: an older hub
+  answers the review routes 404, and `aimem task review`, `aimem admin
+  reviews` and the review tools answer "the hub does not support review
+  records: upgrade the hub to a release with review records". An older
+  client against the new hub sees nothing new. After the upgrade, run
+  `aimem identity peer provision` again for aicrew, with the same flags, to
+  issue the `review.read` credential (docs/PILOT-HUB-RUNBOOK.md, step 3).
 - **The access schema moves from 10 to 11**, one way: it adds
   `users.may_take_roles` and the tables `team_roles` and
   `team_role_takings`, with every existing row kept, no user marked and no
