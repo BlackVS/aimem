@@ -46,7 +46,7 @@ const (
 )
 
 // ErrTaskReviewLimit refuses a record past MaxTaskReviews.
-var ErrTaskReviewLimit = fmt.Errorf("the task has %d review records, the most it can hold", MaxTaskReviews)
+var ErrTaskReviewLimit = fmt.Errorf("the task has %d review records, the most it can hold, and nothing removes one: it takes no further review; continue the work on a new task", MaxTaskReviews)
 
 var reviewHeadRE = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 

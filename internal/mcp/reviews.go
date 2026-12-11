@@ -1,10 +1,12 @@
 package mcp
 
 // The review record tools: add_task_review appends a typed review record
-// to a task, list_task_reviews reads a task's records. Both are listed in
-// every mode that has task tools, a team conversation included; the hub
-// decides who may write (a member in its team conversation, or a user
-// holding a role in the team) and stamps the writer.
+// to a task, list_task_reviews reads a task's records. A team conversation
+// and the hub's /mcp always list them; a checkout-bound personal session
+// lists them only when its user held a team role at the session's start
+// (holds_roles). By name they are served everywhere: the hub decides who may
+// write (a member in its team conversation, or a user holding a role in the
+// team) and stamps the writer.
 
 import (
 	"bytes"

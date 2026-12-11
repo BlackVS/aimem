@@ -11260,7 +11260,7 @@
             "description": "Unknown task, no read grant on its project, or the team has no grant on it"
           },
           "409": {
-            "description": "Archived task, 200 records already, or an idempotency key reused with different input"
+            "description": "Archived task, an idempotency key reused with different input, or 200 records already: nothing removes a record, so the task takes no further review and the work continues on a new task"
           },
           "413": {
             "description": "Request body larger than 256 KiB"

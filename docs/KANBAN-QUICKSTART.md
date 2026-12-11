@@ -479,6 +479,11 @@ hub administrator can redact or edit a record's body, as for a comment
 hub flags. Only the body changes. The pull request, head, verdict, level,
 owner risk, writer, team and context stay.
 
+A task holds at most 200 records, and nothing removes one, the hub
+administrator included. Past that the task takes no further review (409),
+so a merge that needs a new record on it stops; nothing counts falsely.
+Continue the work on a new task.
+
 A hub older than review records answers "the hub does not support review
 records: upgrade the hub to a release with review records".
 
