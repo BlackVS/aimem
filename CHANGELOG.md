@@ -96,20 +96,12 @@ the upgrade notes before upgrading a hub.
     its operation;
   - each project's store moves from schema 27 to 28, which adds the table
     `task_reviews`, empty.
-- **An older binary on the upgraded stores** still starts, but opens
-  neither store. Its log refuses each project's store ("database schema
-  v28 is newer than this binary (v27)"). The access store cannot be
-  opened either, and how that shows depends on the caller:
-  - a request with a user token is refused 401, and the log says nothing
-    of the schema: a valid token refused right after a downgrade means
-    this, not a bad token;
-  - an admin request on the access routes answers 500 `access store
-    unavailable`, and the log says "access schema 12 is newer than
-    supported schema 10";
-  - the peer administration routes answer 503 `access store
-    unavailable`, and the log says only that.
-
-  To go back, restore the state copy the hub installer made.
+- **Do not roll back the binary alone.** Both schema steps are one-way,
+  and the previous release cannot open the upgraded stores. If the binary
+  was rolled back, restore the state copy the hub installer made. The sign
+  of this state: on the previous release's binary, `GET /v1/access` with
+  an admin token answers 500 `{"error":"access store unavailable"}`, and
+  the log says "access schema 12 is newer than supported schema 10".
 - **Upgrade the hub before the clients use the new commands.** Against an
   older hub, the new commands say so:
   - `aimem roles`: "the hub does not serve team roles: upgrade the hub to
@@ -118,11 +110,7 @@ the upgrade notes before upgrading a hub.
     support review records: upgrade the hub to a release with review
     records".
 
-  What the older hub itself answers on the new routes: a user token is
-  refused 403 "ordinary token is not authorized for this endpoint", an
-  admin token gets 404, and a team conversation is refused 403
-  `team_operation_unsupported`. From an older hub, each of these means
-  that the hub needs the upgrade, not that a permission is missing.
+  Either message means that the hub needs the upgrade.
 
   An older client against the new hub sees nothing new.
 - **The new peer operation `review.read`.** After the hub upgrade, run
