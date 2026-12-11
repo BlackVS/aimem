@@ -154,6 +154,8 @@ func main() {
 		err = tokenCmd(args)
 	case "access":
 		err = accessCmd(args)
+	case "roles":
+		err = rolesCmd(args)
 	case "permissions":
 		err = permissionsCmd(args)
 	case "identity":
@@ -233,6 +235,8 @@ const mainUsage = `usage: aimem <command> [flags]
   project list               each project's tasks and process state (hub host)
   project id|drop            the namespace forms of project-id
                              and drop-project
+  roles [--json]             your own team roles on the hub (architect,
+                             reviewer), read with the task credential
   sessions   -p <project>    list sessions in a project
   timeline   -p -s [-n]      session event timeline
   latest     -p -s           latest session checkpoint
@@ -621,6 +625,9 @@ func sessionStartCmd(args []string) error {
 	// Opt-in recalled knowledge rides along (FEATURE-PROPOSALS #6);
 	// empty unless .aimem.json sets "session_facts".
 	parts.extra = sessionFactsNotice() + mergePreviewNotice()
+	// The user's team roles on the hub, one bounded read; no line when it
+	// cannot be read.
+	parts.extra += rolesNotice()
 	// The process context for a project whose tasks are on: the handbook
 	// and checklists from the selected Git commit, or an explicit
 	// availability notice (docs/DESIGN-kanban-docs.md). Bounded; never a

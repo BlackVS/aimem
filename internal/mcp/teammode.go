@@ -67,7 +67,9 @@ func teamToolList() []map[string]any {
 	out = append(out, writeReportToolDef)
 	// The reservation writes point to the rule for kept text; it is public
 	// and reads nothing but this binary.
-	return append(out, sessionContextToolDef, writingToolDef)
+	// The member's own team roles, read only; a taking is a personal
+	// session's (roles.go).
+	return append(out, sessionContextToolDef, writingToolDef, roleToolDefs[0])
 }
 
 type teamMode struct {
@@ -248,7 +250,12 @@ func (s *srv) teamToolCall(ctx context.Context, name string, raw []byte) (string
 		if err != nil {
 			return "", err
 		}
-		return string(body), nil
+		return s.withRoles(ctx, body), nil
+	case name == myRolesTool:
+		if err := s.team.ensureReady(ctx); err != nil {
+			return "", err
+		}
+		return s.roleTool(ctx, name, raw)
 	case reservationTools[name]:
 		if err := s.reservationTeamReady(ctx); err != nil {
 			return "", err

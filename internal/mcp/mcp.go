@@ -38,8 +38,9 @@ func Serve(api *http.Client, projectID string, groups []string) error {
 		// A team conversation: nothing personal is probed or served.
 		s = newTeamSrv(path, mcpStateRoot(), projectID)
 	} else {
+		state, mayTake := probeStart(".", mcpStateRoot(), projectID)
 		s = &srv{api: api, project: projectID, groups: groups, taskSetup: localTaskCaller,
-			taskState: probeTaskState(".", mcpStateRoot(), projectID), local: &localCheckout{dir: ".", root: mcpStateRoot()}}
+			taskState: state, mayTake: &mayTake, local: &localCheckout{dir: ".", root: mcpStateRoot()}}
 	}
 	return s.serve(os.Stdin, os.Stdout)
 }
@@ -104,6 +105,8 @@ type srv struct {
 	// getenv reads this process's environment for the session's name and
 	// session id (messages.go); nil is os.Getenv.
 	getenv func(string) string
+	// mayTake caches the hub's may_take_roles for this facade (roles.go).
+	mayTake *bool
 }
 
 // newTeamSrv is the facade of a team conversation: no local API client, no
@@ -172,10 +175,12 @@ func (s *srv) handle(ctx context.Context, raw []byte) []byte {
 		if s.team != nil {
 			return reply(req.ID, map[string]any{"tools": memberToolList()}, nil)
 		}
+		roles := s.roleDefs(ctx)
 		// The public team guidance is listed for every caller a facade
 		// admits: it reads nothing but this binary.
 		if s.tasksOnly {
 			tools := append(taskSetDefs(s.teamsOn(), reservationHolderTools), scopedKnowledgeToolDefs...)
+			tools = append(tools, roles...)
 			return reply(req.ID, map[string]any{"tools": append(tools, guidanceToolDefs...)}, nil)
 		}
 		if s.taskState == taskStateDisabled {
@@ -183,9 +188,11 @@ func (s *srv) handle(ctx context.Context, raw []byte) []byte {
 			// tasks on the hub.
 			tools := append(append([]map[string]any{}, toolDefs...), s.messageTools()...)
 			tools = append(tools, taskToolDef(reviewGatesTool))
+			tools = append(tools, roles...)
 			return reply(req.ID, map[string]any{"tools": append(tools, guidanceToolDefs...)}, nil)
 		}
 		tools := append(append([]map[string]any{}, toolDefs...), taskSetDefs(s.teamsOn(), nil)...)
+		tools = append(tools, roles...)
 		if s.local != nil {
 			tools = append(tools, onboardToolDefs...)
 			tools = append(tools, processToolDefs...)
@@ -409,6 +416,9 @@ func (s *srv) toolCall(ctx context.Context, req rpcRequest) []byte {
 		text, err = s.teamToolCall(ctx, head.Name, head.Arguments)
 	case isGuidanceTool(head.Name):
 		text, err = guidanceTool(head.Name, head.Arguments)
+	case isRoleTool(head.Name):
+		// No project is read: served whether or not its tasks are on.
+		text, err = s.roleTool(ctx, head.Name, head.Arguments)
 	case (isTaskTool(head.Name) && head.Name != reviewGatesTool || isOnboardTool(head.Name) || isProcessTool(head.Name)) && s.taskState == taskStateDisabled:
 		// Hidden tools stay hidden when called by name.
 		err = errors.New("tasks are not enabled for this project (as of this session's start); an admin enables them on the hub, then restart the session")

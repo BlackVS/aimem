@@ -115,7 +115,7 @@ func OpenExisting(root string) (*Store, error) {
 }
 
 // accessSchema is the access database version this binary writes.
-const accessSchema = 10
+const accessSchema = 11
 
 func (s *Store) migrate() error {
 	var current int
@@ -358,6 +358,36 @@ PRAGMA user_version=9;`); err != nil {
 		// the kind existed let its user write, so it stays a write grant.
 		if _, err := tx.Exec(`ALTER TABLE grants ADD COLUMN access TEXT NOT NULL DEFAULT 'write' CHECK(access IN ('read','write'));
 PRAGMA user_version=10;`); err != nil {
+			return err
+		}
+		version = 10
+	}
+	if version == 10 {
+		// Team roles (architect, reviewer): assigned to a user in an aicrew
+		// team profile by the hub administrator, or taken for a time by a
+		// user the administrator marked may_take_roles. One-way: an older
+		// binary refuses this schema.
+		if _, err := tx.Exec(`ALTER TABLE users ADD COLUMN may_take_roles INTEGER NOT NULL DEFAULT 0 CHECK(may_take_roles IN (0,1));
+CREATE TABLE team_roles(
+ profile_id TEXT NOT NULL REFERENCES team_access_profiles(id),
+ user_id TEXT NOT NULL REFERENCES users(id),
+ role TEXT NOT NULL CHECK(role IN ('architect','reviewer')),
+ assigned_by TEXT NOT NULL,
+ assigned_at INTEGER NOT NULL,
+ PRIMARY KEY(profile_id,user_id,role));
+CREATE TABLE team_role_takings(
+ id TEXT PRIMARY KEY,
+ profile_id TEXT NOT NULL REFERENCES team_access_profiles(id),
+ user_id TEXT NOT NULL REFERENCES users(id),
+ role TEXT NOT NULL CHECK(role IN ('architect','reviewer')),
+ taken_by_token TEXT NOT NULL,
+ taken_at INTEGER NOT NULL,
+ until INTEGER NOT NULL,
+ ended_at INTEGER,
+ ended_by TEXT);
+CREATE INDEX team_role_takings_user ON team_role_takings(user_id, until);
+CREATE INDEX team_role_takings_profile ON team_role_takings(profile_id, until);
+PRAGMA user_version=11;`); err != nil {
 			return err
 		}
 	}

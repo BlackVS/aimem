@@ -131,14 +131,17 @@ var ordinaryRoutes = func() map[string]bool {
 	maps.Copy(m, knowledgeRoute)
 	m["POST /mcp"] = true
 	m["GET /v1/projects"] = true
-	m["GET /v1/projects/{p}/process"] = true // the selected process reference; the handler requires a grant on the project, history and the selector are admin reads
-	m[repositoryReadRoute] = true            // the project's repository; the handler requires a grant on the project
-	m[reviewGatesReadRoute] = true           // the project's review gates; the handler requires a grant on the project
-	m[processSetReadRoute] = true            // the stored process set; the handler requires a grant on the project
-	m[skillsIndexReadRoute] = true           // the imported skills sets and the effective skills; the handler requires a grant on the project
-	m[skillsSetReadRoute] = true             // one skills set's files; the handler requires a grant on the project
-	m["GET /v1/access/directory"] = true     // id, kind, name, enabled of every user and group: what the board labels assignees with
-	m["POST /v1/identity/proofs"] = true     // identity.v1 proof receipt: the handler requires a live user-scoped token and TLS
+	m["GET /v1/projects/{p}/process"] = true         // the selected process reference; the handler requires a grant on the project, history and the selector are admin reads
+	m[repositoryReadRoute] = true                    // the project's repository; the handler requires a grant on the project
+	m[reviewGatesReadRoute] = true                   // the project's review gates; the handler requires a grant on the project
+	m[processSetReadRoute] = true                    // the stored process set; the handler requires a grant on the project
+	m[skillsIndexReadRoute] = true                   // the imported skills sets and the effective skills; the handler requires a grant on the project
+	m[skillsSetReadRoute] = true                     // one skills set's files; the handler requires a grant on the project
+	m["GET /v1/access/directory"] = true             // id, kind, name, enabled of every user and group: what the board labels assignees with
+	m["POST /v1/identity/proofs"] = true             // identity.v1 proof receipt: the handler requires a live user-scoped token and TLS
+	m["GET /v1/access/roles"] = true                 // the caller's own team roles: the handler answers only for the caller's user
+	m["POST /v1/access/roles/takings"] = true        // a role taken for a time: the store requires the administrator's mark and a shared grant
+	m["DELETE /v1/access/roles/takings/{id}"] = true // the caller's own taking only
 	return m
 }()
 

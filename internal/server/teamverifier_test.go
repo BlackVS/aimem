@@ -177,6 +177,9 @@ func TestTeamRoutesAreTheApprovedMatrix(t *testing.T) {
 		// The pilot's knowledge reads (19d8).
 		"GET /v1/projects/{p}/memories/recall", "GET /v1/projects/{p}/docs", "GET /v1/projects/{p}/docs/{name}",
 	}
+	// The member's own team roles, read only (session_context reports them);
+	// a taking is never a team route.
+	want = append(want[:1], append([]string{"GET /v1/access/roles"}, want[1:]...)...)
 	if !reflect.DeepEqual(teamRoutes, want) {
 		t.Fatalf("teamRoutes changed without review: %v", teamRoutes)
 	}

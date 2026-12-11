@@ -1074,29 +1074,41 @@ var taskCheckTimeout = 5 * time.Second
 // hub unreachable, a non-200, or a hub too old to say. Bounded so a slow
 // hub cannot hold the session start.
 func probeTaskState(dir, root, project string) string {
+	state, _ := probeStart(dir, root, project)
+	return state
+}
+
+// probeStart is probeTaskState and, from the same identity answer, whether
+// the credential's user may take a team role (roles.go): anything short of
+// a definite true is false.
+func probeStart(dir, root, project string) (state string, mayTake bool) {
 	if project == "" {
-		return taskStateUnknown
+		return taskStateUnknown, false
 	}
 	call, err := taskCallerIn(dir, root)
 	if err != nil {
-		return taskStateUnknown
+		return taskStateUnknown, false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), taskCheckTimeout)
 	defer cancel()
 	status, body, err := call(ctx, "GET", "/v1/access/identity?project="+url.QueryEscape(project), nil, nil)
 	if err != nil || status != http.StatusOK {
-		return taskStateUnknown
+		return taskStateUnknown, false
 	}
 	var id struct {
 		TasksEnabled *bool `json:"tasks_enabled"`
+		MayTakeRoles bool  `json:"may_take_roles"`
 	}
-	if json.Unmarshal(body, &id) != nil || id.TasksEnabled == nil {
-		return taskStateUnknown
+	if json.Unmarshal(body, &id) != nil {
+		return taskStateUnknown, false
 	}
-	if *id.TasksEnabled {
-		return taskStateEnabled
+	switch {
+	case id.TasksEnabled == nil:
+		return taskStateUnknown, id.MayTakeRoles
+	case *id.TasksEnabled:
+		return taskStateEnabled, id.MayTakeRoles
 	}
-	return taskStateDisabled
+	return taskStateDisabled, id.MayTakeRoles
 }
 
 // taskCallerIn resolves dir's hub binding strictly: a .aimem.json that

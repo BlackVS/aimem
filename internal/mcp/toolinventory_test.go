@@ -41,6 +41,8 @@ func toolGroup(name string) string {
 	case "recall_memory", "remember", "forget_memory", "review_memories", "confirm_memory", "search_journal",
 		"get_design_doc", "list_docs", "read_doc", "update_doc", "list_records", "get_record", "put_record":
 		return "knowledge"
+	case "my_roles", "take_team_role", "end_team_role":
+		return "roles"
 	case "list_tasks", "search_tasks", "get_task", "create_task", "update_task", "project_repository", "project_review_gates", "triage_task",
 		"get_task_history", "list_task_comments", "get_task_comment", "add_task_comment",
 		"list_epics", "get_epic", "create_epic", "update_epic",
@@ -69,6 +71,8 @@ var inventoryConfigs = []inventoryConfig{
 	{"personal, no checkout", func(*testing.T) *srv { return &srv{taskState: taskStateEnabled} }},
 	{"personal, tasks disabled", func(*testing.T) *srv { return &srv{taskState: taskStateDisabled} }},
 	{"tasks-only", func(*testing.T) *srv { return &srv{tasksOnly: true} }},
+	// A user the administrator marked: the two taking tools are listed.
+	{"tasks-only, may take roles", func(*testing.T) *srv { may := true; return &srv{tasksOnly: true, mayTake: &may} }},
 	{"tasks-only, tools=teams", func(*testing.T) *srv { return &srv{tasksOnly: true, teamsByURL: true} }},
 	{"team member", func(*testing.T) *srv { return &srv{team: &teamMode{}} }},
 }
@@ -105,20 +109,21 @@ func wantSets() map[string]map[string]bool {
 		return out
 	}
 	entry := []string{"team_setup", "team_continue", "team_context", "team_list"}
-	standalone := set([]string{"knowledge", "tasks"}, append(entry, "writing_rule", "process_context", "process_numbers")...)
-	tasksOnly := set([]string{"tasks"}, "recall_memory", "list_docs", "read_doc", "writing_rule", "team_context", "team_list",
+	standalone := set([]string{"knowledge", "tasks"}, append(entry, "writing_rule", "process_context", "process_numbers", "my_roles")...)
+	tasksOnly := set([]string{"tasks"}, "my_roles", "recall_memory", "list_docs", "read_doc", "writing_rule", "team_context", "team_list",
 		"task_reservation_status", "task_reservation_release", "task_reservation_finalize")
 	work := teamWorkToolNames()
 	return map[string]map[string]bool{
-		"standalone":              standalone,
-		"standalone, named":       with(standalone, "send", "find"),
-		"teams":                   with(standalone, work...),
-		"tasks-only":              tasksOnly,
-		"tasks-only, tools=teams": with(tasksOnly, work...),
+		"standalone":                 standalone,
+		"standalone, named":          with(standalone, "send", "find"),
+		"teams":                      with(standalone, work...),
+		"tasks-only":                 tasksOnly,
+		"tasks-only, may take roles": with(tasksOnly, "take_team_role", "end_team_role"),
+		"tasks-only, tools=teams":    with(tasksOnly, work...),
 		"team member": {"list_tasks": true, "search_tasks": true, "get_task": true, "get_task_history": true, "list_task_comments": true,
 			"get_task_comment": true, "add_task_comment": true, "triage_task": true, "project_repository": true, "project_review_gates": true, "list_epics": true,
 			"get_epic": true, "list_features": true, "recall_memory": true, "list_docs": true, "read_doc": true,
-			"writing_rule": true, "session_context": true, "write_report": true},
+			"writing_rule": true, "session_context": true, "write_report": true, "my_roles": true},
 	}
 }
 

@@ -415,7 +415,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Identity including ordinary token scope (user, project or read-only), task_read (granted-projects: an ordinary token reads the tasks, comments, history and epics of the projects its user holds a grant on, a read-only-scope token included; a project or task without a grant answers 404 as if it did not exist), task_write scope/grant eligibility, and separate tasks_enabled setting; an ordinary token also receives its own label and expires_at (RFC 3339), which a client records to name the token if the hub later refuses it"
+            "description": "Identity including ordinary token scope (user, project or read-only), task_read (granted-projects: an ordinary token reads the tasks, comments, history and epics of the projects its user holds a grant on, a read-only-scope token included; a project or task without a grant answers 404 as if it did not exist), task_write scope/grant eligibility, and separate tasks_enabled setting; an ordinary token also receives its own label and expires_at (RFC 3339), which a client records to name the token if the hub later refuses it, and may_take_roles: true only when the administrator marked the user to take a team role for a time and the token is user-scoped, which decides whether a client lists the tools take_team_role and end_team_role (the hub checks again on every taking)"
           },
           "401": {
             "description": "Invalid, expired, revoked or disabled credential"
@@ -10721,6 +10721,463 @@
           },
           "404": {
             "description": "Unknown project or epic"
+          }
+        }
+      }
+    },
+    "/v1/access/users/{id}/role-taking": {
+      "put": {
+        "summary": "Mark a user as allowed to take a team role for a time",
+        "description": "Admin only. A marked user may take the role architect or reviewer for 1 to 1440 minutes through POST /v1/access/roles/takings (the MCP tool take_team_role), in a team that grants a project the user holds a grant on. Unmarking ends no taking already made. Audited as user.may_take_roles.<true|false>.",
+        "x-role": "admin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "allowed"
+                ],
+                "properties": {
+                  "allowed": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{user_id, may_take_roles}"
+          },
+          "404": {
+            "description": "user_not_found"
+          }
+        }
+      }
+    },
+    "/v1/access/roles": {
+      "get": {
+        "summary": "The caller's own team roles",
+        "description": "Ordinary user tokens may call this route; it answers only for the caller's user: every role (architect, reviewer) the user holds in every enabled team, assigned by the administrator or taken and unexpired, with the team's service, ID and name, and whether the user may take a role (may_take_roles). Another credential kind is refused with 403. Also served in a verified aicrew team context (session_context reports the roles there); a taking is not.",
+        "x-role": "writer",
+        "responses": {
+          "200": {
+            "description": "{user_id, roles:[{service_id, team_id, team_name, user_id, role, source, by, since, until?, taking_id?}], may_take_roles}"
+          },
+          "403": {
+            "description": "not a user token"
+          }
+        },
+        "x-team-mode": "Team mode: served to a verified session, over TLS terminated by the hub, with the session's user's own roles in every enabled team (session_context marks this conversation's team). The two taking routes are not team routes: a taking is refused in team mode. Refusals use the envelope with active_mode team: context_unavailable (503, retryable), context_stale, identity_mismatch."
+      }
+    },
+    "/v1/access/roles/takings": {
+      "post": {
+        "summary": "Take a team role for a time",
+        "description": "Ordinary user tokens may call this route. Only a user the administrator marked (PUT /v1/access/users/{id}/role-taking) may take a role, with its own live user-scoped token; any other user is refused with 403 role_taking_not_allowed. The team must be enabled and grant a project the user holds a grant on, else 404 team_not_found (the same answer as an unknown team). minutes is 1 to 1440. A role the user already holds in the team is returned with created false and nothing is written. Audited as team_role.take.<outcome>.",
+        "x-role": "writer",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "service_id",
+                  "team_id",
+                  "role",
+                  "minutes"
+                ],
+                "properties": {
+                  "service_id": {
+                    "type": "string"
+                  },
+                  "team_id": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": [
+                      "architect",
+                      "reviewer"
+                    ]
+                  },
+                  "minutes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1440
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{role, created}"
+          },
+          "400": {
+            "description": "role_unknown or invalid_request"
+          },
+          "403": {
+            "description": "role_taking_not_allowed"
+          },
+          "404": {
+            "description": "team_not_found"
+          }
+        }
+      }
+    },
+    "/v1/access/roles/takings/{id}": {
+      "delete": {
+        "summary": "End a taken role before its time",
+        "description": "A user token ends only its own user's taking; the administrator ends any. A taking that is unknown, another user's, ended or expired is 404 role_taking_not_found. Audited as team_role.end.",
+        "x-role": "writer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{taking_id, ended}"
+          },
+          "404": {
+            "description": "role_taking_not_found"
+          }
+        }
+      }
+    },
+    "/v1/identity/peers/{service_id}/teams/{team_id}/roles": {
+      "get": {
+        "summary": "Who holds a team role in a team profile",
+        "description": "Admin only. Every assigned role, and every taken role that has neither ended nor expired, of enabled users in the profile; a disabled profile has none. Requires TLS terminated by this hub: plain HTTP, a TLS-terminating proxy and the unix socket are refused with tls_required, and forwarded headers never count. Not exposed as an MCP tool.",
+        "x-role": "admin",
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{service_id, team_id, holders}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "service_id": {
+                      "type": "string"
+                    },
+                    "team_id": {
+                      "type": "string"
+                    },
+                    "holders": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "user_id": {
+                            "type": "string"
+                          },
+                          "user_name": {
+                            "type": "string"
+                          },
+                          "role": {
+                            "type": "string",
+                            "enum": [
+                              "architect",
+                              "reviewer"
+                            ]
+                          },
+                          "source": {
+                            "type": "string",
+                            "enum": [
+                              "assigned",
+                              "taken"
+                            ]
+                          },
+                          "since": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "until": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "taking_id": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "team_not_found"
+          }
+        },
+        "x-requires-tls": true
+      }
+    },
+    "/v1/identity/peers/{service_id}/teams/{team_id}/roles/{user_id}": {
+      "put": {
+        "summary": "Assign a user's team roles",
+        "description": "Admin only: the only way a role is assigned. Replaces the roles the administrator assigned to the user in the profile with the given set (an empty list revokes every one); takings are not touched. The profile must exist and be enabled (404 team_not_found, 409 profile_disabled) and the user must exist and, for a non-empty set, be enabled (404 user_not_found, 409 user_disabled). Audited as team_roles.set. Requires TLS terminated by this hub: plain HTTP, a TLS-terminating proxy and the unix socket are refused with tls_required, and forwarded headers never count. Not exposed as an MCP tool.",
+        "x-role": "admin",
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "roles"
+                ],
+                "properties": {
+                  "roles": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "architect",
+                        "reviewer"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{user_id, previous, roles}"
+          },
+          "400": {
+            "description": "role_unknown or invalid_request"
+          },
+          "404": {
+            "description": "team_not_found or user_not_found"
+          },
+          "409": {
+            "description": "profile_disabled or user_disabled"
+          }
+        },
+        "x-requires-tls": true
+      },
+      "delete": {
+        "summary": "Revoke every role the administrator assigned to a user in a team profile",
+        "description": "Admin only. The same as PUT with an empty list. Requires TLS terminated by this hub: plain HTTP, a TLS-terminating proxy and the unix socket are refused with tls_required, and forwarded headers never count. Not exposed as an MCP tool.",
+        "x-role": "admin",
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{user_id, previous, roles}"
+          },
+          "404": {
+            "description": "team_not_found or user_not_found"
+          },
+          "409": {
+            "description": "profile_disabled"
+          }
+        },
+        "x-requires-tls": true
+      }
+    },
+    "/v1/identity/peers/{service_id}/team-reads/{team_id}/roles": {
+      "get": {
+        "summary": "identity.v1 team.read: who holds a team role in one of the calling peer's teams",
+        "description": "identity.v1 team.read: only an aimem_peer_ credential issued for team.read, for the path's service, may call this; every other credential is refused with peer_forbidden. Answers who holds a team role (architect, reviewer) in one of the calling peer's own teams: each holder's user ID and name, the role, its source (assigned by the hub administrator, or taken for a time) and, for a taking, its end. Read only: the team service assigns no role. A disabled profile is answered with enabled false and no holders. Audited as team.read.roles. Requires TLS terminated by this hub (plain HTTP, a TLS-terminating proxy and the unix socket are refused with tls_required) and X-Aimem-Identity-Version: 1. Bounded with the read scope at 60 calls per minute per credential (rate_limited). Not exposed as an MCP tool. An unknown team ID, or another peer's team, is answered not_found.",
+        "x-role": "writer",
+        "x-identity-auth": "peer",
+        "x-requires-tls": true,
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Aimem-Identity-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{team_id, enabled, holders}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "team_id": {
+                      "type": "string"
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "holders": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "user_id": {
+                            "type": "string"
+                          },
+                          "user_name": {
+                            "type": "string"
+                          },
+                          "role": {
+                            "type": "string",
+                            "enum": [
+                              "architect",
+                              "reviewer"
+                            ]
+                          },
+                          "source": {
+                            "type": "string",
+                            "enum": [
+                              "assigned",
+                              "taken"
+                            ]
+                          },
+                          "since": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "until": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "taking_id": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found"
+          },
+          "401": {
+            "description": "peer_unauthenticated"
+          },
+          "403": {
+            "description": "tls_required or peer_forbidden"
+          },
+          "429": {
+            "description": "rate_limited"
           }
         }
       }

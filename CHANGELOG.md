@@ -13,6 +13,43 @@ currently 27); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Added
+
+- **Team roles: architect and reviewer.** The hub administrator assigns a
+  user the role architect or reviewer in an aicrew team profile
+  (`aimem identity team roles|role-set|role-clear`, over the hub's TLS
+  listener). A role grants no access of its own. A user the administrator
+  marks (`aimem access role-taking --allowed on`) may also take a role for
+  at most 24 hours from the user's own session, in a team that is granted a
+  project the user holds a grant on. A team conversation never takes one:
+  the hub refuses the taking routes there.
+  - A user reads its own roles with `aimem roles` and the MCP tool
+    `my_roles`. A personal session's start names them in one line (one
+    bounded hub read; no line when it cannot be read). In a team
+    conversation `session_context` reports them, marking its own team.
+  - The MCP tools `take_team_role` and `end_team_role` are listed only for a
+    marked user; called by name otherwise, the hub refuses them.
+    `/v1/access/identity` answers `may_take_roles`.
+  - aicrew reads who holds a role in its own team with the `team.read`
+    credential: `GET /v1/identity/peers/{service_id}/team-reads/{team_id}/roles`.
+  - New routes: `GET /v1/identity/peers/{service_id}/teams/{team_id}/roles`,
+    `PUT` and `DELETE …/roles/{user_id}` (admin, TLS),
+    `PUT /v1/access/users/{id}/role-taking` (admin), `GET /v1/access/roles`,
+    `POST /v1/access/roles/takings` and
+    `DELETE /v1/access/roles/takings/{id}` (a user's own token).
+
+### Upgrade notes
+
+- **The access schema moves from 10 to 11**, one way: it adds
+  `users.may_take_roles` and the tables `team_roles` and
+  `team_role_takings`, with every existing row kept, no user marked and no
+  role held. An older binary still starts on the upgraded store but answers
+  every access request 500 `access store unavailable` (its log: "access
+  schema 11 is newer than supported schema 10"); to go back, restore the
+  state copy the hub installer made. Upgrade the hub before the clients: an older hub answers the role routes 404, which
+  `aimem roles` and the role tools report as "upgrade the hub", and a
+  personal session start then has no roles line.
+
 ## [0.20.0] — 2026-12-10
 
 A minor release: a project's review gates on the hub, with a new route
