@@ -84,7 +84,10 @@ the upgrade notes before upgrading a hub.
 ### Upgrade notes
 
 - **Two one-way schema steps, in one upgrade.** A hub on v0.20.0 takes
-  both when it starts v0.21.0:
+  both after it runs v0.21.0. Each project's store moves when the hub's
+  start opens it to scan its tasks; the access store moves when it is
+  first opened, at the first request that needs it, so a successful start
+  alone does not show access schema 12 on disk:
   - the access store moves from schema 10 to 12. Schema 11 adds
     `users.may_take_roles` and the tables `team_roles` and
     `team_role_takings`, with every existing row kept, no user marked and
@@ -94,19 +97,32 @@ the upgrade notes before upgrading a hub.
   - each project's store moves from schema 27 to 28, which adds the table
     `task_reviews`, empty.
 - **An older binary on the upgraded stores** still starts, but opens
-  neither store. Every access request answers 500 `access store
-  unavailable` (its log: "access schema 12 is newer than supported schema
-  10"), and each project's store is refused as newer than the binary. To
-  go back, restore the state copy the hub installer made.
-- **Upgrade the hub before the clients use the new commands.**
-  - An older hub answers the role routes 404. `aimem roles` and the role
-    tools report that as "upgrade the hub", and a personal session's start
-    then has no roles line.
-  - An older hub answers the review routes 404. `aimem task review`,
-    `aimem admin reviews` and the review tools answer "the hub does not
-    support review records: upgrade the hub to a release with review
-    records".
-  - An older client against the new hub sees nothing new.
+  neither store. Each project's store is refused as newer than the
+  binary. The access store cannot be opened, and how that shows depends
+  on the caller:
+  - a request with a user token is refused 401, as unauthenticated, and
+    the log says nothing of the schema: a valid token refused right after
+    a downgrade means this, not a bad token;
+  - an admin request answers 500 `access store unavailable` (503 on the
+    peer administration routes), and the log says "access schema 12 is
+    newer than supported schema 10".
+
+  To go back, restore the state copy the hub installer made.
+- **Upgrade the hub before the clients use the new commands.** What an
+  older hub answers depends on the caller:
+  - in a personal session it answers the role and the review routes 404.
+    `aimem roles` and the role tools then say "the hub does not serve team
+    roles (upgrade the hub to a release with team roles)", and the
+    session's start has no roles line. `aimem task review`, `aimem admin
+    reviews` and the review tools say "the hub does not support review
+    records: upgrade the hub to a release with review records";
+  - in a team conversation its team gate refuses both route families 403
+    `team_operation_unsupported`. The review tools turn that into the same
+    upgrade message. The role tools pass the hub's refusal on as it is:
+    against an older hub, `team_operation_unsupported` from a role tool
+    also means "upgrade the hub".
+
+  An older client against the new hub sees nothing new.
 - **The new peer operation `review.read`.** After the hub upgrade, run
   `aimem identity peer provision` again for aicrew, with the same service,
   `--endpoint`, trust flag and `--output-dir`. It issues the `review.read`
@@ -116,7 +132,8 @@ the upgrade notes before upgrading a hub.
   - The administrator lists, assigns and clears roles with `aimem identity
     team roles|role-set|role-clear`, over the hub's TLS listener.
   - The administrator marks the users who may take a role themselves with
-    `aimem access role-taking --allowed on|off`.
+    `aimem access role-taking --user-name NAME --allowed on|off` (or
+    `--user-id ID`).
   - A user reads its own roles with `aimem roles`.
 
 ## [0.20.0] — 2026-12-10
