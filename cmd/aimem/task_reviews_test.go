@@ -81,6 +81,17 @@ func TestTaskReviewCLI(t *testing.T) {
 	if k1, k2 := calls[1]["idempotency_key"], calls[2]["idempotency_key"]; k1 == "" || k1 == k2 {
 		t.Fatalf("generated keys: %v %v", k1, k2)
 	}
+	// A flag given empty goes to the hub as given (D5: a team conversation
+	// refuses a selector that is present); one not given is not sent.
+	if _, err := run("review", "add", "--task", "01a2", "--pr", "u", "--head", "h", "--verdict", "v", "--level", "l", "--body-file", body, "--team", "", "--service", ""); err != nil {
+		t.Fatal(err)
+	}
+	if a := calls[len(calls)-1]; a["team_id"] != "" || a["service_id"] != "" || a["owner_risk"] != nil || a["attempt_id"] != nil {
+		t.Fatalf("empty flags: %v", a)
+	}
+	if _, ok := calls[1]["team_id"]; ok {
+		t.Fatalf("a flag not given was sent: %v", calls[1])
+	}
 	out, err = run("review", "list", "--task", "01a2")
 	if err != nil || !strings.Contains(out, "#1 r0  RETURN_TO_IMPLEMENTATION medium") || !strings.Contains(out, "(team worker)") || !strings.Contains(out, "(redacted)") {
 		t.Fatalf("list: %v\n%s", err, out)

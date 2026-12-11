@@ -181,6 +181,32 @@ func TestReviewCommandTeam(t *testing.T) {
 			t.Fatalf("%s against v0.20.0's team gate: %v", name, err)
 		}
 	}
+	// D5 through the team tool: a selector the call carries reaches the hub
+	// as given, "" and null too, so the hub refuses it (its 400 and the
+	// absent record are TestTaskReviewTeamMode's, on the same bodies).
+	var bodies []string
+	h.custom = func(w http.ResponseWriter, r *http.Request, _ string) bool {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/tasks/t-1/reviews" {
+			return false
+		}
+		raw, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(raw))
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"error":"service_id and team_id: a team conversation writes for its own verified team; leave them out"}`))
+		return true
+	}
+	for _, c := range []struct{ arg, want string }{
+		{`"team_id":""`, `"team_id":""`}, {`"team_id":null`, `"team_id":null`},
+		{`"service_id":""`, `"service_id":""`}, {`"Service_ID":null`, `"service_id":null`},
+	} {
+		bodies = nil
+		raw := `{"id":"t-1","pull_request":"https://forge.example/o/r/pull/1","head":"` + strings.Repeat("ab", 20) +
+			`","verdict":"READY_FOR_HUMAN_MERGE","level":"high","body":"x","idempotency_key":"k-sel",` + c.arg + `}`
+		_, err := s.teamToolCall(context.Background(), addReviewTool, []byte(raw))
+		if err == nil || !strings.Contains(err.Error(), "leave them out") || len(bodies) != 1 || !strings.Contains(bodies[0], c.want) {
+			t.Fatalf("%s through the team tool: %v (sent %v)", c.arg, err, bodies)
+		}
+	}
 	before := len(h.requests())
 	t.Setenv("AIMEM_STATE_DIR", t.TempDir())
 	t.Setenv(teamsession.EnvVar, filepath.Join(t.TempDir(), "missing-session.json"))

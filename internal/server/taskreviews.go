@@ -143,8 +143,7 @@ func (s *Server) reviewWriter(w http.ResponseWriter, r *http.Request, project st
 		return store.ReviewTeam{}, store.ReviewContext{}, false
 	}
 	wantService, wantTeam := body.ServiceID.v, body.TeamID.v
-	subject := fmt.Sprintf("%s project=%s task=%s", reviewSelectorSubject(db, wantService, wantTeam), project, r.PathValue("id"))
-	refuse := func(status int, code string, err error) (store.ReviewTeam, store.ReviewContext, bool) {
+	refuse := func(status int, code, subject string, err error) (store.ReviewTeam, store.ReviewContext, bool) {
 		if aerr := db.RecordTeamRequest(actor, "task_review.write.refused."+code, subject); aerr != nil {
 			s.log.Error("task review audit", "code", code, "err", aerr)
 		}
@@ -166,21 +165,23 @@ func (s *Server) reviewWriter(w http.ResponseWriter, r *http.Request, project st
 	}
 	switch len(teams) {
 	case 0:
-		return refuse(http.StatusForbidden, "not_a_team_member", errNotATeamMember)
+		// The registry is read for the audit row only here, on the refusal.
+		return refuse(http.StatusForbidden, "not_a_team_member",
+			fmt.Sprintf("%s project=%s task=%s", reviewSelectorSubject(db, wantService, wantTeam), project, r.PathValue("id")), errNotATeamMember)
 	case 1:
 	default:
 		s.fail(w, http.StatusBadRequest, errors.New("service_id and team_id: the caller holds roles in more than one team; name the team the record is for"))
 		return store.ReviewTeam{}, store.ReviewContext{}, false
 	}
 	team := slices.Collect(maps.Keys(teams))[0]
-	subject = fmt.Sprintf("service=%s team=%s project=%s task=%s", team.ServiceID, team.TeamID, project, r.PathValue("id"))
+	subject := fmt.Sprintf("service=%s team=%s project=%s task=%s", team.ServiceID, team.TeamID, project, r.PathValue("id"))
 	granted, err := s.teamGrantsProject(db, team, project)
 	if err != nil {
 		s.fail(w, http.StatusServiceUnavailable, errors.New("access store unavailable"))
 		return store.ReviewTeam{}, store.ReviewContext{}, false
 	}
 	if !granted {
-		return refuse(http.StatusNotFound, "not_found", store.ErrTaskNotFound)
+		return refuse(http.StatusNotFound, "not_found", subject, store.ErrTaskNotFound)
 	}
 	return team, store.ReviewContext{Mode: store.ReviewModePersonal}, true
 }
@@ -203,7 +204,10 @@ func reviewSelectorSubject(db *access.Store, serviceID, teamID string) string {
 		if serviceID != "" {
 			service = serviceID
 		}
-		if _, err := db.TeamProfileByKey(p.ServiceID, teamID); teamID != "" && err == nil {
+		if teamID == "" {
+			continue
+		}
+		if _, err := db.TeamProfileByKey(p.ServiceID, teamID); err == nil {
 			team = teamID
 		}
 	}

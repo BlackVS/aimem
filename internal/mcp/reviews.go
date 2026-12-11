@@ -93,15 +93,38 @@ func callReviewTool(name string, raw json.RawMessage, call func(method, path str
 	}
 	body := map[string]any{"pull_request": a.PullRequest, "subject": map[string]any{"kind": "head", "value": a.Head},
 		"verdict": a.Verdict, "level": a.Level, "body": a.Body}
+	// An empty owner risk line carries nothing: "" and null mean none.
 	if a.OwnerRisk != "" {
 		body["owner_risk"] = map[string]any{"line": a.OwnerRisk}
 	}
+	// Any other optional argument the caller gave goes to the hub as given,
+	// "" and null included, so the hub decides it: a team conversation
+	// refuses a selector that is present at all (D5).
 	for k, v := range map[string]string{"attempt_id": a.AttemptID, "service_id": a.ServiceID, "team_id": a.TeamID} {
-		if v != "" {
+		switch present, null := reviewArgGiven(raw, k); {
+		case !present:
+		case null:
+			body[k] = nil
+		default:
 			body[k] = v
 		}
 	}
 	return call("POST", "/v1/tasks/"+id+"/reviews", body, a.IdempotencyKey)
+}
+
+// reviewArgGiven reports whether the arguments carry KEY, matched as the JSON
+// decoder matches a field (in any case), and whether its value is null.
+func reviewArgGiven(raw json.RawMessage, key string) (present, null bool) {
+	var args map[string]json.RawMessage
+	if json.Unmarshal(raw, &args) != nil {
+		return false, false
+	}
+	for k, v := range args {
+		if strings.EqualFold(k, key) {
+			return true, string(bytes.TrimSpace(v)) == "null"
+		}
+	}
+	return false, false
 }
 
 // reviewPath reports whether METHOD and PATH are a review record call. The

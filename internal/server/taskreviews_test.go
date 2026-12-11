@@ -108,6 +108,16 @@ func decodeReview(t *testing.T, r identityResp) reviewView {
 	return v
 }
 
+// reviewCount is the number of records the task holds.
+func (g *reviewRig) reviewCount(t *testing.T, taskID string) int {
+	t.Helper()
+	r := g.call(t, g.tls, "GET", "/v1/tasks/"+taskID+"/reviews", g.env, nil, "", true)
+	if r.status != 200 {
+		t.Fatalf("list: %d %s", r.status, r.body)
+	}
+	return strings.Count(string(r.body), `"task_sequence"`)
+}
+
 // refusedAudits counts the write refusals of one code in the audit.
 func (g *reviewRig) refusedAudits(t *testing.T, code string) int {
 	t.Helper()
@@ -147,8 +157,12 @@ func TestTaskReviewTeamMode(t *testing.T) {
 		"an empty service_id": {"service_id": ""},
 		"a null team_id":      {"team_id": json.RawMessage("null")},
 	} {
+		before := g.reviewCount(t, g.alphaTask)
 		if r := g.write(t, g.alice, g.teamMember(t, "team-1", "worker", "agent-w", "sess-w"), g.alphaTask, reviewBody(over)); r.status != 400 {
 			t.Fatalf("%s: %d %s", name, r.status, r.body)
+		}
+		if n := g.reviewCount(t, g.alphaTask); n != before {
+			t.Fatalf("%s: the refused write left a record (%d, %d before)", name, n, before)
 		}
 	}
 	// beta is not granted to team-1: the team route's own refusal.

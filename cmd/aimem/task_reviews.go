@@ -107,9 +107,18 @@ func runTask(args []string, out io.Writer) error {
 		}
 		a := map[string]any{"id": *task, "pull_request": *pr, "head": *head, "verdict": *verdict, "level": *level,
 			"body": strings.TrimRight(string(raw), "\r\n"), "idempotency_key": *key}
-		for k, v := range map[string]string{"owner_risk": *ownerRisk, "service_id": *service, "team_id": *team, "attempt_id": *attempt} {
-			if v != "" {
-				a[k] = v
+		// A flag given on the command line goes to the hub as given, an empty
+		// one too: a team conversation refuses a team selector that is
+		// present at all (D5).
+		given := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+		if *ownerRisk != "" {
+			a["owner_risk"] = *ownerRisk
+		}
+		for flagName, arg := range map[string]struct{ key, value string }{
+			"service": {"service_id", *service}, "team": {"team_id", *team}, "attempt": {"attempt_id", *attempt}} {
+			if given[flagName] {
+				a[arg.key] = arg.value
 			}
 		}
 		text, err := taskReviewCall(ctx, "add_task_review", a)
