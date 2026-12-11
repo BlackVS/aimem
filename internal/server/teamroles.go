@@ -19,6 +19,15 @@ import (
 // one of its own teams, under the team.read operation.
 const teamRoleHoldersPattern = "GET /v1/identity/peers/{service_id}/team-reads/{team_id}/roles"
 
+// roleRoutes are a user's own team role routes: on the ordinary surface,
+// and dispatched by the hub's /mcp for the role tools (MCPPrincipal). Each
+// handler answers only for the caller's own user.
+var roleRoutes = map[string]bool{
+	"GET /v1/access/roles":                 true,
+	"POST /v1/access/roles/takings":        true,
+	"DELETE /v1/access/roles/takings/{id}": true,
+}
+
 // teamRoleError maps a role store error to its status.
 func (s *Server) teamRoleError(w http.ResponseWriter, err error) {
 	status := http.StatusInternalServerError
@@ -183,8 +192,11 @@ func (s *Server) ownRoles(w http.ResponseWriter, r *http.Request) {
 	for i := range roles {
 		roles[i].UserName = ""
 	}
-	// A taking needs a user-scoped token (TakeTeamRole), so another scope may not take one.
-	s.ok(w, map[string]any{"user_id": id.UserID, "roles": roles, "may_take_roles": may && id.Scope == access.ScopeUser})
+	// A taking needs a user-scoped token (TakeTeamRole), so another scope
+	// may not take one, nor may a team conversation (the takings are not
+	// team routes).
+	_, team := teamContextFrom(r.Context())
+	s.ok(w, map[string]any{"user_id": id.UserID, "roles": roles, "may_take_roles": may && id.Scope == access.ScopeUser && !team})
 }
 
 // takeRole is POST /v1/access/roles/takings (body {service_id, team_id,
@@ -209,7 +221,19 @@ func (s *Server) takeRole(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	role, created, err := db.TakeTeamRole(id.UserID, id.TokenID, req.ServiceID, req.TeamID, req.Role, time.Duration(req.Minutes)*time.Minute)
+	names, err := s.projectNamesByInstance()
+	if err != nil {
+		s.teamRoleError(w, err)
+		return
+	}
+	live := func(instance string) bool { _, ok := names[instance]; return ok }
+	// The range is checked before the conversion, which a large count
+	// overflows; out of range, the zero duration has the store refuse it.
+	var d time.Duration
+	if req.Minutes >= 1 && req.Minutes <= int(access.MaxRoleTaking/time.Minute) {
+		d = time.Duration(req.Minutes) * time.Minute
+	}
+	role, created, err := db.TakeTeamRole(live, id.UserID, id.TokenID, req.ServiceID, req.TeamID, req.Role, d)
 	if err != nil {
 		s.teamRoleError(w, err)
 		return
@@ -223,24 +247,27 @@ func (s *Server) takeRole(w http.ResponseWriter, r *http.Request) {
 func (s *Server) endRoleTaking(w http.ResponseWriter, r *http.Request) {
 	id, known := IdentityFrom(r.Context())
 	admin := !known || id.Role == "admin"
+	actor := accessActor(r)
 	if !admin {
 		var ok bool
 		if id, ok = roleCaller(w, r, s); !ok {
 			return
 		}
+		// A user's end is audited under its user, as its taking is.
+		actor = "user:" + id.UserID
 		// Ending is a change, made with the token kind that takes a role: a
-		// read-only or project-scoped token has no taking it may end, the
-		// same answer as another user's taking.
+		// read-only or project-scoped token has no taking it may end, so
+		// the store refuses it (and audits the refusal) as it refuses
+		// another user's taking.
 		if id.Scope != access.ScopeUser {
-			s.fail(w, http.StatusNotFound, access.ErrRoleTakingUnknown)
-			return
+			id.UserID = ""
 		}
 	}
 	db, ok := s.accessStore(w)
 	if !ok {
 		return
 	}
-	if err := db.EndRoleTaking(accessActor(r), id.UserID, r.PathValue("id"), admin); err != nil {
+	if err := db.EndRoleTaking(actor, id.UserID, r.PathValue("id"), admin); err != nil {
 		s.teamRoleError(w, err)
 		return
 	}

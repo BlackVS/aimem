@@ -385,7 +385,7 @@ team pilot (0190…-…) of aicrew-example:
   architect pilot-coordinator (01a0…-…), assigned
 ```
 
-`--roles reviewer` or `--roles architect,reviewer` sets another set; the set replaces what the administrator assigned before. `aimem identity team role-clear ... --user-name NAME` removes every assigned role of that user in the team.
+`--roles reviewer` or `--roles architect,reviewer` sets another set; the set replaces what the administrator assigned before. `aimem identity team role-clear ... --user-name NAME` removes every assigned role of that user in the team, also while the team profile is disabled, so the role does not come back when it is enabled again. A role kept in a new set keeps who assigned it and when.
 
 **A role for a time.** The operator may also let a user take a role from the user's own session for at most 24 hours, for example to review one pull request:
 
@@ -393,7 +393,7 @@ team pilot (0190…-…) of aicrew-example:
 aimem access role-taking --user-name pilot-coordinator --allowed on
 ```
 
-Every personal session of that user then lists the MCP tools `take_team_role` and `end_team_role`: the mark is per user, and the hub cannot tell one of the user's sessions from another, so mark only the operator's own user. A role is taken only in a team that is granted a project the user holds a grant on; any other team answers `team_not_found`. A team conversation never takes a role: the hub refuses the taking routes there, by name too. `--allowed off` unmarks the user and ends no taking already made.
+Every personal session of that user then lists the MCP tools `take_team_role` and `end_team_role`: the mark is per user, and the hub cannot tell one of the user's sessions from another, so mark only the operator's own user. A role is taken only in a team that is granted a live project the user holds a grant on; any other team answers `team_not_found`. A team conversation never takes a role: the hub refuses the taking routes there, by name too. `--allowed off` unmarks the user and ends no taking already made.
 
 **Reading them.** A user reads its own roles with `aimem roles` or the MCP tool `my_roles`. A personal session's start names them when the user holds a role or may take one; in a team conversation `session_context` reports them, marking the conversation's own team.
 

@@ -415,7 +415,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Identity including ordinary token scope (user, project or read-only), task_read (granted-projects: an ordinary token reads the tasks, comments, history and epics of the projects its user holds a grant on, a read-only-scope token included; a project or task without a grant answers 404 as if it did not exist), task_write scope/grant eligibility, and separate tasks_enabled setting; an ordinary token also receives its own label and expires_at (RFC 3339), which a client records to name the token if the hub later refuses it, and may_take_roles: true only when the administrator marked the user to take a team role for a time and the token is user-scoped, which decides whether a client lists the tools take_team_role and end_team_role (the hub checks again on every taking)"
+            "description": "Identity including ordinary token scope (user, project or read-only), task_read (granted-projects: an ordinary token reads the tasks, comments, history and epics of the projects its user holds a grant on, a read-only-scope token included; a project or task without a grant answers 404 as if it did not exist), task_write scope/grant eligibility, and separate tasks_enabled setting; an ordinary token also receives its own label and expires_at (RFC 3339), which a client records to name the token if the hub later refuses it, and may_take_roles: true only when the administrator marked the user to take a team role for a time and the token is user-scoped, which decides whether a client lists the tools take_team_role and end_team_role (the hub checks again on every taking); false in a verified team context"
           },
           "401": {
             "description": "Invalid, expired, revoked or disabled credential"
@@ -10728,7 +10728,7 @@
     "/v1/access/users/{id}/role-taking": {
       "put": {
         "summary": "Mark a user as allowed to take a team role for a time",
-        "description": "Admin only. A marked user may take the role architect or reviewer for 1 to 1440 minutes through POST /v1/access/roles/takings (the MCP tool take_team_role), in a team that grants a project the user holds a grant on. Unmarking ends no taking already made. Audited as user.may_take_roles.<true|false>.",
+        "description": "Admin only. A marked user may take the role architect or reviewer for 1 to 1440 minutes through POST /v1/access/roles/takings (the MCP tool take_team_role), in a team that grants a live project the user holds a grant on. Unmarking ends no taking already made. Audited as user.may_take_roles.<true|false>.",
         "x-role": "admin",
         "parameters": [
           {
@@ -10772,7 +10772,7 @@
     "/v1/access/roles": {
       "get": {
         "summary": "The caller's own team roles",
-        "description": "Ordinary user tokens may call this route; it answers only for the caller's user: every role (architect, reviewer) the user holds in every enabled team, assigned by the administrator or taken and unexpired, with the team's service, ID and name, and whether the user may take a role (may_take_roles). Another credential kind is refused with 403. Also served in a verified aicrew team context (session_context reports the roles there); a taking is not.",
+        "description": "Ordinary user tokens may call this route; it answers only for the caller's user: every role (architect, reviewer) the user holds in every enabled team, assigned by the administrator or taken and unexpired, with the team's service, ID and name, and whether the user may take a role (may_take_roles). Another credential kind is refused with 403. Also served in a verified aicrew team context (session_context reports the roles there), where may_take_roles is false; a taking is not.",
         "x-role": "writer",
         "responses": {
           "200": {
@@ -10788,7 +10788,7 @@
     "/v1/access/roles/takings": {
       "post": {
         "summary": "Take a team role for a time",
-        "description": "Ordinary user tokens may call this route. Only a user the administrator marked (PUT /v1/access/users/{id}/role-taking) may take a role, with its own live user-scoped token; any other user is refused with 403 role_taking_not_allowed. The team must be enabled and grant a project the user holds a grant on, else 404 team_not_found (the same answer as an unknown team). minutes is 1 to 1440. A role the user already holds in the team is returned with created false and nothing is written. Audited as team_role.take.<outcome>.",
+        "description": "Ordinary user tokens may call this route. Only a user the administrator marked (PUT /v1/access/users/{id}/role-taking) may take a role, with its own live user-scoped token; any other user is refused with 403 role_taking_not_allowed. The team must be enabled and grant a live project (one the hub holds now) the user holds a grant on, else 404 team_not_found (the same answer as an unknown team). minutes is 1 to 1440 (else 400, not audited, as an unknown role is). A role the user already holds in the team is returned with created false and nothing is written. Audited as team_role.take.<outcome>.",
         "x-role": "writer",
         "requestBody": {
           "required": true,
@@ -10846,7 +10846,7 @@
     "/v1/access/roles/takings/{id}": {
       "delete": {
         "summary": "End a taken role before its time",
-        "description": "A user-scoped token ends only its own user's taking (another scope has none to end); the administrator ends any. A taking that is unknown, another user's, ended or expired is 404 role_taking_not_found. Audited as team_role.end.",
+        "description": "A user-scoped token ends only its own user's taking (another scope has none to end); the administrator ends any. A taking that is unknown, another user's, ended or expired is 404 role_taking_not_found. Audited as team_role.end, a refusal as team_role.end.refused.not_found, under the caller's user (user:<id>) or the administrator.",
         "x-role": "writer",
         "parameters": [
           {
@@ -10959,7 +10959,7 @@
     "/v1/identity/peers/{service_id}/teams/{team_id}/roles/{user_id}": {
       "put": {
         "summary": "Assign a user's team roles",
-        "description": "Admin only: the only way a role is assigned. Replaces the roles the administrator assigned to the user in the profile with the given set (an empty list revokes every one); takings are not touched. The profile must exist and be enabled (404 team_not_found, 409 profile_disabled) and the user must exist and, for a non-empty set, be enabled (404 user_not_found, 409 user_disabled). Audited as team_roles.set. Requires TLS terminated by this hub: plain HTTP, a TLS-terminating proxy and the unix socket are refused with tls_required, and forwarded headers never count. Not exposed as an MCP tool.",
+        "description": "Admin only: the only way a role is assigned. Replaces the roles the administrator assigned to the user in the profile with the given set (an empty list revokes every one); takings are not touched, and a role kept in the set keeps who assigned it and when. The profile must exist (404 team_not_found) and, for a non-empty set, be enabled (409 profile_disabled; an empty set also clears a disabled profile's roles) and the user must exist and, for a non-empty set, be enabled (404 user_not_found, 409 user_disabled). Audited as team_roles.set. Requires TLS terminated by this hub: plain HTTP, a TLS-terminating proxy and the unix socket are refused with tls_required, and forwarded headers never count. Not exposed as an MCP tool.",
         "x-role": "admin",
         "parameters": [
           {
@@ -11031,7 +11031,7 @@
       },
       "delete": {
         "summary": "Revoke every role the administrator assigned to a user in a team profile",
-        "description": "Admin only. The same as PUT with an empty list. Requires TLS terminated by this hub: plain HTTP, a TLS-terminating proxy and the unix socket are refused with tls_required, and forwarded headers never count. Not exposed as an MCP tool.",
+        "description": "Admin only. The same as PUT with an empty list: it also clears a disabled profile's roles. Requires TLS terminated by this hub: plain HTTP, a TLS-terminating proxy and the unix socket are refused with tls_required, and forwarded headers never count. Not exposed as an MCP tool.",
         "x-role": "admin",
         "parameters": [
           {
@@ -11065,9 +11065,6 @@
           },
           "404": {
             "description": "team_not_found or user_not_found"
-          },
-          "409": {
-            "description": "profile_disabled"
           }
         },
         "x-requires-tls": true

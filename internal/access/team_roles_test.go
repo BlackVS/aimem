@@ -54,6 +54,9 @@ func newRoleFixture(t *testing.T) roleFixture {
 	return f
 }
 
+// liveAll: every instance is a live project's (the store tests have no project registry).
+func liveAll(string) bool { return true }
+
 func roleNames(rs []TeamRole) []string {
 	out := []string{}
 	for _, r := range rs {
@@ -126,6 +129,54 @@ func TestTeamRoleAssignmentRefusals(t *testing.T) {
 	}
 }
 
+// R5: an empty set revokes on a disabled profile too, so the role does not
+// come back when the profile is enabled again; a new assignment stays refused.
+func TestRevokingOnADisabledProfile(t *testing.T) {
+	f := newRoleFixture(t)
+	if _, err := f.s.SetTeamRoles("admin", "service-1", "team-a", f.member.ID, []string{"reviewer"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.SetTeamProfileDisabled("admin", f.a.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.SetTeamRoles("admin", "service-1", "team-a", f.member.ID, []string{"architect"}); !errors.Is(err, ErrTeamProfileDisabled) {
+		t.Fatalf("assign on a disabled profile: %v", err)
+	}
+	if prev, err := f.s.SetTeamRoles("admin", "service-1", "team-a", f.member.ID, nil); err != nil || !reflect.DeepEqual(prev, []string{"reviewer"}) {
+		t.Fatalf("revoke on a disabled profile: %v, previous %v", err, prev)
+	}
+	if err := f.s.SetTeamProfileDisabled("admin", f.a.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := f.s.RolesOf(f.member.ID); len(got) != 0 {
+		t.Fatalf("a revoked role came back: %v", roleNames(got))
+	}
+}
+
+// A role kept in a replacement set keeps who assigned it and when.
+func TestAKeptRoleKeepsItsAssignment(t *testing.T) {
+	f := newRoleFixture(t)
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	f.s.clock = func() time.Time { return t0 }
+	if _, err := f.s.SetTeamRoles("first-admin", "service-1", "team-a", f.member.ID, []string{"architect"}); err != nil {
+		t.Fatal(err)
+	}
+	f.s.clock = func() time.Time { return t0.Add(time.Hour) }
+	if _, err := f.s.SetTeamRoles("second-admin", "service-1", "team-a", f.member.ID, []string{"architect", "reviewer"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.s.RolesOf(f.member.ID)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("roles %v: %v", roleNames(got), err)
+	}
+	if a := got[0]; a.Role != "architect" || a.By != "first-admin" || !a.Since.Equal(t0) {
+		t.Fatalf("kept role: %+v", a)
+	}
+	if r := got[1]; r.Role != "reviewer" || r.By != "second-admin" || !r.Since.Equal(t0.Add(time.Hour)) {
+		t.Fatalf("added role: %+v", r)
+	}
+}
+
 func TestADisabledUserOrProfileHoldsNoRole(t *testing.T) {
 	f := newRoleFixture(t)
 	if _, err := f.s.SetTeamRoles("admin", "service-1", "team-a", f.member.ID, []string{"reviewer"}); err != nil {
@@ -151,37 +202,37 @@ func TestADisabledUserOrProfileHoldsNoRole(t *testing.T) {
 func TestTakingARoleNeedsTheMarkAndASharedGrant(t *testing.T) {
 	f := newRoleFixture(t)
 	// Not marked: refused, also for the operator.
-	if _, _, err := f.s.TakeTeamRole(f.operator.ID, f.opToken.ID, "service-1", "team-a", "reviewer", time.Hour); !errors.Is(err, ErrRoleTakingNotAllowed) {
+	if _, _, err := f.s.TakeTeamRole(liveAll, f.operator.ID, f.opToken.ID, "service-1", "team-a", "reviewer", time.Hour); !errors.Is(err, ErrRoleTakingNotAllowed) {
 		t.Fatalf("unmarked: %v", err)
 	}
 	if err := f.s.SetMayTakeRoles("admin", f.operator.ID, true); err != nil {
 		t.Fatal(err)
 	}
 	// Another user's token is not the user's own.
-	if _, _, err := f.s.TakeTeamRole(f.operator.ID, f.memToken.ID, "service-1", "team-a", "reviewer", time.Hour); !errors.Is(err, ErrRoleTakingNotAllowed) {
+	if _, _, err := f.s.TakeTeamRole(liveAll, f.operator.ID, f.memToken.ID, "service-1", "team-a", "reviewer", time.Hour); !errors.Is(err, ErrRoleTakingNotAllowed) {
 		t.Fatalf("another user's token: %v", err)
 	}
 	// team-b grants no project the operator holds; an unknown team answers the same.
 	for _, team := range []string{"team-b", "team-z"} {
-		if _, _, err := f.s.TakeTeamRole(f.operator.ID, f.opToken.ID, "service-1", team, "reviewer", time.Hour); !errors.Is(err, ErrTeamNotFound) {
+		if _, _, err := f.s.TakeTeamRole(liveAll, f.operator.ID, f.opToken.ID, "service-1", team, "reviewer", time.Hour); !errors.Is(err, ErrTeamNotFound) {
 			t.Fatalf("%s: %v", team, err)
 		}
 	}
 	for _, d := range []time.Duration{0, 30 * time.Second, MaxRoleTaking + time.Minute} {
-		if _, _, err := f.s.TakeTeamRole(f.operator.ID, f.opToken.ID, "service-1", "team-a", "reviewer", d); !errors.Is(err, ErrInvalidRequest) {
+		if _, _, err := f.s.TakeTeamRole(liveAll, f.operator.ID, f.opToken.ID, "service-1", "team-a", "reviewer", d); !errors.Is(err, ErrInvalidRequest) {
 			t.Fatalf("duration %v: %v", d, err)
 		}
 	}
-	r, created, err := f.s.TakeTeamRole(f.operator.ID, f.opToken.ID, "service-1", "team-a", "reviewer", time.Hour)
+	r, created, err := f.s.TakeTeamRole(liveAll, f.operator.ID, f.opToken.ID, "service-1", "team-a", "reviewer", time.Hour)
 	if err != nil || !created || r.Source != "taken" || r.By != f.opToken.ID || r.Until == nil || r.TakenID == "" {
 		t.Fatalf("take: %+v, %v, %v", r, created, err)
 	}
-	again, created, err := f.s.TakeTeamRole(f.operator.ID, f.opToken.ID, "service-1", "team-a", "reviewer", 2*time.Hour)
+	again, created, err := f.s.TakeTeamRole(liveAll, f.operator.ID, f.opToken.ID, "service-1", "team-a", "reviewer", 2*time.Hour)
 	if err != nil || created || again.TakenID != r.TakenID {
 		t.Fatalf("a second taking of a held role: %+v, %v, %v", again, created, err)
 	}
 	// The member, unmarked, still cannot.
-	if _, _, err := f.s.TakeTeamRole(f.member.ID, f.memToken.ID, "service-1", "team-a", "reviewer", time.Hour); !errors.Is(err, ErrRoleTakingNotAllowed) {
+	if _, _, err := f.s.TakeTeamRole(liveAll, f.member.ID, f.memToken.ID, "service-1", "team-a", "reviewer", time.Hour); !errors.Is(err, ErrRoleTakingNotAllowed) {
 		t.Fatalf("member: %v", err)
 	}
 	acts := auditActions(t, f.s, "team_role.take.")
@@ -204,7 +255,7 @@ func TestATakenRoleEndsAtItsTimeOrEarlier(t *testing.T) {
 	}
 	now := time.Now()
 	f.s.clock = func() time.Time { return now }
-	r, _, err := f.s.TakeTeamRole(f.operator.ID, f.opToken.ID, "service-1", "team-a", "architect", time.Hour)
+	r, _, err := f.s.TakeTeamRole(liveAll, f.operator.ID, f.opToken.ID, "service-1", "team-a", "architect", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +270,7 @@ func TestATakenRoleEndsAtItsTimeOrEarlier(t *testing.T) {
 		t.Fatalf("ending an expired taking: %v", err)
 	}
 	f.s.clock = func() time.Time { return now }
-	r, _, err = f.s.TakeTeamRole(f.operator.ID, f.opToken.ID, "service-1", "team-a", "reviewer", time.Hour)
+	r, _, err = f.s.TakeTeamRole(liveAll, f.operator.ID, f.opToken.ID, "service-1", "team-a", "reviewer", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +284,7 @@ func TestATakenRoleEndsAtItsTimeOrEarlier(t *testing.T) {
 	if got, _ := f.s.RolesOf(f.operator.ID); !reflect.DeepEqual(roleNames(got), []string{"team-a/architect/taken"}) {
 		t.Fatalf("an ended taking is held: %v", roleNames(got))
 	}
-	r, _, err = f.s.TakeTeamRole(f.operator.ID, f.opToken.ID, "service-1", "team-a", "reviewer", time.Hour)
+	r, _, err = f.s.TakeTeamRole(liveAll, f.operator.ID, f.opToken.ID, "service-1", "team-a", "reviewer", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,11 +302,11 @@ func TestAnAssignedRoleAndATakingAreBothListed(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Taking the assigned role is a no-op that returns the assignment.
-	r, created, err := f.s.TakeTeamRole(f.operator.ID, f.opToken.ID, "service-1", "team-a", "architect", time.Hour)
+	r, created, err := f.s.TakeTeamRole(liveAll, f.operator.ID, f.opToken.ID, "service-1", "team-a", "architect", time.Hour)
 	if err != nil || created || r.Source != "assigned" {
 		t.Fatalf("taking an assigned role: %+v, %v, %v", r, created, err)
 	}
-	if _, _, err := f.s.TakeTeamRole(f.operator.ID, f.opToken.ID, "service-1", "team-a", "reviewer", time.Hour); err != nil {
+	if _, _, err := f.s.TakeTeamRole(liveAll, f.operator.ID, f.opToken.ID, "service-1", "team-a", "reviewer", time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	got, err := f.s.TeamRoleHolders("service-1", "team-a")

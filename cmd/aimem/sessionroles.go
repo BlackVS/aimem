@@ -74,18 +74,30 @@ func ownRoles(d time.Duration) ([]byte, error) {
 		return nil, fmt.Errorf("cannot reach the hub: %w", err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return rolesAnswer(resp.StatusCode, resp.Body)
+}
+
+// rolesAnswer reads the hub's answer to the own-roles read: the body of a
+// 200, else an error that says why there is none.
+func rolesAnswer(status int, r io.Reader) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, maxRolesAnswer+1))
 	if err != nil {
 		return nil, err
 	}
 	switch {
-	case mcp.OlderHubRoles(resp.StatusCode, body):
+	case len(body) > maxRolesAnswer:
+		return nil, fmt.Errorf("the hub's roles answer is larger than %d bytes", maxRolesAnswer)
+	case mcp.OlderHubRoles(status, body):
 		return nil, fmt.Errorf("the hub does not serve team roles: upgrade the hub to a release with team roles")
-	case resp.StatusCode != http.StatusOK:
-		return nil, fmt.Errorf("the hub refused the roles read (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	case status != http.StatusOK:
+		return nil, fmt.Errorf("the hub refused the roles read (HTTP %d): %s", status, strings.TrimSpace(string(body)))
 	}
 	return body, nil
 }
+
+// maxRolesAnswer bounds the own-roles answer read from the hub; a longer
+// one is an error, never a cut answer.
+const maxRolesAnswer = 1 << 20
 
 const rolesUsage = `usage: aimem roles [--json]
 

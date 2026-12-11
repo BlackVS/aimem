@@ -370,6 +370,7 @@ func (s *Server) teamContextReport(w http.ResponseWriter, r *http.Request, id Id
 		},
 		"task_read": "granted-projects", "task_write": teamTaskWrite(tc.Role), "projects": projects,
 		"knowledge": "read", "doc_write": teamReportPrefix + "*", "correlation_id": tc.CorrelationID,
+		"may_take_roles": false, // a team conversation never takes a role
 	}
 	if project := r.URL.Query().Get("project"); project != "" {
 		pdb, err := s.reg.OpenExisting(project)

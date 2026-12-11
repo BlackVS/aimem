@@ -485,7 +485,8 @@ func TestFacadeTaskStateListing(t *testing.T) {
 	var enabled atomic.Bool
 	var say atomic.Int32 // 0: answer with tasks_enabled; 1: omit it (older hub); 2: 500
 	ts := hubtest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/access/identity" || r.URL.Query().Get("project") != "alpha" {
+		// The project's read, and after a failed one the mark's read without a project.
+		if r.URL.Path != "/v1/access/identity" || (r.URL.Query().Get("project") != "alpha" && r.URL.RawQuery != "") {
 			t.Errorf("unexpected probe: %s %s", r.Method, r.URL)
 		}
 		switch say.Load() {

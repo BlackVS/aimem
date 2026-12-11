@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -96,9 +97,11 @@ func roleAuditSubject(p TeamProfile, user, roles string) string {
 
 // SetTeamRoles replaces the roles the administrator assigned to user in the
 // team profile (service, team) and returns the set it held before. An empty
-// set revokes every assigned role; takings are not touched. The profile must
-// exist and be enabled, and the user must exist and be enabled; the call is
-// for the administrator only (the routes are admin-only).
+// set revokes every assigned role; takings are not touched. A role kept in
+// the new set keeps who assigned it and when. The profile must exist, and
+// must be enabled for a non-empty set (an empty set also clears a disabled
+// profile's roles); the user must exist and be enabled; the call is for the
+// administrator only (the routes are admin-only).
 func (s *Store) SetTeamRoles(actor, serviceID, teamID, userID string, roles []string) (previous []string, err error) {
 	want, err := normalRoles(roles)
 	if err != nil {
@@ -111,7 +114,7 @@ func (s *Store) SetTeamRoles(actor, serviceID, teamID, userID string, roles []st
 	if err != nil {
 		return nil, err
 	}
-	if p.Disabled {
+	if p.Disabled && len(want) > 0 {
 		return nil, ErrTeamProfileDisabled
 	}
 	previous = []string{}
@@ -129,7 +132,7 @@ func (s *Store) SetTeamRoles(actor, serviceID, teamID, userID string, roles []st
 		if err := tx.QueryRow("SELECT count(*) FROM team_access_profiles WHERE id=? AND disabled=0", p.ID).Scan(&still); err != nil {
 			return err
 		}
-		if still != 1 {
+		if still != 1 && len(want) > 0 {
 			return ErrTeamProfileDisabled
 		}
 		rows, err := tx.Query("SELECT role FROM team_roles WHERE profile_id=? AND user_id=? ORDER BY role", p.ID, userID)
@@ -148,11 +151,18 @@ func (s *Store) SetTeamRoles(actor, serviceID, teamID, userID string, roles []st
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		if _, err := tx.Exec("DELETE FROM team_roles WHERE profile_id=? AND user_id=?", p.ID, userID); err != nil {
-			return err
+		for _, r := range previous {
+			if !slices.Contains(want, r) {
+				if _, err := tx.Exec("DELETE FROM team_roles WHERE profile_id=? AND user_id=? AND role=?", p.ID, userID, r); err != nil {
+					return err
+				}
+			}
 		}
 		now := s.now().Unix()
 		for _, r := range want {
+			if slices.Contains(previous, r) {
+				continue
+			}
 			if _, err := tx.Exec("INSERT INTO team_roles(profile_id,user_id,role,assigned_by,assigned_at) VALUES(?,?,?,?,?)",
 				p.ID, userID, r, actor, now); err != nil {
 				return err
@@ -186,21 +196,43 @@ func (s *Store) MayTakeRoles(userID string) (bool, error) {
 	return n == 1, err
 }
 
-// sharedGrant is the condition that the team profile p (the query's alias)
-// grants a project instance on which the user holds a direct or
-// access-group grant, read or write. It binds the user's ID twice.
-const sharedGrant = `EXISTS(SELECT 1 FROM team_profile_grants tg JOIN grants g ON g.project=tg.project
-WHERE tg.profile_id=p.id AND ((g.kind='user' AND g.subject=?) OR (g.kind='group' AND EXISTS
-(SELECT 1 FROM members m WHERE m.group_id=g.subject AND m.user_id=?))))`
+// sharedInstances lists the project instances the team profile grants on
+// which the user holds a direct or access-group grant, read or write. It
+// binds the profile's ID, then the user's ID twice.
+const sharedInstances = `SELECT DISTINCT tg.project FROM team_profile_grants tg JOIN grants g ON g.project=tg.project
+WHERE tg.profile_id=? AND ((g.kind='user' AND g.subject=?) OR (g.kind='group' AND EXISTS
+(SELECT 1 FROM members m WHERE m.group_id=g.subject AND m.user_id=?)))`
+
+// sharesLive reports whether one of the instances the profile and the user
+// share is live: held by a project of the hub now. A dropped project keeps
+// its grant rows, so its instance alone is no shared project.
+func sharesLive(q querier, profileID, userID string, live func(instance string) bool) (bool, error) {
+	rows, err := q.Query(sharedInstances, profileID, userID, userID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var instance string
+		if err := rows.Scan(&instance); err != nil {
+			return false, err
+		}
+		if live(instance) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
 
 // TakeTeamRole is the exception: the user takes role in the team (service,
 // team) for d (1 minute to MaxRoleTaking), with its own live user-scoped
 // token. It needs the may_take_roles mark and a team that is enabled and
-// grants a project the user holds a grant on; any other team is
+// grants a live project (live reports a project instance a project of the
+// hub holds now) the user holds a grant on; any other team is
 // ErrTeamNotFound. A role the user already holds in that team, assigned or
 // taken and unexpired, is returned as it is, created false, and nothing is
 // written. Every outcome is audited under the user.
-func (s *Store) TakeTeamRole(userID, tokenID, serviceID, teamID, role string, d time.Duration) (TeamRole, bool, error) {
+func (s *Store) TakeTeamRole(live func(instance string) bool, userID, tokenID, serviceID, teamID, role string, d time.Duration) (TeamRole, bool, error) {
 	if !validRole(role) {
 		return TeamRole{}, false, fmt.Errorf("%w: %q (the roles are %s)", ErrRoleUnknown, role, strings.Join(TeamRoleNames, ", "))
 	}
@@ -229,13 +261,19 @@ AND t.scope='user' AND t.project=''`, userID, tokenID, now.Unix()).Scan(&marked)
 		}
 		var p TeamProfile
 		err := tx.QueryRow(`SELECT p.id,p.service_id,p.team_id,p.team_name FROM team_access_profiles p
-WHERE p.service_id=? AND p.team_id=? AND p.disabled=0 AND `+sharedGrant, serviceID, teamID, userID, userID).
+WHERE p.service_id=? AND p.team_id=? AND p.disabled=0`, serviceID, teamID).
 			Scan(&p.ID, &p.ServiceID, &p.TeamID, &p.TeamName)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrTeamNotFound
 		}
 		if err != nil {
 			return err
+		}
+		switch shared, err := sharesLive(tx, p.ID, userID, live); {
+		case err != nil:
+			return err
+		case !shared:
+			return ErrTeamNotFound
 		}
 		held, err := rolesIn(tx, p, userID, now)
 		if err != nil {
@@ -285,9 +323,10 @@ WHERE p.service_id=? AND p.team_id=? AND p.disabled=0 AND `+sharedGrant, service
 
 // EndRoleTaking ends a taking before its time. A user ends only its own
 // (admin false); the administrator ends any. A taking that is unknown,
-// another user's, already ended or expired is ErrRoleTakingUnknown.
+// another user's, already ended or expired is ErrRoleTakingUnknown, and the
+// refusal is audited under the caller.
 func (s *Store) EndRoleTaking(actor, userID, takingID string, admin bool) error {
-	return s.change(actor, "team_role.end", "taking="+takingID, func(tx *sql.Tx) error {
+	err := s.change(actor, "team_role.end", "taking="+takingID, func(tx *sql.Tx) error {
 		query := "UPDATE team_role_takings SET ended_at=?, ended_by=? WHERE id=? AND ended_at IS NULL AND until>?"
 		args := []any{s.now().Unix(), actor, takingID, s.now().Unix()}
 		if !admin {
@@ -303,6 +342,12 @@ func (s *Store) EndRoleTaking(actor, userID, takingID string, admin bool) error 
 		}
 		return nil
 	})
+	if errors.Is(err, ErrRoleTakingUnknown) {
+		if aerr := s.RecordTeamRequest(actor, "team_role.end.refused.not_found", "taking="+takingID); aerr != nil {
+			return aerr
+		}
+	}
+	return err
 }
 
 // rolesIn lists the roles user holds in profile p at now: the assigned ones,

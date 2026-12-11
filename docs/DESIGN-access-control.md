@@ -182,10 +182,13 @@ who reviews and who decides in that team, for the team service and for the
 hub's later review records. Only the administrator assigns; no peer
 operation does. A user takes a role only when the administrator marked it
 (`users.may_take_roles`), only with its own live user-scoped token, and only
-in an enabled team whose profile grants a project the user holds a live
-grant on; any other team answers `team_not_found`, the same as an unknown
-one. A team conversation never takes a role. Every assignment, taking,
-ending and refusal is audited in the existing audit table.
+in an enabled team whose profile grants a live project (one the hub holds
+now) the user holds a grant on; any other team answers `team_not_found`,
+the same as an unknown one. A team conversation never takes a role. Every
+assignment, taking and ending is audited in the existing audit table, and
+so is a refused taking (not marked, no such team) and a refused ending (not
+the caller's taking); a usage error, such as an unknown role or minutes out
+of range, is answered and not audited.
 
 A write requires both a current write grant (directly or through an access
 group) and the token's write-project restriction to match the task's actual

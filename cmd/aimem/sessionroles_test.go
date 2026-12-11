@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestRolesLine(t *testing.T) {
 	for _, c := range []struct{ name, body, want string }{
@@ -26,5 +29,20 @@ func TestRolesLine(t *testing.T) {
 		if got := startRolesLine([]byte(c.body)); got != start {
 			t.Errorf("start, %s: %q, want %q", c.name, got, start)
 		}
+	}
+}
+
+// The own-roles answer is read whole or refused: one byte past the bound is
+// an error, never a cut answer that `aimem roles --json` would print.
+func TestRolesAnswerBound(t *testing.T) {
+	full := `{"roles":[],"may_take_roles":false,"pad":"` + strings.Repeat("x", maxRolesAnswer-len(`{"roles":[],"may_take_roles":false,"pad":""}`)) + `"}`
+	if body, err := rolesAnswer(200, strings.NewReader(full)); err != nil || len(body) != maxRolesAnswer {
+		t.Fatalf("an answer of exactly the bound: %d bytes, %v", len(body), err)
+	}
+	if body, err := rolesAnswer(200, strings.NewReader(full+" ")); err == nil || body != nil || !strings.Contains(err.Error(), "larger than 1048576 bytes") {
+		t.Fatalf("one byte past the bound: %d bytes, %v", len(body), err)
+	}
+	if _, err := rolesAnswer(404, strings.NewReader("404 page not found")); err == nil || !strings.Contains(err.Error(), "does not serve team roles") {
+		t.Fatalf("an older hub: %v", err)
 	}
 }

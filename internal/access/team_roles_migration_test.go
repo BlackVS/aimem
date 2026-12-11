@@ -81,7 +81,7 @@ func TestAccessSchema11AddsRolesAndKeepsRows(t *testing.T) {
 			if err := s.SetMayTakeRoles("admin", alice.ID, true); err != nil {
 				t.Fatal(err)
 			}
-			if _, created, err := s.TakeTeamRole(alice.ID, tok.ID, "service-1", "team-a", "architect", time.Hour); err != nil || !created {
+			if _, created, err := s.TakeTeamRole(liveAll, alice.ID, tok.ID, "service-1", "team-a", "architect", time.Hour); err != nil || !created {
 				t.Fatalf("take: %v %v", created, err)
 			}
 		} else if roles, err := s.RolesOf(alice.ID); err != nil || len(roles) != 2 {

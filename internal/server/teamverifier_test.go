@@ -292,6 +292,23 @@ func TestTeamContextReport(t *testing.T) {
 	if r := g.team(t, "GET", "/v1/access/identity?project=alpha"); !strings.Contains(string(r.body), `"project_read":true`) {
 		t.Fatalf("report for alpha: %s", r.body)
 	}
+	// A marked user's team conversation may not take a role: the identity
+	// report and the own-roles read say so, as its personal session says it may.
+	db, err := g.s.openAccess(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetMayTakeRoles("admin", g.aliceID, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/v1/access/identity", "/v1/access/roles"} {
+		if r := g.team(t, "GET", path); r.status != 200 || !strings.Contains(string(r.body), `"may_take_roles":false`) {
+			t.Fatalf("team %s: %d %s", path, r.status, r.body)
+		}
+		if r := g.call(t, g.tls, "GET", path, g.alice, nil, "", true); r.status != 200 || !strings.Contains(string(r.body), `"may_take_roles":true`) {
+			t.Fatalf("personal %s: %d %s", path, r.status, r.body)
+		}
+	}
 	g.assertNoSecretLeak(t)
 }
 

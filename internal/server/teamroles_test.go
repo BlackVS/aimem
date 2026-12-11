@@ -187,7 +187,7 @@ func TestTeamRoleTakingIsTheMarkedUsersOnly(t *testing.T) {
 			t.Fatalf("%s: %d %s", team, r.status, r.body)
 		}
 	}
-	for _, minutes := range []int{0, 1441} {
+	for _, minutes := range []int{0, 1441, 307445736} { // the last overflows time.Duration to about one minute
 		if r := g.user(t, g.alice, "POST", "/v1/access/roles/takings", body(teamA, "reviewer", minutes)); r.status != 400 {
 			t.Fatalf("%d minutes: %d %s", minutes, r.status, r.body)
 		}
@@ -224,7 +224,36 @@ func TestTeamRoleTakingIsTheMarkedUsersOnly(t *testing.T) {
 	if r := g.admin(t, "DELETE", "/v1/access/roles/takings/"+taken.Role.TakenID, ""); r.status != 200 {
 		t.Fatalf("admin ends: %d %s", r.status, r.body)
 	}
+	// R8, a live project: alice is granted beta, which teamB is granted, and takes a role there.
+	// Dropped, beta keeps its grant rows, but its instance is no shared project for a new taking;
+	// the taking already made keeps its time.
+	db, err := g.s.openAccess(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beta, err := g.s.reg.ProjectAccessID("beta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetGrant("admin", beta, "user", g.aliceID, true); err != nil {
+		t.Fatal(err)
+	}
+	if r := g.user(t, g.alice, "POST", "/v1/access/roles/takings", body(teamB, "reviewer", 60)); r.status != 200 {
+		t.Fatalf("take in teamB through beta: %d %s", r.status, r.body)
+	}
+	if err := g.s.reg.Drop("beta"); err != nil {
+		t.Fatal(err)
+	}
+	if r := g.user(t, g.alice, "POST", "/v1/access/roles/takings", body(teamB, "architect", 60)); r.status != 404 || !strings.Contains(string(r.body), "team_not_found") {
+		t.Fatalf("take through a dropped project: %d %s", r.status, r.body)
+	}
+	if r := g.user(t, g.alice, "GET", "/v1/access/roles", ""); !strings.Contains(string(r.body), `"team_id":"`+teamB+`","team_name":"reviewers","user_id":"`+g.aliceID+`","role":"reviewer","source":"taken"`) {
+		t.Fatalf("the taking made before the drop: %d %s", r.status, r.body)
+	}
 	g.auditHas(t, "team_role.take.refused.role_taking_not_allowed", "user:"+g.bobID)
+	g.auditHas(t, "team_role.end.refused.not_found", "user:"+g.bobID)
+	g.auditHas(t, "team_role.end.refused.not_found", "user:"+g.aliceID) // her project-scoped token's try
+	g.auditHas(t, "team_role.end", "user:"+g.aliceID)
 	g.auditHas(t, "team_role.take.taken", "user:"+g.aliceID, "role=reviewer")
 	g.assertNoSecretLeak(t)
 }

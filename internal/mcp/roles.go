@@ -107,6 +107,21 @@ func (s *srv) mayTakeRoles(ctx context.Context) bool {
 	return may
 }
 
+// rolePath reports whether METHOD and PATH are one of the role tools'
+// calls: the caller's own roles, a taking, and the end of a taking.
+func rolePath(method, path string) bool {
+	switch method {
+	case http.MethodGet:
+		return path == "/v1/access/roles"
+	case http.MethodPost:
+		return path == "/v1/access/roles/takings"
+	case http.MethodDelete:
+		id, ok := strings.CutPrefix(path, "/v1/access/roles/takings/")
+		return ok && id != "" && !strings.ContainsAny(id, "/?#")
+	}
+	return false
+}
+
 // OlderHubRoles reports whether STATUS and BODY are a hub's answer to a
 // role route it does not serve. A hub before team roles answers an
 // ordinary token on an unknown route 403 "ordinary token is not authorized

@@ -21,7 +21,7 @@ currently 27); a binary refuses a database newer than it understands.
   listener). A role grants no access of its own. A user the administrator
   marks (`aimem access role-taking --allowed on`) may also take a role for
   at most 24 hours from the user's own session, in a team that is granted a
-  project the user holds a grant on. A team conversation never takes one:
+  live project the user holds a grant on. A team conversation never takes one:
   the hub refuses the taking routes there.
   - A user reads its own roles with `aimem roles` and the MCP tool
     `my_roles`. A personal session's start names them in one line when the

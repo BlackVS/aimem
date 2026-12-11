@@ -1093,7 +1093,10 @@ func probeStart(dir, root, project string) (state string, mayTake bool) {
 	defer cancel()
 	status, body, err := call(ctx, "GET", "/v1/access/identity?project="+url.QueryEscape(project), nil, nil)
 	if err != nil || status != http.StatusOK {
-		return taskStateUnknown, false
+		// The mark is the user's, not the project's: a project the hub
+		// does not know or does not show the user still has one identity
+		// read without the project decide it.
+		return taskStateUnknown, identityMayTake(ctx, call)
 	}
 	var id struct {
 		TasksEnabled *bool `json:"tasks_enabled"`
@@ -1109,6 +1112,19 @@ func probeStart(dir, root, project string) (state string, mayTake bool) {
 		return taskStateEnabled, id.MayTakeRoles
 	}
 	return taskStateDisabled, id.MayTakeRoles
+}
+
+// identityMayTake is the may_take_roles of one identity read that names no
+// project; anything short of a definite true is false.
+func identityMayTake(ctx context.Context, call TaskCallFunc) bool {
+	status, body, err := call(ctx, "GET", "/v1/access/identity", nil, nil)
+	if err != nil || status != http.StatusOK {
+		return false
+	}
+	var id struct {
+		MayTakeRoles bool `json:"may_take_roles"`
+	}
+	return json.Unmarshal(body, &id) == nil && id.MayTakeRoles
 }
 
 // taskCallerIn resolves dir's hub binding strictly: a .aimem.json that
@@ -1131,8 +1147,10 @@ func taskCallerIn(dir, root string) (TaskCallFunc, error) {
 	return func(ctx context.Context, method, path string, headers map[string]string, body []byte) (int, []byte, error) {
 		// The review gates read is authorized by the hub as a read: a
 		// project-local credential whose grant was reduced to read still
-		// reads it, so the write check before task calls is not made.
-		if !(method == http.MethodGet && reviewGatesPath(path)) {
+		// reads it, so the write check before task calls is not made. Nor
+		// is it made for the role calls, which the hub decides for the
+		// caller's user whatever the project grant.
+		if !(method == http.MethodGet && reviewGatesPath(path)) && !rolePath(method, path) {
 			checkCtx, cancel := context.WithTimeout(ctx, taskCheckTimeout)
 			defer cancel()
 			if err := selected.Validate(checkCtx); err != nil {
