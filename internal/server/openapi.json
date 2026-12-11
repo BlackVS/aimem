@@ -10846,7 +10846,7 @@
     "/v1/access/roles/takings/{id}": {
       "delete": {
         "summary": "End a taken role before its time",
-        "description": "A user token ends only its own user's taking; the administrator ends any. A taking that is unknown, another user's, ended or expired is 404 role_taking_not_found. Audited as team_role.end.",
+        "description": "A user-scoped token ends only its own user's taking (another scope has none to end); the administrator ends any. A taking that is unknown, another user's, ended or expired is 404 role_taking_not_found. Audited as team_role.end.",
         "x-role": "writer",
         "parameters": [
           {

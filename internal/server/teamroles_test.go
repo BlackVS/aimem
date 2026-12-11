@@ -203,7 +203,10 @@ func TestTeamRoleTakingIsTheMarkedUsersOnly(t *testing.T) {
 	if left := time.Until(*taken.Role.Until); left < 59*time.Minute || left > 61*time.Minute {
 		t.Fatalf("until %v", taken.Role.Until)
 	}
-	// R11: bob cannot end alice's taking; alice can.
+	// R11: bob cannot end alice's taking, nor can alice's project-scoped token; alice can.
+	if r := g.user(t, g.project, "DELETE", "/v1/access/roles/takings/"+taken.Role.TakenID, ""); r.status != 404 {
+		t.Fatalf("project token ends: %d %s", r.status, r.body)
+	}
 	if r := g.user(t, g.bob, "DELETE", "/v1/access/roles/takings/"+taken.Role.TakenID, ""); r.status != 404 {
 		t.Fatalf("bob ends alice's: %d %s", r.status, r.body)
 	}

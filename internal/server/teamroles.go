@@ -228,6 +228,13 @@ func (s *Server) endRoleTaking(w http.ResponseWriter, r *http.Request) {
 		if id, ok = roleCaller(w, r, s); !ok {
 			return
 		}
+		// Ending is a change, made with the token kind that takes a role: a
+		// read-only or project-scoped token has no taking it may end, the
+		// same answer as another user's taking.
+		if id.Scope != access.ScopeUser {
+			s.fail(w, http.StatusNotFound, access.ErrRoleTakingUnknown)
+			return
+		}
 	}
 	db, ok := s.accessStore(w)
 	if !ok {
