@@ -97,30 +97,32 @@ the upgrade notes before upgrading a hub.
   - each project's store moves from schema 27 to 28, which adds the table
     `task_reviews`, empty.
 - **An older binary on the upgraded stores** still starts, but opens
-  neither store. Each project's store is refused as newer than the
-  binary. The access store cannot be opened, and how that shows depends
-  on the caller:
-  - a request with a user token is refused 401, as unauthenticated, and
-    the log says nothing of the schema: a valid token refused right after
-    a downgrade means this, not a bad token;
-  - an admin request answers 500 `access store unavailable` (503 on the
-    peer administration routes), and the log says "access schema 12 is
-    newer than supported schema 10".
+  neither store. Its log refuses each project's store ("database schema
+  v28 is newer than this binary (v27)"). The access store cannot be
+  opened either, and how that shows depends on the caller:
+  - a request with a user token is refused 401, and the log says nothing
+    of the schema: a valid token refused right after a downgrade means
+    this, not a bad token;
+  - an admin request on the access routes answers 500 `access store
+    unavailable`, and the log says "access schema 12 is newer than
+    supported schema 10";
+  - the peer administration routes answer 503 `access store
+    unavailable`, and the log says only that.
 
   To go back, restore the state copy the hub installer made.
-- **Upgrade the hub before the clients use the new commands.** What an
-  older hub answers depends on the caller:
-  - in a personal session it answers the role and the review routes 404.
-    `aimem roles` and the role tools then say "the hub does not serve team
-    roles (upgrade the hub to a release with team roles)", and the
-    session's start has no roles line. `aimem task review`, `aimem admin
-    reviews` and the review tools say "the hub does not support review
-    records: upgrade the hub to a release with review records";
-  - in a team conversation its team gate refuses both route families 403
-    `team_operation_unsupported`. The review tools turn that into the same
-    upgrade message. The role tools pass the hub's refusal on as it is:
-    against an older hub, `team_operation_unsupported` from a role tool
-    also means "upgrade the hub".
+- **Upgrade the hub before the clients use the new commands.** Against an
+  older hub, the new commands say so:
+  - `aimem roles`: "the hub does not serve team roles: upgrade the hub to
+    a release with team roles";
+  - `aimem task review` and `aimem admin reviews`: "the hub does not
+    support review records: upgrade the hub to a release with review
+    records".
+
+  What the older hub itself answers on the new routes: a user token is
+  refused 403 "ordinary token is not authorized for this endpoint", an
+  admin token gets 404, and a team conversation is refused 403
+  `team_operation_unsupported`. From an older hub, each of these means
+  that the hub needs the upgrade, not that a permission is missing.
 
   An older client against the new hub sees nothing new.
 - **The new peer operation `review.read`.** After the hub upgrade, run
