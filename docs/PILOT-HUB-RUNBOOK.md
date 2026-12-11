@@ -393,9 +393,9 @@ team pilot (0190…-…) of aicrew-example:
 aimem access role-taking --user-name pilot-coordinator --allowed on
 ```
 
-That user's personal session then lists the MCP tools `take_team_role` and `end_team_role`. A role is taken only in a team that is granted a project the user holds a grant on; any other team answers `team_not_found`. A team conversation never takes a role: the hub refuses the taking routes there, by name too. `--allowed off` unmarks the user and ends no taking already made.
+Every personal session of that user then lists the MCP tools `take_team_role` and `end_team_role`: the mark is per user, and the hub cannot tell one of the user's sessions from another, so mark only the operator's own user. A role is taken only in a team that is granted a project the user holds a grant on; any other team answers `team_not_found`. A team conversation never takes a role: the hub refuses the taking routes there, by name too. `--allowed off` unmarks the user and ends no taking already made.
 
-**Reading them.** A user reads its own roles with `aimem roles` or the MCP tool `my_roles`. A personal session's start names them; in a team conversation `session_context` reports them, marking the conversation's own team.
+**Reading them.** A user reads its own roles with `aimem roles` or the MCP tool `my_roles`. A personal session's start names them when the user holds a role or may take one; in a team conversation `session_context` reports them, marking the conversation's own team.
 
 ## 7. Linking each member through an identity proof
 

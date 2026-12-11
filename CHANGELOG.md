@@ -24,8 +24,9 @@ currently 27); a binary refuses a database newer than it understands.
   project the user holds a grant on. A team conversation never takes one:
   the hub refuses the taking routes there.
   - A user reads its own roles with `aimem roles` and the MCP tool
-    `my_roles`. A personal session's start names them in one line (one
-    bounded hub read; no line when it cannot be read). In a team
+    `my_roles`. A personal session's start names them in one line when the
+    user holds a role or may take one (one bounded hub read; no line when it
+    cannot be read). In a team
     conversation `session_context` reports them, marking its own team.
   - The MCP tools `take_team_role` and `end_team_role` are listed only for a
     marked user; called by name otherwise, the hub refuses them.

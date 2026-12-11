@@ -366,7 +366,8 @@ PRAGMA user_version=10;`); err != nil {
 		// Team roles (architect, reviewer): assigned to a user in an aicrew
 		// team profile by the hub administrator, or taken for a time by a
 		// user the administrator marked may_take_roles. One-way: an older
-		// binary refuses this schema.
+		// binary still starts on this schema but refuses to open the access
+		// store, so every access request answers 500.
 		if _, err := tx.Exec(`ALTER TABLE users ADD COLUMN may_take_roles INTEGER NOT NULL DEFAULT 0 CHECK(may_take_roles IN (0,1));
 CREATE TABLE team_roles(
  profile_id TEXT NOT NULL REFERENCES team_access_profiles(id),

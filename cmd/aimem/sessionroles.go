@@ -29,6 +29,20 @@ func rolesNotice() string {
 	if err != nil {
 		return ""
 	}
+	return startRolesLine(body)
+}
+
+// startRolesLine is the session start's line: rolesLine, but nothing for a
+// user that holds no role and may not take one, so a hub with roles adds no
+// line to every session of every user that has none.
+func startRolesLine(body []byte) string {
+	var ans struct {
+		Roles   []json.RawMessage `json:"roles"`
+		MayTake bool              `json:"may_take_roles"`
+	}
+	if json.Unmarshal(body, &ans) != nil || (len(ans.Roles) == 0 && !ans.MayTake) {
+		return ""
+	}
 	return rolesLine(body)
 }
 

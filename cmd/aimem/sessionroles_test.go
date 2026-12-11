@@ -18,5 +18,13 @@ func TestRolesLine(t *testing.T) {
 		if got := rolesLine([]byte(c.body)); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
+		// The session start drops only the line of a user with no role that may not take one.
+		start := c.want
+		if c.name == "no roles" {
+			start = ""
+		}
+		if got := startRolesLine([]byte(c.body)); got != start {
+			t.Errorf("start, %s: %q, want %q", c.name, got, start)
+		}
 	}
 }
