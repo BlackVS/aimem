@@ -16,7 +16,7 @@ var keptTextExempt = map[string]string{
 	"get_task_comment": "read", "list_epics": "read", "get_epic": "read", "list_features": "read", "team_members": "read", "project_repository": "read", "project_review_gates": "read",
 	"team_messages": "read", "team_inbox": "read", "team_list": "read", "team_assignment": "read",
 	"team_reserved": "read", "task_reservation_status": "read", "task_reservation_receipt": "read",
-	"process_context": "read", "team_context": "read", writingTool: "read", sessionContextTool: "read", myRolesTool: "read",
+	"process_context": "read", "team_context": "read", writingTool: "read", sessionContextTool: "read", myRolesTool: "read", listReviewsTool: "read",
 	// a role taking: ids, a role and a duration, no free text
 	takeRoleTool: "ids, a role and minutes", endRoleTool: "an id only",
 	// writes without free text

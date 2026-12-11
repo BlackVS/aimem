@@ -62,6 +62,8 @@ func teamOperation(r *http.Request) string {
 		return "board.read"
 	case "task_read":
 		return "task.read"
+	case "review_read":
+		return "review.read"
 	}
 	return "team.read"
 }
@@ -100,10 +102,19 @@ func (s *Server) teamOpRefuseWhy(w http.ResponseWriter, r *http.Request, peer ac
 // so it reads the path itself. Other routes name no team (a task read's
 // last segment is a task ID).
 func pathTeamID(r *http.Request) string {
-	if route := identityWireRoute(r); route != "team_register" && route != "team_read" {
+	route := identityWireRoute(r)
+	var seg string
+	switch route {
+	case "team_register", "team_read":
+		seg = r.URL.Path[strings.LastIndexByte(r.URL.Path, '/')+1:]
+	case "review_read":
+		// /v1/identity/peers/{service_id}/review-reads/{team_id}[/tasks/...]
+		if parts := strings.Split(r.URL.Path, "/"); len(parts) > 6 {
+			seg = parts[6]
+		}
+	default:
 		return ""
 	}
-	seg := r.URL.Path[strings.LastIndexByte(r.URL.Path, '/')+1:]
 	if teamUUID.MatchString(seg) {
 		return seg
 	}

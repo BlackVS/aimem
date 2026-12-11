@@ -115,7 +115,7 @@ func OpenExisting(root string) (*Store, error) {
 }
 
 // accessSchema is the access database version this binary writes.
-const accessSchema = 11
+const accessSchema = 12
 
 func (s *Store) migrate() error {
 	var current int
@@ -389,6 +389,30 @@ CREATE TABLE team_role_takings(
 CREATE INDEX team_role_takings_user ON team_role_takings(user_id, until);
 CREATE INDEX team_role_takings_profile ON team_role_takings(profile_id, until);
 PRAGMA user_version=11;`); err != nil {
+			return err
+		}
+		version = 11
+	}
+	if version == 11 {
+		// review.read, the team service's read of the review records on
+		// its teams' tasks: the credential table is rebuilt as in schema 9
+		// to widen its CHECK, keeping every row and its operation.
+		if _, err := tx.Exec(`
+CREATE TABLE identity_peer_credentials_v12(
+ id TEXT PRIMARY KEY,
+ service_id TEXT NOT NULL REFERENCES identity_peers(service_id),
+ digest TEXT NOT NULL UNIQUE,
+ created_at INTEGER NOT NULL,
+ expires_at INTEGER NOT NULL,
+ revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1)),
+ operation TEXT NOT NULL DEFAULT 'identity.redeem'
+  CHECK(operation IN ('identity.redeem','reservation.read','team.register','team.read','board.read','task.read','review.read'))
+);
+INSERT INTO identity_peer_credentials_v12(id,service_id,digest,created_at,expires_at,revoked,operation)
+ SELECT id,service_id,digest,created_at,expires_at,revoked,operation FROM identity_peer_credentials;
+DROP TABLE identity_peer_credentials;
+ALTER TABLE identity_peer_credentials_v12 RENAME TO identity_peer_credentials;
+PRAGMA user_version=12;`); err != nil {
 			return err
 		}
 	}

@@ -36,6 +36,7 @@ var provisionFiles = []struct{ operation, name string }{
 	{"team.read", "aimem-team-read.token"},
 	{"board.read", "aimem-board-read.token"},
 	{"task.read", "aimem-task-read.token"},
+	{"review.read", "aimem-review-read.token"},
 }
 
 // provisionHubIDFile holds the hub's ID, one line, next to the credentials.

@@ -105,7 +105,7 @@ project.repository.set for project "pilot"
 
 ## 3. Provision aicrew as the identity peer
 
-One command registers aicrew as the hub's identity peer and writes aicrew's six credentials into a directory, one file each, readable only by you. Each credential permits exactly one operation. Beside them, `aimem-hub-id` holds the hub's ID on one line, also readable only by you:
+One command registers aicrew as the hub's identity peer and writes aicrew's seven credentials into a directory, one file each, readable only by you. Each credential permits exactly one operation. Beside them, `aimem-hub-id` holds the hub's ID on one line, also readable only by you:
 
 | File | Operation | What aicrew uses it for |
 |---|---|---|
@@ -115,6 +115,7 @@ One command registers aicrew as the hub's identity peer and writes aicrew's six 
 | `aimem-team-read.token` | `team.read` | read its own teams' grants, each granted project's repository and its process pin |
 | `aimem-board-read.token` | `board.read` | read the task state changes of its teams' granted projects (the board feed) |
 | `aimem-task-read.token` | `task.read` | read one task's text in its teams' granted projects |
+| `aimem-review-read.token` | `review.read` | read the review records on its teams' granted projects' tasks, with each writer's roles in the team |
 
 `--endpoint` is aicrew's introspection route. `--peer-trust-dns` trusts the endpoint's certificate by its name and the system roots; `--peer-trust-pin sha256-BASE64` pins it instead. The credentials expire after 90 days unless `--expires` says otherwise.
 
@@ -134,6 +135,7 @@ issued team.register credential 01a0…-… into aicrew-creds/aimem-team-registe
 issued team.read credential 01a0…-… into aicrew-creds/aimem-team-read.token, expiring …
 issued board.read credential 01a0…-… into aicrew-creds/aimem-board-read.token, expiring …
 issued task.read credential 01a0…-… into aicrew-creds/aimem-task-read.token, expiring …
+issued review.read credential 01a0…-… into aicrew-creds/aimem-review-read.token, expiring …
 hub ID 01a0…-…
 wrote the hub ID into aicrew-creds/aimem-hub-id
 ```
@@ -142,21 +144,22 @@ aicrew reads the directory with `aicrew hub add --cred-dir aicrew-creds`, the hu
 
 **Running it again** is safe. It keeps every file that holds a credential, issues only for a file that is missing or empty, and says so; a provisioning that was cut short is finished this way. A file that holds a credential is never overwritten: for a peer that is not registered yet, the command refuses before it changes anything. `aimem-hub-id` is kept when it holds this hub's ID; a directory whose `aimem-hub-id` names another hub is refused before anything changes, and so is one that holds an ID while the hub has no peer yet to confirm it against.
 
-**After an upgrade that adds an operation.** A release can add a peer operation that an existing peer has no credential for, as `task.read` did (one task's text for aicrew). Upgrade the hub first, then run the same `peer provision` command again, with the same service, `--endpoint`, trust flag and `--output-dir`. It issues a credential for each new operation into its own file and leaves every other file and credential as it was. Running it once more issues nothing:
+**After an upgrade that adds an operation.** A release can add a peer operation that an existing peer has no credential for, as `task.read` did (one task's text for aicrew) and `review.read` did (the review records). Upgrade the hub first, then run the same `peer provision` command again, with the same service, `--endpoint`, trust flag and `--output-dir`. It issues a credential for each new operation into its own file and leaves every other file and credential as it was. Running it once more issues nothing:
 
 ```
 identity peer aicrew-example already registered with this endpoint and trust
-issued task.read credential 01a1…-… into aicrew-creds/aimem-task-read.token, expiring …
+issued review.read credential 01a1…-… into aicrew-creds/aimem-review-read.token, expiring …
 kept aicrew-creds/aimem-redeem.token (exists; nothing issued for it)
 kept aicrew-creds/aimem-read.token (exists; nothing issued for it)
 kept aicrew-creds/aimem-team-register.token (exists; nothing issued for it)
 kept aicrew-creds/aimem-team-read.token (exists; nothing issued for it)
 kept aicrew-creds/aimem-board-read.token (exists; nothing issued for it)
+kept aicrew-creds/aimem-task-read.token (exists; nothing issued for it)
 hub ID 01a0…-…
 aicrew-creds/aimem-hub-id already holds this hub ID
 ```
 
-Check with `aimem identity cred list aicrew-example $HUB`: one active credential per operation, `task.read` included. A different endpoint or trust is refused before anything changes, so take them from `aimem identity peer list $HUB`.
+Check with `aimem identity cred list aicrew-example $HUB`: one active credential per operation, `task.read` and `review.read` included. A different endpoint or trust is refused before anything changes, so take them from `aimem identity peer list $HUB`.
 
 **Replacing the peer.** The hub allows one enabled peer. To move aicrew to another service ID, name the old peer with `--replace`: it is disabled in the same step (and enabled again if the new registration fails). Then retire the old peer, so the new one can take its teams; `team.register` refuses a team UUID that another peer's profile holds, even a disabled one:
 
@@ -385,6 +388,8 @@ team pilot (0190…-…) of aicrew-example:
   architect pilot-coordinator (01a0…-…), assigned
 ```
 
+**A role holder who reviews needs a grant on the project.** A review record written from a personal session needs the writer's own grant on the task's project; a read grant is enough, since a reviewer needs no write grant (`aimem access grant add --project pilot --user-name NAME --read`). Without one, the task answers that writer as not found. A token whose own scope is read-only writes no record, whatever the grant. In a team conversation the team's grant counts, as for every team-mode read.
+
 `--roles reviewer` or `--roles architect,reviewer` sets another set; the set replaces what the administrator assigned before. `aimem identity team role-clear ... --user-name NAME` removes every assigned role of that user in the team, also while the team profile is disabled, so the role does not come back when it is enabled again. A role kept in a new set keeps who assigned it and when.
 
 **A role for a time.** The operator may also let a user take a role from the user's own session for at most 24 hours, for example to review one pull request:
@@ -396,6 +401,8 @@ aimem access role-taking --user-name pilot-coordinator --allowed on
 Every personal session of that user then lists the MCP tools `take_team_role` and `end_team_role`: the mark is per user, and the hub cannot tell one of the user's sessions from another, so mark only the operator's own user. A role is taken only in a team that is granted a live project the user holds a grant on; any other team answers `team_not_found`. A team conversation never takes a role: the hub refuses the taking routes there, by name too. `--allowed off` unmarks the user and ends no taking already made.
 
 **Reading them.** A user reads its own roles with `aimem roles` or the MCP tool `my_roles`. A personal session's start names them when the user holds a role or may take one; in a team conversation `session_context` reports them, marking the conversation's own team.
+
+**Review records.** A role holder records a review on the task it delivers with `aimem task review add` or the MCP tool `add_task_review` (docs/KANBAN-QUICKSTART.md, "Review records"). A personal session lists the two review tools only when its user holds a role at the session's start: a role given or taken during a session shows them from the next one. A personal session without a role reads a task's records with `aimem task review list` or by calling `list_task_reviews` by name. aicrew reads the records of its team's projects, with each writer's roles in the team as of the read, with the `review.read` credential.
 
 ## 7. Linking each member through an identity proof
 
@@ -431,7 +438,7 @@ Each refusal names the conversation and exits 1. Run without `AIMEM_TEAM_SESSION
 | Pilot project | `aimem tasks on --project pilot`; `aimem process select …` echoes the selection; `aimem project show --project pilot` prints the repository and the pin |
 | aicrew peer | `aimem identity peer list $HUB` shows it `enabled` |
 | Introspection credential | `aimem identity peer check aicrew-example $HUB` says it works |
-| aicrew's six credentials | `aimem identity cred list aicrew-example $HUB` shows `identity.redeem`, `reservation.read`, `team.register`, `team.read`, `board.read` and `task.read` active |
+| aicrew's seven credentials | `aimem identity cred list aicrew-example $HUB` shows `identity.redeem`, `reservation.read`, `team.register`, `team.read`, `board.read`, `task.read` and `review.read` active |
 | Team profile and grant | `aimem identity team grants --peer aicrew-example --team-name pilot $HUB` lists `pilot` |
 | Member tokens | `GET /v1/access/identity` answers `scope: user` for each member |
 | Team roles | `aimem identity team roles --peer aicrew-example --team-name pilot $HUB` lists the architect and the reviewers |

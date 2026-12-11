@@ -68,6 +68,11 @@ var teamRoutes = append(append([]string{
 	"GET /v1/tasks/{id}/history",
 	"GET /v1/tasks/{id}/comments",
 	"GET /v1/tasks/{id}/comments/{c}",
+	// Review records: any role of a team writes one on a task of a project
+	// granted to the team, also under another's reservation, and reads them.
+	"GET /v1/tasks/{id}/reviews",
+	"POST /v1/tasks/{id}/reviews",
+	"GET /v1/tasks/{id}/reviews/{rid}",
 	"GET /v1/projects/{p}/epics",
 	"GET /v1/projects/{p}/epics/{e}",
 	"GET /v1/projects/{p}/epics/{e}/features",

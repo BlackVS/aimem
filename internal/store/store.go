@@ -535,7 +535,7 @@ func (r *Registry) Close() {
 	r.dbs = map[string]*DB{}
 }
 
-const currentSchema = 27
+const currentSchema = 28
 
 // SetMeta / GetMeta store small key-value project metadata (e.g. the
 // project's declared knowledge groups, stamped from event pushes so the
@@ -1228,6 +1228,27 @@ UPDATE meta SET value='26' WHERE key='schema_version';`); err != nil {
     WHERE task_id = old.task_id AND body = old.body AND id <> old.id;
 END;
 UPDATE meta SET value='27' WHERE key='schema_version';`); err != nil {
+			return err
+		}
+	}
+	if v < 28 {
+		// Review records on a task (taskreviews.go): typed, append-only,
+		// with a per-task total order. Not in the task search index. The
+		// step is one-way: an older binary refuses a newer store.
+		if err := d.step(`CREATE TABLE IF NOT EXISTS task_reviews(
+  sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  task_sequence INTEGER NOT NULL,
+  actor TEXT NOT NULL,
+  team_service TEXT NOT NULL,
+  team_id TEXT NOT NULL,
+  context TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  changed TEXT NOT NULL DEFAULT '',
+  record TEXT NOT NULL,
+  UNIQUE(task_id, task_sequence));
+UPDATE meta SET value='28' WHERE key='schema_version';`); err != nil {
 			return err
 		}
 	}

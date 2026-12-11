@@ -38,9 +38,9 @@ func Serve(api *http.Client, projectID string, groups []string) error {
 		// A team conversation: nothing personal is probed or served.
 		s = newTeamSrv(path, mcpStateRoot(), projectID)
 	} else {
-		state, mayTake := probeStart(".", mcpStateRoot(), projectID)
+		state, facts := probeStart(".", mcpStateRoot(), projectID)
 		s = &srv{api: api, project: projectID, groups: groups, taskSetup: localTaskCaller,
-			taskState: state, mayTake: &mayTake, local: &localCheckout{dir: ".", root: mcpStateRoot()}}
+			taskState: state, mayTake: &facts.may, holdsRoles: &facts.holds, local: &localCheckout{dir: ".", root: mcpStateRoot()}}
 	}
 	return s.serve(os.Stdin, os.Stdout)
 }
@@ -107,6 +107,9 @@ type srv struct {
 	getenv func(string) string
 	// mayTake caches the hub's may_take_roles for this facade (roles.go).
 	mayTake *bool
+	// holdsRoles caches the hub's holds_roles: a personal session lists
+	// the review record tools only for a role holder (reviews.go).
+	holdsRoles *bool
 }
 
 // newTeamSrv is the facade of a team conversation: no local API client, no
@@ -188,10 +191,15 @@ func (s *srv) handle(ctx context.Context, raw []byte) []byte {
 			// tasks on the hub.
 			tools := append(append([]map[string]any{}, toolDefs...), s.messageTools()...)
 			tools = append(tools, taskToolDef(reviewGatesTool))
+			// The review record tools address their task by id, any
+			// project's, and are listed to a role holder as elsewhere.
+			if s.local == nil || s.roleFactsOf(ctx).holds {
+				tools = append(tools, reviewToolDefs...)
+			}
 			tools = append(tools, roles...)
 			return reply(req.ID, map[string]any{"tools": append(tools, guidanceToolDefs...)}, nil)
 		}
-		tools := append(append([]map[string]any{}, toolDefs...), taskSetDefs(s.teamsOn(), nil)...)
+		tools := append(append([]map[string]any{}, toolDefs...), s.personalTaskDefs(ctx)...)
 		tools = append(tools, roles...)
 		if s.local != nil {
 			tools = append(tools, onboardToolDefs...)
@@ -419,8 +427,10 @@ func (s *srv) toolCall(ctx context.Context, req rpcRequest) []byte {
 	case isRoleTool(head.Name):
 		// No project is read: served whether or not its tasks are on.
 		text, err = s.roleTool(ctx, head.Name, head.Arguments)
-	case (isTaskTool(head.Name) && head.Name != reviewGatesTool || isOnboardTool(head.Name) || isProcessTool(head.Name)) && s.taskState == taskStateDisabled:
-		// Hidden tools stay hidden when called by name.
+	case (isTaskTool(head.Name) && head.Name != reviewGatesTool && !reviewTools[head.Name] || isOnboardTool(head.Name) || isProcessTool(head.Name)) && s.taskState == taskStateDisabled:
+		// Hidden tools stay hidden when called by name. The review record
+		// tools name their task, which may be another project's: the hub
+		// decides them per task.
 		err = errors.New("tasks are not enabled for this project (as of this session's start); an admin enables them on the hub, then restart the session")
 		if reservationTools[head.Name] {
 			err = newReservationRefusal("task_unavailable", err.Error(), "", false, "")

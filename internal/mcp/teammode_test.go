@@ -168,6 +168,9 @@ func TestTeamModeToolListMatchesHubTeamRoutes(t *testing.T) {
 		// The coordinator's triage writes (DESIGN-AIFORGE-PILOT-1 §4).
 		"triage_task":      "POST /v1/tasks/{id}/triage",
 		"add_task_comment": "POST /v1/tasks/{id}/comments",
+		// Review records, every role (01a263fc).
+		"add_task_review":   "POST /v1/tasks/{id}/reviews",
+		"list_task_reviews": "GET /v1/tasks/{id}/reviews",
 		// The pilot's knowledge reads (19d8).
 		"recall_memory": "GET /v1/projects/{p}/memories/recall",
 		"list_docs":     "GET /v1/projects/{p}/docs",
@@ -212,7 +215,10 @@ func TestTeamModeToolListMatchesHubTeamRoutes(t *testing.T) {
 	for _, r := range toolRoute {
 		toolRoutes = append(toolRoutes, r)
 	}
-	alsoReached := []string{"GET /v1/projects/{p}/tasks/counts"}
+	// One review record by its ID is served in team mode (an aicrew reader
+	// follows a record's ID) though no tool reads it alone: the list tool
+	// carries every record whole.
+	alsoReached := []string{"GET /v1/projects/{p}/tasks/counts", "GET /v1/tasks/{id}/reviews/{rid}"}
 	toolRoutes = append(toolRoutes, alsoReached...)
 	sort.Strings(hubRoutes)
 	sort.Strings(toolRoutes)

@@ -31,6 +31,17 @@ Measured when the budget was set: the standalone set 46,746 bytes, `send`
 With the search's filters (part 1b-2b) `find` is 1,205 bytes, 2,434
 together, and a named session lists 49,180.
 
+The review record tools `add_task_review` and `list_task_reviews` (task
+01a263fc) have an allowance of their own, by the architect's decision of
+2026-12-11: 2,000 bytes, listed only in a personal session whose user holds
+an architect or reviewer role in a team when the session starts (the
+identity answer's `holds_roles`). A holder is a reviewer or an architect and
+needs them. Every other standalone session lists neither and stays within
+48,534 bytes; called by name, both are served there too, and the hub
+decides. A team conversation and the hub's `/mcp` list them always.
+Measured when the allowance was set: 1,782 bytes for the two, and a
+holder's session lists 49,837.
+
 ## 2. The inventory
 
 ### 2.1 How the figures are made

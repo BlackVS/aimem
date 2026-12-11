@@ -437,6 +437,9 @@ func TestOrdinaryTokenGateMatrix(t *testing.T) {
 		// the caller's own team roles and its takings; the store requires the
 		// administrator's mark and a shared grant for a taking (TestTeamRole*)
 		"GET /v1/access/roles", "POST /v1/access/roles/takings", "DELETE /v1/access/roles/takings/{id}",
+		// review records: the read check, and for a write a role in the team
+		// or its team conversation, with the team's grant (TestTaskReview*)
+		"GET /v1/tasks/{id}/reviews", "POST /v1/tasks/{id}/reviews", "GET /v1/tasks/{id}/reviews/{rid}",
 		// the member reservation routes; the C5 authorizer refuses every
 		// credential but an individual's (TestReservationRoutes*)
 		"POST /v1/projects/{p}/tasks/{task_id}/reservation/claim", "POST /v1/projects/{p}/tasks/{task_id}/reservation/transfer",
