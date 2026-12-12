@@ -59,7 +59,7 @@ func TestDocsPullRefusesLocalChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rev := c.DocSyncRev(pid, "RUNBOOK"); rev != 5 {
+	if rev := c.DocSyncRev(pid, proj, "RUNBOOK"); rev != 5 {
 		t.Fatalf("sidecar rev after pull: %d", rev)
 	}
 }
@@ -103,7 +103,7 @@ func TestDocsMergeThreeWay(t *testing.T) {
 		t.Fatal(err)
 	}
 	// This machine last synced rev 3 - the base of the divergence.
-	c.DocSyncRecord(pid, "RUNBOOK", 3, "stale")
+	c.DocSyncRecord(pid, proj, "RUNBOOK", 3, "stale")
 
 	if err := docsCmd([]string{"merge", "RUNBOOK"}); err != nil {
 		t.Fatal(err)
@@ -114,10 +114,10 @@ func TestDocsMergeThreeWay(t *testing.T) {
 	}
 	// Sidecar rebased onto the hub's rev with the HUB body's hash, so
 	// the merged file counts as a pending local change for push.
-	if rev := c.DocSyncRev(pid, "RUNBOOK"); rev != 5 {
+	if rev := c.DocSyncRev(pid, proj, "RUNBOOK"); rev != 5 {
 		t.Fatalf("sidecar rev after merge: %d", rev)
 	}
-	if c.DocSyncHash(pid, "RUNBOOK") != adapter.DocBodyHash([]byte(hubBody)) {
+	if c.DocSyncHash(pid, proj, "RUNBOOK") != adapter.DocBodyHash([]byte(hubBody)) {
 		t.Fatal("sidecar hash should be the hub body's, arming auto-publish")
 	}
 
@@ -125,7 +125,7 @@ func TestDocsMergeThreeWay(t *testing.T) {
 	// matches the WRITTEN file so nothing auto-publishes markers.
 	os.WriteFile(filepath.Join(proj, "docs", "RUNBOOK.md"),
 		[]byte("a\nb\nc\nd\nE-LOCAL\n"), 0o644)
-	c.DocSyncRecord(pid, "RUNBOOK", 3, "stale")
+	c.DocSyncRecord(pid, proj, "RUNBOOK", 3, "stale")
 	if err := docsCmd([]string{"merge", "RUNBOOK"}); err != nil {
 		t.Fatal(err)
 	}
@@ -134,14 +134,14 @@ func TestDocsMergeThreeWay(t *testing.T) {
 		!strings.Contains(string(got), "E-LOCAL") {
 		t.Fatalf("conflict markers missing:\n%s", got)
 	}
-	if c.DocSyncHash(pid, "RUNBOOK") != adapter.DocBodyHash(got) {
+	if c.DocSyncHash(pid, proj, "RUNBOOK") != adapter.DocBodyHash(got) {
 		t.Fatal("sidecar hash must match the marker file (auto-publish stays quiet)")
 	}
 
 	// No divergence case: local based on the current rev refuses with a
 	// pointer at push.
 	os.WriteFile(filepath.Join(proj, "docs", "RUNBOOK.md"), []byte("edited\n"), 0o644)
-	c.DocSyncRecord(pid, "RUNBOOK", 5, "whatever")
+	c.DocSyncRecord(pid, proj, "RUNBOOK", 5, "whatever")
 	if err := docsCmd([]string{"merge", "RUNBOOK"}); err == nil ||
 		!strings.Contains(err.Error(), "just `aimem docs push") {
 		t.Fatalf("no-divergence should point at push: %v", err)

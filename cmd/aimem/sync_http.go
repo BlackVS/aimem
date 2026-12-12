@@ -375,18 +375,18 @@ func syncOneHTTP(name string, h *adapter.HubConfig, def string) error {
 
 	// Docs reconcile (DESIGN-doc-collab): fast-forward unchanged bound
 	// files, auto-merge clean divergences, then push whatever changed —
-	// best-effort like config, and only for projects a publisher has
-	// run in on this machine.
+	// best-effort like config, for every checkout of a project recorded
+	// on this machine, each against its own record.
 	host, _ := os.Hostname()
 	c := adapter.NewClient(stateRoot())
 	for _, id := range ids {
 		if id == "user" || strings.HasPrefix(id, "group-") {
 			continue
 		}
-		c.ReconcileDocs(h, id)
-		if dir := c.DocDir(id); dir != "" {
+		c.DocNoteSyncHub(id, name)
+		for _, dir := range c.ReconcileDocs(h, name, id) {
 			for _, r := range c.PublishDocs(dir, id, name, host+"/sync") {
-				if r.Err != nil {
+				if r.Err != nil && !r.Withheld {
 					adapter.Note(stateRoot(), "%s", adapter.DocNotPublished(id, r))
 				}
 			}

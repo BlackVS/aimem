@@ -242,6 +242,14 @@ func ProjectDocs(dir string) []string {
 	return out
 }
 
+// HandoffBound reports whether the checkout dir binds the default handoff
+// once the file exists: every checkout except one whose .aimem.json opts
+// out of all bindings with an empty "docs" list.
+func HandoffBound(dir string) bool {
+	cfg, err := readConfig(dir)
+	return err != nil || cfg.Docs == nil || len(cfg.Docs) > 0
+}
+
 // checkoutRel cleans a path declared in .aimem.json to slash form and
 // reports whether it names something strictly inside the checkout. Windows
 // nuance: IsAbs("/x") is false (rooted, not absolute), so leading slashes

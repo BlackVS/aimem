@@ -66,6 +66,8 @@ func TestUpdateDocRewritesBoundFile(t *testing.T) {
 	os.WriteFile(filepath.Join(proj, ".aimem.json"), []byte(`{"docs":["docs/RUNBOOK.md"]}`), 0o600)
 	os.WriteFile(filepath.Join(proj, "docs", "RUNBOOK.md"), []byte("old\n"), 0o644)
 	t.Chdir(proj)
+	c := adapter.NewClient(root)
+	c.DocSyncRecord("projX", proj, "RUNBOOK", 3, adapter.DocBodyHash([]byte("old\n")))
 
 	s := &srv{project: "projX"}
 	var p toolParams
@@ -81,13 +83,33 @@ func TestUpdateDocRewritesBoundFile(t *testing.T) {
 	if string(got) != "new body\n" {
 		t.Fatalf("bound file not rewritten: %q (msg %q)", got, msg)
 	}
-	c := adapter.NewClient(root)
-	if rev := c.DocSyncRev("projX", "RUNBOOK"); rev != 4 {
+	if rev := c.DocSyncRev("projX", proj, "RUNBOOK"); rev != 4 {
 		t.Fatalf("sidecar rev = %d, want 4", rev)
 	}
-	if c.DocSyncHash("projX", "RUNBOOK") != adapter.DocBodyHash([]byte("new body\n")) {
+	if c.DocSyncHash("projX", proj, "RUNBOOK") != adapter.DocBodyHash([]byte("new body\n")) {
 		t.Fatal("sidecar hash not recorded")
 	}
+	// A bound file with text the hub does not have is never overwritten,
+	// and its record stays, so the sync merges the two.
+	for _, local := range []string{"edited here\n", "<<<<<<< local (docs/RUNBOOK.md)\nx\n=======\ny\n>>>>>>> hub rev 4 by z\n"} {
+		os.WriteFile(filepath.Join(proj, "docs", "RUNBOOK.md"), []byte(local), 0o644)
+		if local[0] == '<' {
+			c.DocSyncRecordMarkers("projX", proj, "RUNBOOK", c.DocSyncOf("projX", proj, "RUNBOOK"), 4, adapter.DocBodyHash([]byte(local)))
+		}
+		p.Arguments.Body, p.Arguments.BaseRev = "from the agent\n", 4
+		msg, err := s.docTool(&p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := os.ReadFile(filepath.Join(proj, "docs", "RUNBOOK.md")); string(got) != local || !strings.Contains(msg, "NOT rewritten") {
+			t.Fatalf("update_doc overwrote local text %q: %q (msg %q)", local, got, msg)
+		}
+		if rev := c.DocSyncRev("projX", proj, "RUNBOOK"); rev != 4 {
+			t.Fatalf("the record moved past the kept local text: rev %d", rev)
+		}
+	}
+	p.Arguments.BaseRev = 3
+
 	// An unbound doc name leaves the filesystem alone.
 	p.Arguments.Name = "ELSEWHERE"
 	if _, err := s.docTool(&p); err != nil {
@@ -270,4 +292,50 @@ type rewriteHost struct {
 func (h *rewriteHost) RoundTrip(r *http.Request) (*http.Response, error) {
 	r.URL.Host = h.to
 	return h.rt.RoundTrip(r)
+}
+
+// update_doc whose PUT is open while the checkout is rebound to another hub
+// neither rewrites the bound file nor records the first hub's answer.
+func TestUpdateDocRebindDuringItsRequest(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("AIMEM_STATE_DIR", root)
+	proj := t.TempDir()
+	bind := func(hub string) {
+		os.WriteFile(filepath.Join(proj, ".aimem.json"), []byte(`{"project":"projX","hub":"`+hub+`","docs":["docs/RUNBOOK.md"]}`), 0o600)
+	}
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			bind("two")
+			w.Write([]byte(`{"name":"RUNBOOK","rev":4}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer hub.Close()
+	other := httptest.NewServer(http.NotFoundHandler())
+	defer other.Close()
+	if err := adapter.SaveHubs(root, map[string]*adapter.HubConfig{"one": {URL: hub.URL, Token: "t"}, "two": {URL: other.URL, Token: "t"}}, "one"); err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(filepath.Join(proj, "docs"), 0o755)
+	bind("one")
+	os.WriteFile(filepath.Join(proj, "docs", "RUNBOOK.md"), []byte("old\n"), 0o644)
+	t.Chdir(proj)
+	c := adapter.NewClient(root)
+	c.DocSyncRecord("projX", proj, "RUNBOOK", 3, adapter.DocBodyHash([]byte("old\n")))
+	s := &srv{project: "projX"}
+	var p toolParams
+	p.Name = "update_doc"
+	p.Arguments.Name, p.Arguments.Body, p.Arguments.BaseRev = "RUNBOOK", "new body\n", 3
+	msg, err := s.docTool(&p)
+	if err != nil || !strings.Contains(msg, "NOT rewritten") || !strings.Contains(msg, "changed while aimem worked on it") {
+		t.Fatalf("the answer: %v %q", err, msg)
+	}
+	if got, _ := os.ReadFile(filepath.Join(proj, "docs", "RUNBOOK.md")); string(got) != "old\n" {
+		t.Fatalf("the file was rewritten: %q", got)
+	}
+	bind("one")
+	if st := c.DocSyncOf("projX", proj, "RUNBOOK"); st.Rev != 3 {
+		t.Fatalf("the first hub's answer was recorded: %+v", st)
+	}
 }

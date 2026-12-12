@@ -20,6 +20,61 @@ and deliberate simplifications ("we should not overcomplicate" — user):
   time anyone reads it; and `aimem docs sync` runs the reconcile +
   publish on demand instead of waiting for the ~10-minute timer.
 
+- Correction (0.22), from a report of a clone whose handoff never
+  reached the hub for weeks: the `.dir` file named only the last
+  checkout, so the sync reconciled one checkout and every other checkout
+  of the project published against its revisions. Each checkout now has
+  its own record and the sync walks all of them, creating nothing at a
+  recorded path. A record whose directory exists and no longer binds the
+  project is dropped; one whose directory is missing is kept, with its
+  base, and skipped for `DocAbsentKeep` (30 days). Two spellings of one
+  directory share one record (`os.SameFile`), since Go does not resolve
+  Windows junctions. Each writer of a record writes back only the
+  documents it changed, under a lock on the record held for the read and
+  the write only. A file `docs merge` left with conflict markers is
+  "unresolved" while it holds a line beginning `<<<<<<< local (` or
+  `>>>>>>> hub rev `: not published, not merged, and named at session
+  start; the flag clears when a checkpoint or sync finds none. A hub's
+  sync walks only the recorded checkouts bound to that hub, read with the
+  strict binding: a checkout whose `.aimem.json` does not parse goes to
+  no hub and keeps its record. Limit: the sync selects projects from the
+  machine's project list, which holds one hub per project, so a checkout
+  bound to another hub than that one is reconciled only by `docs sync`
+  in it; session start and `docs list` there say so (the selection from
+  the checkout records is a follow-up). Each record entry names the hub
+  it was synced with by its normalised URL, so a renamed alias is the
+  same hub; an entry of another hub reads as never synced, an entry
+  without a hub (written before 0.22) is taken as the bound hub's and
+  named at the next write, and a write keeps other hubs' entries for
+  names it does not hold. The hub a writer asked is carried from its hub
+  choice through its request into the record's compare and write: the
+  entries are written only while the binding still names that hub (read
+  under the record's lock), and a bound file is written only after the
+  same check, so an answer of one hub is never recorded or written for
+  another; the checkpoint publishes to the hub the binding names when it
+  starts, before it reads a file, and publishes nothing when its caller
+  chose another, the default hub included. The conflict-marker flag is
+  recorded before a merge writes the markers into the file, and a merge
+  whose record cannot be written leaves the file as it was. A pull
+  answer older than the revision the checkout recorded meanwhile is not
+  installed. The conflict-marker flag is the file's (`marked` in the
+  record, also written on the entry for older versions), so it survives
+  a move to another hub. Session start finds the handoff in the
+  effective binding order (a declared file of that name before the
+  absent default), as the commands do. Every writer
+  of a bound file (the sync, `docs pull`, `docs merge`, `handoff compact`,
+  MCP `update_doc`) writes only while the file still holds the text it
+  read before its hub requests, and the writers whose record entry rests
+  on a hub answer (session start, `docs push NAME`, `docs pull`, a clean
+  `docs merge`) write it only while it is the entry they read. Previews moved out of the checkout to the state directory,
+  beside the checkout's record. A never-synced file is looked up in the
+  hub's retained revisions (sizes from the log, then at most three
+  reads): equal to one, it is synced at it; equal to none, it is an own
+  copy that is not published or merged until a person runs `aimem docs
+  pull --force` (which saves the replaced text) or `aimem docs push
+  --force`. The lookup runs at the checkpoint and the sync, never at
+  session start, which keeps its single request.
+
 Companion to DESIGN-shared-docs.md, whose storage contract this
 deliberately does NOT change.
 

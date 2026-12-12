@@ -183,8 +183,12 @@ aimem docs list           # names, revisions, writers, local/hub state
 aimem docs sync           # reconcile NOW instead of waiting for the
                           #   periodic sync: fast-forward newer hub revs,
                           #   auto-apply clean merges, push local changes;
-                          #   conflicts drop a <file>.merge preview
-aimem docs push [name]    # publish the local file (refuses on conflict)
+                          #   conflicts leave a merge preview under the
+                          #   state directory (session start names it)
+aimem docs push <name>    # publish the local file (refuses on conflict;
+                          #   --force publishes over the hub's revision)
+aimem docs push --all     # publish every changed bound file; without a
+                          #   name or --all, push lists and exits 2
 aimem docs pull [name]    # fetch the hub copy (refuses to clobber local edits)
 aimem docs diff [name]    # local vs hub
 aimem docs merge <name>   # three-way merge vs the last-synced revision:

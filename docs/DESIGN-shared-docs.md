@@ -10,6 +10,13 @@ Corrections found during implementation, recorded per protocol:
   that talks to the service over a socket, and granting it (or the
   token-gated meta API) DB write access for two fields would have been a
   bigger surface than a file.
+- Correction (0.22): the sidecar was one per project per machine, which
+  let two checkouts of one project publish over each other's revisions.
+  It is now one record per checkout, `<state-root>/docsync/<project>/
+  <key>.json`, keyed by the checkout directory; a never-synced file is
+  adopted when it equals a revision the hub kept and is otherwise the
+  checkout's own copy, which waits for a person's choice
+  (DESIGN-doc-collab.md has the states).
 - `.aimem.json` `"docs": []` (explicitly empty) opts out of ALL bindings,
   default included — discovered immediately: an archived checkout still
   carrying a handoff file must not publish it as the live shared one.

@@ -270,7 +270,8 @@ never auto-publish on their own. The hub itself never merges; it
 refuses and hands both sides back. Since v0.2.5 the periodic sync
 reconciles git-style (`docs/DESIGN-doc-collab.md`): unchanged files
 fast-forward to newer hub revisions, clean merges auto-apply and push
-back, conflicts drop a self-describing `<file>.merge` preview and warn
+back, conflicts drop a self-describing merge preview (under the state
+directory, beside the checkout's own sync record) and warn
 loudly — `aimem docs sync` runs the same reconcile on demand. Full
 rationale and corrections: `docs/DESIGN-shared-docs.md`.
 

@@ -720,11 +720,11 @@ func collect(root string, selected int) snapshot {
 		// Pending doc-merge previews (DESIGN-doc-collab): local files, so
 		// this costs no network — exactly the "this machine needs a human"
 		// state an always-on dashboard exists to show.
-		if dir := ac.DocDir(id); dir != "" {
+		for _, dir := range ac.DocDirs(id) {
 			for _, rel := range ident.ProjectDocs(dir) {
-				if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(rel)) + ".merge"); err == nil {
+				if ac.DocSyncOf(id, dir, ident.DocName(rel)).Preview != "" {
 					s.Conflicts = append(s.Conflicts,
-						fmt.Sprintf("%s: %s.merge — resolve with `aimem docs merge %s`", id, rel, ident.DocName(rel)))
+						fmt.Sprintf("%s: %s in %s has a merge preview — resolve with `aimem docs merge %s` there", id, rel, dir, ident.DocName(rel)))
 				}
 			}
 		}

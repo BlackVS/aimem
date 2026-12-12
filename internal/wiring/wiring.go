@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"aimem/internal/confine"
+	"aimem/internal/ident"
 )
 
 // Finding is one verified fact about one file or client. Level is ok,
@@ -163,6 +164,13 @@ func checkHandoff(dir string, repair bool) Finding {
 	}
 	if fi, err := os.Stat(path); err == nil && fi.Mode().IsRegular() {
 		return Finding{File: rel, Level: "ok", Detail: "handoff file present"}
+	}
+	// A checkout that binds the handoff to another file keeps it there: a
+	// template at the default path would bind first and strand that file.
+	for _, d := range ident.ProjectDocs(dir) {
+		if d != rel && ident.DocName(d) == ident.DocName(rel) {
+			return Finding{File: d, Level: "ok", Detail: "handoff bound to " + d + " in .aimem.json"}
+		}
 	}
 	if !repair {
 		return Finding{File: rel, Level: "warn", Detail: "handoff file missing", Fix: "run without --no-repair to create the template"}
