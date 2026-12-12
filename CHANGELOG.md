@@ -41,7 +41,10 @@ currently 28); a binary refuses a database newer than it understands.
   merged by the sync, `aimem docs push NAME` refuses it (`--force`
   publishes it as it is), and session start names the first such line.
   Only a file `docs merge` left with markers is scanned, so a document
-  that quotes such lines publishes as before.
+  that quotes such lines publishes as before. The flag belongs to the
+  file, not to one hub's record entry: a checkout moved to another hub
+  keeps it, so such a file is published to no hub and is not created on
+  a hub that lacks the document.
 - The checkpoint, the sync and the docs commands each read a checkout's
   record, may wait on the hub, and write it back; a write could undo what
   another one recorded meanwhile, such as a merge's markers and base. A
@@ -75,6 +78,22 @@ currently 28); a binary refuses a database newer than it understands.
   the new hub accepted when its own number matched. Entries written by
   an older version name no hub; they are taken as the hub the checkout
   binds now and named at the next write.
+- A checkout moved to another hub while a push, pull, merge, sync or
+  checkpoint was waiting for the first hub had the first hub's answer
+  recorded for the second, so the second hub could later accept an edit
+  over its own text. Each writer now reads and records for the hub it
+  asked, and records nothing, and writes nothing into the checkout, once
+  the binding names another hub; it says so. A checkpoint or sync that
+  chose its hub before the move publishes nothing; the checkout's next
+  checkpoint publishes to the hub it binds now.
+- Session start read and created the handoff at `docs/SESSION-STATE.md`
+  even when `.aimem.json` declares another file of that name and the
+  default file is absent, so a declared handoff was shadowed by a new
+  default file and stranded. Session start, the handoff line of `aimem
+  handoff compact` and `aimem doctor`'s handoff check now use the
+  declared file, as the commands and the checkpoint do. The binding
+  notices at session start also appear when the only binding is the
+  absent default handoff.
 - A checkout whose `.aimem.json` cannot be parsed published its documents
   to the default hub. Its documents now go to no hub: the checkpoint and
   the sync name the file and keep its record, and the docs commands and
@@ -89,9 +108,9 @@ currently 28); a binary refuses a database newer than it understands.
 - A bound file that cannot be read (for a reason other than its absence)
   was skipped silently, and `aimem docs push --all` reported success. It
   is now a failed document, and `aimem docs list` says it cannot be read.
-- An old record whose replacement could not be written, or whose
-  replacement's state could not be determined, was removed anyway; it is
-  now kept for the next run.
+- An old record whose replacement could not be written, whose
+  replacement's state could not be determined, or whose checkout file
+  could not be read, was removed anyway; it is now kept for the next run.
 
 ### Changed
 

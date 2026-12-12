@@ -992,7 +992,7 @@ func (s *srv) docCall(p *toolParams, d *docScope) (string, error) {
 		// flow (edit docs/SESSION-STATE.md; the checkpoint publishes it),
 		// and a second write path would race that flow.
 		if a.Name == "SESSION-STATE" {
-			return "", fmt.Errorf("SESSION-STATE is file-only: edit docs/SESSION-STATE.md - it publishes automatically on the next checkpoint")
+			return "", fmt.Errorf("SESSION-STATE is file-only: edit the checkout's handoff file (docs/SESSION-STATE.md, unless .aimem.json binds another file of that name) - it publishes automatically on the next checkpoint")
 		}
 		// The document policy the hub applies too, before any hub call: a
 		// refusal here costs no request and says what to do.
@@ -1012,7 +1012,7 @@ func (s *srv) docCall(p *toolParams, d *docScope) (string, error) {
 			if rel = boundDocPath(".", a.Name); rel != "" {
 				root = ident.ProjectDir(".")
 				before, beforeErr = confine.ReadFile(root, filepath.Join(root, filepath.FromSlash(rel)))
-				was = c.DocSyncOf(project, root, a.Name)
+				was = c.DocSyncAt(project, root, a.Name, hub)
 			}
 		}
 		host, _ := os.Hostname()
@@ -1041,6 +1041,10 @@ func (s *srv) docCall(p *toolParams, d *docScope) (string, error) {
 		if rel != "" {
 			path := filepath.Join(root, filepath.FromSlash(rel))
 			var werr error
+			if berr := c.StillBinds(root, hub); berr != nil {
+				msg += fmt.Sprintf(" — but bound file %s was NOT rewritten: %v", rel, berr)
+				return msg, nil
+			}
 			switch {
 			case errors.Is(beforeErr, fs.ErrNotExist):
 				werr = confine.CreateFile(root, path, []byte(a.Body), 0o644)
@@ -1052,8 +1056,10 @@ func (s *srv) docCall(p *toolParams, d *docScope) (string, error) {
 				werr = adapter.ReplaceIfUnchanged(root, path, before, []byte(a.Body))
 			}
 			if werr == nil {
-				c.DocSyncRecordIf(project, root, a.Name, was, doc.Rev, adapter.DocBodyHash([]byte(a.Body)))
 				msg += ", bound file " + rel + " rewritten"
+				if rerr := c.DocSyncRecordIf(project, root, a.Name, was, doc.Rev, adapter.DocBodyHash([]byte(a.Body))); errors.As(rerr, new(*adapter.HubChangedError)) {
+					msg += fmt.Sprintf(" — but not recorded as synced: %v", rerr)
+				}
 			} else if errors.Is(werr, errLocalChanges) || errors.Is(werr, adapter.ErrChangedMeanwhile) || errors.Is(werr, fs.ErrExist) {
 				msg += fmt.Sprintf(" — but bound file %s was NOT rewritten: it holds local text the hub does not have; run `aimem docs merge %s` in the checkout to merge the two", rel, a.Name)
 			} else if errors.Is(werr, confine.ErrLink) {

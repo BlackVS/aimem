@@ -511,7 +511,7 @@ func TestAFailedDocumentPutAsksTheHubNothingMore(t *testing.T) {
 	if puts.Load() != 1 {
 		t.Fatalf("the hub got %d document PUTs after a 503, want 1", puts.Load())
 	}
-	if st := loadRecord(root, "proj-b", p.ProjectDir).Docs; len(st) != 0 {
+	if st := loadRecord(root, "proj-b", p.ProjectDir, checkoutHub(root, p.ProjectDir)).Docs; len(st) != 0 {
 		t.Fatalf("an unpublished document's hash moved: %v", st)
 	}
 	notes, _ := os.ReadFile(filepath.Join(root, "adapter.log"))

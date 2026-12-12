@@ -71,6 +71,7 @@ func docsCmd(args []string) error {
 	if hub == nil {
 		return fmt.Errorf("no hub configured (aimem hub add ...) — shared docs live on the hub")
 	}
+	docsHubChosen(dir)
 	c := adapter.NewClient(stateRoot())
 	host, _ := os.Hostname()
 	by := host + "/cli"
@@ -182,7 +183,7 @@ func docsCmd(args []string) error {
 		if other := c.DocNestedBinding(dir, projID, name); other != "" && !force {
 			return fmt.Errorf("%s here and the binding in %s both publish document %s of project %s; remove one binding, or publish this one with --force", rel, other, name, projID)
 		}
-		st := c.DocSyncOf(projID, dir, name)
+		st := c.DocSyncAt(projID, dir, name, hub)
 		if line := adapter.FirstMarkerLine(body); st.Markers && line != "" && !force {
 			return &adapter.MarkersError{Rel: rel, Name: name, Line: line}
 		}
@@ -205,7 +206,7 @@ func docsCmd(args []string) error {
 		}
 		// Recorded only while the entry is the one read before the hub
 		// request, so a merge recorded meanwhile keeps its markers.
-		c.DocSyncRecordIf(projID, dir, name, st, doc.Rev, hashHex(body))
+		sayRecord(c.DocSyncRecordIf(projID, dir, name, st, doc.Rev, hashHex(body)))
 		fmt.Printf("%s -> rev %d\n", name, doc.Rev)
 		return nil
 
@@ -237,7 +238,7 @@ func docsCmd(args []string) error {
 		if rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
 			return rerr
 		}
-		st := c.DocSyncOf(projID, dir, name)
+		st := c.DocSyncAt(projID, dir, name, hub)
 		markers := rerr == nil && st.Markers && adapter.FirstMarkerLine(cur) != ""
 		if rerr == nil && (hashHex(cur) != st.Hash || markers) && string(cur) != doc.Body {
 			if !force {
@@ -254,6 +255,9 @@ func docsCmd(args []string) error {
 			}
 			fmt.Printf("%s: the replaced text is saved at %s\n", rel, saved)
 		}
+		if err := c.StillBinds(dir, hub); err != nil {
+			return fmt.Errorf("%s not replaced: %w", rel, err)
+		}
 		if rerr != nil {
 			err = confine.CreateFile(dir, abs, []byte(doc.Body), 0o644)
 		} else {
@@ -262,7 +266,7 @@ func docsCmd(args []string) error {
 		if err != nil {
 			return fmt.Errorf("%s not replaced: %w; run the pull again", rel, err)
 		}
-		c.DocSyncRecordIf(projID, dir, name, st, doc.Rev, hashHex([]byte(doc.Body)))
+		sayRecord(c.DocSyncRecordIf(projID, dir, name, st, doc.Rev, hashHex([]byte(doc.Body))))
 		fmt.Printf("%s <- rev %d (%s by %s)\n", rel, doc.Rev, doc.UpdatedAt, doc.UpdatedBy)
 		return nil
 
@@ -285,7 +289,7 @@ func docsCmd(args []string) error {
 		if err := confine.Check(dir, abs); err != nil {
 			return err
 		}
-		st := c.DocSyncOf(projID, dir, name)
+		st := c.DocSyncAt(projID, dir, name, hub)
 		local, err := confine.ReadFile(dir, abs)
 		if errors.Is(err, fs.ErrNotExist) {
 			return removed(rel, name)
@@ -304,7 +308,7 @@ func docsCmd(args []string) error {
 			return fmt.Errorf("%s is deleted on the hub (rev %d by %s) — nothing to merge with", name, cur.Rev, cur.UpdatedBy)
 		}
 		if string(local) == cur.Body {
-			c.DocSyncRecordIf(projID, dir, name, st, cur.Rev, hashHex(local))
+			sayRecord(c.DocSyncRecordIf(projID, dir, name, st, cur.Rev, hashHex(local)))
 			fmt.Printf("%s: local file already matches hub rev %d — nothing to merge\n", name, cur.Rev)
 			return nil
 		}
@@ -327,6 +331,9 @@ func docsCmd(args []string) error {
 		if err != nil {
 			return err
 		}
+		if err := c.StillBinds(dir, hub); err != nil {
+			return fmt.Errorf("%s not merged: %w", rel, err)
+		}
 		if err := adapter.ReplaceIfUnchanged(dir, abs, local, []byte(merged)); err != nil {
 			return fmt.Errorf("%s not merged: %w; run the merge again", rel, err)
 		}
@@ -334,7 +341,7 @@ func docsCmd(args []string) error {
 		// other file of that name is the person's.
 		adapter.DropLegacyPreview(dir, abs)
 		if conflicts == 0 && merged == cur.Body {
-			c.DocSyncRecordIf(projID, dir, name, st, cur.Rev, hashHex([]byte(cur.Body)))
+			sayRecord(c.DocSyncRecordIf(projID, dir, name, st, cur.Rev, hashHex([]byte(cur.Body))))
 			fmt.Printf("%s: no local changes since rev %d; %s now holds hub rev %d\n", name, baseRev, rel, cur.Rev)
 			return nil
 		}
@@ -343,7 +350,7 @@ func docsCmd(args []string) error {
 			// body's hash: the merged file then reads as a pending local
 			// change, so the next checkpoint auto-publishes it (or push
 			// now). CAS is satisfied either way.
-			c.DocSyncRecordIf(projID, dir, name, st, cur.Rev, hashHex([]byte(cur.Body)))
+			sayRecord(c.DocSyncRecordIf(projID, dir, name, st, cur.Rev, hashHex([]byte(cur.Body))))
 			fmt.Printf("%s: merged cleanly into %s — review it; the next checkpoint publishes it (or `aimem docs push %s` now)\n",
 				name, rel, name)
 			return nil
@@ -354,7 +361,7 @@ func docsCmd(args []string) error {
 		// rev). Conflict markers must never reach the hub on their own. It
 		// is recorded whatever another writer recorded meanwhile: the flag
 		// only withholds the file, so it can lose nothing.
-		c.DocSyncRecordMarkers(projID, dir, name, cur.Rev, hashHex([]byte(merged)))
+		sayRecord(c.DocSyncRecordMarkers(projID, dir, name, st, cur.Rev, hashHex([]byte(merged))))
 		fmt.Printf("%s: %d conflict(s) written to %s — resolve the <<<<<<< blocks, then `aimem docs push %s` (auto-publish waits for your edit)\n",
 			name, conflicts, rel, name)
 		return nil
@@ -417,7 +424,7 @@ func docsCmd(args []string) error {
 			return err
 		}
 		if cur.Deleted {
-			c.DocSyncForget(projID, dir, name)
+			sayRecord(c.DocSyncForget(projID, dir, name, hub))
 			fmt.Printf("%s is already retired on the hub (rev %d by %s); nothing to do\n", name, cur.Rev, cur.UpdatedBy)
 			return nil
 		}
@@ -427,11 +434,23 @@ func docsCmd(args []string) error {
 		if err := c.DeleteHubDoc(hub, projID, name, by, cur.Rev); err != nil {
 			return err
 		}
-		c.DocSyncForget(projID, dir, name)
+		sayRecord(c.DocSyncForget(projID, dir, name, hub))
 		fmt.Printf("%s retired (tombstone at rev %d)\n", name, cur.Rev+1)
 		return nil
 	}
 	return fmt.Errorf("unknown subcommand %q\n%s", sub, docsUsage)
+}
+
+// docsHubChosen runs right after a docs command chose its hub; a test sets
+// it to change the binding at that moment.
+var docsHubChosen = func(dir string) {}
+
+// sayRecord tells the person when a hub's answer was not recorded because
+// the checkout's binding moved to another hub while the command ran.
+func sayRecord(err error) {
+	if errors.As(err, new(*adapter.HubChangedError)) {
+		fmt.Fprintf(os.Stderr, "aimem: %v\n", err)
+	}
 }
 
 // printPushResults prints each document's outcome and fails when any

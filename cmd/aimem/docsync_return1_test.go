@@ -148,7 +148,7 @@ func TestDocSessionStartKeepsAMergeRecordedMeanwhile(t *testing.T) {
 	w.onGetCurrent(func() {
 		// What `docs merge` leaves when it runs while the request is open.
 		w.write(g, handoff, marked)
-		w.c.DocSyncRecordMarkers(docProject, g, "SESSION-STATE", 1, adapter.DocBodyHash([]byte(marked)))
+		w.c.DocSyncRecordMarkers(docProject, g, "SESSION-STATE", w.c.DocSyncOf(docProject, g, "SESSION-STATE"), 1, adapter.DocBodyHash([]byte(marked)))
 	})
 	hubHandoffNotice()
 	if st := w.c.DocSyncOf(docProject, g, "SESSION-STATE"); !st.Markers {
@@ -406,7 +406,7 @@ func TestDocsPushRecordsOnlyWhatItRead(t *testing.T) {
 	f := func(r *http.Request) {
 		if r.Method == http.MethodPut && once.CompareAndSwap(false, true) {
 			w.write(b, handoff, marked)
-			w.c.DocSyncRecordMarkers(docProject, b, "SESSION-STATE", 1, adapter.DocBodyHash([]byte(marked)))
+			w.c.DocSyncRecordMarkers(docProject, b, "SESSION-STATE", w.c.DocSyncOf(docProject, b, "SESSION-STATE"), 1, adapter.DocBodyHash([]byte(marked)))
 		}
 	}
 	w.hook.Store(&f)

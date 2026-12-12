@@ -62,25 +62,40 @@ type DocPushResult struct {
 // chooses (`aimem docs push --force` or `aimem docs pull --force`).
 // Failures never block anything: capture must not fail because a document
 // diverged.
+//
+// The documents go to the hub the checkout's binding names when it is
+// read, before any file is: hubName is the hub the caller chose (the
+// checkpoint's payload, the sync's hub), and a binding that names another
+// hub by now publishes nothing here; that hub gets them from the
+// checkout's next checkpoint. The record is read and written for that one
+// hub, so an answer of it is never recorded while the binding names
+// another (saveRecord).
 func (c *Client) PublishDocs(projectDir, projectID, hubName, by string) []DocPushResult {
-	_, hub := ResolveHub(c.root, hubName)
-	if hub == nil {
-		return nil
-	}
 	paths := ident.ProjectDocs(projectDir)
 	if len(paths) == 0 {
 		return nil
 	}
-	// A binding file that does not parse chooses no hub: read leniently it
-	// would name the default hub, and the documents would go there.
-	if _, err := ident.ProjectHubNameStrict(projectDir); err != nil {
+	every := func(err error) []DocPushResult {
 		var out []DocPushResult
 		for _, rel := range paths {
-			out = append(out, DocPushResult{Name: ident.DocName(rel), Err: &BindingError{Dir: projectDir, Err: err}})
+			out = append(out, DocPushResult{Name: ident.DocName(rel), Err: err})
 		}
 		return out
 	}
-	rec, stored := c.record(projectID, projectDir)
+	// A binding file that does not parse chooses no hub: read leniently it
+	// would name the default hub, and the documents would go there.
+	bound, err := ident.ProjectHubNameStrict(projectDir)
+	if err != nil {
+		return every(&BindingError{Dir: projectDir, Err: err})
+	}
+	boundName, hub := ResolveHub(c.root, bound)
+	if hub == nil {
+		return nil
+	}
+	if want, wantHub := ResolveHub(c.root, hubName); hubName != "" && hubID(wantHub) != hubID(hub) {
+		return every(fmt.Errorf("this checkout now binds hub %q, not %q; its next checkpoint publishes it there", boundName, want))
+	}
+	rec, stored := c.record(projectID, projectDir, hubID(hub))
 	var out []DocPushResult
 	changed := !stored          // the first run registers the checkout for the sync
 	seen := map[string]string{} // doc name -> first bound path
@@ -143,15 +158,14 @@ func (c *Client) PublishDocs(projectDir, projectID, hubName, by string) []DocPus
 		}
 		h := hashBody(body)
 		st := rec.Docs[docName]
-		if st.Markers {
-			// A `docs merge` left conflict markers: unresolved, and not
-			// published, while any of its labels remain.
+		if rec.Marked[docName] {
+			// A `docs merge` left conflict markers: unresolved, and
+			// published to no hub, while any of its labels remain.
 			if line := FirstMarkerLine(body); line != "" {
 				out = append(out, DocPushResult{Name: docName, Err: &MarkersError{Rel: rel, Name: docName, Line: line}})
 				continue
 			}
-			st.Markers = false
-			rec.Docs[docName] = st
+			delete(rec.Marked, docName)
 			changed = true
 		}
 		if st.synced() && st.Hash == h {
@@ -222,7 +236,9 @@ func (c *Client) PublishDocs(projectDir, projectID, hubName, by string) []DocPus
 		out = append(out, DocPushResult{Name: docName, Rev: doc.Rev})
 	}
 	if changed {
-		saveRecord(c.root, projectID, rec)
+		if err := saveRecord(c.root, projectID, rec); errors.As(err, new(*HubChangedError)) {
+			c.note("aimem: project %s: %v", projectID, err)
+		}
 	}
 	return out
 }
@@ -570,7 +586,7 @@ func (c *Client) ReconcileDocsIn(hub *HubConfig, projectID, dir string) {
 	for _, d := range hubDocs {
 		byName[d.Name] = d
 	}
-	rec, stored := c.record(projectID, dir)
+	rec, stored := c.record(projectID, dir, hubID(hub))
 	changed := !stored
 	for _, rel := range paths {
 		name := ident.DocName(rel)
@@ -585,7 +601,9 @@ func (c *Client) ReconcileDocsIn(hub *HubConfig, projectID, dir string) {
 		}
 	}
 	if changed {
-		saveRecord(c.root, projectID, rec)
+		if err := saveRecord(c.root, projectID, rec); errors.As(err, new(*HubChangedError)) {
+			c.note("aimem: project %s: %v", projectID, err)
+		}
 	}
 }
 
@@ -655,7 +673,7 @@ func (c *Client) reconcileDoc(hub *HubConfig, projectID, dir, rel string, hd Hub
 		changed = true
 		c.note("aimem: shared doc %s in %s equals hub rev %d; recorded as synced", name, dir, m.rev)
 	}
-	if st.Markers {
+	if rec.Marked[name] {
 		// The conflict markers `docs merge` wrote hold the local side;
 		// a fast-forward would drop it, and a merge would carry them.
 		if FirstMarkerLine(local) != "" {
@@ -664,8 +682,7 @@ func (c *Client) reconcileDoc(hub *HubConfig, projectID, dir, rel string, hd Hub
 			}
 			return changed
 		}
-		st.Markers = false
-		rec.Docs[name] = st
+		delete(rec.Marked, name)
 		changed = true
 	}
 	preview := previewPath(c.root, projectID, dir, name)
@@ -680,7 +697,7 @@ func (c *Client) reconcileDoc(hub *HubConfig, projectID, dir, rel string, hd Hub
 	if h == st.Hash || string(local) == cur.Body {
 		// Fast-forward: nothing local to lose.
 		if string(local) != cur.Body {
-			if err := ReplaceIfUnchanged(dir, abs, local, []byte(cur.Body)); err != nil {
+			if err := c.replaceFromHub(hub, dir, abs, local, []byte(cur.Body)); err != nil {
 				c.note("aimem: shared doc %s not fast-forwarded: %v", name, err)
 				return changed
 			}
@@ -705,7 +722,7 @@ func (c *Client) reconcileDoc(hub *HubConfig, projectID, dir, rel string, hd Hub
 		// Same record semantics as `docs merge`: rebase onto the hub rev
 		// with the HUB body's hash, so PublishDocs pushes the merged file
 		// with a valid CAS base on this very sync.
-		if err := ReplaceIfUnchanged(dir, abs, local, []byte(merged)); err != nil {
+		if err := c.replaceFromHub(hub, dir, abs, local, []byte(merged)); err != nil {
 			c.note("aimem: shared doc %s not merged: %v", name, err)
 			return changed
 		}
@@ -743,6 +760,10 @@ func (c *Client) createFromHub(hub *HubConfig, projectID, dir, rel string, rec *
 	if err != nil || cur.Deleted || cur.BodyTruncated {
 		return false
 	}
+	if err := c.StillBinds(dir, hub); err != nil {
+		c.note("aimem: shared doc %s not created: %v", name, err)
+		return false
+	}
 	if err := confine.CreateFile(dir, filepath.Join(dir, filepath.FromSlash(rel)), []byte(cur.Body), 0o644); err != nil {
 		if !errors.Is(err, fs.ErrExist) {
 			c.note("aimem: shared doc %s not created: %v", name, err)
@@ -752,6 +773,15 @@ func (c *Client) createFromHub(hub *HubConfig, projectID, dir, rel string, rec *
 	rec.Docs[name] = docState{Rev: cur.Rev, Hash: hashBody([]byte(cur.Body))}
 	c.note("aimem: shared doc %s created at %s from hub rev %d (by %s)", name, rel, cur.Rev, cur.UpdatedBy)
 	return true
+}
+
+// replaceFromHub is ReplaceIfUnchanged for a text the hub hub answered:
+// nothing is written once the checkout binds another hub.
+func (c *Client) replaceFromHub(hub *HubConfig, dir, abs string, was, body []byte) error {
+	if err := c.StillBinds(dir, hub); err != nil {
+		return err
+	}
+	return ReplaceIfUnchanged(dir, abs, was, body)
 }
 
 // DropLegacyPreview removes a <file>.merge preview an older version left
@@ -790,16 +820,29 @@ type DocSync struct {
 	Preview string // the conflict preview's path, "" when there is none
 
 	entry docState // the entry as read, for DocSyncRecordIf
+	hub   string   // the identity of the hub it was read for
 }
 
 // Synced reports whether the checkout has synced the document.
 func (s DocSync) Synced() bool { return s.Rev > 0 && !s.Own }
 
-// DocSyncOf returns a document's record in the checkout dir.
+// DocSyncOf returns a document's record in the checkout dir, as the hub its
+// binding names now sees it: for what is shown.
 func (c *Client) DocSyncOf(projectID, dir, name string) DocSync {
-	rec, _ := c.record(projectID, dir)
+	return c.docSyncFor(projectID, dir, name, checkoutHub(c.root, dir))
+}
+
+// DocSyncAt returns a document's record in the checkout dir as the hub hub
+// sees it: for a writer that asks that hub and records its answer with
+// DocSyncRecordIf, which records nothing once the binding names another.
+func (c *Client) DocSyncAt(projectID, dir, name string, hub *HubConfig) DocSync {
+	return c.docSyncFor(projectID, dir, name, hubID(hub))
+}
+
+func (c *Client) docSyncFor(projectID, dir, name, hub string) DocSync {
+	rec, _ := c.record(projectID, dir, hub)
 	st, ok := rec.Docs[name]
-	out := DocSync{Known: ok, Rev: st.Rev, Hash: st.Hash, Own: st.Own, Since: st.Since, Updates: st.Updates, Told: st.Told, Markers: st.Markers, entry: st}
+	out := DocSync{Known: ok, Rev: st.Rev, Hash: st.Hash, Own: st.Own, Since: st.Since, Updates: st.Updates, Told: st.Told, Markers: rec.Marked[name], entry: st, hub: hub}
 	if p := previewPath(c.root, projectID, dir, name); fileExists(p) {
 		out.Preview = p
 	}
@@ -821,32 +864,39 @@ func (c *Client) DocSyncHash(projectID, dir, name string) string {
 	return c.DocSyncOf(projectID, dir, name).Hash
 }
 
-// DocSyncRecord records a deliberate push, pull or merge in the checkout
-// dir: the document is synced at rev with hash, nothing of it is counted
-// as unpublished any more, and its conflict preview is gone.
+// DocSyncRecord records the document as synced at rev with hash, and its
+// file as free of conflict markers, for the hub the checkout binds now. It
+// rests on no hub answer: a writer that asked a hub records with
+// DocSyncRecordIf, for the hub it asked.
 func (c *Client) DocSyncRecord(projectID, dir, name string, rev int64, hash string) {
-	c.updateRecord(projectID, dir, func(rec *docRecord) bool {
+	c.updateRecord(projectID, dir, checkoutHub(c.root, dir), func(rec *docRecord) bool {
 		rec.Docs[name] = docState{Rev: rev, Hash: hash}
+		delete(rec.Marked, name)
 		return true
 	})
 	os.Remove(previewPath(c.root, projectID, dir, name))
 }
 
 // DocSyncRecordMarkers records a merge that left conflict markers in the
-// file: synced at rev with the hash of the written file, so neither the
-// checkpoint nor the sync touches it until a person edits it.
-func (c *Client) DocSyncRecordMarkers(projectID, dir, name string, rev int64, hash string) {
-	c.updateRecord(projectID, dir, func(rec *docRecord) bool {
-		rec.Docs[name] = docState{Rev: rev, Hash: hash, Markers: true}
+// file: synced at rev of the hub was was read for, with the hash of the
+// written file, so neither the checkpoint nor the sync touches it until a
+// person edits it. The file's flag is set whatever the binding names by
+// now; the entry only while it still names that hub (else a
+// HubChangedError).
+func (c *Client) DocSyncRecordMarkers(projectID, dir, name string, was DocSync, rev int64, hash string) error {
+	err := c.updateRecord(projectID, dir, was.hub, func(rec *docRecord) bool {
+		rec.Docs[name] = docState{Rev: rev, Hash: hash}
+		rec.Marked[name] = true
 		return true
 	})
 	os.Remove(previewPath(c.root, projectID, dir, name))
+	return err
 }
 
 // DocSyncTold records that the session was given the full explanation of
 // the document's own copy, so later sessions get one line.
 func (c *Client) DocSyncTold(projectID, dir, name string) {
-	c.updateRecord(projectID, dir, func(rec *docRecord) bool {
+	c.updateRecord(projectID, dir, checkoutHub(c.root, dir), func(rec *docRecord) bool {
 		st, ok := rec.Docs[name]
 		if ok && !st.Told {
 			st.Told = true
@@ -856,21 +906,25 @@ func (c *Client) DocSyncTold(projectID, dir, name string) {
 	})
 }
 
-// DocSyncForget drops a document from the checkout's record (retired on
-// the hub, or no longer bound).
-func (c *Client) DocSyncForget(projectID, dir, name string) {
-	c.updateRecord(projectID, dir, func(rec *docRecord) bool {
+// DocSyncForget drops a document's entry of the hub hub from the
+// checkout's record (retired on that hub). The file's conflict-marker flag
+// stays: it is the file's.
+func (c *Client) DocSyncForget(projectID, dir, name string, hub *HubConfig) error {
+	err := c.updateRecord(projectID, dir, hubID(hub), func(rec *docRecord) bool {
 		_, ok := rec.Docs[name]
 		delete(rec.Docs, name)
 		return ok
 	})
-	os.Remove(previewPath(c.root, projectID, dir, name))
+	if err == nil {
+		os.Remove(previewPath(c.root, projectID, dir, name))
+	}
+	return err
 }
 
 // DocCheckout registers the checkout dir for the periodic sync without
 // asking the hub anything; an existing record is left as it is.
 func (c *Client) DocCheckout(projectID, dir string) {
-	if rec, stored := c.record(projectID, dir); !stored {
+	if rec, stored := c.record(projectID, dir, checkoutHub(c.root, dir)); !stored {
 		saveRecord(c.root, projectID, rec)
 	}
 }
@@ -912,7 +966,7 @@ func (c *Client) docDirs(projectID string, prune bool) []string {
 			}
 			continue
 		}
-		rec := loadRecord(c.root, projectID, dir)
+		rec := loadRecord(c.root, projectID, dir, checkoutHub(c.root, dir))
 		n := 0
 		for _, st := range rec.Docs {
 			if st.synced() {
@@ -952,7 +1006,7 @@ func (c *Client) docDirs(projectID string, prune bool) []string {
 // keepAbsent marks when a recorded checkout was first found missing, and
 // drops its record once it has been missing for DocAbsentKeep.
 func (c *Client) keepAbsent(projectID, dir string) {
-	rec := loadRecord(c.root, projectID, dir)
+	rec := loadRecord(c.root, projectID, dir, checkoutHub(c.root, dir))
 	if rec.Absent == "" {
 		rec.Absent = docNow().UTC().Format(time.RFC3339)
 		saveRecord(c.root, projectID, rec)
@@ -967,15 +1021,16 @@ func (c *Client) keepAbsent(projectID, dir string) {
 	c.note("aimem: project %s: dropped the shared-document record of %s (missing since %s)", projectID, dir, rec.Absent)
 }
 
-// record reads the checkout's record, migrating the project's record from
-// before 0.22 first. stored is false when the checkout has none yet.
-func (c *Client) record(projectID, dir string) (docRecord, bool) {
+// record reads the checkout's record as the hub hub sees it, migrating the
+// project's record from before 0.22 first. stored is false when the
+// checkout has none yet.
+func (c *Client) record(projectID, dir, hub string) (docRecord, bool) {
 	c.migrate(projectID)
 	_, err := os.Stat(recordPath(c.root, projectID, dir))
 	if err != nil && adoptSameDir(c.root, projectID, dir) {
 		err = nil
 	}
-	return loadRecord(c.root, projectID, dir), err == nil
+	return loadRecord(c.root, projectID, dir, hub), err == nil
 }
 
 func (c *Client) migrate(projectID string) {

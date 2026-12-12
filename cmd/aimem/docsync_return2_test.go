@@ -21,7 +21,9 @@ func TestDocsMergeAlreadyEqualKeepsAMergeRecordedMeanwhile(t *testing.T) {
 	a := w.checkout("A", false, "", map[string]string{handoff: "x\n"})
 	w.publish(a)
 	b := w.checkout("B", false, "", map[string]string{handoff: "x\n"})
-	w.onGetCurrent(func() { w.c.DocSyncRecordMarkers(docProject, b, "SESSION-STATE", 1, "another merge") })
+	w.onGetCurrent(func() {
+		w.c.DocSyncRecordMarkers(docProject, b, "SESSION-STATE", w.c.DocSyncOf(docProject, b, "SESSION-STATE"), 1, "another merge")
+	})
 	t.Chdir(b)
 	if _, _, err := captureOut(t, func() error { return docsCmd([]string{"merge", "SESSION-STATE"}) }); err != nil {
 		t.Fatal(err)

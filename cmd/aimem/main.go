@@ -849,23 +849,24 @@ func docsLocalNotice() string {
 	}
 	c := adapter.NewClient(stateRoot())
 	var b strings.Builder
-	rels := ident.ProjectDocs(dir)
-	if len(rels) > 0 {
+	if len(ident.ProjectDocs(dir)) > 0 {
 		c.DocCheckout(id, dir) // the sync then also creates a declared document the checkout lacks
 	}
-	if line := otherSyncHubLine(c, id, dir); line != "" && len(rels) > 0 {
+	// The effective bindings, as the commands read them: a removed default
+	// handoff is still reported, unless a declared file binds the same
+	// document.
+	bound, order := docsBindings(dir)
+	if len(order) == 0 {
+		return ""
+	}
+	if line := otherSyncHubLine(c, id, dir); line != "" {
 		b.WriteString("\n\n" + line)
 	}
-	if line := docsBindingLine(dir); line != "" && len(rels) > 0 {
+	if line := docsBindingLine(dir); line != "" {
 		b.WriteString("\n\n" + line)
 	}
-	// A removed default handoff is still reported, unless a declared file
-	// binds the same document.
-	if ident.HandoffBound(dir) && !slices.ContainsFunc(rels, func(r string) bool { return ident.DocName(r) == ident.DocName(ident.DefaultDocPath) }) {
-		rels = append([]string{ident.DefaultDocPath}, rels...)
-	}
-	for _, rel := range rels {
-		name := ident.DocName(rel)
+	for _, name := range order {
+		rel := bound[name]
 		st := c.DocSyncOf(id, dir, name)
 		body, statErr := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
 		if other := c.DocNestedBinding(dir, id, name); other != "" && statErr == nil {
@@ -951,7 +952,15 @@ func hubHandoffNotice() string {
 		return "" // a binding that does not parse or is invalid: no hub contact (session start never blocks, and never touches the default hub)
 	}
 	_, hub := adapter.ResolveHub(stateRoot(), hubName)
-	if hub == nil || !ident.HandoffBound(dir) {
+	if hub == nil {
+		return ""
+	}
+	// The handoff's file in the effective binding order, as the commands
+	// read it: a declared file of that name before the absent default.
+	const name = "SESSION-STATE"
+	bound, _ := docsBindings(dir)
+	rel := bound[name]
+	if rel == "" {
 		return ""
 	}
 	c := adapter.NewClient(stateRoot())
@@ -961,10 +970,8 @@ func hubHandoffNotice() string {
 		c = c.WithDeadline(hookDeadline)
 		wait = max(0, min(wait, time.Until(hookDeadline)))
 	}
-	const name = "SESSION-STATE"
-	rel := ident.DefaultDocPath
 	abs := filepath.Join(dir, filepath.FromSlash(rel))
-	st := c.DocSyncOf(id, dir, name)
+	st := c.DocSyncAt(id, dir, name, hub)
 	local, readErr := confine.ReadFile(dir, abs)
 	if readErr != nil && (!errors.Is(readErr, fs.ErrNotExist) || st.Known) {
 		return "" // unreadable, or synced here and then removed: the local notice says so
@@ -993,6 +1000,9 @@ func hubHandoffNotice() string {
 	who := fmt.Sprintf("rev %d, %s by %s", doc.Rev, doc.UpdatedAt, doc.UpdatedBy)
 	switch {
 	case readErr != nil:
+		if c.StillBinds(dir, hub) != nil {
+			return "" // bound to another hub meanwhile: that hub's text is not this checkout's
+		}
 		if err := confine.CreateFile(dir, abs, []byte(doc.Body), 0o644); err != nil {
 			return "" // a file made meanwhile is the checkout's own
 		}

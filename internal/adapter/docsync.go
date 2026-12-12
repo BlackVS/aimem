@@ -38,10 +38,10 @@ import (
 // hub: when the first local change that could not be published was found,
 // and how many different local texts were found since; Seen is the hash of
 // the last one counted. Told records that the session was given the full
-// explanation of an own copy. Markers marks a file `aimem docs merge` left
-// with conflict markers: while its text still holds one of the labels, it
-// is neither published nor merged, since the local side of the conflict is
-// only there. CmpRev and CmpHash are the hub revision and the local text an
+// explanation of an own copy. Markers is the file's conflict-marker flag
+// as written for versions before 0.22, which keep it per entry; this
+// version keeps it per file in docRecord.Marked and writes it on the
+// name's entry too. CmpRev and CmpHash are the hub revision and the local text an
 // own copy was last compared with, so an unchanged pair is not read again.
 // Hub is the identity of the hub the entry was synced with (hubIdentity);
 // an entry of another hub reads as never synced. "" is an entry written
@@ -66,15 +66,25 @@ func (s docState) synced() bool { return s.Rev > 0 && !s.Own }
 // docRecord is one checkout's record. Absent is when the sync first found
 // the directory missing (an unmounted volume, a renamed parent): the record
 // is kept, and skipped, until the directory is back or DocAbsentKeep has
-// passed. base and baseAbsent are what this writer loaded, so saveRecord
-// writes back only what this writer changed.
+// passed. Marked names the files `aimem docs merge` left with conflict
+// markers: while such a file still holds one of the labels it is neither
+// published to any hub nor merged, since the local side of the conflict is
+// only there. The flag belongs to the file, not to one hub's entry, so it
+// survives a rebind. hub is the identity of the hub this writer read the
+// record for and asked; a write while the binding names another hub
+// records none of that hub's answers (HubChangedError). base, baseAbsent
+// and baseMarked are what this writer loaded, so saveRecord writes back
+// only what this writer changed.
 type docRecord struct {
 	Dir    string              `json:"dir"`
 	Docs   map[string]docState `json:"docs"`
 	Absent string              `json:"absent,omitempty"`
+	Marked map[string]bool     `json:"marked,omitempty"`
 
+	hub        string
 	base       map[string]docState
 	baseAbsent string
+	baseMarked map[string]bool
 }
 
 // DocAbsentKeep is how long the record of a recorded checkout that is
@@ -153,7 +163,10 @@ func migrateLegacy(root, projectID string, binds func(dir string) bool) {
 	if err != nil {
 		return
 	}
-	dirRaw, _ := os.ReadFile(legacyDirPath(root, projectID))
+	dirRaw, err := os.ReadFile(legacyDirPath(root, projectID))
+	if err != nil && !os.IsNotExist(err) {
+		return // which checkout the old record belongs to is not known: keep the old files for the next run
+	}
 	dir := strings.TrimSpace(string(dirRaw))
 	if dir != "" && binds(dir) {
 		_, err := statRecord(recordPath(root, projectID, dir))
@@ -161,9 +174,10 @@ func migrateLegacy(root, projectID string, binds func(dir string) bool) {
 			return // the new record's state is not known: keep the old files for the next run
 		}
 		if os.IsNotExist(err) {
-			docs := map[string]docState{}
-			json.Unmarshal(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf")), &docs)
-			if saveRecord(root, projectID, docRecord{Dir: dir, Docs: docs}) != nil {
+			rec := docRecord{Dir: dir, Docs: map[string]docState{}, hub: checkoutHub(root, dir)}
+			json.Unmarshal(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf")), &rec.Docs)
+			foldMarkers(&rec)
+			if saveRecord(root, projectID, rec) != nil {
 				return
 			}
 		}
@@ -172,14 +186,16 @@ func migrateLegacy(root, projectID string, binds func(dir string) bool) {
 	os.Remove(legacyDirPath(root, projectID))
 }
 
-// loadRecord reads the record of the checkout dir; an absent or unreadable
-// one is empty, so every document reads as never synced.
-func loadRecord(root, projectID, dir string) docRecord {
-	rec := docRecord{Dir: normDirKeepCase(dir), Docs: map[string]docState{}}
+// loadRecord reads the record of the checkout dir as the hub hub sees it
+// (ofHub); an absent or unreadable one is empty, so every document reads
+// as never synced.
+func loadRecord(root, projectID, dir, hub string) docRecord {
+	rec := docRecord{Dir: normDirKeepCase(dir), Docs: map[string]docState{}, hub: hub}
 	if got, ok := readRecordFile(recordPath(root, projectID, dir)); ok {
-		rec.Docs, rec.Absent = ofHub(got.Docs, checkoutHub(root, dir)), got.Absent
+		rec.Docs, rec.Absent, rec.Marked = ofHub(got.Docs, hub), got.Absent, got.Marked
 	}
-	rec.base, rec.baseAbsent = cloneDocs(rec.Docs), rec.Absent
+	rec.Marked = cloneMarked(rec.Marked)
+	rec.base, rec.baseAbsent, rec.baseMarked = cloneDocs(rec.Docs), rec.Absent, cloneMarked(rec.Marked)
 	return rec
 }
 
@@ -194,7 +210,58 @@ func readRecordFile(p string) (docRecord, bool) {
 	if json.Unmarshal(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf")), &got) != nil || got.Docs == nil {
 		return docRecord{}, false
 	}
+	foldMarkers(&got)
 	return got, true
+}
+
+// foldMarkers moves the per-entry conflict-marker flags (any hub's, and
+// those of versions before 0.22) into the record's per-file Marked.
+func foldMarkers(rec *docRecord) {
+	for k, v := range rec.Docs {
+		if v.Markers {
+			if rec.Marked == nil {
+				rec.Marked = map[string]bool{}
+			}
+			rec.Marked[k] = true
+			v.Markers = false
+			rec.Docs[k] = v
+		}
+	}
+}
+
+func cloneMarked(m map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(m))
+	for k, v := range m {
+		if v {
+			out[k] = true
+		}
+	}
+	return out
+}
+
+// mergeMarked is mergeDocs for the per-file flags: each name whose flag
+// this writer changed is written back unless another writer changed it
+// meanwhile.
+func mergeMarked(base, mine, cur map[string]bool) map[string]bool {
+	out := cloneMarked(cur)
+	names := map[string]bool{}
+	for k := range base {
+		names[k] = true
+	}
+	for k := range mine {
+		names[k] = true
+	}
+	for name := range names {
+		if base[name] == mine[name] || cur[name] != base[name] {
+			continue
+		}
+		if mine[name] {
+			out[name] = true
+		} else {
+			delete(out, name)
+		}
+	}
+	return out
 }
 
 func cloneDocs(m map[string]docState) map[string]docState {
@@ -294,31 +361,111 @@ func normDirKeepCase(dir string) string {
 // docs commands each load the record, may wait on the hub, and save; a
 // save never undoes what another writer recorded meanwhile, such as the
 // markers and base of a `docs merge`. The re-read and the write run under
-// the record's lock, which is never held across a hub call.
+// the record's lock, which is never held across a hub call. The entries
+// are written only while the binding still names the hub the record was
+// loaded for (rec.hub): otherwise they hold that hub's answers, and the
+// save writes only the per-file marker flags and Absent, and returns a
+// HubChangedError when an entry changed.
 func saveRecord(root, projectID string, rec docRecord) error {
 	p := recordPath(root, projectID, rec.Dir)
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return err
 	}
-	hub := checkoutHub(root, rec.Dir)
 	var err error
 	withRecordLock(p, func() {
-		cur, _ := readRecordFile(p)
-		out := rec
-		if rec.base != nil {
-			out.Docs = mergeDocs(rec.base, rec.Docs, ofHub(cur.Docs, hub))
-			if rec.Absent == rec.baseAbsent {
-				out.Absent = cur.Absent
+		cur, ok := readRecordFile(p)
+		if !ok {
+			cur = docRecord{Docs: map[string]docState{}}
+		}
+		out := docRecord{Dir: rec.Dir, Docs: cur.Docs, Absent: cur.Absent}
+		if rec.base == nil || rec.Absent != rec.baseAbsent {
+			out.Absent = rec.Absent
+		}
+		out.Marked = mergeMarked(rec.baseMarked, rec.Marked, cur.Marked)
+		same := boundNow(root, rec.Dir) == rec.hub
+		switch {
+		case !same:
+			if !sameDocs(rec.base, rec.Docs) {
+				err = &HubChangedError{Dir: rec.Dir, Was: rec.hub}
 			}
+			if out.Absent == cur.Absent && sameMarked(out.Marked, cur.Marked) {
+				return // nothing of the file's to write: no record is made or touched
+			}
+		case rec.base == nil:
+			out.Docs = cloneDocs(rec.Docs)
+		default:
+			out.Docs = mergeDocs(rec.base, rec.Docs, ofHub(cur.Docs, rec.hub))
 		}
 		if out.Docs == nil {
 			out.Docs = map[string]docState{}
 		}
-		out.Docs = stampHub(out.Docs, hub)
-		keepOtherHubs(out.Docs, cur.Docs, hub)
-		err = writeRecordFile(p, out)
+		if same {
+			out.Docs = stampHub(out.Docs, rec.hub)
+			keepOtherHubs(out.Docs, cur.Docs, rec.hub)
+		}
+		if werr := writeRecordFile(p, out); err == nil {
+			err = werr
+		}
 	})
 	return err
+}
+
+func sameMarked(a, b map[string]bool) bool {
+	a, b = cloneMarked(a), cloneMarked(b)
+	if len(a) != len(b) {
+		return false
+	}
+	for k := range a {
+		if !b[k] {
+			return false
+		}
+	}
+	return true
+}
+
+// sameDocs reports whether a writer left the entries it loaded as they were.
+func sameDocs(a, b map[string]docState) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if w, ok := b[k]; !ok || w != v {
+			return false
+		}
+	}
+	return true
+}
+
+// HubChangedError is a checkout whose binding names another hub than the
+// one a writer read its record for and asked: what that hub answered is
+// neither recorded nor written to the checkout's files.
+type HubChangedError struct {
+	Dir, Was string
+}
+
+func (e *HubChangedError) Error() string {
+	was := "the hub it asked"
+	if e.Was != "" {
+		was = "the hub at " + e.Was
+	}
+	return fmt.Sprintf("the hub binding of %s changed while aimem worked on it, so what %s answered is not recorded or written there", e.Dir, was)
+}
+
+// hubID is the identity of a configured hub, "" for none.
+func hubID(h *HubConfig) string {
+	if h == nil {
+		return ""
+	}
+	return hubIdentity(h.URL)
+}
+
+// StillBinds checks, right before a writer changes a bound file with what
+// the hub hub answered, that the checkout dir still binds that hub.
+func (c *Client) StillBinds(dir string, hub *HubConfig) error {
+	if boundNow(c.root, dir) != hubID(hub) {
+		return &HubChangedError{Dir: normDirKeepCase(dir), Was: hubID(hub)}
+	}
+	return nil
 }
 
 // checkoutHub is the identity of the hub the checkout dir binds: its
@@ -336,6 +483,19 @@ func checkoutHub(root, dir string) string {
 		return ""
 	}
 	return hubIdentity(h.URL)
+}
+
+// BindingCheckHook, when set, runs right before a writer reads the
+// checkout's binding to check it against the hub it asked: after that
+// hub's answer, before the write. It is nil in the product; a test sets it
+// to change the binding at that moment.
+var BindingCheckHook func(dir string)
+
+func boundNow(root, dir string) string {
+	if BindingCheckHook != nil {
+		BindingCheckHook(dir)
+	}
+	return checkoutHub(root, dir)
 }
 
 // hubIdentity normalises a hub URL: scheme and host case-folded, the
@@ -392,7 +552,18 @@ func stampHub(docs map[string]docState, hub string) map[string]docState {
 	return docs
 }
 
+// writeRecordFile writes rec, with the per-file marker flag also on every
+// entry of the name, where versions before 0.22 read it.
 func writeRecordFile(p string, rec docRecord) error {
+	docs := make(map[string]docState, len(rec.Docs))
+	for k, v := range rec.Docs {
+		v.Markers = rec.Marked[k]
+		docs[k] = v
+	}
+	rec.Docs, rec.Marked = docs, cloneMarked(rec.Marked)
+	if len(rec.Marked) == 0 {
+		rec.Marked = nil
+	}
 	b, err := json.Marshal(rec)
 	if err != nil {
 		return err
@@ -513,51 +684,82 @@ func (c *Client) DocSaveReplaced(projectID, name string, body []byte) (string, e
 	}
 }
 
-// updateRecord applies fn to the checkout's current record under its lock
-// and writes it, for the deliberate writers (a push, pull or merge the
-// person ran, and the session-start bookkeeping), whose change rests on no
-// hub answer older than the record.
-func (c *Client) updateRecord(projectID, dir string, fn func(rec *docRecord) bool) {
-	c.record(projectID, dir) // migrates, and adopts another spelling's record
+// updateRecord applies fn to the checkout's current record, as the hub
+// hub sees it, under its lock and writes it, for the deliberate writers (a
+// push, pull or merge the person ran, and the session-start bookkeeping),
+// whose change rests on no hub answer older than the record. When the
+// binding names another hub at the write, only a marker flag fn set is
+// written, and a changed entry gives a HubChangedError.
+func (c *Client) updateRecord(projectID, dir, hub string, fn func(rec *docRecord) bool) error {
+	c.record(projectID, dir, hub) // migrates, and adopts another spelling's record
 	p := recordPath(c.root, projectID, dir)
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return
+		return err
 	}
-	hub := checkoutHub(c.root, dir)
+	var err error
 	withRecordLock(p, func() {
-		rec := docRecord{Dir: normDirKeepCase(dir), Docs: map[string]docState{}}
 		got, ok := readRecordFile(p)
-		if ok {
-			rec.Docs, rec.Absent = ofHub(got.Docs, hub), got.Absent
+		if !ok {
+			got = docRecord{Dir: normDirKeepCase(dir), Docs: map[string]docState{}}
 		}
-		if fn(&rec) {
-			rec.Docs = stampHub(rec.Docs, hub)
-			keepOtherHubs(rec.Docs, got.Docs, hub)
-			writeRecordFile(p, rec)
+		rec := docRecord{Dir: normDirKeepCase(dir), Docs: ofHub(got.Docs, hub), Absent: got.Absent, Marked: cloneMarked(got.Marked)}
+		before := cloneDocs(rec.Docs)
+		if !fn(&rec) {
+			return
 		}
+		if boundNow(c.root, dir) != hub {
+			if !sameDocs(before, rec.Docs) {
+				err = &HubChangedError{Dir: rec.Dir, Was: hub}
+			}
+			// Only a flag set is written: it withholds the file, while a
+			// clear rests on the other hub's answer.
+			set := cloneMarked(got.Marked)
+			for k := range rec.Marked {
+				set[k] = true
+			}
+			if !sameMarked(got.Marked, set) {
+				got.Dir, got.Marked = rec.Dir, set
+				writeRecordFile(p, got)
+			}
+			return
+		}
+		rec.Docs = stampHub(rec.Docs, hub)
+		keepOtherHubs(rec.Docs, got.Docs, hub)
+		writeRecordFile(p, rec)
 	})
+	return err
 }
 
-// DocSyncRecordIf records the document as synced at rev with hash, as
-// DocSyncRecord does, only while its entry is still the one was read; it
-// reports whether it did. A writer whose decision rests on a hub answer
-// older than the record (session start) writes through it, so a merge or
-// push recorded meanwhile wins.
-func (c *Client) DocSyncRecordIf(projectID, dir, name string, was DocSync, rev int64, hash string) bool {
+// ErrRecordChanged is an entry another writer changed after this one read
+// it; the other writer's entry stays.
+var ErrRecordChanged = errors.New("the document's record changed meanwhile; it is left as the other writer recorded it")
+
+// DocSyncRecordIf records the document as synced at rev with hash, and its
+// file as free of conflict markers, only while its entry and flag are
+// still the ones was read and the binding still names the hub was was read
+// for. A writer whose decision rests on a hub answer older than the record
+// writes through it, so a merge or push recorded meanwhile wins. It
+// returns nil when it recorded, ErrRecordChanged, or a HubChangedError.
+func (c *Client) DocSyncRecordIf(projectID, dir, name string, was DocSync, rev int64, hash string) error {
 	done := false
-	c.updateRecord(projectID, dir, func(rec *docRecord) bool {
+	err := c.updateRecord(projectID, dir, was.hub, func(rec *docRecord) bool {
 		cur, ok := rec.Docs[name]
-		if ok != was.Known || !sameEntry(cur, was.entry) {
+		if ok != was.Known || !sameEntry(cur, was.entry) || rec.Marked[name] != was.Markers {
 			return false
 		}
 		rec.Docs[name] = docState{Rev: rev, Hash: hash}
+		delete(rec.Marked, name)
 		done = true
 		return true
 	})
-	if done {
-		os.Remove(previewPath(c.root, projectID, dir, name))
+	switch {
+	case err != nil:
+		return err
+	case !done:
+		return ErrRecordChanged
 	}
-	return done
+	os.Remove(previewPath(c.root, projectID, dir, name))
+	return nil
 }
 
 // sameEntry compares two entries, an entry without a hub matching the same

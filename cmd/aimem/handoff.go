@@ -424,14 +424,16 @@ func handoffUnpublishedLine(file string) string {
 	if err != nil {
 		return ""
 	}
+	bound, _ := docsBindings(dir)
+	rel := bound["SESSION-STATE"]
 	a, err1 := filepath.Abs(file)
-	b, err2 := filepath.Abs(filepath.Join(dir, filepath.FromSlash(ident.DefaultDocPath)))
-	if err1 != nil || err2 != nil || !strings.EqualFold(filepath.Clean(a), filepath.Clean(b)) {
+	b, err2 := filepath.Abs(filepath.Join(dir, filepath.FromSlash(rel)))
+	if rel == "" || err1 != nil || err2 != nil || !strings.EqualFold(filepath.Clean(a), filepath.Clean(b)) {
 		return ""
 	}
 	c := adapter.NewClient(stateRoot())
 	st := c.DocSyncOf(id, dir, "SESSION-STATE")
-	line := unpublishedLine(ident.DefaultDocPath, "SESSION-STATE", st)
+	line := unpublishedLine(rel, "SESSION-STATE", st)
 	if line == "" {
 		return ""
 	}

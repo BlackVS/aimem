@@ -46,7 +46,18 @@ and deliberate simplifications ("we should not overcomplicate" — user):
   same hub; an entry of another hub reads as never synced, an entry
   without a hub (written before 0.22) is taken as the bound hub's and
   named at the next write, and a write keeps other hubs' entries for
-  names it does not hold. Every writer
+  names it does not hold. The hub a writer asked is carried from its hub
+  choice through its request into the record's compare and write: the
+  entries are written only while the binding still names that hub (read
+  under the record's lock), and a bound file is written only after the
+  same check, so an answer of one hub is never recorded or written for
+  another; the checkpoint publishes to the hub the binding names when it
+  starts, before it reads a file, and publishes nothing when its caller
+  chose another. The conflict-marker flag is the file's (`marked` in the
+  record, also written on the entry for older versions), so it survives
+  a move to another hub. Session start finds the handoff in the
+  effective binding order (a declared file of that name before the
+  absent default), as the commands do. Every writer
   of a bound file (the sync, `docs pull`, `docs merge`, `handoff compact`,
   MCP `update_doc`) writes only while the file still holds the text it
   read before its hub requests, and the writers whose record entry rests
