@@ -113,9 +113,10 @@ func TestPublishDocsLifecycle(t *testing.T) {
 		t.Fatalf("conflicted doc not retried: puts %d->%d, %+v", before, fake.puts, res)
 	}
 
-	// No hub configured for the binding: silent no-op.
+	// No hub configured for the binding: silent no-op. The checkpoint of
+	// an unbound checkout carries "" (the binding as it is).
 	os.Remove(filepath.Join(root, "hub.json"))
-	if res := c.PublishDocs(proj, "projX", "home", "host/test"); res != nil {
+	if res := c.PublishDocs(proj, "projX", "", "host/test"); res != nil {
 		t.Fatalf("publish without hub: %+v", res)
 	}
 }

@@ -85,7 +85,23 @@ currently 28); a binary refuses a database newer than it understands.
   asked, and records nothing, and writes nothing into the checkout, once
   the binding names another hub; it says so. A checkpoint or sync that
   chose its hub before the move publishes nothing; the checkout's next
-  checkpoint publishes to the hub it binds now.
+  checkpoint publishes to the hub it binds now. `aimem docs push --all`
+  and `aimem docs sync` carry the hub they chose in the same way, the
+  default hub included, and fail naming the hub when the checkout was
+  moved meanwhile to a hub this machine has not configured, or the
+  default hub they chose was removed, instead of reporting that nothing
+  needed publishing.
+- A conflicted `aimem docs merge` wrote the conflict markers into the
+  file before it recorded that the file holds them, and a failed record
+  write went unnoticed, so the file could later be published with its
+  markers. The merge now records the flag first; when the record cannot
+  be written it fails and leaves the file as it was. The docs commands,
+  the checkpoint, the sync and `update_doc` say when a record could not
+  be written.
+- `aimem docs pull` installed a hub answer older than a revision the
+  checkout recorded while the pull waited (a push meanwhile), rolling the
+  file back. Such an answer is now refused, and the pull can be run
+  again.
 - Session start read and created the handoff at `docs/SESSION-STATE.md`
   even when `.aimem.json` declares another file of that name and the
   default file is absent, so a declared handoff was shadowed by a new

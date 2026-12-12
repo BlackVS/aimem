@@ -53,7 +53,11 @@ and deliberate simplifications ("we should not overcomplicate" — user):
   same check, so an answer of one hub is never recorded or written for
   another; the checkpoint publishes to the hub the binding names when it
   starts, before it reads a file, and publishes nothing when its caller
-  chose another. The conflict-marker flag is the file's (`marked` in the
+  chose another, the default hub included. The conflict-marker flag is
+  recorded before a merge writes the markers into the file, and a merge
+  whose record cannot be written leaves the file as it was. A pull
+  answer older than the revision the checkout recorded meanwhile is not
+  installed. The conflict-marker flag is the file's (`marked` in the
   record, also written on the entry for older versions), so it survives
   a move to another hub. Session start finds the handoff in the
   effective binding order (a declared file of that name before the

@@ -1057,7 +1057,7 @@ func (s *srv) docCall(p *toolParams, d *docScope) (string, error) {
 			}
 			if werr == nil {
 				msg += ", bound file " + rel + " rewritten"
-				if rerr := c.DocSyncRecordIf(project, root, a.Name, was, doc.Rev, adapter.DocBodyHash([]byte(a.Body))); errors.As(rerr, new(*adapter.HubChangedError)) {
+				if rerr := c.DocSyncRecordIf(project, root, a.Name, was, doc.Rev, adapter.DocBodyHash([]byte(a.Body))); rerr != nil && !errors.Is(rerr, adapter.ErrRecordChanged) {
 					msg += fmt.Sprintf(" — but not recorded as synced: %v", rerr)
 				}
 			} else if errors.Is(werr, errLocalChanges) || errors.Is(werr, adapter.ErrChangedMeanwhile) || errors.Is(werr, fs.ErrExist) {

@@ -64,7 +64,9 @@ func docsCmd(args []string) error {
 	if err != nil {
 		return err // a binding that does not parse, or names an invalid hub, never routes to the default hub
 	}
-	_, hub := adapter.ResolveHub(stateRoot(), hubName)
+	// hubSel is the hub chosen here, by name ("" names the default): the
+	// bulk forms pass it on, so the documents go to it or nowhere.
+	hubSel, hub := adapter.ResolveHub(stateRoot(), hubName)
 	if hub == nil && hubName != "" {
 		return fmt.Errorf("this checkout binds hub %q, which is not configured on this machine (aimem hub add %s <url> <token>)", hubName, hubName)
 	}
@@ -98,7 +100,7 @@ func docsCmd(args []string) error {
 		// merges, conflict previews — each action prints as it happens —
 		// then publish whatever is locally changed.
 		c.ReconcileDocsIn(hub, projID, dir)
-		res := c.PublishDocs(dir, projID, hubName, by)
+		res := c.PublishDocs(dir, projID, hubSel, by)
 		if len(res) == 0 {
 			fmt.Println("docs in sync (nothing to publish)")
 		}
@@ -152,7 +154,7 @@ func docsCmd(args []string) error {
 				}
 				return &exitCodeError{2, errors.New("nothing pushed: name the documents to push, or push all of them with `aimem docs push --all`")}
 			}
-			res := c.PublishDocs(dir, projID, hubName, by)
+			res := c.PublishDocs(dir, projID, hubSel, by)
 			if len(res) == 0 {
 				fmt.Println("nothing to publish (all bound docs unchanged)")
 			}
@@ -239,6 +241,12 @@ func docsCmd(args []string) error {
 			return rerr
 		}
 		st := c.DocSyncAt(projID, dir, name, hub)
+		if st.Rev > doc.Rev {
+			// An answer that left the hub before this checkout recorded a
+			// newer revision (a push meanwhile): installing it would roll
+			// the file back.
+			return fmt.Errorf("%s not replaced: the hub answered rev %d, older than rev %d this checkout recorded meanwhile; run the pull again (if the hub really holds an older revision now, `aimem docs merge %s` takes it)", rel, doc.Rev, st.Rev, name)
+		}
 		markers := rerr == nil && st.Markers && adapter.FirstMarkerLine(cur) != ""
 		if rerr == nil && (hashHex(cur) != st.Hash || markers) && string(cur) != doc.Body {
 			if !force {
@@ -334,6 +342,13 @@ func docsCmd(args []string) error {
 		if err := c.StillBinds(dir, hub); err != nil {
 			return fmt.Errorf("%s not merged: %w", rel, err)
 		}
+		if conflicts > 0 {
+			// The flag that withholds the file from every hub is durable
+			// before the markers are in the file.
+			if err := c.DocSyncMarkFile(projID, dir, name); err != nil {
+				return fmt.Errorf("%s not merged: its record could not be written (%w); the file is left as it was", rel, err)
+			}
+		}
 		if err := adapter.ReplaceIfUnchanged(dir, abs, local, []byte(merged)); err != nil {
 			return fmt.Errorf("%s not merged: %w; run the merge again", rel, err)
 		}
@@ -361,7 +376,11 @@ func docsCmd(args []string) error {
 		// rev). Conflict markers must never reach the hub on their own. It
 		// is recorded whatever another writer recorded meanwhile: the flag
 		// only withholds the file, so it can lose nothing.
-		sayRecord(c.DocSyncRecordMarkers(projID, dir, name, st, cur.Rev, hashHex([]byte(merged))))
+		err = c.DocSyncRecordMarkers(projID, dir, name, st, cur.Rev, hashHex([]byte(merged)))
+		if err != nil && !errors.As(err, new(*adapter.HubChangedError)) {
+			return fmt.Errorf("%d conflict(s) written to %s, which stays withheld from every hub, but its record could not be written: %w", conflicts, rel, err)
+		}
+		sayRecord(err)
 		fmt.Printf("%s: %d conflict(s) written to %s — resolve the <<<<<<< blocks, then `aimem docs push %s` (auto-publish waits for your edit)\n",
 			name, conflicts, rel, name)
 		return nil
@@ -445,11 +464,17 @@ func docsCmd(args []string) error {
 // it to change the binding at that moment.
 var docsHubChosen = func(dir string) {}
 
-// sayRecord tells the person when a hub's answer was not recorded because
-// the checkout's binding moved to another hub while the command ran.
+// sayRecord tells the person when the command's result was not recorded:
+// the checkout's binding moved to another hub while it ran, or the record
+// could not be written. A record another writer changed meanwhile is that
+// writer's, and says nothing.
 func sayRecord(err error) {
-	if errors.As(err, new(*adapter.HubChangedError)) {
+	switch {
+	case err == nil || errors.Is(err, adapter.ErrRecordChanged):
+	case errors.As(err, new(*adapter.HubChangedError)):
 		fmt.Fprintf(os.Stderr, "aimem: %v\n", err)
+	default:
+		fmt.Fprintf(os.Stderr, "aimem: this checkout's record of the document could not be written (%v); the next checkpoint or sync finds the hub's revision again\n", err)
 	}
 }
 

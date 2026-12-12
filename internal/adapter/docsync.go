@@ -719,13 +719,15 @@ func (c *Client) updateRecord(projectID, dir, hub string, fn func(rec *docRecord
 			}
 			if !sameMarked(got.Marked, set) {
 				got.Dir, got.Marked = rec.Dir, set
-				writeRecordFile(p, got)
+				if werr := writeRecordFile(p, got); werr != nil {
+					err = werr
+				}
 			}
 			return
 		}
 		rec.Docs = stampHub(rec.Docs, hub)
 		keepOtherHubs(rec.Docs, got.Docs, hub)
-		writeRecordFile(p, rec)
+		err = writeRecordFile(p, rec)
 	})
 	return err
 }

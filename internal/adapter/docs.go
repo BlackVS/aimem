@@ -88,11 +88,23 @@ func (c *Client) PublishDocs(projectDir, projectID, hubName, by string) []DocPus
 	if err != nil {
 		return every(&BindingError{Dir: projectDir, Err: err})
 	}
+	// The caller's choice is compared whatever it is: "" is the default
+	// hub, which the caller chose as much as a named one.
 	boundName, hub := ResolveHub(c.root, bound)
+	want, wantHub := ResolveHub(c.root, hubName)
 	if hub == nil {
-		return nil
+		switch {
+		case hubName == bound:
+			// The caller's own choice, unconfigured already: the
+			// checkpoint's journal push says so.
+			return nil
+		case boundName == "":
+			return every(fmt.Errorf("this checkout binds the default hub, and this machine has none configured now; nothing was published"))
+		default:
+			return every(fmt.Errorf("this checkout now binds hub %q, which is not configured on this machine (aimem hub add %s <url> <token>); nothing was published", boundName, boundName))
+		}
 	}
-	if want, wantHub := ResolveHub(c.root, hubName); hubName != "" && hubID(wantHub) != hubID(hub) {
+	if hubID(wantHub) != hubID(hub) {
 		return every(fmt.Errorf("this checkout now binds hub %q, not %q; its next checkpoint publishes it there", boundName, want))
 	}
 	rec, stored := c.record(projectID, projectDir, hubID(hub))
@@ -236,8 +248,8 @@ func (c *Client) PublishDocs(projectDir, projectID, hubName, by string) []DocPus
 		out = append(out, DocPushResult{Name: docName, Rev: doc.Rev})
 	}
 	if changed {
-		if err := saveRecord(c.root, projectID, rec); errors.As(err, new(*HubChangedError)) {
-			c.note("aimem: project %s: %v", projectID, err)
+		if err := saveRecord(c.root, projectID, rec); err != nil {
+			c.note("aimem: project %s: the shared-document record of %s: %v", projectID, rec.Dir, err)
 		}
 	}
 	return out
@@ -601,8 +613,8 @@ func (c *Client) ReconcileDocsIn(hub *HubConfig, projectID, dir string) {
 		}
 	}
 	if changed {
-		if err := saveRecord(c.root, projectID, rec); errors.As(err, new(*HubChangedError)) {
-			c.note("aimem: project %s: %v", projectID, err)
+		if err := saveRecord(c.root, projectID, rec); err != nil {
+			c.note("aimem: project %s: the shared-document record of %s: %v", projectID, rec.Dir, err)
 		}
 	}
 }
@@ -891,6 +903,21 @@ func (c *Client) DocSyncRecordMarkers(projectID, dir, name string, was DocSync, 
 	})
 	os.Remove(previewPath(c.root, projectID, dir, name))
 	return err
+}
+
+// DocSyncMarkFile sets the file's conflict-marker flag alone, before a
+// merge writes the markers into the file, so the file is never without
+// the flag that withholds it from every hub. It is written whatever hub the
+// binding names; an error means the flag is not durable and the file must
+// not be written.
+func (c *Client) DocSyncMarkFile(projectID, dir, name string) error {
+	return c.updateRecord(projectID, dir, checkoutHub(c.root, dir), func(rec *docRecord) bool {
+		if rec.Marked[name] {
+			return false
+		}
+		rec.Marked[name] = true
+		return true
+	})
 }
 
 // DocSyncTold records that the session was given the full explanation of
