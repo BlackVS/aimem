@@ -13,6 +13,14 @@ currently 28); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+## [0.21.0] — 2026-12-11
+
+A minor release: team roles (architect and reviewer) and review records on
+a task, with the team service's new peer operation `review.read`. **Two
+one-way schema steps in one upgrade**: the access schema moves from 10 to
+12 and each project's store from 27 to 28; `messages.db` stays at 8. Read
+the upgrade notes before upgrading a hub.
+
 ### Added
 
 - **Review records on a task.** A review of a pull request is kept on the
@@ -75,32 +83,48 @@ currently 28); a binary refuses a database newer than it understands.
 
 ### Upgrade notes
 
-- **The project schema moves from 27 to 28 and the access schema from 11
-  to 12**, both one way, in the same release as the step from 10 to 11
-  below, so a hub on v0.20.0 takes all three in one upgrade. Project
-  schema 28 adds the table `task_reviews`, empty. Access schema 12
-  rebuilds the peer credential table so its operation check allows
-  `review.read`, keeping every credential with its operation. An older
-  binary still starts on the upgraded state but opens neither store: every
-  access request answers 500 `access store unavailable` (its log: "access
-  schema 12 is newer than supported schema 10"), and each project's store
-  is refused as newer than the binary. To go back, restore the state copy
-  the hub installer made. Upgrade the hub before the clients: an older hub
-  answers the review routes 404, and `aimem task review`, `aimem admin
-  reviews` and the review tools answer "the hub does not support review
-  records: upgrade the hub to a release with review records". An older
-  client against the new hub sees nothing new. After the upgrade, run
-  `aimem identity peer provision` again for aicrew, with the same flags, to
-  issue the `review.read` credential (docs/PILOT-HUB-RUNBOOK.md, step 3).
-- **The access schema moves from 10 to 11**, one way: it adds
-  `users.may_take_roles` and the tables `team_roles` and
-  `team_role_takings`, with every existing row kept, no user marked and no
-  role held. An older binary still starts on the upgraded store but answers
-  every access request 500 `access store unavailable` (its log: "access
-  schema 11 is newer than supported schema 10"); to go back, restore the
-  state copy the hub installer made. Upgrade the hub before the clients: an older hub answers the role routes 404, which
-  `aimem roles` and the role tools report as "upgrade the hub", and a
-  personal session start then has no roles line.
+- **Two one-way schema steps, in one upgrade.** A hub on v0.20.0 takes
+  both after it runs v0.21.0. Each project's store moves when the hub's
+  start opens it to scan its tasks; the access store moves when it is
+  first opened, at the first request that needs it, so a successful start
+  alone does not show access schema 12 on disk:
+  - the access store moves from schema 10 to 12. Schema 11 adds
+    `users.may_take_roles` and the tables `team_roles` and
+    `team_role_takings`, with every existing row kept, no user marked and
+    no role held. Schema 12 rebuilds the peer credential table so its
+    operation check allows `review.read`, keeping every credential with
+    its operation;
+  - each project's store moves from schema 27 to 28, which adds the table
+    `task_reviews`, empty.
+- **Do not roll back the binary alone.** Both schema steps are one-way,
+  and the previous release cannot open the upgraded stores. If the binary
+  was rolled back, restore the state copy the hub installer made. The sign
+  of this state: on the previous release's binary, `GET /v1/access` with
+  an admin token answers 500 `{"error":"access store unavailable"}`, and
+  the log says "access schema 12 is newer than supported schema 10".
+- **Upgrade the hub before the clients use the new commands.** Against an
+  older hub, the new commands say so:
+  - `aimem roles`: "the hub does not serve team roles: upgrade the hub to
+    a release with team roles";
+  - `aimem task review` and `aimem admin reviews`: "the hub does not
+    support review records: upgrade the hub to a release with review
+    records".
+
+  Either message means that the hub needs the upgrade.
+
+  An older client against the new hub sees nothing new.
+- **The new peer operation `review.read`.** After the hub upgrade, run
+  `aimem identity peer provision` again for aicrew, with the same service,
+  `--endpoint`, trust flag and `--output-dir`. It issues the `review.read`
+  credential into `aimem-review-read.token` and leaves every other
+  credential as it was (docs/PILOT-HUB-RUNBOOK.md, step 3).
+- **The role commands.**
+  - The administrator lists, assigns and clears roles with `aimem identity
+    team roles|role-set|role-clear`, over the hub's TLS listener.
+  - The administrator marks the users who may take a role themselves with
+    `aimem access role-taking --user-name NAME --allowed on|off` (or
+    `--user-id ID`).
+  - A user reads its own roles with `aimem roles`.
 
 ## [0.20.0] — 2026-12-10
 
