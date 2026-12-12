@@ -88,9 +88,9 @@ currently 28); a binary refuses a database newer than it understands.
   checkpoint publishes to the hub it binds now. `aimem docs push --all`
   and `aimem docs sync` carry the hub they chose in the same way, the
   default hub included, and fail naming the hub when the checkout was
-  moved meanwhile to a hub this machine has not configured, or the
-  default hub they chose was removed, instead of reporting that nothing
-  needed publishing.
+  moved meanwhile to a hub this machine has not configured, or the hub
+  they chose was removed from this machine, instead of reporting that
+  nothing needed publishing.
 - A conflicted `aimem docs merge` wrote the conflict markers into the
   file before it recorded that the file holds them, and a failed record
   write went unnoticed, so the file could later be published with its

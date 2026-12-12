@@ -170,19 +170,36 @@ func TestDocBulkPushCarriesTheChosenDefault(t *testing.T) {
 	}
 }
 
-// A bulk push whose default hub was removed after its choice fails, instead
-// of reporting that nothing needed publishing.
-func TestDocBulkPushAfterItsDefaultHubWasRemovedFails(t *testing.T) {
-	w := newDocWorld(t)
-	t.Setenv("AIMEM_STATE_DIR", w.root)
-	b := w.checkout("B", false, "", map[string]string{handoff: "mine\n"})
-	x, y := newDocWorld(t), newDocWorld(t)
-	t.Setenv("AIMEM_STATE_DIR", w.root)
-	docsHubChosen = func(string) { adapter.SaveHubs(w.root, map[string]*adapter.HubConfig{"x": x.hub, "y": y.hub}, "") }
-	t.Cleanup(func() { docsHubChosen = func(string) {} })
-	t.Chdir(b)
-	out, errOut, err := captureOut(t, func() error { return docsCmd([]string{"push", "--all"}) })
-	if err == nil || strings.Contains(out, "nothing to publish") || !strings.Contains(out+errOut, "binds the default hub, and this machine has none") {
-		t.Fatalf("the bulk push: %v\n%s%s", err, out, errOut)
+// The bulk forms whose chosen hub is removed from this machine's hub list
+// after their choice fail, instead of reporting that nothing needed
+// publishing: for a checkout that names its hub (PublishDocs answers
+// nothing, and the command says the hub is gone) and for one bound to the
+// default hub (PublishDocs fails every document).
+func TestDocBulkFormsFailWhenTheirHubWasRemoved(t *testing.T) {
+	for _, tc := range []struct {
+		name, bind, want string
+	}{
+		{"named hub", "h", `hub "h" is no longer configured on this machine`},
+		{"default hub", "", "binds the default hub, and this machine has none"},
+	} {
+		for _, args := range [][]string{{"push", "--all"}, {"sync"}} {
+			t.Run(tc.name+"/"+args[0], func(t *testing.T) {
+				w := newDocWorld(t)
+				x, y := newDocWorld(t), newDocWorld(t)
+				t.Setenv("AIMEM_STATE_DIR", w.root)
+				if err := adapter.SaveHubs(w.root, map[string]*adapter.HubConfig{"h": w.hub, "x": x.hub}, "h"); err != nil {
+					t.Fatal(err)
+				}
+				b := w.checkout("B", false, "", map[string]string{handoff: "mine\n"})
+				bindTo(t, b, tc.bind)
+				docsHubChosen = func(string) { adapter.SaveHubs(w.root, map[string]*adapter.HubConfig{"x": x.hub, "y": y.hub}, "") }
+				t.Cleanup(func() { docsHubChosen = func(string) {} })
+				t.Chdir(b)
+				out, errOut, err := captureOut(t, func() error { return docsCmd(args) })
+				if err == nil || strings.Contains(out, "nothing to publish") || !strings.Contains(out+errOut+err.Error(), tc.want) {
+					t.Fatalf("%v: %v\n%s%s", args, err, out, errOut)
+				}
+			})
+		}
 	}
 }

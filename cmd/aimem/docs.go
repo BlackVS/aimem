@@ -102,6 +102,9 @@ func docsCmd(args []string) error {
 		c.ReconcileDocsIn(hub, projID, dir)
 		res := c.PublishDocs(dir, projID, hubSel, by)
 		if len(res) == 0 {
+			if err := hubGone(hubSel); err != nil {
+				return err
+			}
 			fmt.Println("docs in sync (nothing to publish)")
 		}
 		return printPushResults(projID, res)
@@ -156,6 +159,9 @@ func docsCmd(args []string) error {
 			}
 			res := c.PublishDocs(dir, projID, hubSel, by)
 			if len(res) == 0 {
+				if err := hubGone(hubSel); err != nil {
+					return err
+				}
 				fmt.Println("nothing to publish (all bound docs unchanged)")
 			}
 			return printPushResults(projID, res)
@@ -458,6 +464,16 @@ func docsCmd(args []string) error {
 		return nil
 	}
 	return fmt.Errorf("unknown subcommand %q\n%s", sub, docsUsage)
+}
+
+// hubGone is the bulk forms' check of an empty result: when the hub they
+// chose is no longer configured on this machine, nothing was published
+// there, which is a failure and not "unchanged".
+func hubGone(hubSel string) error {
+	if _, h := adapter.ResolveHub(stateRoot(), hubSel); h == nil {
+		return fmt.Errorf("hub %q is no longer configured on this machine (aimem hub add %s <url> <token>); nothing was published", hubSel, hubSel)
+	}
+	return nil
 }
 
 // docsHubChosen runs right after a docs command chose its hub; a test sets
