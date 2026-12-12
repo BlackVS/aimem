@@ -20,6 +20,21 @@ and deliberate simplifications ("we should not overcomplicate" — user):
   time anyone reads it; and `aimem docs sync` runs the reconcile +
   publish on demand instead of waiting for the ~10-minute timer.
 
+- Correction (0.22), from a report of a clone whose handoff never
+  reached the hub for weeks: the `.dir` file named only the last
+  checkout, so the sync reconciled one checkout and every other checkout
+  of the project published against its revisions. Each checkout now has
+  its own record and the sync walks all of them, dropping a record whose
+  directory is gone or no longer binds the project and creating nothing
+  there. Previews moved out of the checkout to the state directory,
+  beside the checkout's record. A never-synced file is looked up in the
+  hub's retained revisions (sizes from the log, then at most three
+  reads): equal to one, it is synced at it; equal to none, it is an own
+  copy that is not published or merged until a person runs `aimem docs
+  pull --force` (which saves the replaced text) or `aimem docs push
+  --force`. The lookup runs at the checkpoint and the sync, never at
+  session start, which keeps its single request.
+
 Companion to DESIGN-shared-docs.md, whose storage contract this
 deliberately does NOT change.
 

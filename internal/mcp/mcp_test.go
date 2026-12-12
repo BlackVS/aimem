@@ -82,10 +82,10 @@ func TestUpdateDocRewritesBoundFile(t *testing.T) {
 		t.Fatalf("bound file not rewritten: %q (msg %q)", got, msg)
 	}
 	c := adapter.NewClient(root)
-	if rev := c.DocSyncRev("projX", "RUNBOOK"); rev != 4 {
+	if rev := c.DocSyncRev("projX", proj, "RUNBOOK"); rev != 4 {
 		t.Fatalf("sidecar rev = %d, want 4", rev)
 	}
-	if c.DocSyncHash("projX", "RUNBOOK") != adapter.DocBodyHash([]byte("new body\n")) {
+	if c.DocSyncHash("projX", proj, "RUNBOOK") != adapter.DocBodyHash([]byte("new body\n")) {
 		t.Fatal("sidecar hash not recorded")
 	}
 	// An unbound doc name leaves the filesystem alone.

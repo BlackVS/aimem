@@ -13,6 +13,57 @@ currently 28); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Data integrity
+
+- Two checkouts of one project on one machine (two clones, a linked
+  worktree with its own `.aimem.json`, or a nested directory with one)
+  shared one shared-document record, so a checkpoint in one checkout
+  published its file against the revision another checkout had synced,
+  and the hub accepted it: a stale committed handoff could replace a
+  newer one with no notice. Each checkout now keeps its own record under
+  `<state>/docsync/<project>/`, and the periodic sync reconciles every
+  recorded checkout instead of the last one a checkpoint ran in. The
+  record of the project from an older version becomes the record of the
+  checkout it last named; every other checkout starts as never synced.
+  A directory inside a checkout that binds the same document of the same
+  project is refused on both sides until one binding is removed.
+- A file `aimem docs merge` left with conflict markers was fast-forwarded
+  by the next sync once the hub moved on, losing the local side of the
+  conflict. The file is now left alone until it changes, and session
+  start says it still holds the markers.
+
+### Changed
+
+- A bound file a checkout has never synced is looked up among the
+  revisions the hub kept. One equal to a revision is recorded as synced
+  at it (an older one is then fast-forwarded by the sync), instead of
+  being refused at every checkpoint and given a "base rev 0" preview in
+  which the whole file is one conflict. One equal to none is the
+  checkout's own copy: it is not published, costs no hub request while
+  it waits, and session start explains the two choices once, then says
+  in one line since when it has not reached the hub and how many local
+  updates it holds. `aimem handoff compact` prints the same line and the
+  hub's current revision, read in one request bounded at 1.5 s (when the
+  hub does not answer in that time it says so), and compacts.
+- A checkout with no handoff gets the hub's at session start, in the one
+  request session start already makes, and a declared document it never
+  had is created at the next sync. A file the checkout synced and then
+  removed is not re-created; session start says how to restore or retire
+  it. Nothing is created or recorded when the hub does not answer.
+- Merge previews are written under the state directory beside the
+  checkout's record, never inside the checkout, so `git add` cannot pick
+  one up; a preview an older version left in the checkout is removed by
+  the next sync when its first line is the preview header.
+- `aimem docs push` without a name lists what it would push and exits 2;
+  `aimem docs push --all` pushes every changed bound document. Every form
+  exits non-zero when a document was not published.
+- `aimem docs pull --force` saves the text it replaces under the state
+  directory first and prints the path.
+- `aimem docs list` marks a bound file that was never synced, an own
+  copy, and a file removed from the checkout; the unknown-subcommand
+  error lists every subcommand; the size notice names the 64 KB a shared
+  document should stay under and the hub's 256 KB limit.
+
 ## [0.21.0] — 2026-12-11
 
 A minor release: team roles (architect and reviewer) and review records on

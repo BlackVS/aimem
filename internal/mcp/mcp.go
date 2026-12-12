@@ -1025,7 +1025,7 @@ func (s *srv) docCall(p *toolParams, d *docScope) (string, error) {
 				root := ident.ProjectDir(".")
 				path := filepath.Join(root, filepath.FromSlash(rel))
 				if werr := confine.WriteFile(root, path, []byte(a.Body), 0o644); werr == nil {
-					c.DocSyncRecord(project, a.Name, doc.Rev, adapter.DocBodyHash([]byte(a.Body)))
+					c.DocSyncRecord(project, root, a.Name, doc.Rev, adapter.DocBodyHash([]byte(a.Body)))
 					msg += ", bound file " + rel + " rewritten"
 				} else if errors.Is(werr, confine.ErrLink) {
 					// docs pull refuses the same link, so it is no advice here.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"aimem/internal/adapter"
 	"aimem/internal/confine"
 	"aimem/internal/ident"
 	"aimem/internal/redact"
@@ -61,6 +63,11 @@ func handoffCmd(args []string) error {
 		return fmt.Errorf("no handoff to compact: %w", err)
 	}
 	body := strings.TrimPrefix(string(raw), "\xef\xbb\xbf")
+	// A handoff that has not reached the hub is said here too, since
+	// compact rewrites the file whose text the hub is missing.
+	if line := handoffUnpublishedLine(*file); line != "" {
+		fmt.Println(line)
+	}
 	var reserveLines, reserveBytes int
 	if *summarize {
 		// The summary block, with its heading and blank lines.
@@ -388,3 +395,55 @@ func markdownHeadings(s string) []string {
 	}
 	return hs
 }
+
+// handoffUnpublishedLine is the unpublished line for file when it is this
+// checkout's bound handoff, "" otherwise or when nothing waits.
+func handoffUnpublishedLine(file string) string {
+	dir := ident.ProjectDir(".")
+	id, err := ident.ProjectID(dir)
+	if err != nil {
+		return ""
+	}
+	a, err1 := filepath.Abs(file)
+	b, err2 := filepath.Abs(filepath.Join(dir, filepath.FromSlash(ident.DefaultDocPath)))
+	if err1 != nil || err2 != nil || !strings.EqualFold(filepath.Clean(a), filepath.Clean(b)) {
+		return ""
+	}
+	c := adapter.NewClient(stateRoot())
+	st := c.DocSyncOf(id, dir, "SESSION-STATE")
+	line := unpublishedLine(ident.DefaultDocPath, "SESSION-STATE", st)
+	if line == "" {
+		return ""
+	}
+	return line + hubRevisionNote(c, dir, id, "SESSION-STATE")
+}
+
+// hubRevisionNote names the hub's current revision of a document, read in
+// one request bounded by compactHubWait. When the hub does not answer in
+// that time the note says so, and compact goes on without it.
+func hubRevisionNote(c *adapter.Client, dir, id, name string) string {
+	hubName, err := ident.ProjectHubName(dir)
+	if err != nil {
+		return ""
+	}
+	_, hub := adapter.ResolveHub(stateRoot(), hubName)
+	if hub == nil {
+		return ""
+	}
+	doc, err := c.WithDeadline(time.Now().Add(compactHubWait)).GetHubDoc(hub, id, name, 0)
+	switch {
+	case errors.As(err, new(adapter.DocNotFoundError)):
+		return " The hub holds no copy of it yet."
+	case errors.Is(err, context.DeadlineExceeded) || os.IsTimeout(err):
+		return fmt.Sprintf(" The hub did not answer within %s, so its current revision is not shown.", compactHubWait)
+	case err != nil:
+		return fmt.Sprintf(" The hub's current revision could not be read (%v).", err)
+	case doc.Deleted:
+		return " The hub holds no live copy of it."
+	}
+	return fmt.Sprintf(" The hub holds rev %d (%s by %s).", doc.Rev, doc.UpdatedAt, doc.UpdatedBy)
+}
+
+// compactHubWait bounds compact's one hub request (a variable so a test
+// can hold the hub without waiting on real time).
+var compactHubWait = 1500 * time.Millisecond

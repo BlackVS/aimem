@@ -14,6 +14,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"net"
@@ -30,6 +31,7 @@ import (
 	"time"
 
 	"aimem/internal/adapter"
+	"aimem/internal/confine"
 	"aimem/internal/curate"
 	"aimem/internal/embed"
 	"aimem/internal/ident"
@@ -196,11 +198,24 @@ func main() {
 		fmt.Fprintln(os.Stderr, r.Line())
 		os.Exit(llmrate.ExitRefused)
 	}
+	var ec *exitCodeError
+	if errors.As(err, &ec) {
+		fmt.Fprintln(os.Stderr, "aimem:", ec.err)
+		os.Exit(ec.code)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "aimem:", err)
 		os.Exit(1)
 	}
 }
+
+// exitCodeError ends the command with its own exit status.
+type exitCodeError struct {
+	code int
+	err  error
+}
+
+func (e *exitCodeError) Error() string { return e.err.Error() }
 
 // mainUsage is the top-level usage text; docs tests check documented
 // commands against it.
@@ -622,11 +637,11 @@ func sessionStartCmd(args []string) error {
 	parts := sessionParts{handoffPath: p}
 	if readErr == nil {
 		parts.handoff, parts.hasHandoff = string(b), true
-		parts.hub = hubHandoffNotice(parts.handoff)
 	}
+	parts.hub = hubHandoffNotice()
 	// Opt-in recalled knowledge rides along (FEATURE-PROPOSALS #6);
 	// empty unless .aimem.json sets "session_facts".
-	parts.extra = sessionFactsNotice() + mergePreviewNotice()
+	parts.extra = sessionFactsNotice() + docsLocalNotice()
 	// The user's team roles on the hub, one bounded read; no line when it
 	// cannot be read.
 	parts.extra += rolesNotice()
@@ -820,39 +835,115 @@ const environmentNotice = "\n\naimem: before you report a blocker caused by the 
 	"network, missing tools), recall aimem with the error's text (the recall_memory MCP tool, or `aimem recall -q`) " +
 	"and apply what it finds; report the blocker only when nothing there resolves it."
 
-// mergePreviewNotice is the offline conflict beacon (DESIGN-doc-collab):
-// a <file>.merge preview left by sync's reconcile means hub and this
-// machine both changed a bound doc and the overlap needs judgment.
-// Purely local — session start gains no network dependency.
-func mergePreviewNotice() string {
-	var b strings.Builder
+// docsLocalNotice reports, from this checkout's sync record and files
+// alone (no network), what needs a person about the shared documents: a
+// conflict preview the sync left, a document that has not reached the hub
+// and since when, a never-synced copy the hub does not have, a synced file
+// removed from the checkout, and a nested binding that publishes the same
+// document. It also registers the checkout for the periodic sync.
+func docsLocalNotice() string {
 	dir := ident.ProjectDir(".")
-	for _, rel := range ident.ProjectDocs(dir) {
-		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(rel)) + ".merge"); err == nil {
-			fmt.Fprintf(&b, "\n\nATTENTION: %s.merge holds an unresolved shared-document merge preview — the hub and this machine both changed %s. Run `aimem docs merge %s`, resolve any <<<<<<< markers in the bound file, and the next checkpoint publishes it (the .merge preview is removed by a completed merge).",
-				rel, rel, ident.DocName(rel))
+	id, err := ident.ProjectID(dir)
+	if err != nil {
+		return ""
+	}
+	c := adapter.NewClient(stateRoot())
+	var b strings.Builder
+	rels := ident.ProjectDocs(dir)
+	if len(rels) > 0 {
+		c.DocCheckout(id, dir) // the sync then also creates a declared document the checkout lacks
+	}
+	if ident.HandoffBound(dir) && !slices.Contains(rels, ident.DefaultDocPath) {
+		rels = append([]string{ident.DefaultDocPath}, rels...) // a removed handoff is still reported
+	}
+	for _, rel := range rels {
+		name := ident.DocName(rel)
+		st := c.DocSyncOf(id, dir, name)
+		body, statErr := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
+		if other := c.DocNestedBinding(dir, id, name); other != "" && statErr == nil {
+			fmt.Fprintf(&b, "\n\naimem: %s here and the binding in %s both publish the hub's %s of project %s, so neither is published; remove one binding.",
+				rel, other, name, id)
+			continue
+		}
+		switch {
+		case errors.Is(statErr, fs.ErrNotExist) && st.Synced():
+			stop := "removing its binding from .aimem.json"
+			if rel == ident.DefaultDocPath {
+				stop = "`\"docs\": []` in .aimem.json"
+			}
+			fmt.Fprintf(&b, "\n\naimem: %s was removed from this checkout (synced at rev %d). `aimem docs pull %s` restores it, `aimem docs rm %s --force` retires it on the hub for every machine, and %s stops this notice.",
+				rel, st.Rev, name, name, stop)
+		case statErr == nil && st.Markers && hashHex(body) == st.Hash:
+			fmt.Fprintf(&b, "\n\nATTENTION: %s still holds the <<<<<<< conflict markers `aimem docs merge %s` wrote. Resolve them, and the next checkpoint publishes it; until then the sync leaves the file as it is.",
+				rel, name)
+		case st.Preview != "":
+			fmt.Fprintf(&b, "\n\nATTENTION: the hub and this checkout both changed %s, and the sync's merge has overlaps (preview: %s). Run `aimem docs merge %s` here, resolve any <<<<<<< markers in %s, and the next checkpoint publishes it.%s",
+				rel, st.Preview, name, rel, unpublishedTail(st))
+		case st.Own && !st.Told:
+			fmt.Fprintf(&b, "\n\naimem: this checkout's %s was never synced with the hub, and its text equals none of the revisions the hub kept, so it is not published. "+
+				"Take the hub's with `aimem docs pull %s --force` (this text is saved first and the path printed), or publish this one over it with `aimem docs push %s --force` (the hub keeps its revision in its history). `aimem docs diff %s` compares them.%s",
+				rel, name, name, name, unpublishedTail(st))
+			c.DocSyncTold(id, dir, name)
+		default:
+			if line := unpublishedLine(rel, name, st); line != "" {
+				b.WriteString("\n\n" + line)
+			}
 		}
 	}
 	return b.String()
 }
 
-// hubHandoffNotice checks — under a hard short timeout, failing open —
-// whether the project's hub holds a NEWER revision of the handoff than
-// this machine last published or pulled, and if so says who wrote it and
-// includes a bounded excerpt plus the pull command. Never a whole large
-// document into session context, never a blocked session start
+// unpublishedLine is the one line for a document whose local text has not
+// reached the hub: since when, how many local updates, and the next
+// command. "" when nothing waits.
+func unpublishedLine(rel, name string, st adapter.DocSync) string {
+	if st.Since == "" {
+		return ""
+	}
+	next := fmt.Sprintf("the hub changed it too: `aimem docs merge %s` merges the two, and the next checkpoint publishes the result", name)
+	if st.Own {
+		next = fmt.Sprintf("it was never synced with the hub: `aimem docs push %s --force` publishes it over the hub's, `aimem docs pull %s --force` takes the hub's (this text is saved first)", name, name)
+	}
+	return fmt.Sprintf("aimem: %s has not reached the hub%s. Your text here is kept; %s.", rel, unpublishedTail(st), next)
+}
+
+// unpublishedTail is " since <date> (<n> days, <m> local updates)".
+func unpublishedTail(st adapter.DocSync) string {
+	since, err := time.Parse(time.RFC3339, st.Since)
+	if st.Since == "" || err != nil {
+		return ""
+	}
+	days := int(nowUTC().Sub(since).Hours() / 24)
+	return fmt.Sprintf(" since %s (%d days, %d local updates)", since.Format("2006-01-02"), days, st.Updates)
+}
+
+// nowUTC is the clock of the shared-document notices; tests replace it.
+var nowUTC = func() time.Time { return time.Now().UTC() }
+
+// hubHandoffNotice compares this checkout's handoff with the hub's in one
+// request, under a hard short timeout, failing open: a slow or unreachable
+// hub degrades to local-only, silently, and nothing is created or recorded
 // (docs/DESIGN-shared-docs.md section 6).
-func hubHandoffNotice(localBody string) string {
-	id, err := ident.ProjectID(".")
+//
+//   - No local handoff, and the checkout never had one: the hub's is
+//     written (only where no file is) and recorded as synced.
+//   - The same text as the hub's current: recorded as synced at it.
+//   - Never synced and different: one line; the checkpoint looks it up
+//     among the revisions the hub kept.
+//   - Synced and the hub is newer: one line, with a bounded excerpt, that
+//     says whether the next sync takes it or a merge is needed.
+func hubHandoffNotice() string {
+	dir := ident.ProjectDir(".")
+	id, err := ident.ProjectID(dir)
 	if err != nil {
 		return ""
 	}
-	hubName, err := ident.ProjectHubName(".")
+	hubName, err := ident.ProjectHubName(dir)
 	if err != nil {
 		return "" // invalid binding: skip hub contact (session start never blocks, and never touches the default hub)
 	}
 	_, hub := adapter.ResolveHub(stateRoot(), hubName)
-	if hub == nil {
+	if hub == nil || !ident.HandoffBound(dir) {
 		return ""
 	}
 	c := adapter.NewClient(stateRoot())
@@ -862,31 +953,62 @@ func hubHandoffNotice(localBody string) string {
 		c = c.WithDeadline(hookDeadline)
 		wait = max(0, min(wait, time.Until(hookDeadline)))
 	}
-	done := make(chan string, 1)
-	go func() {
-		doc, err := c.GetHubDoc(hub, id, "SESSION-STATE", 0)
-		if err != nil || doc.Deleted {
-			done <- ""
-			return
-		}
-		if doc.Rev <= c.DocSyncRev(id, "SESSION-STATE") || doc.Body == localBody {
-			done <- ""
-			return
-		}
-		excerpt := doc.Body
-		if len(excerpt) > 2048 {
-			excerpt = excerpt[:2048] + "\n[truncated]"
-		}
-		done <- fmt.Sprintf("\n\n--- The hub holds a NEWER handoff (rev %d, %s by %s) than this machine last saw. "+
-			"Reconcile deliberately before overwriting: run `aimem docs pull SESSION-STATE` (or `aimem docs diff SESSION-STATE`). Hub version begins:\n%s",
-			doc.Rev, doc.UpdatedAt, doc.UpdatedBy, excerpt)
-	}()
-	select {
-	case s := <-done:
-		return s
-	case <-time.After(wait):
-		return "" // an unreachable or slow hub degrades to local-only, silently
+	const name = "SESSION-STATE"
+	rel := ident.DefaultDocPath
+	abs := filepath.Join(dir, filepath.FromSlash(rel))
+	st := c.DocSyncOf(id, dir, name)
+	local, readErr := confine.ReadFile(dir, abs)
+	if readErr != nil && (!errors.Is(readErr, fs.ErrNotExist) || st.Known) {
+		return "" // unreadable, or synced here and then removed: the local notice says so
 	}
+	done := make(chan *adapter.HubDoc, 1)
+	go func() {
+		doc, err := c.GetHubDoc(hub, id, name, 0)
+		if err != nil || doc.Deleted || doc.BodyTruncated {
+			done <- nil
+			return
+		}
+		done <- &doc
+	}()
+	var doc *adapter.HubDoc
+	select {
+	case doc = <-done:
+	case <-time.After(wait):
+	}
+	if doc == nil {
+		return ""
+	}
+	excerpt := doc.Body
+	if len(excerpt) > 2048 {
+		excerpt = excerpt[:2048] + "\n[truncated]"
+	}
+	who := fmt.Sprintf("rev %d, %s by %s", doc.Rev, doc.UpdatedAt, doc.UpdatedBy)
+	switch {
+	case readErr != nil:
+		if err := confine.CreateFile(dir, abs, []byte(doc.Body), 0o644); err != nil {
+			return "" // a file made meanwhile is the checkout's own
+		}
+		c.DocSyncRecord(id, dir, name, doc.Rev, adapter.DocBodyHash([]byte(doc.Body)))
+		return fmt.Sprintf("\n\n--- aimem: this checkout had no %s; it now holds the hub's handoff (%s). It begins:\n%s", rel, who, excerpt)
+	case string(local) == doc.Body:
+		if st.Rev != doc.Rev || st.Own {
+			c.DocSyncRecord(id, dir, name, doc.Rev, adapter.DocBodyHash(local))
+		}
+		return ""
+	case st.Own:
+		return "" // the local notice explains the own copy
+	case !st.Synced():
+		return fmt.Sprintf("\n\n--- aimem: this checkout's %s was never synced with the hub, which holds %s. "+
+			"The next checkpoint checks whether it equals a revision the hub kept; if not, it is not published, and you choose which text the hub keeps.", rel, who)
+	case doc.Rev <= st.Rev:
+		return ""
+	case adapter.DocBodyHash(local) == st.Hash:
+		return fmt.Sprintf("\n\n--- aimem: the hub has a newer handoff (%s); this checkout has not changed its own since rev %d, so the next sync takes it, or `aimem docs sync` now. Hub version begins:\n%s",
+			who, st.Rev, excerpt)
+	}
+	return fmt.Sprintf("\n\n--- aimem: the hub has a newer handoff (%s), and this checkout changed its own since rev %d. "+
+		"`aimem docs merge %s` merges the two (`aimem docs diff %s` compares them); the next checkpoint publishes the result. Hub version begins:\n%s",
+		who, st.Rev, name, name, excerpt)
 }
 
 // metaCmd prints a project meta value (ops/debug; e.g. `meta -p <id> groups`).

@@ -16,11 +16,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"aimem/internal/confine"
 	"aimem/internal/diff3"
@@ -28,70 +31,6 @@ import (
 	"aimem/internal/redact"
 	"aimem/internal/store"
 )
-
-// docState is one doc's local bookkeeping: the last revision and content
-// hash this machine pushed or pulled. It lives in a sidecar JSON under
-// <state-root>/docsync/ rather than the project DB's meta — the submit
-// path is a short-lived CLI process that talks to the service over a
-// socket, and giving it (or the token-gated meta API) DB write access for
-// two bookkeeping fields would be a bigger surface than a file.
-type docState struct {
-	Rev  int64  `json:"rev"`
-	Hash string `json:"hash"`
-}
-
-func docSyncPath(root, projectID string) string {
-	return filepath.Join(root, "docsync", projectID+".json")
-}
-
-// The sync timer has no working directory, but reconciliation needs to
-// find the bound FILES — so the publisher records the project dir it
-// last ran from in a one-line sidecar next to the state file. Multiple
-// checkouts of one project on a machine: last writer wins, which
-// matches whichever checkout is actually being worked in.
-func docDirPath(root, projectID string) string {
-	return filepath.Join(root, "docsync", projectID+".dir")
-}
-
-func rememberDocDir(root, projectID, dir string) {
-	if abs, err := filepath.Abs(dir); err == nil {
-		dir = abs
-	}
-	os.MkdirAll(filepath.Join(root, "docsync"), 0o700)
-	os.WriteFile(docDirPath(root, projectID), []byte(dir+"\n"), 0o600)
-}
-
-func recallDocDir(root, projectID string) string {
-	raw, err := os.ReadFile(docDirPath(root, projectID))
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(raw))
-}
-
-func loadDocSync(root, projectID string) map[string]docState {
-	out := map[string]docState{}
-	raw, err := os.ReadFile(docSyncPath(root, projectID))
-	if err == nil {
-		json.Unmarshal(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf")), &out)
-	}
-	return out
-}
-
-func saveDocSync(root, projectID string, m map[string]docState) {
-	p := docSyncPath(root, projectID)
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return
-	}
-	b, err := json.Marshal(m)
-	if err != nil {
-		return
-	}
-	tmp := p + ".tmp"
-	if os.WriteFile(tmp, b, 0o600) == nil {
-		os.Rename(tmp, p)
-	}
-}
 
 func hashBody(b []byte) string {
 	sum := sha256.Sum256(b)
@@ -110,9 +49,14 @@ type DocPushResult struct {
 	Err  error
 }
 
-// PublishDocs pushes every bound file whose hash differs from the last
-// published one. Failures never block anything: capture must not fail
-// because a document diverged.
+// PublishDocs pushes every bound file of the checkout projectDir whose text
+// differs from the revision this checkout last synced. A file the checkout
+// has never synced is first looked up among the hub's retained revisions:
+// one equal to a revision is recorded as synced at it, and one equal to
+// none is the checkout's own copy, which is not published until a person
+// chooses (`aimem docs push --force` or `aimem docs pull --force`).
+// Failures never block anything: capture must not fail because a document
+// diverged.
 func (c *Client) PublishDocs(projectDir, projectID, hubName, by string) []DocPushResult {
 	_, hub := ResolveHub(c.root, hubName)
 	if hub == nil {
@@ -122,10 +66,9 @@ func (c *Client) PublishDocs(projectDir, projectID, hubName, by string) []DocPus
 	if len(paths) == 0 {
 		return nil
 	}
-	rememberDocDir(c.root, projectID, projectDir)
-	state := loadDocSync(c.root, projectID)
+	rec, stored := c.record(projectID, projectDir)
 	var out []DocPushResult
-	changed := false
+	changed := !stored          // the first run registers the checkout for the sync
 	seen := map[string]string{} // doc name -> first bound path
 	for _, rel := range paths {
 		if !c.deadline.IsZero() && c.left() < hubRequestMin {
@@ -145,6 +88,13 @@ func (c *Client) PublishDocs(projectDir, projectID, hubName, by string) []DocPus
 			continue
 		}
 		seen[docName] = rel
+		// The same holds across a nested binding of the same project in
+		// one checkout: both sides refuse until one binding is removed.
+		if other := c.nestedBinding(projectDir, projectID, docName); other != "" {
+			out = append(out, DocPushResult{Name: docName,
+				Err: fmt.Errorf("%s here and the binding in %s both publish document %s of project %s; remove one binding", rel, other, docName, projectID)})
+			continue
+		}
 		body, err := confine.ReadFile(projectDir, filepath.Join(projectDir, filepath.FromSlash(rel)))
 		if errors.Is(err, confine.ErrLink) {
 			out = append(out, DocPushResult{Name: docName, Err: fmt.Errorf("%w; not published", err)})
@@ -174,9 +124,24 @@ func (c *Client) PublishDocs(projectDir, projectID, hubName, by string) []DocPus
 				projectID, docName, strings.Join(warn, ", "))
 		}
 		h := hashBody(body)
-		st := state[docName]
-		if st.Hash == h {
+		st := rec.Docs[docName]
+		if st.synced() && st.Hash == h {
+			if st.Since != "" { // the text went back to the synced one
+				st.published()
+				rec.Docs[docName] = st
+				changed = true
+			}
 			continue // unchanged since last publish: the normal, free case
+		}
+		if st.Own {
+			// The checkout's own copy waits for a person's choice; a new
+			// text is only counted, with no hub request.
+			if st.Seen != h {
+				st.noteUnpublished(h)
+				rec.Docs[docName] = st
+				changed = true
+			}
+			continue
 		}
 		// A document left unpublished keeps its old hash, so a later run
 		// publishes it.
@@ -188,29 +153,141 @@ func (c *Client) PublishDocs(projectDir, projectID, hubName, by string) []DocPus
 			out = c.leaveDoc(out, docName, "the hub failed earlier in this run")
 			continue
 		}
+		if !st.synced() {
+			m, err := c.matchRevision(hub, projectID, docName, body)
+			if err != nil {
+				out = c.docFailed(out, hub, docName, err)
+				continue
+			}
+			switch {
+			case m.rev > 0:
+				// Equal to a revision the hub kept: synced at it. An older
+				// one is then behind, and the sync fast-forwards it.
+				rec.Docs[docName] = docState{Rev: m.rev, Hash: h}
+				changed = true
+				continue
+			case !m.none:
+				st.Own = true
+				st.noteUnpublished(h)
+				rec.Docs[docName] = st
+				changed = true
+				out = append(out, DocPushResult{Name: docName, Err: &OwnCopyError{Name: docName, Rel: rel, Hub: m.newest}})
+				continue
+			}
+			// The hub holds no such document: publish it as a new one.
+		}
 		doc, err := c.PutHubDoc(hub, projectID, docName, string(body), by, st.Rev)
-		if c.outOfTime(err) {
-			out = c.leaveDoc(out, docName, "out of time")
-			continue
-		}
 		if err != nil {
-			if errors.As(err, new(hubUnavailable)) {
-				c.markHubFailed(hub)
+			if errors.As(err, new(*DocConflictError)) {
+				st.noteUnpublished(h)
+				rec.Docs[docName] = st
+				changed = true
 			}
-			if !c.deadline.IsZero() {
-				c.deferred(fmt.Sprintf("publishing %s (%v)", docName, err))
-			}
-			out = append(out, DocPushResult{Name: docName, Err: err})
+			out = c.docFailed(out, hub, docName, err)
 			continue
 		}
-		state[docName] = docState{Rev: doc.Rev, Hash: h}
+		rec.Docs[docName] = docState{Rev: doc.Rev, Hash: h}
 		changed = true
 		out = append(out, DocPushResult{Name: docName, Rev: doc.Rev})
 	}
 	if changed {
-		saveDocSync(c.root, projectID, state)
+		saveRecord(c.root, projectID, rec)
 	}
 	return out
+}
+
+// docFailed records a hub request for a document that failed.
+func (c *Client) docFailed(out []DocPushResult, hub *HubConfig, name string, err error) []DocPushResult {
+	if c.outOfTime(err) || errors.Is(err, errNoTime) {
+		return c.leaveDoc(out, name, "out of time")
+	}
+	if errors.As(err, new(hubUnavailable)) {
+		c.markHubFailed(hub)
+	}
+	if !c.deadline.IsZero() {
+		c.deferred(fmt.Sprintf("publishing %s (%v)", name, err))
+	}
+	return append(out, DocPushResult{Name: name, Err: err})
+}
+
+// OwnCopyError is a bound file this checkout never synced whose text
+// equals none of the hub's retained revisions. It is not published until a
+// person chooses which text the hub keeps.
+type OwnCopyError struct {
+	Name, Rel string
+	Hub       HubDoc // the hub's newest revision, without its body
+}
+
+func (e *OwnCopyError) Error() string {
+	if e.Hub.Deleted {
+		return fmt.Sprintf("%s was never synced here, and the hub retired %s at rev %d (by %s); `aimem docs push %s --force` publishes this file again",
+			e.Rel, e.Name, e.Hub.Rev, e.Hub.UpdatedBy, e.Name)
+	}
+	return fmt.Sprintf("%s was never synced here and equals none of the revisions the hub kept (the hub holds rev %d by %s at %s): "+
+		"take the hub's with `aimem docs pull %s --force` (this text is saved first), or publish this one over it with `aimem docs push %s --force`",
+		e.Rel, e.Hub.Rev, e.Hub.UpdatedBy, e.Hub.UpdatedAt, e.Name, e.Name)
+}
+
+// errNoTime stops a lookup that has no time left for its next request.
+var errNoTime = errors.New("out of time")
+
+// adoptReads bounds the retained revisions one lookup reads in full.
+const adoptReads = 3
+
+// revMatch is what the hub's retained revisions say about a local text:
+// the revision it equals (0 for none), the newest revision (without its
+// body), and whether the hub holds no such document at all.
+type revMatch struct {
+	rev    int64
+	newest HubDoc
+	none   bool
+}
+
+// matchRevision looks body up among the hub's retained revisions of name.
+// The log gives every revision's size, so only revisions of the same size
+// are read, newest first and at most adoptReads of them. The hub measures
+// a body in characters, which for UTF-8 text with other than ASCII is not
+// its length in bytes, so both are accepted as a candidate.
+func (c *Client) matchRevision(hub *HubConfig, projectID, name string, body []byte) (revMatch, error) {
+	var res struct {
+		Revisions []HubDoc `json:"revisions"`
+	}
+	if err := c.HubDocGetJSON(hub, projectID, name, "/log", &res); err != nil {
+		if errors.As(err, new(DocNotFoundError)) {
+			return revMatch{none: true}, nil
+		}
+		return revMatch{}, err
+	}
+	if len(res.Revisions) == 0 {
+		return revMatch{none: true}, nil
+	}
+	sort.Slice(res.Revisions, func(i, j int) bool { return res.Revisions[i].Rev > res.Revisions[j].Rev })
+	m := revMatch{newest: res.Revisions[0]}
+	if m.newest.Deleted {
+		return m, nil
+	}
+	chars, reads := utf8.RuneCount(body), 0
+	for _, r := range res.Revisions {
+		if r.Deleted || (r.Size != len(body) && r.Size != chars) {
+			continue
+		}
+		if reads == adoptReads {
+			break
+		}
+		if c.left() < hubRequestMin {
+			return revMatch{}, errNoTime
+		}
+		reads++
+		d, err := c.GetHubDoc(hub, projectID, name, r.Rev)
+		if err != nil {
+			return revMatch{}, err
+		}
+		if !d.Deleted && !d.BodyTruncated && d.Body == string(body) {
+			m.rev = r.Rev
+			return m, nil
+		}
+	}
+	return m, nil
 }
 
 // leaveDoc records a document this run does not publish: inside a hook
@@ -221,6 +298,17 @@ func (c *Client) leaveDoc(out []DocPushResult, name, why string) []DocPushResult
 		return out
 	}
 	return append(out, DocPushResult{Name: name, Err: errors.New("not published: " + why)})
+}
+
+// DocNotFoundError is the hub's answer to a read of a document (or a
+// revision) it does not hold.
+type DocNotFoundError struct{ msg string }
+
+func (e DocNotFoundError) Error() string {
+	if e.msg != "" {
+		return "hub: " + e.msg
+	}
+	return "hub: no such document"
 }
 
 // hubUnavailable marks a document request that failed for the hub, not
@@ -273,6 +361,7 @@ type HubDoc struct {
 	UpdatedBy     string `json:"updated_by"`
 	Deleted       bool   `json:"deleted"`
 	BodyTruncated bool   `json:"body_truncated"`
+	Size          int    `json:"size"`
 }
 
 // DocConflictError is the client-side CAS refusal, carrying the hub's
@@ -365,6 +454,9 @@ func (c *Client) hubDocDo(hub *HubConfig, method, u string, body []byte, into an
 			Error string `json:"error"`
 		}
 		json.Unmarshal(raw, &e)
+		if resp.StatusCode == http.StatusNotFound && method == "GET" {
+			return DocNotFoundError{e.Error}
+		}
 		if e.Error != "" {
 			return hubStatusErr(resp.StatusCode, fmt.Errorf("hub: %s", e.Error))
 		}
@@ -373,25 +465,27 @@ func (c *Client) hubDocDo(hub *HubConfig, method, u string, body []byte, into an
 	return json.Unmarshal(raw, into)
 }
 
-// ReconcileDocs is the git-like pull half of DESIGN-doc-collab, run
-// from the periodic sync: an unchanged local file fast-forwards to a
-// newer hub revision; a diverged one gets a three-way merge — written
-// and left for PublishDocs to push when clean, or dropped as a
-// <file>.merge preview (original untouched) when conflicted. Every
-// action notes to adapter.log. Loss-free by construction: only
-// unchanged files are overwritten, and conflicts never modify the
-// bound file.
-func (c *Client) ReconcileDocs(hub *HubConfig, projectID string) {
-	dir := recallDocDir(c.root, projectID)
-	if dir == "" {
-		return // no publisher has run here; nothing bound locally
+// ReconcileDocs is the git-like pull half of DESIGN-doc-collab, run from
+// the periodic sync for every checkout of the project recorded on this
+// machine. A recorded directory that is gone, or no longer binds the
+// project, loses its record and is not touched: nothing is ever created at
+// a recorded path. It returns the checkouts it reconciled.
+func (c *Client) ReconcileDocs(hub *HubConfig, projectID string) []string {
+	dirs := c.docDirs(projectID, true)
+	for _, dir := range dirs {
+		c.ReconcileDocsIn(hub, projectID, dir)
 	}
-	c.ReconcileDocsIn(hub, projectID, dir)
+	return dirs
 }
 
-// ReconcileDocsIn is ReconcileDocs against an explicit project dir —
-// the CLI (`aimem docs sync`) is standing in the project and need not
-// wait for a publisher to have recorded it.
+// ReconcileDocsIn reconciles the bound files of one checkout: an unchanged
+// local file fast-forwards to a newer hub revision; a diverged one gets a
+// three-way merge, written when clean (PublishDocs then pushes it) and
+// left as a preview under the state directory when conflicted, the bound
+// file untouched. A bound document the checkout has never had is created
+// from the hub's text; one it synced and then lost is not, since that is a
+// local removal. Every action notes to adapter.log. Only unchanged files
+// are overwritten, and only absent ones created.
 func (c *Client) ReconcileDocsIn(hub *HubConfig, projectID, dir string) {
 	paths := ident.ProjectDocs(dir)
 	if len(paths) == 0 {
@@ -405,110 +499,394 @@ func (c *Client) ReconcileDocsIn(hub *HubConfig, projectID, dir string) {
 	for _, d := range hubDocs {
 		byName[d.Name] = d
 	}
-	state := loadDocSync(c.root, projectID)
-	changed := false
+	rec, stored := c.record(projectID, dir)
+	changed := !stored
 	for _, rel := range paths {
 		name := ident.DocName(rel)
+		abs := filepath.Join(dir, filepath.FromSlash(rel))
+		dropLegacyPreview(dir, abs)
 		hd, ok := byName[name]
 		if !ok || hd.Deleted {
 			continue // nothing hub-side to reconcile with (tombstones stay manual)
 		}
-		st := state[name]
-		if hd.Rev <= st.Rev {
-			continue // hub has nothing newer
-		}
-		abs := filepath.Join(dir, filepath.FromSlash(rel))
-		local, err := confine.ReadFile(dir, abs)
-		if errors.Is(err, confine.ErrLink) {
-			c.note("aimem: shared doc %s not reconciled: %v", name, err)
-			continue
-		}
-		if err != nil {
-			continue // no local file: pull is a deliberate act (`docs pull`)
-		}
-		cur, err := c.GetHubDoc(hub, projectID, name, 0)
-		if err != nil || cur.Deleted {
-			continue
-		}
-		if hashBody(local) == st.Hash {
-			// Fast-forward: nothing local to lose.
-			if err := confine.WriteFile(dir, abs, []byte(cur.Body), 0o644); err != nil {
-				c.note("aimem: shared doc %s not fast-forwarded: %v", name, err)
-				continue
-			}
-			state[name] = docState{Rev: cur.Rev, Hash: hashBody([]byte(cur.Body))}
+		if c.reconcileDoc(hub, projectID, dir, rel, hd, &rec) {
 			changed = true
-			c.note("aimem: shared doc %s fast-forwarded to rev %d (by %s)", name, cur.Rev, cur.UpdatedBy)
-			continue
 		}
-		// Diverged: three-way merge against the last-synced revision.
-		base := ""
-		if st.Rev > 0 {
-			if bd, err := c.GetHubDoc(hub, projectID, name, st.Rev); err == nil && !bd.Deleted {
-				base = bd.Body
-			}
-		}
-		merged, conflicts, err := diff3.MergeText(base, string(local), cur.Body,
-			"local ("+rel+")", fmt.Sprintf("hub rev %d by %s", cur.Rev, cur.UpdatedBy))
-		if err != nil {
-			c.note("aimem: shared doc %s diverged and cannot auto-merge (%v) — run `aimem docs merge %s`", name, err, name)
-			continue
-		}
-		if conflicts == 0 {
-			// Same sidecar semantics as `docs merge`: rebase onto the hub
-			// rev with the HUB body's hash, so PublishDocs pushes the
-			// merged file with a valid CAS base on this very sync.
-			if err := confine.WriteFile(dir, abs, []byte(merged), 0o644); err != nil {
-				c.note("aimem: shared doc %s not merged: %v", name, err)
-				continue
-			}
-			state[name] = docState{Rev: cur.Rev, Hash: hashBody([]byte(cur.Body))}
-			changed = true
-			c.note("aimem: shared doc %s auto-merged with hub rev %d — pushing the result", name, cur.Rev)
-			continue
-		}
-		// Conflicted: never touch the bound file unasked. Drop a preview
-		// beside it (also the session-start beacon) and say so loudly.
-		// The header makes the preview self-describing — which base rev
-		// the three-way merge used, against which hub rev — because the
-		// hub may have moved again by the time anyone reads it.
-		header := fmt.Sprintf("aimem merge preview: base rev %d + local %s vs hub rev %d by %s — %d conflict(s); disposable, resolve with `aimem docs merge %s`\n\n",
-			st.Rev, rel, cur.Rev, cur.UpdatedBy, conflicts, name)
-		if err := confine.WriteFile(dir, abs+".merge", []byte(header+merged), 0o644); err != nil {
-			c.note("aimem: shared doc %s conflict preview not written: %v", name, err)
-			continue
-		}
-		c.note("aimem: shared doc %s CONFLICTS with hub rev %d (%d overlap(s)) — preview in %s.merge; resolve with `aimem docs merge %s`",
-			name, cur.Rev, conflicts, rel, name)
 	}
 	if changed {
-		saveDocSync(c.root, projectID, state)
+		saveRecord(c.root, projectID, rec)
 	}
 }
 
-// DocDir reports where this project's bound files live, as last seen
-// by the publisher ("" until a checkpoint has run from the project).
-func (c *Client) DocDir(projectID string) string { return recallDocDir(c.root, projectID) }
-
-// DocSyncRev returns the last revision this machine recorded for a doc.
-func (c *Client) DocSyncRev(projectID, name string) int64 {
-	return loadDocSync(c.root, projectID)[name].Rev
+// reconcileDoc reconciles one bound document and reports whether the
+// record changed.
+func (c *Client) reconcileDoc(hub *HubConfig, projectID, dir, rel string, hd HubDoc, rec *docRecord) bool {
+	name := ident.DocName(rel)
+	abs := filepath.Join(dir, filepath.FromSlash(rel))
+	st, known := rec.Docs[name]
+	local, err := confine.ReadFile(dir, abs)
+	if errors.Is(err, confine.ErrLink) {
+		c.note("aimem: shared doc %s not reconciled: %v", name, err)
+		return false
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		if known {
+			return false // synced here, then removed: a local removal, never undone here
+		}
+		return c.createFromHub(hub, projectID, dir, rel, rec)
+	}
+	if err != nil {
+		return false
+	}
+	h := hashBody(local)
+	if st.Own {
+		// An own copy is adopted only when it now equals the hub's text.
+		if hd.Size != len(local) && hd.Size != utf8.RuneCount(local) {
+			return false
+		}
+		cur, err := c.GetHubDoc(hub, projectID, name, 0)
+		if err != nil || cur.Deleted || cur.Body != string(local) {
+			return false
+		}
+		rec.Docs[name] = docState{Rev: cur.Rev, Hash: h}
+		c.note("aimem: shared doc %s in %s now equals hub rev %d; recorded as synced", name, dir, cur.Rev)
+		return true
+	}
+	changed := false
+	if !st.synced() {
+		m, err := c.matchRevision(hub, projectID, name, local)
+		if err != nil || m.none {
+			return false
+		}
+		if m.rev == 0 {
+			st.Own = true
+			st.noteUnpublished(h)
+			rec.Docs[name] = st
+			c.note("aimem: project %s: shared doc %s: %v", projectID, name, &OwnCopyError{Name: name, Rel: rel, Hub: m.newest})
+			return true
+		}
+		st = docState{Rev: m.rev, Hash: h}
+		rec.Docs[name] = st
+		changed = true
+		c.note("aimem: shared doc %s in %s equals hub rev %d; recorded as synced", name, dir, m.rev)
+	}
+	if st.Markers && h == st.Hash {
+		// The conflict markers `docs merge` wrote hold the local side;
+		// a fast-forward would drop it.
+		if hd.Rev > st.Rev {
+			c.note("aimem: shared doc %s in %s still holds the conflict markers of `aimem docs merge`; not updated to hub rev %d until they are resolved", name, dir, hd.Rev)
+		}
+		return changed
+	}
+	preview := previewPath(c.root, projectID, dir, name)
+	if hd.Rev <= st.Rev {
+		os.Remove(preview) // the hub has nothing newer: an old preview is settled
+		return changed
+	}
+	cur, err := c.GetHubDoc(hub, projectID, name, 0)
+	if err != nil || cur.Deleted {
+		return changed
+	}
+	if h == st.Hash || string(local) == cur.Body {
+		// Fast-forward: nothing local to lose.
+		if string(local) != cur.Body {
+			if err := confine.WriteFile(dir, abs, []byte(cur.Body), 0o644); err != nil {
+				c.note("aimem: shared doc %s not fast-forwarded: %v", name, err)
+				return changed
+			}
+			c.note("aimem: shared doc %s fast-forwarded to rev %d (by %s)", name, cur.Rev, cur.UpdatedBy)
+		}
+		rec.Docs[name] = docState{Rev: cur.Rev, Hash: hashBody([]byte(cur.Body))}
+		os.Remove(preview)
+		return true
+	}
+	// Diverged: three-way merge against the last-synced revision.
+	base := ""
+	if bd, err := c.GetHubDoc(hub, projectID, name, st.Rev); err == nil && !bd.Deleted {
+		base = bd.Body
+	}
+	merged, conflicts, err := diff3.MergeText(base, string(local), cur.Body,
+		"local ("+rel+")", fmt.Sprintf("hub rev %d by %s", cur.Rev, cur.UpdatedBy))
+	if err != nil {
+		c.note("aimem: shared doc %s diverged and cannot auto-merge (%v) — run `aimem docs merge %s`", name, err, name)
+		return changed
+	}
+	if conflicts == 0 {
+		// Same record semantics as `docs merge`: rebase onto the hub rev
+		// with the HUB body's hash, so PublishDocs pushes the merged file
+		// with a valid CAS base on this very sync.
+		if err := confine.WriteFile(dir, abs, []byte(merged), 0o644); err != nil {
+			c.note("aimem: shared doc %s not merged: %v", name, err)
+			return changed
+		}
+		st.Rev, st.Hash = cur.Rev, hashBody([]byte(cur.Body))
+		rec.Docs[name] = st
+		os.Remove(preview)
+		c.note("aimem: shared doc %s auto-merged with hub rev %d — pushing the result", name, cur.Rev)
+		return true
+	}
+	// Conflicted: never touch the bound file unasked. The preview goes
+	// under the state directory, beside this checkout's record, so no
+	// `git add` in the checkout picks it up. The header makes it
+	// self-describing, because the hub may have moved again by the time
+	// anyone reads it.
+	header := fmt.Sprintf("aimem merge preview: base rev %d + local %s vs hub rev %d by %s — %d conflict(s); disposable, resolve with `aimem docs merge %s` in %s\n\n",
+		st.Rev, rel, cur.Rev, cur.UpdatedBy, conflicts, name, dir)
+	err = os.MkdirAll(filepath.Dir(preview), 0o700)
+	if err == nil {
+		err = os.WriteFile(preview, []byte(header+merged), 0o600)
+	}
+	if err != nil {
+		c.note("aimem: shared doc %s conflict preview not written: %v", name, err)
+		return changed
+	}
+	c.note("aimem: shared doc %s in %s CONFLICTS with hub rev %d (%d overlap(s)) — preview in %s; resolve with `aimem docs merge %s`",
+		name, dir, cur.Rev, conflicts, preview, name)
+	return changed
 }
 
-// DocSyncHash returns the last content hash this machine recorded.
-func (c *Client) DocSyncHash(projectID, name string) string {
-	return loadDocSync(c.root, projectID)[name].Hash
+// createFromHub writes a bound document the checkout has never had from
+// the hub's current text, only where no file is, and records it as synced.
+func (c *Client) createFromHub(hub *HubConfig, projectID, dir, rel string, rec *docRecord) bool {
+	name := ident.DocName(rel)
+	cur, err := c.GetHubDoc(hub, projectID, name, 0)
+	if err != nil || cur.Deleted || cur.BodyTruncated {
+		return false
+	}
+	if err := confine.CreateFile(dir, filepath.Join(dir, filepath.FromSlash(rel)), []byte(cur.Body), 0o644); err != nil {
+		if !errors.Is(err, fs.ErrExist) {
+			c.note("aimem: shared doc %s not created: %v", name, err)
+		}
+		return false // a file made meanwhile is the checkout's, and is looked at next time
+	}
+	rec.Docs[name] = docState{Rev: cur.Rev, Hash: hashBody([]byte(cur.Body))}
+	c.note("aimem: shared doc %s created at %s from hub rev %d (by %s)", name, rel, cur.Rev, cur.UpdatedBy)
+	return true
 }
 
-// DocSyncRecord updates the sidecar after a deliberate push or pull.
-func (c *Client) DocSyncRecord(projectID, name string, rev int64, hash string) {
-	st := loadDocSync(c.root, projectID)
-	st[name] = docState{Rev: rev, Hash: hash}
-	saveDocSync(c.root, projectID, st)
+// dropLegacyPreview removes a <file>.merge preview an older version left
+// inside the checkout, recognised by its header line; any other file of
+// that name is the person's and stays.
+func dropLegacyPreview(dir, abs string) {
+	p := abs + ".merge"
+	if confine.Check(dir, p) != nil {
+		return
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return
+	}
+	head := make([]byte, len(legacyPreviewHeader))
+	n, _ := io.ReadFull(f, head)
+	f.Close()
+	if string(head[:n]) == legacyPreviewHeader {
+		os.Remove(p)
+	}
+}
+
+const legacyPreviewHeader = "aimem merge preview:"
+
+// DocSync is one bound document's record in one checkout. Known is false
+// for a document the checkout has no record of.
+type DocSync struct {
+	Known   bool
+	Rev     int64
+	Hash    string
+	Own     bool
+	Since   string
+	Updates int
+	Told    bool
+	Markers bool   // the file `aimem docs merge` left with conflict markers
+	Preview string // the conflict preview's path, "" when there is none
+}
+
+// Synced reports whether the checkout has synced the document.
+func (s DocSync) Synced() bool { return s.Rev > 0 && !s.Own }
+
+// DocSyncOf returns a document's record in the checkout dir.
+func (c *Client) DocSyncOf(projectID, dir, name string) DocSync {
+	rec, _ := c.record(projectID, dir)
+	st, ok := rec.Docs[name]
+	out := DocSync{Known: ok, Rev: st.Rev, Hash: st.Hash, Own: st.Own, Since: st.Since, Updates: st.Updates, Told: st.Told, Markers: st.Markers}
+	if p := previewPath(c.root, projectID, dir, name); fileExists(p) {
+		out.Preview = p
+	}
+	return out
+}
+
+func fileExists(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && !fi.IsDir()
+}
+
+// DocSyncRev returns the revision the checkout dir last synced a doc at.
+func (c *Client) DocSyncRev(projectID, dir, name string) int64 {
+	return c.DocSyncOf(projectID, dir, name).Rev
+}
+
+// DocSyncHash returns the content hash the checkout dir last synced.
+func (c *Client) DocSyncHash(projectID, dir, name string) string {
+	return c.DocSyncOf(projectID, dir, name).Hash
+}
+
+// DocSyncRecord records a deliberate push, pull or merge in the checkout
+// dir: the document is synced at rev with hash, nothing of it is counted
+// as unpublished any more, and its conflict preview is gone.
+func (c *Client) DocSyncRecord(projectID, dir, name string, rev int64, hash string) {
+	rec, _ := c.record(projectID, dir)
+	rec.Docs[name] = docState{Rev: rev, Hash: hash}
+	saveRecord(c.root, projectID, rec)
+	os.Remove(previewPath(c.root, projectID, dir, name))
+}
+
+// DocSyncRecordMarkers records a merge that left conflict markers in the
+// file: synced at rev with the hash of the written file, so neither the
+// checkpoint nor the sync touches it until a person edits it.
+func (c *Client) DocSyncRecordMarkers(projectID, dir, name string, rev int64, hash string) {
+	rec, _ := c.record(projectID, dir)
+	rec.Docs[name] = docState{Rev: rev, Hash: hash, Markers: true}
+	saveRecord(c.root, projectID, rec)
+	os.Remove(previewPath(c.root, projectID, dir, name))
+}
+
+// DocSyncTold records that the session was given the full explanation of
+// the document's own copy, so later sessions get one line.
+func (c *Client) DocSyncTold(projectID, dir, name string) {
+	rec, _ := c.record(projectID, dir)
+	if st, ok := rec.Docs[name]; ok && !st.Told {
+		st.Told = true
+		rec.Docs[name] = st
+		saveRecord(c.root, projectID, rec)
+	}
+}
+
+// DocSyncForget drops a document from the checkout's record (retired on
+// the hub, or no longer bound).
+func (c *Client) DocSyncForget(projectID, dir, name string) {
+	rec, _ := c.record(projectID, dir)
+	if _, ok := rec.Docs[name]; ok {
+		delete(rec.Docs, name)
+		saveRecord(c.root, projectID, rec)
+	}
+	os.Remove(previewPath(c.root, projectID, dir, name))
+}
+
+// DocCheckout registers the checkout dir for the periodic sync without
+// asking the hub anything; an existing record is left as it is.
+func (c *Client) DocCheckout(projectID, dir string) {
+	if rec, stored := c.record(projectID, dir); !stored {
+		saveRecord(c.root, projectID, rec)
+	}
+}
+
+// DocDirs lists the checkouts of the project recorded on this machine that
+// still exist and bind it.
+func (c *Client) DocDirs(projectID string) []string { return c.docDirs(projectID, false) }
+
+func (c *Client) docDirs(projectID string, prune bool) []string {
+	c.migrate(projectID)
+	var out []string
+	for _, dir := range recordedDirs(c.root, projectID) {
+		if bindsProject(dir, projectID) {
+			out = append(out, dir)
+			continue
+		}
+		if prune {
+			removeRecord(c.root, projectID, dir)
+			c.note("aimem: project %s: dropped the shared-document record of %s (the directory is gone or no longer binds the project)", projectID, dir)
+		}
+	}
+	return out
+}
+
+// record reads the checkout's record, migrating the project's record from
+// before 0.22 first. stored is false when the checkout has none yet.
+func (c *Client) record(projectID, dir string) (docRecord, bool) {
+	c.migrate(projectID)
+	_, err := os.Stat(recordPath(c.root, projectID, dir))
+	return loadRecord(c.root, projectID, dir), err == nil
+}
+
+func (c *Client) migrate(projectID string) {
+	migrateLegacy(c.root, projectID, func(dir string) bool { return bindsProject(dir, projectID) })
+}
+
+// bindsProject reports whether dir is still a checkout of the project: it
+// exists, is its own project directory, and resolves to the project.
+func bindsProject(dir, projectID string) bool {
+	fi, err := os.Stat(dir)
+	if err != nil || !fi.IsDir() || !sameDir(ident.ProjectDir(dir), dir) {
+		return false
+	}
+	id, err := ident.ProjectID(dir)
+	return err == nil && id == projectID
+}
+
+// nestedBinding names another directory in the same git working tree as
+// dir that binds document name of the same project: an enclosing directory
+// with its own .aimem.json, or a recorded checkout below dir. A directory
+// that holds its own .git (a clone, or a linked worktree) is a checkout of
+// its own, so the walk stops there.
+func (c *Client) nestedBinding(dir, projectID, name string) string {
+	dir = normDirKeepCase(dir)
+	if !hasGit(dir) {
+		for d, p := dir, filepath.Dir(dir); p != d; d, p = p, filepath.Dir(p) {
+			if fileExists(filepath.Join(p, ".aimem.json")) && bindsProject(p, projectID) && bindsDoc(p, name) {
+				return p
+			}
+			if hasGit(p) {
+				break
+			}
+		}
+	}
+	for _, o := range recordedDirs(c.root, projectID) {
+		if !below(o, dir) || !bindsProject(o, projectID) || !bindsDoc(o, name) {
+			continue
+		}
+		own := false
+		for d := normDirKeepCase(o); !sameDir(d, dir); d = filepath.Dir(d) {
+			if hasGit(d) {
+				own = true
+				break
+			}
+		}
+		if !own {
+			return o
+		}
+	}
+	return ""
+}
+
+func hasGit(dir string) bool {
+	_, err := os.Lstat(filepath.Join(dir, ".git"))
+	return err == nil
+}
+
+// below reports whether dir lies strictly inside root.
+func below(dir, root string) bool {
+	d, r := normDir(dir), normDir(root)
+	return d != r && strings.HasPrefix(d, strings.TrimRight(r, string(filepath.Separator))+string(filepath.Separator))
+}
+
+// bindsDoc reports whether the checkout dir binds a file as document name.
+func bindsDoc(dir, name string) bool {
+	for _, rel := range ident.ProjectDocs(dir) {
+		if ident.DocName(rel) == name {
+			return true
+		}
+	}
+	return false
 }
 
 // HubDocGetJSON fetches an arbitrary doc-scoped GET (e.g. "/log").
 func (c *Client) HubDocGetJSON(hub *HubConfig, projectID, name, suffix string, into any) error {
 	u := hubDocURL(hub, projectID, name, "/") + suffix
 	return c.hubDocDo(hub, "GET", u, nil, into)
+}
+
+// DocNestedBinding names another directory in the same working tree as
+// the checkout dir that binds document name of the same project, "" when
+// there is none.
+func (c *Client) DocNestedBinding(dir, projectID, name string) string {
+	return c.nestedBinding(dir, projectID, name)
 }

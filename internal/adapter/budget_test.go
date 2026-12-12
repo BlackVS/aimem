@@ -511,7 +511,7 @@ func TestAFailedDocumentPutAsksTheHubNothingMore(t *testing.T) {
 	if puts.Load() != 1 {
 		t.Fatalf("the hub got %d document PUTs after a 503, want 1", puts.Load())
 	}
-	if st := loadDocSync(root, "proj-b"); len(st) != 0 {
+	if st := loadRecord(root, "proj-b", p.ProjectDir).Docs; len(st) != 0 {
 		t.Fatalf("an unpublished document's hash moved: %v", st)
 	}
 	notes, _ := os.ReadFile(filepath.Join(root, "adapter.log"))
@@ -594,6 +594,11 @@ func TestASilentHubIsBoundedByTheRunAndALaterRunDelivers(t *testing.T) {
 		switch {
 		case r.URL.Path == "/v1/events":
 			events.Add(1)
+		case strings.HasSuffix(r.URL.Path, "/log"):
+			// A never-synced document is looked up among the hub's
+			// revisions first; this hub has none, so it is published.
+			w.Write([]byte(`{"revisions":[]}`))
+			return
 		case strings.Contains(r.URL.Path, "/docs/"):
 			docs.Add(1)
 			json.NewEncoder(w).Encode(HubDoc{Name: "SESSION-STATE", Rev: 1})
@@ -611,7 +616,8 @@ func TestASilentHubIsBoundedByTheRunAndALaterRunDelivers(t *testing.T) {
 		t.Fatalf("the next run delivered %d checkpoints, want the queued one and its own", events.Load())
 	}
 	if docs.Load() != 1 {
-		t.Fatalf("the deferred document was published %d time(s) by the next run", docs.Load())
+		n, _ := os.ReadFile(filepath.Join(root, "adapter.log"))
+		t.Fatalf("the deferred document was published %d time(s) by the next run\n%s", docs.Load(), n)
 	}
 }
 
