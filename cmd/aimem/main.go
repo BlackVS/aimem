@@ -988,11 +988,13 @@ func hubHandoffNotice() string {
 		if err := confine.CreateFile(dir, abs, []byte(doc.Body), 0o644); err != nil {
 			return "" // a file made meanwhile is the checkout's own
 		}
-		c.DocSyncRecord(id, dir, name, doc.Rev, adapter.DocBodyHash([]byte(doc.Body)))
+		// Recorded only while the entry is still the one read before the
+		// hub request: a push, pull or merge recorded meanwhile wins.
+		c.DocSyncRecordIf(id, dir, name, st, doc.Rev, adapter.DocBodyHash([]byte(doc.Body)))
 		return fmt.Sprintf("\n\n--- aimem: this checkout had no %s; it now holds the hub's handoff (%s). It begins:\n%s", rel, who, excerpt)
 	case string(local) == doc.Body:
 		if st.Rev != doc.Rev || st.Own {
-			c.DocSyncRecord(id, dir, name, doc.Rev, adapter.DocBodyHash(local))
+			c.DocSyncRecordIf(id, dir, name, st, doc.Rev, adapter.DocBodyHash(local))
 		}
 		return ""
 	case st.Own:

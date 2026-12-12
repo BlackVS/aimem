@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"aimem/internal/confine"
 	"aimem/internal/filelock"
 )
 
@@ -36,8 +37,10 @@ import (
 // and how many different local texts were found since; Seen is the hash of
 // the last one counted. Told records that the session was given the full
 // explanation of an own copy. Markers marks a file `aimem docs merge` left
-// with conflict markers: while its text is the one recorded, the sync
-// leaves it alone, since the local side of the conflict is only there.
+// with conflict markers: while its text still holds one of the labels, it
+// is neither published nor merged, since the local side of the conflict is
+// only there. CmpRev and CmpHash are the hub revision and the local text an
+// own copy was last compared with, so an unchanged pair is not read again.
 type docState struct {
 	Rev     int64  `json:"rev"`
 	Hash    string `json:"hash"`
@@ -47,6 +50,8 @@ type docState struct {
 	Seen    string `json:"seen,omitempty"`
 	Told    bool   `json:"told,omitempty"`
 	Markers bool   `json:"markers,omitempty"`
+	CmpRev  int64  `json:"cmp_rev,omitempty"`
+	CmpHash string `json:"cmp_hash,omitempty"`
 }
 
 // synced reports whether this checkout has synced the document.
@@ -130,7 +135,8 @@ func legacyDirPath(root, projectID string) string {
 
 // migrateLegacy turns the project's old record into the record of the
 // checkout it last named, when that checkout still exists and binds the
-// project, and removes the old files either way. Every other checkout
+// project, and then removes the old files; a new record that could not be
+// written keeps them, for the next run. Every other checkout
 // starts as never synced, so it goes through adoption or the own-copy
 // question, never through a publish against another checkout's revision.
 func migrateLegacy(root, projectID string, binds func(dir string) bool) {
@@ -144,7 +150,9 @@ func migrateLegacy(root, projectID string, binds func(dir string) bool) {
 		if _, err := os.Stat(recordPath(root, projectID, dir)); os.IsNotExist(err) {
 			docs := map[string]docState{}
 			json.Unmarshal(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf")), &docs)
-			saveRecord(root, projectID, docRecord{Dir: dir, Docs: docs})
+			if saveRecord(root, projectID, docRecord{Dir: dir, Docs: docs}) != nil {
+				return
+			}
 		}
 	}
 	os.Remove(legacyPath(root, projectID))
@@ -274,11 +282,12 @@ func normDirKeepCase(dir string) string {
 // save never undoes what another writer recorded meanwhile, such as the
 // markers and base of a `docs merge`. The re-read and the write run under
 // the record's lock, which is never held across a hub call.
-func saveRecord(root, projectID string, rec docRecord) {
+func saveRecord(root, projectID string, rec docRecord) error {
 	p := recordPath(root, projectID, rec.Dir)
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return
+		return err
 	}
+	var err error
 	withRecordLock(p, func() {
 		out := rec
 		if rec.base != nil {
@@ -288,8 +297,9 @@ func saveRecord(root, projectID string, rec docRecord) {
 				out.Absent = cur.Absent
 			}
 		}
-		writeRecordFile(p, out)
+		err = writeRecordFile(p, out)
 	})
+	return err
 }
 
 func writeRecordFile(p string, rec docRecord) error {
@@ -432,6 +442,46 @@ func (c *Client) updateRecord(projectID, dir string, fn func(rec *docRecord) boo
 			writeRecordFile(p, rec)
 		}
 	})
+}
+
+// DocSyncRecordIf records the document as synced at rev with hash, as
+// DocSyncRecord does, only while its entry is still the one was read; it
+// reports whether it did. A writer whose decision rests on a hub answer
+// older than the record (session start) writes through it, so a merge or
+// push recorded meanwhile wins.
+func (c *Client) DocSyncRecordIf(projectID, dir, name string, was DocSync, rev int64, hash string) bool {
+	done := false
+	c.updateRecord(projectID, dir, func(rec *docRecord) bool {
+		cur, ok := rec.Docs[name]
+		if ok != was.Known || cur != was.entry {
+			return false
+		}
+		rec.Docs[name] = docState{Rev: rev, Hash: hash}
+		done = true
+		return true
+	})
+	if done {
+		os.Remove(previewPath(c.root, projectID, dir, name))
+	}
+	return done
+}
+
+// ErrChangedMeanwhile is a bound file that changed between the read a
+// writer decided on and its write; the file is left as it is.
+var ErrChangedMeanwhile = errors.New("the file changed while aimem was working on it, so it was left as it is")
+
+// ReplaceIfUnchanged writes body to the bound file abs only when the file
+// still holds was, the text the caller read and decided on before its hub
+// requests; otherwise it returns ErrChangedMeanwhile and writes nothing.
+func ReplaceIfUnchanged(root, abs string, was, body []byte) error {
+	now, err := confine.ReadFile(root, abs)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(now, was) {
+		return ErrChangedMeanwhile
+	}
+	return confine.WriteFile(root, abs, body, 0o644)
 }
 
 // The labels `aimem docs merge` writes around a conflict (diff3.MergeText

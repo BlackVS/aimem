@@ -34,7 +34,13 @@ and deliberate simplifications ("we should not overcomplicate" — user):
   the write only. A file `docs merge` left with conflict markers is
   "unresolved" while it holds a line beginning `<<<<<<< local (` or
   `>>>>>>> hub rev `: not published, not merged, and named at session
-  start; the flag clears when a checkpoint or sync finds none. Previews moved out of the checkout to the state directory,
+  start; the flag clears when a checkpoint or sync finds none. A hub's
+  sync walks only the recorded checkouts bound to that hub. Every writer
+  of a bound file (the sync, `docs pull`, `docs merge`, `handoff compact`,
+  MCP `update_doc`) writes only while the file still holds the text it
+  read before its hub requests, and the writers whose record entry rests
+  on a hub answer (session start, `docs push NAME`, `docs pull`, a clean
+  `docs merge`) write it only while it is the entry they read. Previews moved out of the checkout to the state directory,
   beside the checkout's record. A never-synced file is looked up in the
   hub's retained revisions (sizes from the log, then at most three
   reads): equal to one, it is synced at it; equal to none, it is an own

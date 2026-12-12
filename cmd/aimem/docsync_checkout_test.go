@@ -31,6 +31,9 @@ type docWorld struct {
 	holdPut    atomic.Bool
 	putArrived chan struct{}
 	putRelease chan struct{}
+	// hook, when set, runs in the hub before it answers a document request,
+	// as a person or another command acting while that request is open.
+	hook atomic.Pointer[func(r *http.Request)]
 }
 
 const docProject = "projD"
@@ -56,6 +59,9 @@ func newDocWorld(t *testing.T) *docWorld {
 			if w.hold.Load() { // a hub that never answers: the client gives up first
 				<-r.Context().Done()
 				return
+			}
+			if f := w.hook.Load(); f != nil {
+				(*f)(r)
 			}
 			if r.Method == http.MethodPut && w.holdPut.CompareAndSwap(true, false) {
 				w.putArrived <- struct{}{}
@@ -174,7 +180,7 @@ func TestDocCheckoutsNeverPublishOverEachOther(t *testing.T) {
 		t.Fatalf("B's unpublished text is not counted: %+v", st)
 	}
 
-	dirs := w.c.ReconcileDocs(w.hub, docProject)
+	dirs := w.c.ReconcileDocs(w.hub, "h", docProject)
 	if len(dirs) != 3 {
 		t.Fatalf("the sync reconciled %d checkouts, want 3: %v", len(dirs), dirs)
 	}
@@ -232,7 +238,7 @@ func TestDocCheckoutsNeverPublishOverEachOther(t *testing.T) {
 	marked := w.read(b, handoff)
 	w.write(a, handoff, "# State\n\nthird, from A\n")
 	w.publish(a)
-	w.c.ReconcileDocs(w.hub, docProject)
+	w.c.ReconcileDocs(w.hub, "h", docProject)
 	if got := w.read(b, handoff); got != marked {
 		t.Fatalf("the sync replaced the conflict markers: %q", got)
 	}
@@ -259,8 +265,8 @@ func TestDocOwnCopyWaitsForAChoice(t *testing.T) {
 	before := w.requests.Load()
 	w.publish(d)
 	w.write(d, handoff, "mine, again\n")
-	if res := w.publish(d); len(res) != 0 {
-		t.Fatalf("a waiting own copy reported again: %+v", res)
+	if res := w.publish(d); len(res) != 1 || !res[0].Withheld || !errors.As(res[0].Err, new(*adapter.OwnCopyWaitingError)) {
+		t.Fatalf("a waiting own copy is not reported as withheld: %+v", res)
 	}
 	if n := w.requests.Load() - before; n != 0 {
 		t.Fatalf("a waiting own copy cost %d hub request(s)", n)
@@ -311,7 +317,7 @@ func TestDocRemovedAndNewDeclaredDocuments(t *testing.T) {
 	a := w.checkout("A", false, cfg, map[string]string{"docs/RUNBOOK.md": "steps\n"})
 	w.publish(a)
 	os.Remove(filepath.Join(a, "docs", "RUNBOOK.md"))
-	w.c.ReconcileDocs(w.hub, docProject)
+	w.c.ReconcileDocs(w.hub, "h", docProject)
 	w.publish(a)
 	if got := w.read(a, "docs/RUNBOOK.md"); !strings.HasPrefix(got, "<") {
 		t.Fatalf("the removed file was re-created: %q", got)
@@ -327,7 +333,7 @@ func TestDocRemovedAndNewDeclaredDocuments(t *testing.T) {
 	e := w.checkout("E", false, cfg, nil)
 	t.Chdir(e)
 	docsLocalNotice() // session start registers the checkout for the sync
-	w.c.ReconcileDocs(w.hub, docProject)
+	w.c.ReconcileDocs(w.hub, "h", docProject)
 	if got := w.read(e, "docs/RUNBOOK.md"); got != "steps\n" {
 		t.Fatalf("the new checkout did not get the declared document: %q", got)
 	}
@@ -354,7 +360,7 @@ func TestDocMissingCheckoutKeepsItsRecord(t *testing.T) {
 	}
 	w.write(a, handoff, "y\n")
 	w.publish(a)
-	dirs := w.c.ReconcileDocs(w.hub, docProject)
+	dirs := w.c.ReconcileDocs(w.hub, "h", docProject)
 	if len(dirs) != 1 {
 		t.Fatalf("the sync still walks the vanished checkout: %v", dirs)
 	}
@@ -371,7 +377,7 @@ func TestDocMissingCheckoutKeepsItsRecord(t *testing.T) {
 	if st := w.c.DocSyncOf(docProject, f, "SESSION-STATE"); st.Rev != 1 {
 		t.Fatalf("the missing checkout's record was not kept: %+v", st)
 	}
-	if dirs := w.c.ReconcileDocs(w.hub, docProject); len(dirs) != 2 {
+	if dirs := w.c.ReconcileDocs(w.hub, "h", docProject); len(dirs) != 2 {
 		t.Fatalf("the returned checkout is not walked: %v", dirs)
 	}
 	if got := w.read(f, handoff); got != "y\n" {
@@ -379,7 +385,7 @@ func TestDocMissingCheckoutKeepsItsRecord(t *testing.T) {
 	}
 	// A directory that exists and no longer binds the project loses its record.
 	w.write(f, ".aimem.json", `{"project":"other"}`)
-	if dirs := w.c.ReconcileDocs(w.hub, docProject); len(dirs) != 1 {
+	if dirs := w.c.ReconcileDocs(w.hub, "h", docProject); len(dirs) != 1 {
 		t.Fatalf("the sync still walks a checkout of another project: %v", dirs)
 	}
 	if st := w.c.DocSyncOf(docProject, f, "SESSION-STATE"); st.Known {
@@ -493,7 +499,7 @@ func TestDocLegacyPreviewRemoved(t *testing.T) {
 		"docs/NOTES.md.merge":   "a person's own file\n",
 	})
 	w.publish(a)
-	w.c.ReconcileDocs(w.hub, docProject)
+	w.c.ReconcileDocs(w.hub, "h", docProject)
 	if got := w.read(a, "docs/RUNBOOK.md.merge"); !strings.HasPrefix(got, "<") {
 		t.Fatal("the old preview stayed")
 	}

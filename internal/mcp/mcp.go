@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -1000,6 +1001,20 @@ func (s *srv) docCall(p *toolParams, d *docScope) (string, error) {
 			return "", fmt.Errorf("project %s: document %s is not published: it contains secret-shaped content (%s) — %s",
 				project, a.Name, strings.Join(refuse, ", "), redact.DocumentFix)
 		}
+		// The bound file and its record as they are before the hub request:
+		// the file is rewritten afterwards only if it still holds this text
+		// and that text had nothing unpublished.
+		var rel, root string
+		var before []byte
+		var beforeErr error
+		var was adapter.DocSync
+		if !strings.HasPrefix(a.Scope, "group:") {
+			if rel = boundDocPath(".", a.Name); rel != "" {
+				root = ident.ProjectDir(".")
+				before, beforeErr = confine.ReadFile(root, filepath.Join(root, filepath.FromSlash(rel)))
+				was = c.DocSyncOf(project, root, a.Name)
+			}
+		}
 		host, _ := os.Hostname()
 		doc, err := c.PutHubDoc(hub, project, a.Name, a.Body, host+"/mcp", a.BaseRev)
 		var conflict *adapter.DocConflictError
@@ -1020,25 +1035,42 @@ func (s *srv) docCall(p *toolParams, d *docScope) (string, error) {
 		// to push followed by pull) — otherwise the next checkpoint's
 		// hash-publish would fight this very write with a spurious
 		// conflict, and the local file would silently go stale.
-		if !strings.HasPrefix(a.Scope, "group:") {
-			if rel := boundDocPath(".", a.Name); rel != "" {
-				root := ident.ProjectDir(".")
-				path := filepath.Join(root, filepath.FromSlash(rel))
-				if werr := confine.WriteFile(root, path, []byte(a.Body), 0o644); werr == nil {
-					c.DocSyncRecord(project, root, a.Name, doc.Rev, adapter.DocBodyHash([]byte(a.Body)))
-					msg += ", bound file " + rel + " rewritten"
-				} else if errors.Is(werr, confine.ErrLink) {
-					// docs pull refuses the same link, so it is no advice here.
-					msg += fmt.Sprintf(" — but bound file %s was NOT rewritten (%v); aimem never writes through a link: replace the link with a real file", rel, werr)
-				} else {
-					msg += fmt.Sprintf(" — but bound file %s was NOT rewritten (%v); run `aimem docs pull %s`", rel, werr, a.Name)
-				}
+		// A bound file with text the hub does not have (edited since its
+		// last sync, an own copy, or unresolved conflict markers) is never
+		// overwritten: it is left, unrecorded, for `aimem docs merge`.
+		if rel != "" {
+			path := filepath.Join(root, filepath.FromSlash(rel))
+			var werr error
+			switch {
+			case errors.Is(beforeErr, fs.ErrNotExist):
+				werr = confine.CreateFile(root, path, []byte(a.Body), 0o644)
+			case beforeErr != nil:
+				werr = beforeErr
+			case string(before) != a.Body && (!was.Synced() || adapter.DocBodyHash(before) != was.Hash || (was.Markers && adapter.FirstMarkerLine(before) != "")):
+				werr = errLocalChanges
+			default:
+				werr = adapter.ReplaceIfUnchanged(root, path, before, []byte(a.Body))
+			}
+			if werr == nil {
+				c.DocSyncRecordIf(project, root, a.Name, was, doc.Rev, adapter.DocBodyHash([]byte(a.Body)))
+				msg += ", bound file " + rel + " rewritten"
+			} else if errors.Is(werr, errLocalChanges) || errors.Is(werr, adapter.ErrChangedMeanwhile) || errors.Is(werr, fs.ErrExist) {
+				msg += fmt.Sprintf(" — but bound file %s was NOT rewritten: it holds local text the hub does not have; run `aimem docs merge %s` in the checkout to merge the two", rel, a.Name)
+			} else if errors.Is(werr, confine.ErrLink) {
+				// docs pull refuses the same link, so it is no advice here.
+				msg += fmt.Sprintf(" — but bound file %s was NOT rewritten (%v); aimem never writes through a link: replace the link with a real file", rel, werr)
+			} else {
+				msg += fmt.Sprintf(" — but bound file %s was NOT rewritten (%v); run `aimem docs pull %s`", rel, werr, a.Name)
 			}
 		}
 		return msg, nil
 	}
 	return "", fmt.Errorf("unknown doc tool %q", p.Name)
 }
+
+// errLocalChanges is a bound file left as it is because it holds text the
+// hub does not have.
+var errLocalChanges = errors.New("the bound file has local changes")
 
 // colTool handles the structured-collection tools (DESIGN-structured-docs).
 // Collections are hub-authoritative like documents; the scope defaults to

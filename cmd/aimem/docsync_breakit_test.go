@@ -69,7 +69,7 @@ func TestDocMarkersStayUnresolvedUntilAllAreGone(t *testing.T) {
 			if len(res) != 1 || !errors.As(res[0].Err, new(*adapter.MarkersError)) {
 				t.Fatalf("the checkpoint did not refuse the marker text: %+v", res)
 			}
-			w.c.ReconcileDocs(w.hub, docProject)
+			w.c.ReconcileDocs(w.hub, "h", docProject)
 			if hd := w.hubDoc("SESSION-STATE"); hd.Rev != hubRev || strings.Contains(hd.Body, "<<<<<<<") {
 				t.Fatalf("the hub got the markers: rev %d %q", hd.Rev, hd.Body)
 			}
@@ -92,7 +92,7 @@ func TestDocMarkersStayUnresolvedUntilAllAreGone(t *testing.T) {
 				if len(res) != 1 || !errors.As(res[0].Err, new(*adapter.DocConflictError)) {
 					t.Fatalf("the resolved text against a newer hub: %+v", res)
 				}
-				w.c.ReconcileDocs(w.hub, docProject) // a clean merge with the hub's L5
+				w.c.ReconcileDocs(w.hub, "h", docProject) // a clean merge with the hub's L5
 				res = w.publish(b)
 			}
 			if len(res) != 1 || res[0].Err != nil || res[0].Rev != hubRev+1 {
@@ -156,7 +156,7 @@ func TestDocRecordSaveKeepsAMergeMadeMeanwhile(t *testing.T) {
 	marked := w.read(b, handoff)
 	w.write(a, handoff, "L1\nL2 from A\nL3\nL4 from A\nL5\n")
 	w.publish(a) // rev 3, elsewhere in the file
-	w.c.ReconcileDocs(w.hub, docProject)
+	w.c.ReconcileDocs(w.hub, "h", docProject)
 	if got := w.read(b, handoff); got != marked {
 		t.Fatalf("the sync changed the marker file: %q", got)
 	}
@@ -219,7 +219,7 @@ func TestDocJunctionSpellingKeepsOneRecord(t *testing.T) {
 	sum := sha256.Sum256([]byte(strings.ToLower(filepath.Clean(j))))
 	os.WriteFile(filepath.Join(w.root, "docsync", docProject, hex.EncodeToString(sum[:8])+".json"),
 		[]byte(`{"dir":`+strings.ReplaceAll(`"`+j+`"`, `\`, `\\`)+`,"docs":{}}`), 0o600)
-	if dirs := w.c.ReconcileDocs(w.hub, docProject); len(dirs) != 1 {
+	if dirs := w.c.ReconcileDocs(w.hub, "h", docProject); len(dirs) != 1 {
 		t.Fatalf("the sync walked one directory twice: %v", dirs)
 	}
 	if recs = w.recordFiles(); len(recs) != 1 {

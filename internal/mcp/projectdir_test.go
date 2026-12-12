@@ -52,6 +52,9 @@ func TestMCPProjectFromWorktreeAndSubdirectory(t *testing.T) {
 		}
 	}
 
+	// The bound file is synced (its text is the hub's), so update_doc may
+	// replace it.
+	adapter.NewClient(root).DocSyncRecord("pinned", main, "RUNBOOK", 1, adapter.DocBodyHash([]byte("old\n")))
 	for i, dir := range []string{filepath.Join(main, "internal"), wt} {
 		t.Chdir(dir)
 		id, groups, err := DefaultProject()

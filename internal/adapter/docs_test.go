@@ -274,7 +274,7 @@ func TestReconcileDocs(t *testing.T) {
 
 	// FAST-FORWARD: console edits rev 2; local unchanged -> file follows.
 	fake.docs["SESSION-STATE"] = store.Doc{Name: "SESSION-STATE", Body: "a\nB2\nc\n", Rev: 2, UpdatedBy: "console"}
-	c.ReconcileDocs(hub, "projR")
+	c.ReconcileDocs(hub, "home", "projR")
 	if got, _ := os.ReadFile(file); string(got) != "a\nB2\nc\n" {
 		t.Fatalf("fast-forward did not apply: %q", got)
 	}
@@ -286,7 +286,7 @@ func TestReconcileDocs(t *testing.T) {
 	// CLEAN MERGE: hub rev 3 changes the tail, local changes the head.
 	fake.docs["SESSION-STATE"] = store.Doc{Name: "SESSION-STATE", Body: "a\nB2\nC3\n", Rev: 3, UpdatedBy: "console"}
 	os.WriteFile(file, []byte("A-local\nB2\nc\n"), 0o644)
-	c.ReconcileDocs(hub, "projR")
+	c.ReconcileDocs(hub, "home", "projR")
 	if got, _ := os.ReadFile(file); string(got) != "A-local\nB2\nC3\n" {
 		t.Fatalf("clean merge result: %q", got)
 	}
@@ -304,7 +304,7 @@ func TestReconcileDocs(t *testing.T) {
 	// file untouched, sidecar untouched.
 	fake.docs["SESSION-STATE"] = store.Doc{Name: "SESSION-STATE", Body: "A-local\nB2\nC-hub\n", Rev: 5, UpdatedBy: "console"}
 	os.WriteFile(file, []byte("A-local\nB2\nC-mine\n"), 0o644)
-	c.ReconcileDocs(hub, "projR")
+	c.ReconcileDocs(hub, "home", "projR")
 	if got, _ := os.ReadFile(file); string(got) != "A-local\nB2\nC-mine\n" {
 		t.Fatalf("conflict must not touch the bound file: %q", got)
 	}

@@ -95,3 +95,26 @@ func TestDocNamesNeverLeaveTheDocsyncDirectory(t *testing.T) {
 		return nil
 	})
 }
+
+// A legacy record whose replacement could not be written stays, with its
+// base, for the next run.
+func TestDocLegacyRecordKeptWhenTheNewOneFails(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	os.MkdirAll(filepath.Join(root, "docsync"), 0o700)
+	os.WriteFile(legacyPath(root, "p"), []byte(`{"D":{"rev":7,"hash":"h7"}}`), 0o600)
+	os.WriteFile(legacyDirPath(root, "p"), []byte(dir+"\n"), 0o600)
+	blocker := recordPath(root, "p", dir) + ".tmp"
+	os.MkdirAll(blocker, 0o700) // the new record's write fails
+	migrateLegacy(root, "p", func(string) bool { return true })
+	if _, err := os.Stat(legacyPath(root, "p")); err != nil {
+		t.Fatal("the legacy record was removed although its replacement was not written")
+	}
+	os.Remove(blocker)
+	migrateLegacy(root, "p", func(string) bool { return true })
+	if got := loadRecord(root, "p", dir).Docs["D"]; got.Rev != 7 || got.Hash != "h7" {
+		t.Fatalf("the retried migration: %+v", got)
+	}
+	if _, err := os.Stat(legacyPath(root, "p")); err == nil {
+		t.Fatal("the legacy record stayed after the migration")
+	}
+}

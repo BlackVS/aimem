@@ -46,7 +46,24 @@ currently 28); a binary refuses a database newer than it understands.
   record, may wait on the hub, and write it back; a write could undo what
   another one recorded meanwhile, such as a merge's markers and base. A
   write now changes only the documents its writer changed, under a short
-  lock on the record that is never held across a hub request.
+  lock on the record that is never held across a hub request. Session
+  start, `aimem docs push NAME`, `aimem docs pull` and a clean `aimem docs
+  merge` write their record entry only if it is still the one they read
+  before their hub request.
+- The sync, `aimem docs pull`, `aimem docs merge`, `aimem handoff compact`
+  and the MCP `update_doc` tool wrote a bound file after their hub
+  requests without looking at it again, so an edit saved meanwhile was
+  lost. Each now writes only while the file still holds the text it read.
+  `update_doc` also no longer rewrites a bound file that holds text the
+  hub does not have; it says so and names `aimem docs merge`.
+- `aimem docs pull` replaced a file `aimem docs merge` left with conflict
+  markers, the only copy of its local side, because its hash was the
+  recorded one. It now refuses, and `--force` saves the text first.
+- With two checkouts of one project bound to different hubs, one hub's
+  periodic sync could publish the other checkout's edit to it. A hub's
+  sync now reconciles and publishes only the checkouts bound to it.
+- An old record whose replacement could not be written was removed
+  anyway; it is now kept for the next run.
 
 ### Changed
 
@@ -56,7 +73,8 @@ currently 28); a binary refuses a database newer than it understands.
   being refused at every checkpoint and given a "base rev 0" preview in
   which the whole file is one conflict. One equal to none is the
   checkout's own copy: it is not published, costs no hub request while
-  it waits, and session start explains the two choices once, then says
+  neither its text nor the hub's revision changes, and session start
+  explains the two choices once, then says
   in one line since when it has not reached the hub and how many local
   updates it holds. `aimem handoff compact` prints the same line and the
   hub's current revision, read in one request bounded at 1.5 s (when the
@@ -70,13 +88,21 @@ currently 28); a binary refuses a database newer than it understands.
   checkout's record, never inside the checkout, so `git add` cannot pick
   one up; a preview an older version left in the checkout is removed by
   the next sync when its first line is the preview header.
-- `aimem docs push` without a name lists what it would push and exits 2;
-  `aimem docs push --all` pushes every changed bound document. Every form
-  exits non-zero when a document was not published.
+- `aimem docs push` without a name lists what it would push and exits 2,
+  also when nothing is pending; `aimem docs push --all` pushes every
+  changed bound document. Every form exits non-zero when a document was
+  not published, an own copy that waits included. `aimem docs push NAME`
+  refuses a nested binding of the same document, as the checkpoint does,
+  and `--force` publishes.
 - `aimem docs pull --force` saves the text it replaces under the state
   directory first and prints the path.
-- `aimem docs list` marks a bound file that was never synced, an own
-  copy, and a file removed from the checkout; the unknown-subcommand
+- `aimem docs list` lists every binding and marks a file that was never
+  synced, an own copy, unresolved conflict markers, a file removed from
+  the checkout (the default handoff included) and a bound file the hub
+  does not hold. `aimem docs merge` removes a `<file>.merge` in the
+  checkout only when its header shows an older version wrote it. On a
+  removed handoff, a retired document or unresolved markers, `push`,
+  `merge`, `diff` and `rm` now say what that state needs; the unknown-subcommand
   error lists every subcommand; the size notice names the 64 KB a shared
   document should stay under and the hub's 256 KB limit.
 

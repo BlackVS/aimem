@@ -14,6 +14,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,12 +79,12 @@ func docsCmd(args []string) error {
 		return names[0], nil
 	}
 	boundPath := func(name string) string {
-		for _, rel := range ident.ProjectDocs(dir) {
-			if ident.DocName(rel) == name {
-				return rel
-			}
-		}
-		return ""
+		bound, _ := docsBindings(dir)
+		return bound[name]
+	}
+	// removed is the answer for a bound document whose file is gone.
+	removed := func(rel, name string) error {
+		return fmt.Errorf("%s is not in this checkout: `aimem docs pull %s` restores it, `aimem docs rm %s --force` retires it on the hub for every machine", rel, name, name)
 	}
 
 	switch sub {
@@ -104,39 +105,29 @@ func docsCmd(args []string) error {
 		if err != nil {
 			return err
 		}
-		if len(docs) == 0 {
+		bound, order := docsBindings(dir)
+		if len(docs) == 0 && len(order) == 0 {
 			fmt.Println("no shared documents yet — bound files publish on the next checkpoint, or: aimem docs push <name>")
 			return nil
 		}
-		bound := map[string]string{}
-		for _, rel := range ident.ProjectDocs(dir) {
-			bound[ident.DocName(rel)] = rel
-		}
+		onHub := map[string]bool{}
 		for _, d := range docs {
+			onHub[d.Name] = true
 			state := "hub-only"
 			if rel, ok := bound[d.Name]; ok {
-				state = rel
-				// Compare the file against the sidecar's last-synced hash:
-				// free, and avoids one full-body hub fetch per doc.
-				if body, err := confine.ReadFile(dir, filepath.Join(dir, filepath.FromSlash(rel))); err == nil {
-					st := c.DocSyncOf(projID, dir, d.Name)
-					switch {
-					case st.Own:
-						state += " (own copy, never synced)"
-					case !st.Synced():
-						state += " (never synced here)"
-					case st.Hash != hashHex(body):
-						state += " (local differs)"
-					}
-				} else if c.DocSyncOf(projID, dir, d.Name).Synced() {
-					state += " (removed here)"
-				}
+				state = rel + docsLocalState(c, projID, dir, d.Name, rel)
 			}
 			mark := ""
 			if d.Deleted {
 				mark = " [deleted]"
 			}
 			fmt.Printf("%-24s rev %-4d %s  by %-24s %s%s\n", d.Name, d.Rev, d.UpdatedAt, d.UpdatedBy, state, mark)
+		}
+		for _, name := range order {
+			if !onHub[name] {
+				rel := bound[name]
+				fmt.Printf("%-24s %-8s %s%s (not on the hub)\n", name, "-", rel, docsLocalState(c, projID, dir, name, rel))
+			}
 		}
 		return nil
 
@@ -148,12 +139,11 @@ func docsCmd(args []string) error {
 				pending := docsPending(c, projID, dir)
 				if len(pending) == 0 {
 					fmt.Println("nothing to publish (all bound docs unchanged)")
-					return nil
 				}
 				for _, p := range pending {
 					fmt.Println(p)
 				}
-				return &exitCodeError{2, errors.New("name the documents to push, or push all of them with `aimem docs push --all`")}
+				return &exitCodeError{2, errors.New("nothing pushed: name the documents to push, or push all of them with `aimem docs push --all`")}
 			}
 			res := c.PublishDocs(dir, projID, hubName, by)
 			if len(res) == 0 {
@@ -173,12 +163,18 @@ func docsCmd(args []string) error {
 			return fmt.Errorf("%q is not a bound file (docs/SESSION-STATE.md is bound by default; add others to .aimem.json \"docs\")", name)
 		}
 		body, err := confine.ReadFile(dir, filepath.Join(dir, filepath.FromSlash(rel)))
+		if errors.Is(err, fs.ErrNotExist) {
+			return removed(rel, name)
+		}
 		if err != nil {
 			return err
 		}
 		if len(body) > store.WarnDocBytes {
 			fmt.Fprintf(os.Stderr, "aimem: %s is %d KB, over the %d KB a shared document should stay under (the hub refuses over %d KB)\n",
 				name, len(body)/1024, store.WarnDocBytes/1024, store.MaxDocBytes/1024)
+		}
+		if other := c.DocNestedBinding(dir, projID, name); other != "" && !force {
+			return fmt.Errorf("%s here and the binding in %s both publish document %s of project %s; remove one binding, or publish this one with --force", rel, other, name, projID)
 		}
 		st := c.DocSyncOf(projID, dir, name)
 		if line := adapter.FirstMarkerLine(body); st.Markers && line != "" && !force {
@@ -192,12 +188,18 @@ func docsCmd(args []string) error {
 		}
 		doc, err := c.PutHubDoc(hub, projID, name, string(body), by, baseRev)
 		if err != nil {
-			if errors.As(err, new(*adapter.DocConflictError)) && !st.Synced() {
+			var conflict *adapter.DocConflictError
+			if errors.As(err, &conflict) && conflict.Doc.Deleted {
+				return fmt.Errorf("%s was retired on the hub at rev %d by %s; `aimem docs push %s --force` publishes this file again", name, conflict.Doc.Rev, conflict.Doc.UpdatedBy, name)
+			}
+			if conflict != nil && !st.Synced() {
 				return fmt.Errorf("%s was never synced here: take the hub's with `aimem docs pull %s --force` (this text is saved first), or publish this one over it with `aimem docs push %s --force`", rel, name, name)
 			}
 			return err
 		}
-		c.DocSyncRecord(projID, dir, name, doc.Rev, hashHex(body))
+		// Recorded only while the entry is the one read before the hub
+		// request, so a merge recorded meanwhile keeps its markers.
+		c.DocSyncRecordIf(projID, dir, name, st, doc.Rev, hashHex(body))
 		fmt.Printf("%s -> rev %d\n", name, doc.Rev)
 		return nil
 
@@ -222,9 +224,20 @@ func docsCmd(args []string) error {
 			return err
 		}
 		// Never clobber unpublished local work: losing an uncommitted
-		// handoff to a pull would be this feature's worst possible bug.
-		if cur, err := os.ReadFile(abs); err == nil && hashHex(cur) != c.DocSyncHash(projID, dir, name) && string(cur) != doc.Body {
+		// handoff to a pull would be this feature's worst possible bug. A
+		// file `docs merge` left with conflict markers holds the only copy
+		// of its local side, though its hash is the recorded one.
+		cur, rerr := confine.ReadFile(dir, abs)
+		if rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+			return rerr
+		}
+		st := c.DocSyncOf(projID, dir, name)
+		markers := rerr == nil && st.Markers && adapter.FirstMarkerLine(cur) != ""
+		if rerr == nil && (hashHex(cur) != st.Hash || markers) && string(cur) != doc.Body {
 			if !force {
+				if markers {
+					return fmt.Errorf("%s still holds the conflict markers `aimem docs merge %s` wrote, with the only copy of its local side — resolve them and push, or --force to replace it with rev %d (the replaced text is saved first)", rel, name, doc.Rev)
+				}
 				return fmt.Errorf("%s has local changes not on the hub — `aimem docs diff %s` to compare, --force to overwrite with rev %d (the replaced text is saved first)", rel, name, doc.Rev)
 			}
 			// The replaced text is saved before the file is replaced, so
@@ -235,10 +248,15 @@ func docsCmd(args []string) error {
 			}
 			fmt.Printf("%s: the replaced text is saved at %s\n", rel, saved)
 		}
-		if err := confine.WriteFile(dir, abs, []byte(doc.Body), 0o644); err != nil {
-			return err
+		if rerr != nil {
+			err = confine.CreateFile(dir, abs, []byte(doc.Body), 0o644)
+		} else {
+			err = adapter.ReplaceIfUnchanged(dir, abs, cur, []byte(doc.Body))
 		}
-		c.DocSyncRecord(projID, dir, name, doc.Rev, hashHex([]byte(doc.Body)))
+		if err != nil {
+			return fmt.Errorf("%s not replaced: %w; run the pull again", rel, err)
+		}
+		c.DocSyncRecordIf(projID, dir, name, st, doc.Rev, hashHex([]byte(doc.Body)))
 		fmt.Printf("%s <- rev %d (%s by %s)\n", rel, doc.Rev, doc.UpdatedAt, doc.UpdatedBy)
 		return nil
 
@@ -261,9 +279,16 @@ func docsCmd(args []string) error {
 		if err := confine.Check(dir, abs); err != nil {
 			return err
 		}
-		local, err := os.ReadFile(abs)
+		st := c.DocSyncOf(projID, dir, name)
+		local, err := confine.ReadFile(dir, abs)
+		if errors.Is(err, fs.ErrNotExist) {
+			return removed(rel, name)
+		}
 		if err != nil {
 			return fmt.Errorf("no local file to merge (%v) — `aimem docs pull %s` instead", err, name)
+		}
+		if line := adapter.FirstMarkerLine(local); st.Markers && line != "" {
+			return fmt.Errorf("%s still holds the conflict markers the last `aimem docs merge %s` wrote (first: %q): resolve them all, then `aimem docs push %s`", rel, name, line, name)
 		}
 		cur, err := c.GetHubDoc(hub, projID, name, 0)
 		if err != nil {
@@ -277,7 +302,7 @@ func docsCmd(args []string) error {
 			fmt.Printf("%s: local file already matches hub rev %d — nothing to merge\n", name, cur.Rev)
 			return nil
 		}
-		baseRev := c.DocSyncRev(projID, dir, name)
+		baseRev := st.Rev
 		if baseRev == cur.Rev {
 			return fmt.Errorf("%s: local edits are based on the hub's current rev %d — no divergence; just `aimem docs push %s`", name, cur.Rev, name)
 		}
@@ -296,17 +321,23 @@ func docsCmd(args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := confine.WriteFile(dir, abs, []byte(merged), 0o644); err != nil {
-			return err
+		if err := adapter.ReplaceIfUnchanged(dir, abs, local, []byte(merged)); err != nil {
+			return fmt.Errorf("%s not merged: %w; run the merge again", rel, err)
 		}
-		// A completed merge consumes any reconcile preview beacon.
-		os.Remove(abs + ".merge")
+		// A preview an older version left in the checkout is settled; any
+		// other file of that name is the person's.
+		adapter.DropLegacyPreview(dir, abs)
+		if conflicts == 0 && merged == cur.Body {
+			c.DocSyncRecordIf(projID, dir, name, st, cur.Rev, hashHex([]byte(cur.Body)))
+			fmt.Printf("%s: no local changes since rev %d; %s now holds hub rev %d\n", name, baseRev, rel, cur.Rev)
+			return nil
+		}
 		if conflicts == 0 {
 			// Rebase the sidecar onto the hub's current rev, with the HUB
 			// body's hash: the merged file then reads as a pending local
 			// change, so the next checkpoint auto-publishes it (or push
 			// now). CAS is satisfied either way.
-			c.DocSyncRecord(projID, dir, name, cur.Rev, hashHex([]byte(cur.Body)))
+			c.DocSyncRecordIf(projID, dir, name, st, cur.Rev, hashHex([]byte(cur.Body)))
 			fmt.Printf("%s: merged cleanly into %s — review it; the next checkpoint publishes it (or `aimem docs push %s` now)\n",
 				name, rel, name)
 			return nil
@@ -314,7 +345,9 @@ func docsCmd(args []string) error {
 		// Conflicted: record the WRITTEN file's hash, so the auto-publisher
 		// stays quiet until a human resolves the markers (any edit changes
 		// the hash and the resolved file then pushes against the current
-		// rev). Conflict markers must never reach the hub on their own.
+		// rev). Conflict markers must never reach the hub on their own. It
+		// is recorded whatever another writer recorded meanwhile: the flag
+		// only withholds the file, so it can lose nothing.
 		c.DocSyncRecordMarkers(projID, dir, name, cur.Rev, hashHex([]byte(merged)))
 		fmt.Printf("%s: %d conflict(s) written to %s — resolve the <<<<<<< blocks, then `aimem docs push %s` (auto-publish waits for your edit)\n",
 			name, conflicts, rel, name)
@@ -334,6 +367,9 @@ func docsCmd(args []string) error {
 			return fmt.Errorf("%q has no bound local file to diff against", name)
 		}
 		local, err := confine.ReadFile(dir, filepath.Join(dir, filepath.FromSlash(rel)))
+		if errors.Is(err, fs.ErrNotExist) {
+			return removed(rel, name)
+		}
 		if err != nil {
 			return err
 		}
@@ -374,6 +410,11 @@ func docsCmd(args []string) error {
 		if err != nil {
 			return err
 		}
+		if cur.Deleted {
+			c.DocSyncForget(projID, dir, name)
+			fmt.Printf("%s is already retired on the hub (rev %d by %s); nothing to do\n", name, cur.Rev, cur.UpdatedBy)
+			return nil
+		}
 		if !force {
 			return fmt.Errorf("retire %s (rev %d, %d bytes)? re-run with --force — this tombstones the doc for every machine", name, cur.Rev, len(cur.Body))
 		}
@@ -405,6 +446,50 @@ func printPushResults(projID string, res []adapter.DocPushResult) error {
 	return nil
 }
 
+// docsBindings is every document the checkout dir binds, by name, with the
+// names in binding order: the bound files, and the default handoff also
+// when its file is gone, since a removed handoff is still bound.
+func docsBindings(dir string) (map[string]string, []string) {
+	bound := map[string]string{}
+	var order []string
+	add := func(rel string) {
+		name := ident.DocName(rel)
+		if _, ok := bound[name]; !ok {
+			bound[name] = rel
+			order = append(order, name)
+		}
+	}
+	if ident.HandoffBound(dir) {
+		add(ident.DefaultDocPath)
+	}
+	for _, rel := range ident.ProjectDocs(dir) {
+		add(rel)
+	}
+	return bound, order
+}
+
+// docsLocalState is the list's note on a bound document's local file,
+// from the record alone (no hub request).
+func docsLocalState(c *adapter.Client, projID, dir, name, rel string) string {
+	st := c.DocSyncOf(projID, dir, name)
+	body, err := confine.ReadFile(dir, filepath.Join(dir, filepath.FromSlash(rel)))
+	switch {
+	case err != nil && st.Synced():
+		return " (removed here)"
+	case err != nil:
+		return " (no local file)"
+	case st.Markers && adapter.FirstMarkerLine(body) != "":
+		return " (conflict markers unresolved)"
+	case st.Own:
+		return " (own copy, never synced)"
+	case !st.Synced():
+		return " (never synced here)"
+	case st.Hash != hashHex(body):
+		return " (local differs)"
+	}
+	return ""
+}
+
 // docsPending lists the bound documents whose text differs from what this
 // checkout last synced, each with the revision a push would base on.
 func docsPending(c *adapter.Client, projID, dir string) []string {
@@ -417,6 +502,8 @@ func docsPending(c *adapter.Client, projID, dir string) []string {
 		}
 		st := c.DocSyncOf(projID, dir, name)
 		switch {
+		case st.Markers && adapter.FirstMarkerLine(body) != "":
+			out = append(out, fmt.Sprintf("%-24s %s: conflict markers unresolved (resolve them, then push it)", name, rel))
 		case st.Own:
 			out = append(out, fmt.Sprintf("%-24s %s: own copy, never synced (publishing it needs --force)", name, rel))
 		case !st.Synced():

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -121,6 +122,22 @@ func handoffCmd(args []string) error {
 		return nil
 	}
 
+	// The handoff is rewritten only while it still holds the text this run
+	// read: the hub's answer and a summary take time, and an edit saved
+	// meanwhile must not be lost. It is checked before each write.
+	unchanged := func() error {
+		now, err := os.ReadFile(*file)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(now, raw) {
+			return fmt.Errorf("%s changed while compact was running; nothing more written, run it again", *file)
+		}
+		return nil
+	}
+	if err := unchanged(); err != nil {
+		return err
+	}
 	// The archive first: a run that stops between the two writes leaves
 	// the history in both files, and the rerun finds it already archived.
 	old, err := os.ReadFile(archive)
@@ -139,6 +156,9 @@ func handoffCmd(args []string) error {
 		if err := writeFileAtomic(archive, []byte(a)); err != nil {
 			return err
 		}
+	}
+	if err := unchanged(); err != nil {
+		return err
 	}
 	if err := writeFileAtomic(*file, []byte(out)); err != nil {
 		return err

@@ -66,6 +66,8 @@ func TestUpdateDocRewritesBoundFile(t *testing.T) {
 	os.WriteFile(filepath.Join(proj, ".aimem.json"), []byte(`{"docs":["docs/RUNBOOK.md"]}`), 0o600)
 	os.WriteFile(filepath.Join(proj, "docs", "RUNBOOK.md"), []byte("old\n"), 0o644)
 	t.Chdir(proj)
+	c := adapter.NewClient(root)
+	c.DocSyncRecord("projX", proj, "RUNBOOK", 3, adapter.DocBodyHash([]byte("old\n")))
 
 	s := &srv{project: "projX"}
 	var p toolParams
@@ -81,13 +83,33 @@ func TestUpdateDocRewritesBoundFile(t *testing.T) {
 	if string(got) != "new body\n" {
 		t.Fatalf("bound file not rewritten: %q (msg %q)", got, msg)
 	}
-	c := adapter.NewClient(root)
 	if rev := c.DocSyncRev("projX", proj, "RUNBOOK"); rev != 4 {
 		t.Fatalf("sidecar rev = %d, want 4", rev)
 	}
 	if c.DocSyncHash("projX", proj, "RUNBOOK") != adapter.DocBodyHash([]byte("new body\n")) {
 		t.Fatal("sidecar hash not recorded")
 	}
+	// A bound file with text the hub does not have is never overwritten,
+	// and its record stays, so the sync merges the two.
+	for _, local := range []string{"edited here\n", "<<<<<<< local (docs/RUNBOOK.md)\nx\n=======\ny\n>>>>>>> hub rev 4 by z\n"} {
+		os.WriteFile(filepath.Join(proj, "docs", "RUNBOOK.md"), []byte(local), 0o644)
+		if local[0] == '<' {
+			c.DocSyncRecordMarkers("projX", proj, "RUNBOOK", 4, adapter.DocBodyHash([]byte(local)))
+		}
+		p.Arguments.Body, p.Arguments.BaseRev = "from the agent\n", 4
+		msg, err := s.docTool(&p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := os.ReadFile(filepath.Join(proj, "docs", "RUNBOOK.md")); string(got) != local || !strings.Contains(msg, "NOT rewritten") {
+			t.Fatalf("update_doc overwrote local text %q: %q (msg %q)", local, got, msg)
+		}
+		if rev := c.DocSyncRev("projX", proj, "RUNBOOK"); rev != 4 {
+			t.Fatalf("the record moved past the kept local text: rev %d", rev)
+		}
+	}
+	p.Arguments.BaseRev = 3
+
 	// An unbound doc name leaves the filesystem alone.
 	p.Arguments.Name = "ELSEWHERE"
 	if _, err := s.docTool(&p); err != nil {
