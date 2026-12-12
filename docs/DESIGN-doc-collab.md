@@ -24,9 +24,17 @@ and deliberate simplifications ("we should not overcomplicate" — user):
   reached the hub for weeks: the `.dir` file named only the last
   checkout, so the sync reconciled one checkout and every other checkout
   of the project published against its revisions. Each checkout now has
-  its own record and the sync walks all of them, dropping a record whose
-  directory is gone or no longer binds the project and creating nothing
-  there. Previews moved out of the checkout to the state directory,
+  its own record and the sync walks all of them, creating nothing at a
+  recorded path. A record whose directory exists and no longer binds the
+  project is dropped; one whose directory is missing is kept, with its
+  base, and skipped for `DocAbsentKeep` (30 days). Two spellings of one
+  directory share one record (`os.SameFile`), since Go does not resolve
+  Windows junctions. Each writer of a record writes back only the
+  documents it changed, under a lock on the record held for the read and
+  the write only. A file `docs merge` left with conflict markers is
+  "unresolved" while it holds a line beginning `<<<<<<< local (` or
+  `>>>>>>> hub rev `: not published, not merged, and named at session
+  start; the flag clears when a checkpoint or sync finds none. Previews moved out of the checkout to the state directory,
   beside the checkout's record. A never-synced file is looked up in the
   hub's retained revisions (sizes from the log, then at most three
   reads): equal to one, it is synced at it; equal to none, it is an own

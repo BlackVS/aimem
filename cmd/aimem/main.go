@@ -873,9 +873,9 @@ func docsLocalNotice() string {
 			}
 			fmt.Fprintf(&b, "\n\naimem: %s was removed from this checkout (synced at rev %d). `aimem docs pull %s` restores it, `aimem docs rm %s --force` retires it on the hub for every machine, and %s stops this notice.",
 				rel, st.Rev, name, name, stop)
-		case statErr == nil && st.Markers && hashHex(body) == st.Hash:
-			fmt.Fprintf(&b, "\n\nATTENTION: %s still holds the <<<<<<< conflict markers `aimem docs merge %s` wrote. Resolve them, and the next checkpoint publishes it; until then the sync leaves the file as it is.",
-				rel, name)
+		case statErr == nil && st.Markers && adapter.FirstMarkerLine(body) != "":
+			fmt.Fprintf(&b, "\n\nATTENTION: %s still holds the conflict markers `aimem docs merge %s` wrote (first: %q). Resolve them all, and the next checkpoint publishes it; until then neither the checkpoint nor the sync publishes or merges it.",
+				rel, name, adapter.FirstMarkerLine(body))
 		case st.Preview != "":
 			fmt.Fprintf(&b, "\n\nATTENTION: the hub and this checkout both changed %s, and the sync's merge has overlaps (preview: %s). Run `aimem docs merge %s` here, resolve any <<<<<<< markers in %s, and the next checkpoint publishes it.%s",
 				rel, st.Preview, name, rel, unpublishedTail(st))

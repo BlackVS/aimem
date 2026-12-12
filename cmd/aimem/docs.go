@@ -181,6 +181,9 @@ func docsCmd(args []string) error {
 				name, len(body)/1024, store.WarnDocBytes/1024, store.MaxDocBytes/1024)
 		}
 		st := c.DocSyncOf(projID, dir, name)
+		if line := adapter.FirstMarkerLine(body); st.Markers && line != "" && !force {
+			return &adapter.MarkersError{Rel: rel, Name: name, Line: line}
+		}
 		baseRev := st.Rev
 		if force {
 			if cur, err := c.GetHubDoc(hub, projID, name, 0); err == nil {

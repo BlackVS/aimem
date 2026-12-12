@@ -19,9 +19,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
+
+	"aimem/internal/filelock"
 )
 
 // docState is one document's bookkeeping in one checkout: the revision and
@@ -49,11 +52,32 @@ type docState struct {
 // synced reports whether this checkout has synced the document.
 func (s docState) synced() bool { return s.Rev > 0 && !s.Own }
 
-// docRecord is one checkout's record.
+// docRecord is one checkout's record. Absent is when the sync first found
+// the directory missing (an unmounted volume, a renamed parent): the record
+// is kept, and skipped, until the directory is back or DocAbsentKeep has
+// passed. base and baseAbsent are what this writer loaded, so saveRecord
+// writes back only what this writer changed.
 type docRecord struct {
-	Dir  string              `json:"dir"`
-	Docs map[string]docState `json:"docs"`
+	Dir    string              `json:"dir"`
+	Docs   map[string]docState `json:"docs"`
+	Absent string              `json:"absent,omitempty"`
+
+	base       map[string]docState
+	baseAbsent string
 }
+
+// DocAbsentKeep is how long the record of a recorded checkout that is
+// missing is kept, so a checkout that comes back keeps its sync base.
+const DocAbsentKeep = 30 * 24 * time.Hour
+
+// recordLockWait bounds the wait for another writer's record lock, which is
+// held only for a read and a write of the record, never across a hub call.
+const recordLockWait = 2 * time.Second
+
+// docNamePattern is the hub's pattern for a document name. A name used in
+// a file name under the state directory must match it, so no name can
+// leave the docsync directory whatever the hub answers.
+var docNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 // docNow is the clock the records use; tests replace it.
 var docNow = time.Now
@@ -85,8 +109,12 @@ func recordPath(root, projectID, dir string) string {
 
 // previewPath is where a conflicted reconcile leaves its merge preview for
 // one document of one checkout: beside the checkout's record, never inside
-// the checkout, so `git add` never picks one up.
+// the checkout, so `git add` never picks one up. "" for a name the hub's
+// pattern refuses.
 func previewPath(root, projectID, dir, name string) string {
+	if !docNamePattern.MatchString(name) {
+		return ""
+	}
 	return filepath.Join(recordDir(root, projectID), checkoutKey(dir)+"."+name+".merge")
 }
 
@@ -127,15 +155,104 @@ func migrateLegacy(root, projectID string, binds func(dir string) bool) {
 // one is empty, so every document reads as never synced.
 func loadRecord(root, projectID, dir string) docRecord {
 	rec := docRecord{Dir: normDirKeepCase(dir), Docs: map[string]docState{}}
-	raw, err := os.ReadFile(recordPath(root, projectID, dir))
+	if got, ok := readRecordFile(recordPath(root, projectID, dir)); ok {
+		rec.Docs, rec.Absent = got.Docs, got.Absent
+	}
+	rec.base, rec.baseAbsent = cloneDocs(rec.Docs), rec.Absent
+	return rec
+}
+
+// readRecordFile reads a record file; ok is false when it is absent or
+// unreadable.
+func readRecordFile(p string) (docRecord, bool) {
+	raw, err := os.ReadFile(p)
 	if err != nil {
-		return rec
+		return docRecord{}, false
 	}
 	var got docRecord
-	if json.Unmarshal(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf")), &got) == nil && got.Docs != nil {
-		rec.Docs = got.Docs
+	if json.Unmarshal(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf")), &got) != nil || got.Docs == nil {
+		return docRecord{}, false
 	}
-	return rec
+	return got, true
+}
+
+func cloneDocs(m map[string]docState) map[string]docState {
+	out := make(map[string]docState, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+// mergeDocs is the record a writer leaves: the record as it is now (cur),
+// with each document this writer changed since it loaded (base -> mine)
+// written back only where nobody else changed it meanwhile. A newer entry
+// from another writer wins; this writer derives it again on its next run.
+func mergeDocs(base, mine, cur map[string]docState) map[string]docState {
+	out := cloneDocs(cur)
+	names := map[string]bool{}
+	for k := range base {
+		names[k] = true
+	}
+	for k := range mine {
+		names[k] = true
+	}
+	for name := range names {
+		b, inB := base[name]
+		m, inM := mine[name]
+		if inB == inM && b == m {
+			continue // not this writer's change
+		}
+		if c, inC := cur[name]; inC != inB || c != b {
+			continue // another writer changed it since this one loaded
+		}
+		if inM {
+			out[name] = m
+		} else {
+			delete(out, name)
+		}
+	}
+	return out
+}
+
+// adoptSameDir moves the record of another spelling of dir (a Windows
+// junction, which Go does not resolve, or any path to the same directory)
+// to dir's key, previews with it, so one checkout keeps one record.
+func adoptSameDir(root, projectID, dir string) bool {
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return false
+	}
+	for _, other := range recordedDirs(root, projectID) {
+		if sameDir(other, dir) {
+			continue
+		}
+		ofi, err := os.Stat(other)
+		if err != nil || !os.SameFile(fi, ofi) {
+			continue
+		}
+		old := recordPath(root, projectID, other)
+		rec, ok := readRecordFile(old)
+		if !ok {
+			continue
+		}
+		rec.Dir = normDirKeepCase(dir)
+		if writeRecordFile(recordPath(root, projectID, dir), rec) != nil {
+			return false
+		}
+		oldKey, newKey := checkoutKey(other)+".", checkoutKey(dir)+"."
+		entries, _ := os.ReadDir(recordDir(root, projectID))
+		for _, e := range entries {
+			if n := e.Name(); strings.HasPrefix(n, oldKey) && strings.HasSuffix(n, ".merge") {
+				os.Rename(filepath.Join(recordDir(root, projectID), n),
+					filepath.Join(recordDir(root, projectID), newKey+strings.TrimPrefix(n, oldKey)))
+			}
+		}
+		os.Remove(old)
+		os.Remove(old + ".lock")
+		return true
+	}
+	return false
 }
 
 // normDirKeepCase is the absolute, cleaned directory as the record shows it.
@@ -151,19 +268,64 @@ func normDirKeepCase(dir string) string {
 	return filepath.Clean(dir)
 }
 
+// saveRecord writes a checkout's record. A record loaded by loadRecord is
+// written back per document (mergeDocs): the checkpoint, the sync and the
+// docs commands each load the record, may wait on the hub, and save; a
+// save never undoes what another writer recorded meanwhile, such as the
+// markers and base of a `docs merge`. The re-read and the write run under
+// the record's lock, which is never held across a hub call.
 func saveRecord(root, projectID string, rec docRecord) {
 	p := recordPath(root, projectID, rec.Dir)
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return
 	}
+	withRecordLock(p, func() {
+		out := rec
+		if rec.base != nil {
+			cur, _ := readRecordFile(p)
+			out.Docs = mergeDocs(rec.base, rec.Docs, cur.Docs)
+			if rec.Absent == rec.baseAbsent {
+				out.Absent = cur.Absent
+			}
+		}
+		writeRecordFile(p, out)
+	})
+}
+
+func writeRecordFile(p string, rec docRecord) error {
 	b, err := json.Marshal(rec)
 	if err != nil {
-		return
+		return err
 	}
 	tmp := p + ".tmp"
-	if os.WriteFile(tmp, b, 0o600) == nil {
-		os.Rename(tmp, p)
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
 	}
+	return os.Rename(tmp, p)
+}
+
+// withRecordLock runs fn holding the exclusive lock of the record at p.
+// The lock is advisory and released by the OS when its holder exits; a
+// holder only reads and writes the record, so a wait past recordLockWait
+// means something else is wrong, and fn runs without it rather than lose
+// the write.
+func withRecordLock(p string, fn func()) {
+	lf, err := os.OpenFile(p+".lock", os.O_RDWR|os.O_CREATE, 0o600)
+	if err == nil {
+		defer lf.Close()
+		deadline := time.Now().Add(recordLockWait)
+		for {
+			ok, err := filelock.TryLock(lf)
+			if ok {
+				defer filelock.Unlock(lf)
+			}
+			if ok || err != nil || time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	fn()
 }
 
 // removeRecord drops a checkout's record and its previews.
@@ -220,6 +382,9 @@ func (s *docState) published() {
 // to replace, under <state-root>/docsync/<project>/saved/, and returns the
 // path. It never overwrites an earlier save.
 func (c *Client) DocSaveReplaced(projectID, name string, body []byte) (string, error) {
+	if !docNamePattern.MatchString(name) {
+		return "", fmt.Errorf("document name %q is not one the hub accepts; nothing saved", name)
+	}
 	dir := filepath.Join(recordDir(c.root, projectID), "saved")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
@@ -246,4 +411,56 @@ func (c *Client) DocSaveReplaced(projectID, name string, body []byte) (string, e
 		}
 		return p, nil
 	}
+}
+
+// updateRecord applies fn to the checkout's current record under its lock
+// and writes it, for the deliberate writers (a push, pull or merge the
+// person ran, and the session-start bookkeeping), whose change rests on no
+// hub answer older than the record.
+func (c *Client) updateRecord(projectID, dir string, fn func(rec *docRecord) bool) {
+	c.record(projectID, dir) // migrates, and adopts another spelling's record
+	p := recordPath(c.root, projectID, dir)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return
+	}
+	withRecordLock(p, func() {
+		rec := docRecord{Dir: normDirKeepCase(dir), Docs: map[string]docState{}}
+		if got, ok := readRecordFile(p); ok {
+			rec.Docs, rec.Absent = got.Docs, got.Absent
+		}
+		if fn(&rec) {
+			writeRecordFile(p, rec)
+		}
+	})
+}
+
+// The labels `aimem docs merge` writes around a conflict (diff3.MergeText
+// with the local and hub labels of cmd/aimem docs.go).
+const (
+	markerLocal = "<<<<<<< local ("
+	markerHub   = ">>>>>>> hub rev "
+)
+
+// FirstMarkerLine is the first line of body that begins with a conflict
+// label `aimem docs merge` writes, "" when there is none. Only a document
+// whose record has Markers set is scanned: a document that quotes such
+// lines and was never merged by `docs merge` is never refused for them.
+func FirstMarkerLine(body []byte) string {
+	for _, line := range strings.Split(string(body), "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.HasPrefix(line, markerLocal) || strings.HasPrefix(line, markerHub) {
+			return line
+		}
+	}
+	return ""
+}
+
+// MarkersError is a document left unpublished while it still holds the
+// conflict labels of the `aimem docs merge` that wrote them.
+type MarkersError struct {
+	Rel, Name, Line string
+}
+
+func (e *MarkersError) Error() string {
+	return fmt.Sprintf("%s still holds the conflict markers `aimem docs merge %s` wrote (first: %q); resolve them and the next checkpoint publishes it", e.Rel, e.Name, e.Line)
 }

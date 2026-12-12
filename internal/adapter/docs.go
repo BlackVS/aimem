@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"aimem/internal/confine"
@@ -125,6 +126,17 @@ func (c *Client) PublishDocs(projectDir, projectID, hubName, by string) []DocPus
 		}
 		h := hashBody(body)
 		st := rec.Docs[docName]
+		if st.Markers {
+			// A `docs merge` left conflict markers: unresolved, and not
+			// published, while any of its labels remain.
+			if line := FirstMarkerLine(body); line != "" {
+				out = append(out, DocPushResult{Name: docName, Err: &MarkersError{Rel: rel, Name: docName, Line: line}})
+				continue
+			}
+			st.Markers = false
+			rec.Docs[docName] = st
+			changed = true
+		}
 		if st.synced() && st.Hash == h {
 			if st.Since != "" { // the text went back to the synced one
 				st.published()
@@ -570,13 +582,18 @@ func (c *Client) reconcileDoc(hub *HubConfig, projectID, dir, rel string, hd Hub
 		changed = true
 		c.note("aimem: shared doc %s in %s equals hub rev %d; recorded as synced", name, dir, m.rev)
 	}
-	if st.Markers && h == st.Hash {
+	if st.Markers {
 		// The conflict markers `docs merge` wrote hold the local side;
-		// a fast-forward would drop it.
-		if hd.Rev > st.Rev {
-			c.note("aimem: shared doc %s in %s still holds the conflict markers of `aimem docs merge`; not updated to hub rev %d until they are resolved", name, dir, hd.Rev)
+		// a fast-forward would drop it, and a merge would carry them.
+		if FirstMarkerLine(local) != "" {
+			if hd.Rev > st.Rev {
+				c.note("aimem: shared doc %s in %s still holds the conflict markers of `aimem docs merge`; not updated to hub rev %d until they are resolved", name, dir, hd.Rev)
+			}
+			return changed
 		}
-		return changed
+		st.Markers = false
+		rec.Docs[name] = st
+		changed = true
 	}
 	preview := previewPath(c.root, projectID, dir, name)
 	if hd.Rev <= st.Rev {
@@ -733,9 +750,10 @@ func (c *Client) DocSyncHash(projectID, dir, name string) string {
 // dir: the document is synced at rev with hash, nothing of it is counted
 // as unpublished any more, and its conflict preview is gone.
 func (c *Client) DocSyncRecord(projectID, dir, name string, rev int64, hash string) {
-	rec, _ := c.record(projectID, dir)
-	rec.Docs[name] = docState{Rev: rev, Hash: hash}
-	saveRecord(c.root, projectID, rec)
+	c.updateRecord(projectID, dir, func(rec *docRecord) bool {
+		rec.Docs[name] = docState{Rev: rev, Hash: hash}
+		return true
+	})
 	os.Remove(previewPath(c.root, projectID, dir, name))
 }
 
@@ -743,31 +761,34 @@ func (c *Client) DocSyncRecord(projectID, dir, name string, rev int64, hash stri
 // file: synced at rev with the hash of the written file, so neither the
 // checkpoint nor the sync touches it until a person edits it.
 func (c *Client) DocSyncRecordMarkers(projectID, dir, name string, rev int64, hash string) {
-	rec, _ := c.record(projectID, dir)
-	rec.Docs[name] = docState{Rev: rev, Hash: hash, Markers: true}
-	saveRecord(c.root, projectID, rec)
+	c.updateRecord(projectID, dir, func(rec *docRecord) bool {
+		rec.Docs[name] = docState{Rev: rev, Hash: hash, Markers: true}
+		return true
+	})
 	os.Remove(previewPath(c.root, projectID, dir, name))
 }
 
 // DocSyncTold records that the session was given the full explanation of
 // the document's own copy, so later sessions get one line.
 func (c *Client) DocSyncTold(projectID, dir, name string) {
-	rec, _ := c.record(projectID, dir)
-	if st, ok := rec.Docs[name]; ok && !st.Told {
-		st.Told = true
-		rec.Docs[name] = st
-		saveRecord(c.root, projectID, rec)
-	}
+	c.updateRecord(projectID, dir, func(rec *docRecord) bool {
+		st, ok := rec.Docs[name]
+		if ok && !st.Told {
+			st.Told = true
+			rec.Docs[name] = st
+		}
+		return ok
+	})
 }
 
 // DocSyncForget drops a document from the checkout's record (retired on
 // the hub, or no longer bound).
 func (c *Client) DocSyncForget(projectID, dir, name string) {
-	rec, _ := c.record(projectID, dir)
-	if _, ok := rec.Docs[name]; ok {
+	c.updateRecord(projectID, dir, func(rec *docRecord) bool {
+		_, ok := rec.Docs[name]
 		delete(rec.Docs, name)
-		saveRecord(c.root, projectID, rec)
-	}
+		return ok
+	})
 	os.Remove(previewPath(c.root, projectID, dir, name))
 }
 
@@ -785,18 +806,82 @@ func (c *Client) DocDirs(projectID string) []string { return c.docDirs(projectID
 
 func (c *Client) docDirs(projectID string, prune bool) []string {
 	c.migrate(projectID)
-	var out []string
+	type found struct {
+		dir    string
+		fi     os.FileInfo
+		synced int
+	}
+	var present []found
 	for _, dir := range recordedDirs(c.root, projectID) {
-		if bindsProject(dir, projectID) {
-			out = append(out, dir)
+		fi, err := os.Stat(dir)
+		if err != nil {
+			// Gone for now (an unmounted volume, a renamed parent): the
+			// record and its base are kept, and the checkout skipped.
+			if prune {
+				c.keepAbsent(projectID, dir)
+			}
 			continue
 		}
-		if prune {
-			removeRecord(c.root, projectID, dir)
-			c.note("aimem: project %s: dropped the shared-document record of %s (the directory is gone or no longer binds the project)", projectID, dir)
+		if !fi.IsDir() || !bindsProject(dir, projectID) {
+			if prune {
+				removeRecord(c.root, projectID, dir)
+				c.note("aimem: project %s: dropped the shared-document record of %s (the directory no longer binds the project)", projectID, dir)
+			}
+			continue
 		}
+		rec := loadRecord(c.root, projectID, dir)
+		n := 0
+		for _, st := range rec.Docs {
+			if st.synced() {
+				n++
+			}
+		}
+		if prune && rec.Absent != "" {
+			rec.Absent = ""
+			saveRecord(c.root, projectID, rec)
+		}
+		present = append(present, found{dir, fi, n})
 	}
+	// One directory, one record: of two records naming the same directory
+	// (two spellings of it), the one with more synced documents stays.
+	sort.SliceStable(present, func(i, j int) bool { return present[i].synced > present[j].synced })
+	var out []string
+	var kept []os.FileInfo
+	for _, f := range present {
+		dup := false
+		for _, k := range kept {
+			dup = dup || os.SameFile(k, f.fi)
+		}
+		if dup {
+			if prune {
+				removeRecord(c.root, projectID, f.dir)
+				c.note("aimem: project %s: dropped a second shared-document record of the directory %s", projectID, f.dir)
+			}
+			continue
+		}
+		kept = append(kept, f.fi)
+		out = append(out, f.dir)
+	}
+	sort.Strings(out)
 	return out
+}
+
+// keepAbsent marks when a recorded checkout was first found missing, and
+// drops its record once it has been missing for DocAbsentKeep.
+func (c *Client) keepAbsent(projectID, dir string) {
+	rec := loadRecord(c.root, projectID, dir)
+	if rec.Absent == "" {
+		rec.Absent = docNow().UTC().Format(time.RFC3339)
+		saveRecord(c.root, projectID, rec)
+		c.note("aimem: project %s: %s is missing; its shared-document record is kept for %d days in case it comes back", projectID, dir, int(DocAbsentKeep.Hours()/24))
+		return
+	}
+	since, err := time.Parse(time.RFC3339, rec.Absent)
+	if err == nil && docNow().Sub(since) < DocAbsentKeep {
+		return
+	}
+	removeRecord(c.root, projectID, dir)
+	c.note("aimem: project %s: dropped the shared-document record of %s (missing since %s)", projectID, dir, rec.Absent)
 }
 
 // record reads the checkout's record, migrating the project's record from
@@ -804,6 +889,9 @@ func (c *Client) docDirs(projectID string, prune bool) []string {
 func (c *Client) record(projectID, dir string) (docRecord, bool) {
 	c.migrate(projectID)
 	_, err := os.Stat(recordPath(c.root, projectID, dir))
+	if err != nil && adoptSameDir(c.root, projectID, dir) {
+		err = nil
+	}
 	return loadRecord(c.root, projectID, dir), err == nil
 }
 

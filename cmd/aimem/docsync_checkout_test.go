@@ -26,6 +26,11 @@ type docWorld struct {
 	c        *adapter.Client
 	requests atomic.Int32 // document requests the hub received
 	hold     atomic.Bool  // the hub holds every document request unanswered
+	// holdPut holds the next document PUT: the handler sends on putArrived,
+	// then waits for putRelease before the hub answers it.
+	holdPut    atomic.Bool
+	putArrived chan struct{}
+	putRelease chan struct{}
 }
 
 const docProject = "projD"
@@ -42,7 +47,7 @@ func newDocWorld(t *testing.T) *docWorld {
 		t.Fatal(err)
 	}
 	srv := server.New(reg, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
-	w := &docWorld{t: t, root: t.TempDir(), base: t.TempDir()}
+	w := &docWorld{t: t, root: t.TempDir(), base: t.TempDir(), putArrived: make(chan struct{}), putRelease: make(chan struct{})}
 	const token = "doc-test-token"
 	h := srv.TCPHandler(token, nil)
 	hs := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
@@ -51,6 +56,10 @@ func newDocWorld(t *testing.T) *docWorld {
 			if w.hold.Load() { // a hub that never answers: the client gives up first
 				<-r.Context().Done()
 				return
+			}
+			if r.Method == http.MethodPut && w.holdPut.CompareAndSwap(true, false) {
+				w.putArrived <- struct{}{}
+				<-w.putRelease
 			}
 		}
 		h.ServeHTTP(rw, r)
@@ -227,7 +236,7 @@ func TestDocCheckoutsNeverPublishOverEachOther(t *testing.T) {
 	if got := w.read(b, handoff); got != marked {
 		t.Fatalf("the sync replaced the conflict markers: %q", got)
 	}
-	if n := docsLocalNotice(); !strings.Contains(n, "still holds the <<<<<<< conflict markers") {
+	if n := docsLocalNotice(); !strings.Contains(n, "still holds the conflict markers `aimem docs merge SESSION-STATE` wrote (first: ") {
 		t.Fatalf("session start does not name the unresolved markers:\n%s", n)
 	}
 }
@@ -327,9 +336,10 @@ func TestDocRemovedAndNewDeclaredDocuments(t *testing.T) {
 	}
 }
 
-// A recorded checkout that is gone loses its record at the next sync, and
-// nothing is written at its path.
-func TestDocVanishedCheckoutIsForgotten(t *testing.T) {
+// A recorded checkout that is missing keeps its record and is skipped by the
+// sync, with nothing written at its path; back, it finds its base again. One
+// that exists but no longer binds the project loses its record.
+func TestDocMissingCheckoutKeepsItsRecord(t *testing.T) {
 	w := newDocWorld(t)
 	a := w.checkout("A", false, "", map[string]string{handoff: "x\n"})
 	w.publish(a)
@@ -353,6 +363,27 @@ func TestDocVanishedCheckoutIsForgotten(t *testing.T) {
 	}
 	if got := w.read(moved, handoff); got != "x\n" {
 		t.Fatalf("the moved checkout was touched before it was seen again: %q", got)
+	}
+	// Back: its record and base are still there, and the sync fast-forwards it.
+	if err := os.Rename(moved, f); err != nil {
+		t.Fatal(err)
+	}
+	if st := w.c.DocSyncOf(docProject, f, "SESSION-STATE"); st.Rev != 1 {
+		t.Fatalf("the missing checkout's record was not kept: %+v", st)
+	}
+	if dirs := w.c.ReconcileDocs(w.hub, docProject); len(dirs) != 2 {
+		t.Fatalf("the returned checkout is not walked: %v", dirs)
+	}
+	if got := w.read(f, handoff); got != "y\n" {
+		t.Fatalf("the returned checkout was not fast-forwarded: %q", got)
+	}
+	// A directory that exists and no longer binds the project loses its record.
+	w.write(f, ".aimem.json", `{"project":"other"}`)
+	if dirs := w.c.ReconcileDocs(w.hub, docProject); len(dirs) != 1 {
+		t.Fatalf("the sync still walks a checkout of another project: %v", dirs)
+	}
+	if st := w.c.DocSyncOf(docProject, f, "SESSION-STATE"); st.Known {
+		t.Fatalf("the record of a directory that no longer binds the project stayed: %+v", st)
 	}
 }
 

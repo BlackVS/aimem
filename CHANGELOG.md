@@ -26,11 +26,27 @@ currently 28); a binary refuses a database newer than it understands.
   record of the project from an older version becomes the record of the
   checkout it last named; every other checkout starts as never synced.
   A directory inside a checkout that binds the same document of the same
-  project is refused on both sides until one binding is removed.
+  project is refused on both sides until one binding is removed. Two
+  spellings of one checkout (a Windows junction, which is not resolved)
+  share one record: the checkout takes the other spelling's record over,
+  and the sync drops a second record of the same directory. A recorded
+  checkout that is missing (an unmounted volume, a renamed parent) keeps
+  its record and its sync base for 30 days and is skipped meanwhile.
 - A file `aimem docs merge` left with conflict markers was fast-forwarded
   by the next sync once the hub moved on, losing the local side of the
-  conflict. The file is now left alone until it changes, and session
-  start says it still holds the markers.
+  conflict, and once one of its conflicts was resolved the next
+  checkpoint published the remaining markers to every machine. While such
+  a file still holds a line beginning `<<<<<<< local (` or `>>>>>>> hub
+  rev `, it is now neither published by the checkpoint or the sync nor
+  merged by the sync, `aimem docs push NAME` refuses it (`--force`
+  publishes it as it is), and session start names the first such line.
+  Only a file `docs merge` left with markers is scanned, so a document
+  that quotes such lines publishes as before.
+- The checkpoint, the sync and the docs commands each read a checkout's
+  record, may wait on the hub, and write it back; a write could undo what
+  another one recorded meanwhile, such as a merge's markers and base. A
+  write now changes only the documents its writer changed, under a short
+  lock on the record that is never held across a hub request.
 
 ### Changed
 
