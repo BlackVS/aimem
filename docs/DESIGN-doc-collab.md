@@ -35,7 +35,18 @@ and deliberate simplifications ("we should not overcomplicate" — user):
   "unresolved" while it holds a line beginning `<<<<<<< local (` or
   `>>>>>>> hub rev `: not published, not merged, and named at session
   start; the flag clears when a checkpoint or sync finds none. A hub's
-  sync walks only the recorded checkouts bound to that hub. Every writer
+  sync walks only the recorded checkouts bound to that hub, read with the
+  strict binding: a checkout whose `.aimem.json` does not parse goes to
+  no hub and keeps its record. Limit: the sync selects projects from the
+  machine's project list, which holds one hub per project, so a checkout
+  bound to another hub than that one is reconciled only by `docs sync`
+  in it; session start and `docs list` there say so (the selection from
+  the checkout records is a follow-up). Each record entry names the hub
+  it was synced with by its normalised URL, so a renamed alias is the
+  same hub; an entry of another hub reads as never synced, an entry
+  without a hub (written before 0.22) is taken as the bound hub's and
+  named at the next write, and a write keeps other hubs' entries for
+  names it does not hold. Every writer
   of a bound file (the sync, `docs pull`, `docs merge`, `handoff compact`,
   MCP `update_doc`) writes only while the file still holds the text it
   read before its hub requests, and the writers whose record entry rests

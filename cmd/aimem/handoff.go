@@ -442,7 +442,7 @@ func handoffUnpublishedLine(file string) string {
 // one request bounded by compactHubWait. When the hub does not answer in
 // that time the note says so, and compact goes on without it.
 func hubRevisionNote(c *adapter.Client, dir, id, name string) string {
-	hubName, err := ident.ProjectHubName(dir)
+	hubName, err := ident.ProjectHubNameStrict(dir)
 	if err != nil {
 		return ""
 	}

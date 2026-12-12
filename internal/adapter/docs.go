@@ -71,6 +71,15 @@ func (c *Client) PublishDocs(projectDir, projectID, hubName, by string) []DocPus
 	if len(paths) == 0 {
 		return nil
 	}
+	// A binding file that does not parse chooses no hub: read leniently it
+	// would name the default hub, and the documents would go there.
+	if _, err := ident.ProjectHubNameStrict(projectDir); err != nil {
+		var out []DocPushResult
+		for _, rel := range paths {
+			out = append(out, DocPushResult{Name: ident.DocName(rel), Err: &BindingError{Dir: projectDir, Err: err}})
+		}
+		return out
+	}
 	rec, stored := c.record(projectID, projectDir)
 	var out []DocPushResult
 	changed := !stored          // the first run registers the checkout for the sync
@@ -105,8 +114,12 @@ func (c *Client) PublishDocs(projectDir, projectID, hubName, by string) []DocPus
 			out = append(out, DocPushResult{Name: docName, Err: fmt.Errorf("%w; not published", err)})
 			continue
 		}
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // a removed file is not published as a deletion; `docs rm` retires deliberately
+		}
 		if err != nil {
-			continue // an unbound or deleted file is not an error; `docs rm` retires deliberately
+			out = append(out, DocPushResult{Name: docName, Err: fmt.Errorf("%s cannot be read (%v); not published", rel, err)})
+			continue
 		}
 		if len(body) > store.MaxDocBytes {
 			out = append(out, DocPushResult{Name: docName,
@@ -245,6 +258,19 @@ func (e *OwnCopyError) Error() string {
 		"take the hub's with `aimem docs pull %s --force` (this text is saved first), or publish this one over it with `aimem docs push %s --force`",
 		e.Rel, e.Hub.Rev, e.Hub.UpdatedBy, e.Hub.UpdatedAt, e.Name, e.Name)
 }
+
+// BindingError is a checkout whose .aimem.json does not parse: its
+// documents choose no hub until the file is fixed.
+type BindingError struct {
+	Dir string
+	Err error
+}
+
+func (e *BindingError) Error() string {
+	return fmt.Sprintf("the binding in %s cannot be read (%v); its shared documents go to no hub until the file is fixed", e.Dir, e.Err)
+}
+
+func (e *BindingError) Unwrap() error { return e.Err }
 
 // OwnCopyWaitingError is an own copy already reported, which still waits
 // for a person's choice.
@@ -515,7 +541,7 @@ func (c *Client) ReconcileDocs(hub *HubConfig, hubName, projectID string) []stri
 // bindsHub reports whether the checkout dir's binding resolves to the hub
 // hubName. A binding that cannot be read resolves to none.
 func (c *Client) bindsHub(dir, hubName string) bool {
-	n, err := ident.ProjectHubName(dir)
+	n, err := ident.ProjectHubNameStrict(dir)
 	if err != nil {
 		return false
 	}
@@ -581,6 +607,7 @@ func (c *Client) reconcileDoc(hub *HubConfig, projectID, dir, rel string, hd Hub
 		return c.createFromHub(hub, projectID, dir, rel, rec)
 	}
 	if err != nil {
+		c.note("aimem: shared doc %s in %s not reconciled: %v", name, dir, err)
 		return false
 	}
 	h := hashBody(local)
@@ -867,6 +894,14 @@ func (c *Client) docDirs(projectID string, prune bool) []string {
 			// record and its base are kept, and the checkout skipped.
 			if prune {
 				c.keepAbsent(projectID, dir)
+			}
+			continue
+		}
+		// A binding that cannot be read says nothing about the project: the
+		// record and its base are kept, and the checkout skipped and named.
+		if _, err := ident.ProjectHubNameStrict(dir); err != nil && fi.IsDir() {
+			if prune {
+				c.note("aimem: project %s: shared documents in %s not reconciled: %v", projectID, dir, &BindingError{Dir: dir, Err: err})
 			}
 			continue
 		}

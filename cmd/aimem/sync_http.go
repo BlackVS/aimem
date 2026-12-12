@@ -383,6 +383,7 @@ func syncOneHTTP(name string, h *adapter.HubConfig, def string) error {
 		if id == "user" || strings.HasPrefix(id, "group-") {
 			continue
 		}
+		c.DocNoteSyncHub(id, name)
 		for _, dir := range c.ReconcileDocs(h, name, id) {
 			for _, r := range c.PublishDocs(dir, id, name, host+"/sync") {
 				if r.Err != nil && !r.Withheld {

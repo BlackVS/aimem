@@ -60,11 +60,14 @@ func docsCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	hubName, err := ident.ProjectHubName(dir)
+	hubName, err := ident.ProjectHubNameStrict(dir)
 	if err != nil {
-		return err // invalid binding must fail loudly, never route to the default hub
+		return err // a binding that does not parse, or names an invalid hub, never routes to the default hub
 	}
 	_, hub := adapter.ResolveHub(stateRoot(), hubName)
+	if hub == nil && hubName != "" {
+		return fmt.Errorf("this checkout binds hub %q, which is not configured on this machine (aimem hub add %s <url> <token>)", hubName, hubName)
+	}
 	if hub == nil {
 		return fmt.Errorf("no hub configured (aimem hub add ...) — shared docs live on the hub")
 	}
@@ -104,6 +107,9 @@ func docsCmd(args []string) error {
 		docs, err := c.ListHubDocs(hub, projID)
 		if err != nil {
 			return err
+		}
+		if line := otherSyncHubLine(c, projID, dir); line != "" {
+			fmt.Println(line)
 		}
 		bound, order := docsBindings(dir)
 		if len(docs) == 0 && len(order) == 0 {
@@ -298,7 +304,7 @@ func docsCmd(args []string) error {
 			return fmt.Errorf("%s is deleted on the hub (rev %d by %s) — nothing to merge with", name, cur.Rev, cur.UpdatedBy)
 		}
 		if string(local) == cur.Body {
-			c.DocSyncRecord(projID, dir, name, cur.Rev, hashHex(local))
+			c.DocSyncRecordIf(projID, dir, name, st, cur.Rev, hashHex(local))
 			fmt.Printf("%s: local file already matches hub rev %d — nothing to merge\n", name, cur.Rev)
 			return nil
 		}
@@ -459,13 +465,44 @@ func docsBindings(dir string) (map[string]string, []string) {
 			order = append(order, name)
 		}
 	}
-	if ident.HandoffBound(dir) {
-		add(ident.DefaultDocPath)
-	}
 	for _, rel := range ident.ProjectDocs(dir) {
 		add(rel)
 	}
+	if ident.HandoffBound(dir) {
+		add(ident.DefaultDocPath)
+	}
 	return bound, order
+}
+
+// docsBindingLine says why a checkout's shared documents go to no hub: its
+// .aimem.json cannot be read, or names a hub this machine has not
+// configured. "" when the binding names a configured hub (or the default).
+func docsBindingLine(dir string) string {
+	name, err := ident.ProjectHubNameStrict(dir)
+	if err != nil {
+		return fmt.Sprintf("aimem: the hub binding in %s cannot be read (%v), so this checkout's shared documents go to no hub until the file is fixed.",
+			filepath.Join(dir, ".aimem.json"), err)
+	}
+	if name == "" {
+		return ""
+	}
+	if _, h := adapter.ResolveHub(stateRoot(), name); h == nil {
+		return fmt.Sprintf("aimem: this checkout binds hub %q, which is not configured on this machine, so its shared documents go to no hub until `aimem hub add %s <url> <token>` runs.", name, name)
+	}
+	return ""
+}
+
+// otherSyncHubLine says, for a checkout bound to another hub than the one
+// this machine's sync reconciles the project with, that the sync does not
+// reconcile this checkout's documents; "" otherwise.
+func otherSyncHubLine(c *adapter.Client, projID, dir string) string {
+	synced, bound := c.DocOtherSyncHub(projID, dir)
+	if synced == "" {
+		return ""
+	}
+	return fmt.Sprintf("aimem: this checkout binds hub %q, but this machine's sync reconciles project %s with hub %q (a machine keeps one hub per project), "+
+		"so the sync does not reconcile this checkout's shared documents; its checkpoints still publish them to %q, and `aimem docs sync` here reconciles them with it.",
+		bound, projID, synced, bound)
 }
 
 // docsLocalState is the list's note on a bound document's local file,
@@ -474,6 +511,8 @@ func docsLocalState(c *adapter.Client, projID, dir, name, rel string) string {
 	st := c.DocSyncOf(projID, dir, name)
 	body, err := confine.ReadFile(dir, filepath.Join(dir, filepath.FromSlash(rel)))
 	switch {
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
+		return fmt.Sprintf(" (cannot be read: %v)", err)
 	case err != nil && st.Synced():
 		return " (removed here)"
 	case err != nil:
@@ -497,6 +536,10 @@ func docsPending(c *adapter.Client, projID, dir string) []string {
 	for _, rel := range ident.ProjectDocs(dir) {
 		name := ident.DocName(rel)
 		body, err := confine.ReadFile(dir, filepath.Join(dir, filepath.FromSlash(rel)))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			out = append(out, fmt.Sprintf("%-24s %s: cannot be read (%v)", name, rel, err))
+			continue
+		}
 		if err != nil {
 			continue
 		}

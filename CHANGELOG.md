@@ -61,9 +61,37 @@ currently 28); a binary refuses a database newer than it understands.
   recorded one. It now refuses, and `--force` saves the text first.
 - With two checkouts of one project bound to different hubs, one hub's
   periodic sync could publish the other checkout's edit to it. A hub's
-  sync now reconciles and publishes only the checkouts bound to it.
-- An old record whose replacement could not be written was removed
-  anyway; it is now kept for the next run.
+  sync now reconciles and publishes only the checkouts bound to it. A
+  machine still keeps one hub per project, so the periodic sync of the
+  other hub does not reconcile that checkout's documents: its checkpoints
+  publish them to its own hub, and session start and `aimem docs list`
+  there say that the machine's sync runs with another hub and that
+  `aimem docs sync` in the checkout reconciles them.
+- A record entry now names the hub it was synced with, by the hub's URL,
+  so an alias renamed in the hub list is still the same hub. A checkout
+  whose binding moved to another hub reads its documents as never synced
+  there (adopting a revision that hub kept, or asking which text it
+  keeps) instead of publishing with the old hub's revision number, which
+  the new hub accepted when its own number matched. Entries written by
+  an older version name no hub; they are taken as the hub the checkout
+  binds now and named at the next write.
+- A checkout whose `.aimem.json` cannot be parsed published its documents
+  to the default hub. Its documents now go to no hub: the checkpoint and
+  the sync name the file and keep its record, and the docs commands and
+  the MCP tools refuse. A binding naming a hub this machine has not
+  configured is named at session start and by the docs commands.
+- `aimem docs merge` on a file that already equals the hub's revision
+  could clear the markers another merge had just recorded; it now records
+  only if the entry is still the one it read.
+- With no default handoff file and a declared file of the same document
+  name, `aimem docs list`, `push NAME` and `pull` acted on the default
+  path; they now act on the declared file, as the checkpoint does.
+- A bound file that cannot be read (for a reason other than its absence)
+  was skipped silently, and `aimem docs push --all` reported success. It
+  is now a failed document, and `aimem docs list` says it cannot be read.
+- An old record whose replacement could not be written, or whose
+  replacement's state could not be determined, was removed anyway; it is
+  now kept for the next run.
 
 ### Changed
 

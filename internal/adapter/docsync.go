@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,6 +27,7 @@ import (
 
 	"aimem/internal/confine"
 	"aimem/internal/filelock"
+	"aimem/internal/ident"
 )
 
 // docState is one document's bookkeeping in one checkout: the revision and
@@ -41,6 +43,9 @@ import (
 // is neither published nor merged, since the local side of the conflict is
 // only there. CmpRev and CmpHash are the hub revision and the local text an
 // own copy was last compared with, so an unchanged pair is not read again.
+// Hub is the identity of the hub the entry was synced with (hubIdentity);
+// an entry of another hub reads as never synced. "" is an entry written
+// before 0.22, which is taken as the hub the checkout binds now.
 type docState struct {
 	Rev     int64  `json:"rev"`
 	Hash    string `json:"hash"`
@@ -52,6 +57,7 @@ type docState struct {
 	Markers bool   `json:"markers,omitempty"`
 	CmpRev  int64  `json:"cmp_rev,omitempty"`
 	CmpHash string `json:"cmp_hash,omitempty"`
+	Hub     string `json:"hub,omitempty"`
 }
 
 // synced reports whether this checkout has synced the document.
@@ -83,6 +89,9 @@ const recordLockWait = 2 * time.Second
 // a file name under the state directory must match it, so no name can
 // leave the docsync directory whatever the hub answers.
 var docNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// statRecord is the migration's look at the new record; tests replace it.
+var statRecord = os.Stat
 
 // docNow is the clock the records use; tests replace it.
 var docNow = time.Now
@@ -147,7 +156,11 @@ func migrateLegacy(root, projectID string, binds func(dir string) bool) {
 	dirRaw, _ := os.ReadFile(legacyDirPath(root, projectID))
 	dir := strings.TrimSpace(string(dirRaw))
 	if dir != "" && binds(dir) {
-		if _, err := os.Stat(recordPath(root, projectID, dir)); os.IsNotExist(err) {
+		_, err := statRecord(recordPath(root, projectID, dir))
+		if err != nil && !os.IsNotExist(err) {
+			return // the new record's state is not known: keep the old files for the next run
+		}
+		if os.IsNotExist(err) {
 			docs := map[string]docState{}
 			json.Unmarshal(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf")), &docs)
 			if saveRecord(root, projectID, docRecord{Dir: dir, Docs: docs}) != nil {
@@ -164,7 +177,7 @@ func migrateLegacy(root, projectID string, binds func(dir string) bool) {
 func loadRecord(root, projectID, dir string) docRecord {
 	rec := docRecord{Dir: normDirKeepCase(dir), Docs: map[string]docState{}}
 	if got, ok := readRecordFile(recordPath(root, projectID, dir)); ok {
-		rec.Docs, rec.Absent = got.Docs, got.Absent
+		rec.Docs, rec.Absent = ofHub(got.Docs, checkoutHub(root, dir)), got.Absent
 	}
 	rec.base, rec.baseAbsent = cloneDocs(rec.Docs), rec.Absent
 	return rec
@@ -287,19 +300,96 @@ func saveRecord(root, projectID string, rec docRecord) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return err
 	}
+	hub := checkoutHub(root, rec.Dir)
 	var err error
 	withRecordLock(p, func() {
+		cur, _ := readRecordFile(p)
 		out := rec
 		if rec.base != nil {
-			cur, _ := readRecordFile(p)
-			out.Docs = mergeDocs(rec.base, rec.Docs, cur.Docs)
+			out.Docs = mergeDocs(rec.base, rec.Docs, ofHub(cur.Docs, hub))
 			if rec.Absent == rec.baseAbsent {
 				out.Absent = cur.Absent
 			}
 		}
+		if out.Docs == nil {
+			out.Docs = map[string]docState{}
+		}
+		out.Docs = stampHub(out.Docs, hub)
+		keepOtherHubs(out.Docs, cur.Docs, hub)
 		err = writeRecordFile(p, out)
 	})
 	return err
+}
+
+// checkoutHub is the identity of the hub the checkout dir binds: its
+// configured URL, so an alias renamed in the hub list is the same hub, and
+// a binding moved to another hub is a different one. "" when the binding
+// does not parse or names no configured hub; records are then read and
+// written as they are.
+func checkoutHub(root, dir string) string {
+	name, err := ident.ProjectHubNameStrict(dir)
+	if err != nil {
+		return ""
+	}
+	_, h := ResolveHub(root, name)
+	if h == nil {
+		return ""
+	}
+	return hubIdentity(h.URL)
+}
+
+// hubIdentity normalises a hub URL: scheme and host case-folded, the
+// trailing slash dropped.
+func hubIdentity(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return strings.TrimRight(strings.ToLower(raw), "/")
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host) + strings.TrimRight(u.Path, "/")
+}
+
+// ofHub is the record as the hub hub sees it: an entry synced with another
+// hub is left out, so the document reads as never synced and goes through
+// adoption or the own-copy question. Entries without a hub (written before
+// 0.22) count as this hub's. With hub "" every entry is kept.
+func ofHub(docs map[string]docState, hub string) map[string]docState {
+	out := make(map[string]docState, len(docs))
+	for k, v := range docs {
+		if hub == "" || v.Hub == "" || v.Hub == hub {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// keepOtherHubs puts back the entries of other hubs that ofHub left out,
+// for every name the write does not hold: a checkout bound back to its
+// first hub finds that hub's entries again.
+func keepOtherHubs(docs map[string]docState, cur map[string]docState, hub string) {
+	if hub == "" {
+		return
+	}
+	for k, v := range cur {
+		if _, ok := docs[k]; !ok && v.Hub != "" && v.Hub != hub {
+			docs[k] = v
+		}
+	}
+}
+
+// stampHub names the hub on every entry that has none: the hub the
+// checkout binds when the entry is written. This is the migration of the
+// entries written before 0.22.
+func stampHub(docs map[string]docState, hub string) map[string]docState {
+	if hub == "" {
+		return docs
+	}
+	for k, v := range docs {
+		if v.Hub == "" {
+			v.Hub = hub
+			docs[k] = v
+		}
+	}
+	return docs
 }
 
 func writeRecordFile(p string, rec docRecord) error {
@@ -433,12 +523,16 @@ func (c *Client) updateRecord(projectID, dir string, fn func(rec *docRecord) boo
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return
 	}
+	hub := checkoutHub(c.root, dir)
 	withRecordLock(p, func() {
 		rec := docRecord{Dir: normDirKeepCase(dir), Docs: map[string]docState{}}
-		if got, ok := readRecordFile(p); ok {
-			rec.Docs, rec.Absent = got.Docs, got.Absent
+		got, ok := readRecordFile(p)
+		if ok {
+			rec.Docs, rec.Absent = ofHub(got.Docs, hub), got.Absent
 		}
 		if fn(&rec) {
+			rec.Docs = stampHub(rec.Docs, hub)
+			keepOtherHubs(rec.Docs, got.Docs, hub)
 			writeRecordFile(p, rec)
 		}
 	})
@@ -453,7 +547,7 @@ func (c *Client) DocSyncRecordIf(projectID, dir, name string, was DocSync, rev i
 	done := false
 	c.updateRecord(projectID, dir, func(rec *docRecord) bool {
 		cur, ok := rec.Docs[name]
-		if ok != was.Known || cur != was.entry {
+		if ok != was.Known || !sameEntry(cur, was.entry) {
 			return false
 		}
 		rec.Docs[name] = docState{Rev: rev, Hash: hash}
@@ -464,6 +558,50 @@ func (c *Client) DocSyncRecordIf(projectID, dir, name string, was DocSync, rev i
 		os.Remove(previewPath(c.root, projectID, dir, name))
 	}
 	return done
+}
+
+// sameEntry compares two entries, an entry without a hub matching the same
+// entry once its hub was named.
+func sameEntry(a, b docState) bool {
+	if a.Hub == "" || b.Hub == "" {
+		a.Hub, b.Hub = "", ""
+	}
+	return a == b
+}
+
+// SyncHubFile records, per project, the hub this machine's periodic sync
+// last reconciled the project's documents with.
+const syncHubFile = "sync-hub"
+
+// DocNoteSyncHub records that this machine's sync reconciles the project's
+// documents with the hub hubName.
+func (c *Client) DocNoteSyncHub(projectID, hubName string) {
+	d := recordDir(c.root, projectID)
+	if os.MkdirAll(d, 0o700) == nil {
+		if cur, err := os.ReadFile(filepath.Join(d, syncHubFile)); err != nil || string(cur) != hubName {
+			os.WriteFile(filepath.Join(d, syncHubFile), []byte(hubName), 0o600)
+		}
+	}
+}
+
+// DocOtherSyncHub names the hub this machine's sync last reconciled the
+// project's documents with when the checkout dir binds another one, so the
+// sync does not reconcile this checkout's documents (the machine holds one
+// hub per project). "" when they agree, or nothing is known.
+func (c *Client) DocOtherSyncHub(projectID, dir string) (synced, bound string) {
+	raw, err := os.ReadFile(filepath.Join(recordDir(c.root, projectID), syncHubFile))
+	if err != nil || len(raw) == 0 {
+		return "", ""
+	}
+	name, err := ident.ProjectHubNameStrict(dir)
+	if err != nil {
+		return "", ""
+	}
+	bound, _ = ResolveHub(c.root, name)
+	if bound == "" || bound == string(raw) {
+		return "", ""
+	}
+	return string(raw), bound
 }
 
 // ErrChangedMeanwhile is a bound file that changed between the read a

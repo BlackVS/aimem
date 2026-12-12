@@ -853,8 +853,16 @@ func docsLocalNotice() string {
 	if len(rels) > 0 {
 		c.DocCheckout(id, dir) // the sync then also creates a declared document the checkout lacks
 	}
-	if ident.HandoffBound(dir) && !slices.Contains(rels, ident.DefaultDocPath) {
-		rels = append([]string{ident.DefaultDocPath}, rels...) // a removed handoff is still reported
+	if line := otherSyncHubLine(c, id, dir); line != "" && len(rels) > 0 {
+		b.WriteString("\n\n" + line)
+	}
+	if line := docsBindingLine(dir); line != "" && len(rels) > 0 {
+		b.WriteString("\n\n" + line)
+	}
+	// A removed default handoff is still reported, unless a declared file
+	// binds the same document.
+	if ident.HandoffBound(dir) && !slices.ContainsFunc(rels, func(r string) bool { return ident.DocName(r) == ident.DocName(ident.DefaultDocPath) }) {
+		rels = append([]string{ident.DefaultDocPath}, rels...)
 	}
 	for _, rel := range rels {
 		name := ident.DocName(rel)
@@ -938,9 +946,9 @@ func hubHandoffNotice() string {
 	if err != nil {
 		return ""
 	}
-	hubName, err := ident.ProjectHubName(dir)
+	hubName, err := ident.ProjectHubNameStrict(dir)
 	if err != nil {
-		return "" // invalid binding: skip hub contact (session start never blocks, and never touches the default hub)
+		return "" // a binding that does not parse or is invalid: no hub contact (session start never blocks, and never touches the default hub)
 	}
 	_, hub := adapter.ResolveHub(stateRoot(), hubName)
 	if hub == nil || !ident.HandoffBound(dir) {

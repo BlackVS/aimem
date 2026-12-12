@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -117,4 +118,71 @@ func TestDocLegacyRecordKeptWhenTheNewOneFails(t *testing.T) {
 	if _, err := os.Stat(legacyPath(root, "p")); err == nil {
 		t.Fatal("the legacy record stayed after the migration")
 	}
+}
+
+// A migration whose look at the new record fails for another reason than
+// "no such file" keeps the old files, with their base.
+func TestDocLegacyRecordKeptWhenTheLookFails(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	os.MkdirAll(filepath.Join(root, "docsync"), 0o700)
+	os.WriteFile(legacyPath(root, "p"), []byte(`{"D":{"rev":7,"hash":"h7"}}`), 0o600)
+	os.WriteFile(legacyDirPath(root, "p"), []byte(dir+"\n"), 0o600)
+	statRecord = func(string) (fs.FileInfo, error) { return nil, fs.ErrPermission }
+	defer func() { statRecord = os.Stat }()
+	migrateLegacy(root, "p", func(string) bool { return true })
+	if _, err := os.Stat(legacyPath(root, "p")); err != nil {
+		t.Fatal("the legacy record was removed although the new record's state was not known")
+	}
+}
+
+// A record entry names the hub it was synced with: one of another hub reads
+// as never synced, and one written before 0.22 (no hub) is the hub the
+// checkout binds now, named on the next write.
+func TestDocRecordEntriesNameTheirHub(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	os.WriteFile(filepath.Join(dir, ".aimem.json"), []byte(`{"project":"p","hub":"one"}`), 0o644)
+	hubs := map[string]*HubConfig{"one": {URL: "https://One.example:8440/", Token: "t"}, "two": {URL: "https://two.example:8440", Token: "t"}}
+	if err := SaveHubs(root, hubs, "one"); err != nil {
+		t.Fatal(err)
+	}
+	p := recordPath(root, "p", dir)
+	os.MkdirAll(filepath.Dir(p), 0o700)
+	os.WriteFile(p, []byte(`{"dir":`+strconvQuote(normDirKeepCase(dir))+`,"docs":{"OLD":{"rev":3,"hash":"h3"},"TWO":{"rev":5,"hash":"h5","hub":"https://two.example:8440"}}}`), 0o600)
+	rec := loadRecord(root, "p", dir)
+	if rec.Docs["OLD"].Rev != 3 {
+		t.Fatalf("an entry from before 0.22 is not this hub's: %+v", rec.Docs)
+	}
+	if _, ok := rec.Docs["TWO"]; ok {
+		t.Fatalf("an entry of another hub reads as synced: %+v", rec.Docs)
+	}
+	rec.Docs["NEW"] = docState{Rev: 1, Hash: "n"}
+	saveRecord(root, "p", rec)
+	got, _ := readRecordFile(p)
+	if got.Docs["OLD"].Hub != "https://one.example:8440" || got.Docs["NEW"].Hub != "https://one.example:8440" {
+		t.Fatalf("the entries were not named with the bound hub: %+v", got.Docs)
+	}
+	// An alias renamed in the hub list is the same hub.
+	os.WriteFile(filepath.Join(dir, ".aimem.json"), []byte(`{"project":"p","hub":"renamed"}`), 0o644)
+	SaveHubs(root, map[string]*HubConfig{"renamed": hubs["one"], "two": hubs["two"]}, "renamed")
+	if rec := loadRecord(root, "p", dir); rec.Docs["OLD"].Rev != 3 {
+		t.Fatalf("a renamed alias read as another hub: %+v", rec.Docs)
+	}
+	// Rebound to the other hub: this hub's entries read as never synced.
+	os.WriteFile(filepath.Join(dir, ".aimem.json"), []byte(`{"project":"p","hub":"two"}`), 0o644)
+	rec = loadRecord(root, "p", dir)
+	if len(rec.Docs) != 1 || rec.Docs["TWO"].Rev != 5 {
+		t.Fatalf("after the rebind, the record as hub two sees it: %+v", rec.Docs)
+	}
+	// A write under hub two keeps hub one's entries for its return.
+	rec.Docs["THREE"] = docState{Rev: 1, Hash: "t"}
+	saveRecord(root, "p", rec)
+	os.WriteFile(filepath.Join(dir, ".aimem.json"), []byte(`{"project":"p","hub":"renamed"}`), 0o644)
+	if rec := loadRecord(root, "p", dir); rec.Docs["OLD"].Rev != 3 || rec.Docs["NEW"].Rev != 1 {
+		t.Fatalf("a write under another hub dropped this hub's entries: %+v", rec.Docs)
+	}
+}
+
+func strconvQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }
