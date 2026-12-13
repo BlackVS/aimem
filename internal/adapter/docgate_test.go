@@ -318,8 +318,28 @@ func TestDocsAutoOffPublishesNothingAutomatically(t *testing.T) {
 	if res := w.auto(d, "p"); res != nil || w.revCount() != 1 {
 		t.Fatalf("docs_auto false published: %+v (revisions %d)", res, w.revCount())
 	}
+	// Nor does the sync update or create its files.
+	other := w.clone("other", "p", "", "")
+	w.c.DocSyncRecord("p", other, "DESIGN", 1, hashBody([]byte("v1\n")))
+	w.write(other, "docs/DESIGN.md", "v2 from another checkout\n")
+	if res := w.auto(other, "p"); len(res) != 1 || res[0].Err != nil || w.revCount() != 2 {
+		t.Fatalf("the other checkout publishes: %+v", res)
+	}
 	w.c.DocSyncRecord("p", d, "DESIGN", 1, hashBody([]byte("v1\n")))
-	if res := w.c.PublishDocs(d, "p", "home", "h/hand"); len(res) != 1 || res[0].Err != nil || w.revCount() != 2 {
+	w.write(d, "docs/DESIGN.md", "v1\n")
+	w.c = NewClient(w.c.root)
+	w.c.ReconcileDocsIn(w.hubCfg, "p", d)
+	if got := w.read(d); got != "v1\n" {
+		t.Fatalf("docs_auto false was fast-forwarded: %q", got)
+	}
+	os.Remove(filepath.Join(d, "docs", "DESIGN.md"))
+	w.c.ReconcileDocsIn(w.hubCfg, "p", d)
+	if got := w.read(d); got != "<none>" {
+		t.Fatalf("docs_auto false had a file created: %q", got)
+	}
+	w.write(d, "docs/DESIGN.md", "edited\n")
+	w.c.DocSyncRecord("p", d, "DESIGN", 2, hashBody([]byte("v2 from another checkout\n")))
+	if res := w.c.PublishDocs(d, "p", "home", "h/hand"); len(res) != 1 || res[0].Err != nil || w.revCount() != 3 {
 		t.Fatalf("hand push: %+v", res)
 	}
 }
@@ -464,5 +484,26 @@ func TestWriterNamesCheckoutAndSession(t *testing.T) {
 	}
 	if got := Writer("host", "sync", "", ""); got != "host/sync" {
 		t.Fatalf("%q", got)
+	}
+}
+
+// The commands name the current checkout "." (`aimem docs sync` run in
+// it): the gate holds there as it does for an absolute directory.
+func TestAutoPublishGatesARelativeCheckoutDir(t *testing.T) {
+	w := newGateWorld(t)
+	w.seed("p")
+	d := w.clone("co", "p", "", "feat")
+	t.Chdir(d)
+	if res := w.auto(".", "p"); len(res) != 0 {
+		t.Fatalf("adoption: %+v", res)
+	}
+	w.write(d, "docs/DESIGN.md", "draft\n")
+	if res := w.auto(".", "p"); gateErr(res) == nil || w.revCount() != 1 {
+		t.Fatalf("the draft on feat from \".\": revisions %d, %+v", w.revCount(), res)
+	}
+	w.c = NewClient(w.c.root)
+	w.c.ReconcileDocsIn(w.hubCfg, "p", ".")
+	if got := w.read(d); got != "draft\n" {
+		t.Fatalf("the sync from \".\" wrote %q", got)
 	}
 }

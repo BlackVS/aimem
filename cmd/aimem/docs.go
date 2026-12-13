@@ -104,6 +104,11 @@ func docsCmd(args []string) error {
 		// of waiting for the periodic sync: fast-forward pulls, clean
 		// merges, conflict previews — each action prints as it happens —
 		// then publish whatever is locally changed.
+		if ident.DocsAutoOff(dir) {
+			fmt.Println(`automatic sync is off in this checkout ("docs_auto": false in .aimem.json): nothing was pulled or published; ` +
+				"`aimem docs pull <name>` and `aimem docs push <name>` move a document by hand")
+			return nil
+		}
 		c.ReconcileDocsIn(hub, projID, dir)
 		res := c.PublishDocsAuto(dir, projID, hubSel, by)
 		if len(res) == 0 {
@@ -529,7 +534,10 @@ func sayRecord(err error) {
 func printPushResults(projID string, res []adapter.DocPushResult) error {
 	failed := 0
 	for _, r := range res {
-		if r.Err != nil {
+		if errors.As(r.Err, new(*adapter.DocGateError)) || errors.As(r.Err, new(*adapter.RepeatError)) {
+			// Left alone by rule, not failed: said, and not counted.
+			fmt.Fprintln(os.Stderr, adapter.DocNotPublished(projID, r))
+		} else if r.Err != nil {
 			failed++
 			fmt.Fprintln(os.Stderr, adapter.DocNotPublished(projID, r))
 		} else {

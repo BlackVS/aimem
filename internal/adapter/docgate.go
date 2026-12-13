@@ -70,7 +70,12 @@ func (c *Client) gateFor() *docGate {
 // branch ..."), or "" when it may move it. Only a file that git tracks in
 // its own checkout is gated; the hand commands never ask.
 func (c *Client) autoGate(projectDir, rel string) string {
-	abs := filepath.Join(projectDir, filepath.FromSlash(rel))
+	// The commands pass "." for the current checkout: an absolute path,
+	// or the file could not be placed in its git checkout below.
+	abs, err := filepath.Abs(filepath.Join(projectDir, filepath.FromSlash(rel)))
+	if err != nil {
+		return ""
+	}
 	top := ident.CheckoutDir(filepath.Dir(abs))
 	if top == "" {
 		return "" // not in git: as before

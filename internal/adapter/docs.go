@@ -691,8 +691,8 @@ func (c *Client) bindsHub(dir, hubName string) bool {
 // are overwritten, and only absent ones created.
 func (c *Client) ReconcileDocsIn(hub *HubConfig, projectID, dir string) {
 	paths := ident.ProjectDocs(dir)
-	if len(paths) == 0 {
-		return
+	if len(paths) == 0 || ident.DocsAutoOff(dir) {
+		return // "docs_auto": false: nothing is updated or created automatically
 	}
 	hubDocs, err := c.ListHubDocs(hub, projectID)
 	if err != nil {
@@ -754,9 +754,6 @@ func (c *Client) reconcileDoc(hub *HubConfig, projectID, dir, rel string, hd Hub
 	if errors.Is(err, fs.ErrNotExist) {
 		if known {
 			return false // synced here, then removed: a local removal, never undone here
-		}
-		if ident.DocsAutoOff(dir) {
-			return false // "docs_auto": false: nothing is created automatically
 		}
 		return c.createFromHub(hub, projectID, dir, rel, rec)
 	}

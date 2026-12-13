@@ -244,7 +244,7 @@ creates nothing and names the path where the project's handoff lives.
 **Without git.** Where the `git` program cannot be run, a tracked file
 cannot be told from an untracked one, so the documents move on any
 branch as in v0.22.0, a draft on a feature branch included; a checkpoint
-says so once per session.
+that moves a document says so, once per session.
 
 ## Structured collections
 
