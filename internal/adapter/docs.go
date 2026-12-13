@@ -71,8 +71,22 @@ type DocPushResult struct {
 // hub, so an answer of it is never recorded while the binding names
 // another (saveRecord).
 func (c *Client) PublishDocs(projectDir, projectID, hubName, by string) []DocPushResult {
+	return c.publishDocs(projectDir, projectID, hubName, by, false)
+}
+
+// PublishDocsAuto is PublishDocs for an automatic writer (a checkpoint, the
+// periodic sync, `aimem docs sync`). A checkout whose binding sets
+// "docs_auto": false publishes nothing. A bound file that git tracks is
+// published only while its checkout has the documents branch checked out
+// (autoGate), and a text equal to an older revision the hub kept is not
+// published again (RepeatError).
+func (c *Client) PublishDocsAuto(projectDir, projectID, hubName, by string) []DocPushResult {
+	return c.publishDocs(projectDir, projectID, hubName, by, true)
+}
+
+func (c *Client) publishDocs(projectDir, projectID, hubName, by string, auto bool) []DocPushResult {
 	paths := ident.ProjectDocs(projectDir)
-	if len(paths) == 0 {
+	if len(paths) == 0 || (auto && ident.DocsAutoOff(projectDir)) {
 		return nil
 	}
 	every := func(err error) []DocPushResult {
@@ -232,6 +246,47 @@ func (c *Client) PublishDocs(projectDir, projectID, hubName, by string) []DocPus
 				continue
 			}
 			// The hub holds no such document: publish it as a new one.
+			if why := c.gateWhy(auto, projectDir, rel); why != "" {
+				out = append(out, DocPushResult{Name: docName, Err: &DocGateError{Name: docName, Reason: why}})
+				continue
+			}
+		} else if auto {
+			// A text an automatic writer already said it leaves alone is
+			// withheld without a word or a hub request until it changes.
+			if why := c.autoGate(projectDir, rel); why != "" {
+				told := st.Gated == h
+				if !told {
+					st.Gated = h
+					rec.Docs[docName] = st
+					changed = true
+				}
+				out = append(out, DocPushResult{Name: docName, Err: &DocGateError{Name: docName, Reason: why}, Withheld: told})
+				continue
+			}
+			if st.Repeat > 0 && st.Seen == h {
+				out = append(out, DocPushResult{Name: docName, Err: &RepeatError{Name: docName, Rel: rel, Rev: st.Repeat}, Withheld: true})
+				continue
+			}
+			m, err := c.matchRevision(hub, projectID, docName, body)
+			if err != nil {
+				out = c.docFailed(out, hub, docName, err)
+				continue
+			}
+			if m.rev > 0 && m.rev == m.newest.Rev {
+				// The hub's newest already holds this text: synced at it.
+				rec.Docs[docName] = docState{Rev: m.rev, Hash: h}
+				changed = true
+				continue
+			}
+			if m.rev > 0 {
+				st.noteUnpublished(h)
+				st.Repeat = m.rev
+				rec.Docs[docName] = st
+				changed = true
+				out = append(out, DocPushResult{Name: docName, Err: &RepeatError{Name: docName, Rel: rel, Rev: m.rev, Newest: m.newest.Rev}})
+				continue
+			}
+			st.Repeat = 0
 		}
 		doc, err := c.PutHubDoc(hub, projectID, docName, string(body), by, st.Rev)
 		if err != nil {
@@ -419,11 +474,60 @@ func (c *Client) publishDocsQuiet(p *Payload) {
 		hubName = *p.Hub
 	}
 	host, _ := os.Hostname()
-	for _, r := range c.PublishDocs(p.ProjectDir, p.ProjectID, hubName, host+"/"+p.Event.Client) {
+	for _, r := range c.PublishDocsAuto(p.ProjectDir, p.ProjectID, hubName, Writer(host, p.Event.Client, p.ProjectDir, p.Event.SessionID)) {
 		if r.Err != nil && !r.Withheld {
 			c.note("%s", DocNotPublished(p.ProjectID, r))
 		}
 	}
+	c.noteNoGitOnce(p.ProjectID, p.Event.SessionID)
+}
+
+// gateWhy is autoGate for an automatic writer, and "" for a hand one.
+func (c *Client) gateWhy(auto bool, projectDir, rel string) string {
+	if !auto {
+		return ""
+	}
+	return c.autoGate(projectDir, rel)
+}
+
+// Writer is the updated_by label of a revision this client writes:
+// "<host>/<client>", the checkout's record key, and the session where
+// there is one, so `aimem docs log` tells two writers of one machine
+// apart. The hub stores it as text and prefixes a named token's name.
+func Writer(host, client, dir, session string) string {
+	w := host + "/" + client
+	if dir != "" {
+		w += " @" + checkoutKey(dir)[:8]
+	}
+	if session != "" {
+		w += " s:" + clipID(session, 8)
+	}
+	return w
+}
+
+// clipID is the first n bytes of an id, or the id when shorter.
+func clipID(id string, n int) string {
+	if len(id) > n {
+		return id[:n]
+	}
+	return id
+}
+
+// RepeatError is a bound document whose text equals an older revision the
+// hub kept: an automatic writer does not publish it again. It is said once
+// for the text; a new text, or `aimem docs push`, publishes.
+type RepeatError struct {
+	Name, Rel   string
+	Rev, Newest int64
+}
+
+func (e *RepeatError) Error() string {
+	newer := "the hub's newest"
+	if e.Newest > 0 {
+		newer = fmt.Sprintf("the hub's rev %d", e.Newest)
+	}
+	return fmt.Sprintf("%s holds the text of rev %d, older than %s, so it is not published again automatically; `aimem docs push %s` publishes it by hand, `aimem docs pull %s` takes the hub's",
+		e.Rel, e.Rev, newer, e.Name, e.Name)
 }
 
 // DocNotPublished is the one line every caller of PublishDocs shows for a
@@ -608,6 +712,23 @@ func (c *Client) ReconcileDocsIn(hub *HubConfig, projectID, dir string) {
 		if !ok || hd.Deleted {
 			continue // nothing hub-side to reconcile with (tombstones stay manual)
 		}
+		// A file git tracks off the documents branch is neither
+		// fast-forwarded, merged nor created: a feature branch's file stays
+		// the branch's. It is said while the hub holds a newer revision.
+		// Each newer hub revision is said once.
+		if why := c.autoGate(dir, rel); why != "" {
+			st, known := rec.Docs[name]
+			if hd.Rev > st.Rev && st.GatedRev != hd.Rev {
+				c.note("aimem: project %s: shared doc %s not updated from the hub's rev %d: %s; `aimem docs pull %s` takes it by hand",
+					projectID, name, hd.Rev, why, name)
+				if known {
+					st.GatedRev = hd.Rev
+					rec.Docs[name] = st
+					changed = true
+				}
+			}
+			continue
+		}
 		if c.reconcileDoc(hub, projectID, dir, rel, hd, &rec) {
 			changed = true
 		}
@@ -633,6 +754,9 @@ func (c *Client) reconcileDoc(hub *HubConfig, projectID, dir, rel string, hd Hub
 	if errors.Is(err, fs.ErrNotExist) {
 		if known {
 			return false // synced here, then removed: a local removal, never undone here
+		}
+		if ident.DocsAutoOff(dir) {
+			return false // "docs_auto": false: nothing is created automatically
 		}
 		return c.createFromHub(hub, projectID, dir, rel, rec)
 	}

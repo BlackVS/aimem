@@ -13,6 +13,55 @@ currently 28); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Data integrity
+
+- A shared document that git tracks was published by a checkpoint in
+  any checkout that bound it, on any branch, and the periodic sync wrote
+  the hub's text into every such checkout: a draft on a feature branch
+  in a linked worktree reached the hub, and the next sync fast-forwarded
+  it into the main checkout, where git then showed the file as modified.
+  A bound file that git tracks now moves between the hub and a checkout
+  automatically only while that checkout has the documents branch
+  checked out: `"docs_branch"` in `.aimem.json`, else the branch
+  `origin/HEAD` names. Elsewhere the checkpoint, the periodic sync and
+  `aimem docs sync` leave it alone and say so in one line naming the
+  document, the branch and the documents branch; `aimem docs push` and
+  `aimem docs pull` move it by hand on any branch. A file git does not
+  track (the handoff, usually) and a checkout outside git are unchanged.
+  An edited file still gets a conflict preview and is never overwritten.
+- An automatic writer no longer publishes a text equal to an older
+  revision the hub kept; it says so once, and `aimem docs push` publishes
+  it when that is meant.
+- Session start no longer creates a missing handoff in a checkout that
+  another binding of the same project governs (the main checkout of its
+  linked worktree, or a directory above it with a `.aimem.json` of the
+  same project); it names the path of the project's handoff instead.
+
+### Added
+
+- `"docs_auto": false` in `.aimem.json` turns automatic publishing of
+  the bound documents off for that checkout; the file is per checkout,
+  so set it in each checkout that should not publish.
+- `aimem docs log <name> -n N` shows the N newest revisions; without it
+  every revision the hub kept is shown. A revision's writer now names the
+  checkout (`@` and its record key) and the session (`s:`) as well as
+  `host/client`, so two checkouts of one machine are told apart. The hub
+  stores the label as text; nothing reads it but people.
+
+### Upgrade notes
+
+- A tracked bound document in a checkout that is not on its documents
+  branch stops publishing after the upgrade. Where the documents branch
+  is not the one `origin/HEAD` names, or the clone has no `origin/HEAD`
+  (`git remote set-head origin --auto` sets it), set `"docs_branch"` in
+  that checkout's `.aimem.json`.
+- Without a `git` program the documents move on any branch as before; a
+  checkpoint says so once per session.
+- An older client ignores `"docs_branch"` and `"docs_auto"` and keeps
+  publishing as before; upgrade every machine whose checkouts share a
+  tracked document. No schema or API change: the hub and the clients can
+  be upgraded in either order.
+
 ## [0.22.0] — 2026-12-13
 
 A minor release of the shared-document sync (#486): one sync record per

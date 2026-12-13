@@ -17,6 +17,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"aimem/internal/adapter"
@@ -29,12 +30,16 @@ import (
 // docsUsage is the usage text of `aimem docs`.
 const docsUsage = `usage: aimem docs <list|sync|push|pull|diff|merge|log|rm> [name] [--force]
        aimem docs push --all
+       aimem docs log <name> [-n N]
 
 Shared documents: whole files (the handoff, runbooks) versioned on the
 project's hub with compare-and-swap. Bound files (docs/SESSION-STATE.md
 by default, plus .aimem.json "docs" entries) publish automatically on
 every checkpoint; these commands are for deliberate moments. "sync"
-runs the periodic reconcile (pull / clean-merge / push) right now.`
+runs the periodic reconcile (pull / clean-merge / push) right now. A
+bound file git tracks moves automatically only on the documents branch
+(.aimem.json "docs_branch", else origin/HEAD's); push and pull move it
+by hand on any branch.`
 
 func docsCmd(args []string) error {
 	if len(args) == 0 {
@@ -76,7 +81,7 @@ func docsCmd(args []string) error {
 	docsHubChosen(dir)
 	c := adapter.NewClient(stateRoot())
 	host, _ := os.Hostname()
-	by := host + "/cli"
+	by := adapter.Writer(host, "cli", dir, "")
 
 	one := func() (string, error) {
 		if len(names) != 1 {
@@ -100,7 +105,7 @@ func docsCmd(args []string) error {
 		// merges, conflict previews — each action prints as it happens —
 		// then publish whatever is locally changed.
 		c.ReconcileDocsIn(hub, projID, dir)
-		res := c.PublishDocs(dir, projID, hubSel, by)
+		res := c.PublishDocsAuto(dir, projID, hubSel, by)
 		if len(res) == 0 {
 			if err := hubGone(hubSel); err != nil {
 				return err
@@ -420,6 +425,28 @@ func docsCmd(args []string) error {
 		return nil
 
 	case "log":
+		// -n N shows the N newest of the revisions the hub kept; without
+		// it (or with --all) every kept revision is shown.
+		limit := 0
+		var rest []string
+		for i := 0; i < len(names); i++ {
+			if names[i] != "-n" {
+				rest = append(rest, names[i])
+				continue
+			}
+			if i+1 == len(names) {
+				return errors.New("usage: aimem docs log <name> [-n N | --all]")
+			}
+			n, err := strconv.Atoi(names[i+1])
+			if err != nil || n < 1 {
+				return fmt.Errorf("-n takes a count of 1 or more, not %q", names[i+1])
+			}
+			limit, i = n, i+1
+		}
+		if all {
+			limit = 0
+		}
+		names = rest
 		name, err := one()
 		if err != nil {
 			return err
@@ -429,6 +456,9 @@ func docsCmd(args []string) error {
 		}
 		if err := c.HubDocGetJSON(hub, projID, name, "/log", &res); err != nil {
 			return err
+		}
+		if limit > 0 && len(res.Revisions) > limit {
+			res.Revisions = res.Revisions[:limit]
 		}
 		for _, d := range res.Revisions {
 			mark := ""

@@ -1003,6 +1003,15 @@ func hubHandoffNotice() string {
 		if c.StillBinds(dir, hub) != nil {
 			return "" // bound to another hub meanwhile: that hub's text is not this checkout's
 		}
+		if ident.DocsAutoOff(dir) {
+			return "" // "docs_auto": false: nothing is created automatically
+		}
+		if where := handoffElsewhere(dir, id, name); where != "" {
+			return fmt.Sprintf("\n\n--- aimem: this checkout has no %s, and none is created here: the handoff of project %s lives in %s.", rel, id, where)
+		}
+		if why := c.AutoGate(dir, rel); why != "" {
+			return fmt.Sprintf("\n\n--- aimem: this checkout has no %s, and the hub's handoff is not written here: %s; `aimem docs pull %s` takes it by hand.", rel, why, name)
+		}
 		if err := confine.CreateFile(dir, abs, []byte(doc.Body), 0o644); err != nil {
 			return "" // a file made meanwhile is the checkout's own
 		}
@@ -1029,6 +1038,49 @@ func hubHandoffNotice() string {
 	return fmt.Sprintf("\n\n--- aimem: the hub has a newer handoff (%s), and this checkout changed its own since rev %d. "+
 		"`aimem docs merge %s` merges the two (`aimem docs diff %s` compares them); the next checkpoint publishes the result. Hub version begins:\n%s",
 		who, st.Rev, name, name, excerpt)
+}
+
+// handoffElsewhere returns the path of the handoff name of project id
+// where another binding of the same project governs the checkout dir: the
+// main checkout of the linked worktree dir is in, or a directory above dir
+// or above that main checkout that holds a .aimem.json of the project. ""
+// when nothing else governs it, and the session start creates the missing
+// handoff in dir as before. The project is compared by id, never by path.
+func handoffElsewhere(dir, id, name string) string {
+	same := func(d string) string {
+		if !ident.HasConfig(d) {
+			return ""
+		}
+		if other, err := ident.ProjectID(d); err != nil || other != id {
+			return ""
+		}
+		bound, _ := docsBindings(d)
+		if rel := bound[name]; rel != "" {
+			return filepath.Join(d, filepath.FromSlash(rel))
+		}
+		return d
+	}
+	var starts []string
+	main := ident.MainCheckout(dir)
+	if main != "" {
+		if p := same(ident.ProjectDir(main)); p != "" {
+			return p
+		}
+		starts = append(starts, main)
+	}
+	starts = append(starts, dir)
+	for _, start := range starts {
+		abs, err := filepath.Abs(start)
+		if err != nil {
+			continue
+		}
+		for d := filepath.Dir(abs); d != abs; abs, d = d, filepath.Dir(d) {
+			if p := same(d); p != "" {
+				return p
+			}
+		}
+	}
+	return ""
 }
 
 // metaCmd prints a project meta value (ops/debug; e.g. `meta -p <id> groups`).
