@@ -59,7 +59,7 @@ type DocPushResult struct {
 // has never synced is first looked up among the hub's retained revisions:
 // one equal to a revision is recorded as synced at it, and one equal to
 // none is the checkout's own copy, which is not published until a person
-// chooses (`aimem docs push --force` or `aimem docs pull --force`).
+// chooses (`aimem docs push <name> --force` or `aimem docs pull <name> --force`).
 // Failures never block anything: capture must not fail because a document
 // diverged.
 //

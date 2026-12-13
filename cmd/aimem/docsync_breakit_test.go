@@ -215,8 +215,13 @@ func TestDocJunctionSpellingKeepsOneRecord(t *testing.T) {
 	}
 	// A second record of the same directory, never synced: the sync drops it.
 	// Its file name is the junction spelling's key, as the client writes it:
-	// the cleaned path, case folded, hashed.
-	sum := sha256.Sum256([]byte(strings.ToLower(filepath.Clean(j))))
+	// the path with its links evaluated (which expands an 8.3 name but leaves
+	// the junction), case folded, hashed.
+	jkey := filepath.Clean(j)
+	if real, err := filepath.EvalSymlinks(jkey); err == nil {
+		jkey = real
+	}
+	sum := sha256.Sum256([]byte(strings.ToLower(jkey)))
 	os.WriteFile(filepath.Join(w.root, "docsync", docProject, hex.EncodeToString(sum[:8])+".json"),
 		[]byte(`{"dir":`+strings.ReplaceAll(`"`+j+`"`, `\`, `\\`)+`,"docs":{}}`), 0o600)
 	if dirs := w.c.ReconcileDocs(w.hub, "h", docProject); len(dirs) != 1 {

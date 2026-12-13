@@ -71,8 +71,8 @@ and deliberate simplifications ("we should not overcomplicate" — user):
   hub's retained revisions (sizes from the log, then at most three
   reads): equal to one, it is synced at it; equal to none, it is an own
   copy that is not published or merged until a person runs `aimem docs
-  pull --force` (which saves the replaced text) or `aimem docs push
-  --force`. The lookup runs at the checkpoint and the sync, never at
+  pull <name> --force` (which saves the replaced text) or `aimem docs push
+  <name> --force`. The lookup runs at the checkpoint and the sync, never at
   session start, which keeps its single request.
 
 Companion to DESIGN-shared-docs.md, whose storage contract this
