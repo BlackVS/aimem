@@ -20,6 +20,7 @@ import (
 type revHub struct {
 	revs map[string][]HubDoc // name -> revisions, oldest first
 	puts int
+	logs int // reads of a document's log
 }
 
 func (f *revHub) cur(name string) (HubDoc, bool) {
@@ -79,6 +80,7 @@ func (f *revHub) handler() http.Handler {
 		json.NewEncoder(w).Encode(d)
 	})
 	mux.HandleFunc("GET /v1/projects/{p}/docs/{name}/log", func(w http.ResponseWriter, r *http.Request) {
+		f.logs++
 		rs := f.revs[r.PathValue("name")]
 		if len(rs) == 0 {
 			http.Error(w, `{"error":"no such document"}`, http.StatusNotFound)
@@ -695,5 +697,36 @@ func TestAutoGateMatchesTheCaseTheFilesystemIgnores(t *testing.T) {
 	w.write(d, ".aimem.json", `{"project":"p","hub":"home","docs":["docs/design.md"]}`)
 	if why := w.c.autoGate(d, "docs/design.md"); !strings.Contains(why, "has branch feat checked out") {
 		t.Fatalf("the file in another case reads as untracked: %q", why)
+	}
+}
+
+// A new document written on a feature branch, which the hub has never
+// held: held, said once, and later runs ask the hub nothing for that text.
+func TestNewDocumentOnAFeatureBranchIsSaidOnce(t *testing.T) {
+	w := newGateWorld(t)
+	d := w.clone("co", "p", "", "feat")
+	w.write(d, "docs/DESIGN.md", "a new design on feat\n")
+	res := w.auto(d, "p")
+	if ge := gateErr(res); ge == nil || res[0].Withheld || w.revCount() != 0 {
+		t.Fatalf("first run: %+v (revisions %d)", res, w.revCount())
+	}
+	logs := w.hub.logs
+	for i := 0; i < 3; i++ {
+		if res := w.auto(d, "p"); gateErr(res) == nil || !res[0].Withheld {
+			t.Fatalf("run %d not withheld: %+v", i+2, res)
+		}
+	}
+	if w.hub.logs != logs || w.revCount() != 0 {
+		t.Fatalf("later runs asked the hub %d time(s); revisions %d", w.hub.logs-logs, w.revCount())
+	}
+	w.write(d, "docs/DESIGN.md", "a second draft\n")
+	if res := w.auto(d, "p"); gateErr(res) == nil || res[0].Withheld {
+		t.Fatalf("a new text is not said: %+v", res)
+	}
+	// On the documents branch it is published as a new document.
+	w.git(d, "checkout", "-q", "main")
+	w.write(d, "docs/DESIGN.md", "the design, merged\n")
+	if res := w.auto(d, "p"); len(res) != 1 || res[0].Err != nil || w.revCount() != 1 {
+		t.Fatalf("on main: %+v", res)
 	}
 }

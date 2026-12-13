@@ -262,15 +262,28 @@ func (c *Client) NoteGateLines(projectID, session string) {
 // said already, and records it as said. It is kept beside the checkout's
 // record, never in it, so a skip changes nothing the sync later reads.
 func (c *Client) toldOnce(projectID, dir, name, kind, value string) bool {
-	if !docNamePattern.MatchString(name) {
-		return false
-	}
-	p := filepath.Join(recordDir(c.root, projectID), checkoutKey(dir)+".told."+name+"."+kind)
-	if b, err := os.ReadFile(p); err == nil && string(b) == value {
+	if c.toldAlready(projectID, dir, name, kind, value) {
 		return true
 	}
-	if os.MkdirAll(filepath.Dir(p), 0o700) == nil {
+	if p := c.toldPath(projectID, dir, name, kind); p != "" && os.MkdirAll(filepath.Dir(p), 0o700) == nil {
 		_ = os.WriteFile(p, []byte(value), 0o600)
 	}
 	return false
+}
+
+// toldAlready is toldOnce without recording.
+func (c *Client) toldAlready(projectID, dir, name, kind, value string) bool {
+	p := c.toldPath(projectID, dir, name, kind)
+	if p == "" {
+		return false
+	}
+	b, err := os.ReadFile(p)
+	return err == nil && string(b) == value
+}
+
+func (c *Client) toldPath(projectID, dir, name, kind string) string {
+	if !docNamePattern.MatchString(name) {
+		return ""
+	}
+	return filepath.Join(recordDir(c.root, projectID), checkoutKey(dir)+".told."+name+"."+kind)
 }

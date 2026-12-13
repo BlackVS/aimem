@@ -225,6 +225,14 @@ func (c *Client) publishDocs(projectDir, projectID, hubName, by string, auto boo
 			continue
 		}
 		if !st.synced() {
+			// A held text already said is withheld without a word or a hub
+			// request; otherwise the hub is read first, since a file equal
+			// to a revision it kept is adopted on any branch.
+			why := c.gateWhy(auto, projectDir, rel)
+			if why != "" && c.toldAlready(projectID, projectDir, docName, "pub", h) {
+				out = append(out, DocPushResult{Name: docName, Err: &DocGateError{Name: docName, Reason: why}, Withheld: true})
+				continue
+			}
 			m, err := c.matchRevision(hub, projectID, docName, body)
 			if err != nil {
 				out = c.docFailed(out, hub, docName, err)
@@ -247,8 +255,9 @@ func (c *Client) publishDocs(projectDir, projectID, hubName, by string, auto boo
 				continue
 			}
 			// The hub holds no such document: publish it as a new one.
-			if why := c.gateWhy(auto, projectDir, rel); why != "" {
-				out = append(out, DocPushResult{Name: docName, Err: &DocGateError{Name: docName, Reason: why}})
+			if why != "" {
+				told := c.toldOnce(projectID, projectDir, docName, "pub", h)
+				out = append(out, DocPushResult{Name: docName, Err: &DocGateError{Name: docName, Reason: why}, Withheld: told})
 				continue
 			}
 		} else if auto {

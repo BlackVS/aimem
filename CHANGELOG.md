@@ -51,7 +51,9 @@ currently 28); a binary refuses a database newer than it understands.
 ### Upgrade notes
 
 - A tracked bound document in a checkout that is not on its documents
-  branch stops publishing after the upgrade. Where the documents branch
+  branch stops publishing after the upgrade. That includes a handoff a
+  project commits to git: `docs/SESSION-STATE.md` publishes from any
+  branch only where git does not track it. Where the documents branch
   is not the one `origin/HEAD` names, or the clone has no `origin/HEAD`
   (`git remote set-head origin --auto` sets it), set `"docs_branch"` in
   that checkout's `.aimem.json`.
