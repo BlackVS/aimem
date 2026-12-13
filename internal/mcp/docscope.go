@@ -74,6 +74,9 @@ func (s *srv) docProject(scope string, write bool) (*docScope, error) {
 		return nil, err // an invalid or unreadable binding fails loudly, never routes to the default hub
 	}
 	d.hubName, d.hub = adapter.ResolveHub(d.root, hubName)
+	if d.hub == nil && hubName != "" {
+		return nil, fmt.Errorf("this checkout binds hub %q, which is not configured on this machine (aimem hub add %s <url> <token>); shared documents go to no other hub", hubName, hubName)
+	}
 	if d.hub == nil {
 		return nil, fmt.Errorf("no hub configured - shared documents live on the project's hub; for a bound file, edit it directly and the checkpoint publisher delivers it when a hub is reachable")
 	}

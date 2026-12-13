@@ -77,7 +77,7 @@ func TestUpdateDocDoesNotWriteThroughALink(t *testing.T) {
 			if es, _ := os.ReadDir(outside); len(es) != 1 {
 				t.Fatalf("files appeared outside the checkout: %v", es)
 			}
-			if rev := adapter.NewClient(root).DocSyncRev("projX", "RUNBOOK"); rev != 0 {
+			if rev := adapter.NewClient(root).DocSyncRev("projX", ".", "RUNBOOK"); rev != 0 {
 				t.Fatalf("the sidecar recorded rev %d for a file that was not written", rev)
 			}
 		})

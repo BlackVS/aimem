@@ -280,7 +280,7 @@ Canonical session handoff (docs
 The handoff is shared through the hub without being listed.
 
 ```sh
-aimem docs push
+aimem docs push --all
 ```
 
 ```text
