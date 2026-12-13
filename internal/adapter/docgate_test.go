@@ -688,7 +688,8 @@ func TestAutoGateMatchesTheCaseTheFilesystemIgnores(t *testing.T) {
 	w := newGateWorld(t)
 	w.seed("p")
 	d := w.clone("co", "p", "", "feat")
-	if w.git(d, "config", "--bool", "core.ignorecase") != "true" {
+	// Unset (git config exits 1) on a filesystem that tells case apart.
+	if r, err := gitOut(d, "config", "--bool", "core.ignorecase"); err != nil || r.Out != "true" {
 		t.Skip("this filesystem tells case apart: docs/design.md is another file than docs/DESIGN.md")
 	}
 	w.write(d, ".aimem.json", `{"project":"p","hub":"home","docs":["docs/design.md"]}`)
