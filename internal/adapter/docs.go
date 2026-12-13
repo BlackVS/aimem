@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -254,12 +255,7 @@ func (c *Client) publishDocs(projectDir, projectID, hubName, by string, auto boo
 			// A text an automatic writer already said it leaves alone is
 			// withheld without a word or a hub request until it changes.
 			if why := c.autoGate(projectDir, rel); why != "" {
-				told := st.Gated == h
-				if !told {
-					st.Gated = h
-					rec.Docs[docName] = st
-					changed = true
-				}
+				told := c.toldOnce(projectID, projectDir, docName, "pub", h)
 				out = append(out, DocPushResult{Name: docName, Err: &DocGateError{Name: docName, Reason: why}, Withheld: told})
 				continue
 			}
@@ -479,7 +475,7 @@ func (c *Client) publishDocsQuiet(p *Payload) {
 			c.note("%s", DocNotPublished(p.ProjectID, r))
 		}
 	}
-	c.noteNoGitOnce(p.ProjectID, p.Event.SessionID)
+	c.NoteGateLines(p.ProjectID, p.Event.SessionID)
 }
 
 // gateWhy is autoGate for an automatic writer, and "" for a hand one.
@@ -717,15 +713,9 @@ func (c *Client) ReconcileDocsIn(hub *HubConfig, projectID, dir string) {
 		// the branch's. It is said while the hub holds a newer revision.
 		// Each newer hub revision is said once.
 		if why := c.autoGate(dir, rel); why != "" {
-			st, known := rec.Docs[name]
-			if hd.Rev > st.Rev && st.GatedRev != hd.Rev {
+			if hd.Rev > rec.Docs[name].Rev && !c.toldOnce(projectID, dir, name, "recv", strconv.FormatInt(hd.Rev, 10)) {
 				c.note("aimem: project %s: shared doc %s not updated from the hub's rev %d: %s; `aimem docs pull %s` takes it by hand",
 					projectID, name, hd.Rev, why, name)
-				if known {
-					st.GatedRev = hd.Rev
-					rec.Docs[name] = st
-					changed = true
-				}
 			}
 			continue
 		}

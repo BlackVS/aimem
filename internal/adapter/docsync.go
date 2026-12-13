@@ -61,11 +61,6 @@ type docState struct {
 	// Repeat is the older hub revision the unpublished text Seen equals:
 	// an automatic writer said so once and does not publish it again.
 	Repeat int64 `json:"repeat,omitempty"`
-	// Gated is the text an automatic writer said it leaves alone off the
-	// documents branch, and GatedRev the hub revision the sync said it did
-	// not take there: each is said once.
-	Gated    string `json:"gated,omitempty"`
-	GatedRev int64  `json:"gated_rev,omitempty"`
 }
 
 // synced reports whether this checkout has synced the document.
@@ -654,7 +649,7 @@ func (s *docState) noteUnpublished(hash string) {
 
 // published clears what noteUnpublished counted.
 func (s *docState) published() {
-	s.Since, s.Updates, s.Seen, s.Own, s.Told, s.Repeat, s.Gated = "", 0, "", false, false, 0, ""
+	s.Since, s.Updates, s.Seen, s.Own, s.Told, s.Repeat = "", 0, "", false, false, 0
 }
 
 // DocSaveReplaced keeps a bound file's text that a deliberate pull is about

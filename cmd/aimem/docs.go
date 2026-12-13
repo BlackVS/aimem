@@ -111,6 +111,9 @@ func docsCmd(args []string) error {
 		}
 		c.ReconcileDocsIn(hub, projID, dir)
 		res := c.PublishDocsAuto(dir, projID, hubSel, by)
+		for _, line := range c.GateLines() {
+			fmt.Fprintln(os.Stderr, line)
+		}
 		if len(res) == 0 {
 			if err := hubGone(hubSel); err != nil {
 				return err

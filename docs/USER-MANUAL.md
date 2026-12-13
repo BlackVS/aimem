@@ -241,10 +241,17 @@ the session runs in, or a directory above the checkout (or above its
 main checkout) whose `.aimem.json` names the same project. Then it
 creates nothing and names the path where the project's handoff lives.
 
-**Without git.** Where the `git` program cannot be run, a tracked file
-cannot be told from an untracked one, so the documents move on any
-branch as in v0.22.0, a draft on a feature branch included; a checkpoint
-that moves a document says so, once per session.
+**Without git.** Where the `git` program cannot be run, or git gives no
+answer it can read (a damaged index, a repository it refuses for its
+owner, no answer within two seconds), a tracked file cannot be told from
+an untracked one. The documents then move on any branch as in v0.22.0,
+a draft on a feature branch included, and one line says so and names
+what git answered: once per session at a checkpoint, once a day from
+the periodic sync.
+
+A binding may name a document in another letter case than git tracks
+it; on a filesystem that ignores case (`core.ignorecase`, as git sets it
+on Windows and macOS) it is still the tracked file.
 
 ## Structured collections
 

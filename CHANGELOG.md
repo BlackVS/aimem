@@ -55,8 +55,11 @@ currently 28); a binary refuses a database newer than it understands.
   is not the one `origin/HEAD` names, or the clone has no `origin/HEAD`
   (`git remote set-head origin --auto` sets it), set `"docs_branch"` in
   that checkout's `.aimem.json`.
-- Without a `git` program the documents move on any branch as before; a
-  checkpoint that moves one says so, once per session.
+- Without a `git` program, or where git gives no answer the client can
+  read (a damaged index, a repository it refuses for its owner, no answer
+  within two seconds), the documents move on any branch as before; one
+  line says so and names what git answered, once per session at a
+  checkpoint and once a day from the periodic sync.
 - An older client ignores `"docs_branch"` and `"docs_auto"` and keeps
   publishing as before; upgrade every machine whose checkouts share a
   tracked document. No schema or API change: the hub and the clients can

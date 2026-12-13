@@ -391,6 +391,7 @@ func syncOneHTTP(name string, h *adapter.HubConfig, def string) error {
 				}
 			}
 		}
+		c.NoteGateLines(id, "")
 	}
 
 	// Group config is best-effort in both directions, like the ssh legs:

@@ -1009,7 +1009,9 @@ func hubHandoffNotice() string {
 		if where := handoffElsewhere(dir, id, name); where != "" {
 			return fmt.Sprintf("\n\n--- aimem: this checkout has no %s, and none is created here: the handoff of project %s lives in %s.", rel, id, where)
 		}
-		if why := c.AutoGate(dir, rel); why != "" {
+		why := c.AutoGate(dir, rel)
+		c.NoteGateLines(id, "")
+		if why != "" {
 			return fmt.Sprintf("\n\n--- aimem: this checkout has no %s, and the hub's handoff is not written here: %s; `aimem docs pull %s` takes it by hand.", rel, why, name)
 		}
 		if err := confine.CreateFile(dir, abs, []byte(doc.Body), 0o644); err != nil {

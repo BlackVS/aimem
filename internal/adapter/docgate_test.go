@@ -9,8 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // revHub is a hub that keeps every revision of every document, with the
@@ -351,25 +353,142 @@ func TestAutoPublishWithoutGitIsUnchangedAndSaidOncePerSession(t *testing.T) {
 	w.seed("p")
 	d := w.clone("co", "p", "", "feat")
 	real := gitOut
-	gitOut = func(string, ...string) (string, int, error) { return "", -1, errNoGit }
+	gitOut = func(string, ...string) (gitResult, error) { return gitResult{}, errNoGit }
 	t.Cleanup(func() { gitOut = real })
 	res := w.adoptThenEdit(d, "p")
 	if gateErr(res) != nil || w.revCount() != 2 {
 		t.Fatalf("without git: revisions %d, %+v", w.revCount(), res)
 	}
-	if w.c.noGitLine() == "" {
-		t.Fatal("no line for the run without git")
+	if lines := w.c.GateLines(); len(lines) != 1 || !strings.Contains(lines[0], "git cannot be run here") {
+		t.Fatalf("the line for the run without git: %q", lines)
 	}
 	log := filepath.Join(w.c.root, "adapter.log")
 	count := func() int { b, _ := os.ReadFile(log); return strings.Count(string(b), "git cannot be run here") }
-	w.c.noteNoGitOnce("p", "s1")
-	w.c.noteNoGitOnce("p", "s1")
+	again := func(session string) {
+		w.c.gateFor().couldNotTell(d, "docs/DESIGN.md", errNoGit)
+		w.c.NoteGateLines("p", session)
+	}
+	again("s1")
+	again("s1")
 	if n := count(); n != 1 {
 		t.Fatalf("said %d times in one session", n)
 	}
-	w.c.noteNoGitOnce("p", "s2")
+	again("s2")
 	if n := count(); n != 2 {
 		t.Fatalf("a new session was not told: %d", n)
+	}
+}
+
+// D1 of the architect's break-it: git runs but gives no answer the gate
+// can read. ls-files means "not tracked" only by exit 1; any other answer,
+// and a git that does not answer in time, is "git could not tell": the
+// file moves as before (the no-git rule), and the line names what git
+// answered. Each row with a real git, or a stand-in that sleeps.
+func TestAutoGateWhenGitCannotTell(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, w *gateWorld, d string)
+		want  string // in the line
+	}{
+		{"a truncated index", func(t *testing.T, w *gateWorld, d string) {
+			if err := os.WriteFile(filepath.Join(d, ".git", "index"), []byte("DIRC\x00\x00"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "git ls-files exited 128"},
+		{"a repository git refuses for its owner", func(t *testing.T, w *gateWorld, d string) {
+			empty := filepath.Join(t.TempDir(), "gitconfig")
+			os.WriteFile(empty, nil, 0o644)
+			t.Setenv("GIT_CONFIG_GLOBAL", empty)
+			t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+			t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+		}, "dubious ownership"},
+		{"a git that does not answer in time", func(t *testing.T, w *gateWorld, d string) {
+			self, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			bin := t.TempDir()
+			name := "git"
+			if runtime.GOOS == "windows" {
+				name = "git.exe"
+			}
+			b, err := os.ReadFile(self)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(bin, name), b, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("AIMEM_TEST_GIT_STANDIN", "sleep")
+			old := gitTimeout
+			gitTimeout = 500 * time.Millisecond
+			t.Cleanup(func() { gitTimeout = old })
+		}, "did not answer within"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newGateWorld(t)
+			w.seed("p")
+			d := w.clone("co", "p", "", "feat")
+			w.auto(d, "p") // adopts rev 1 while git still answers
+			w.write(d, "docs/DESIGN.md", "draft\n")
+			tc.setup(t, w, d)
+			w.c = NewClient(w.c.root)
+			res := w.c.PublishDocsAuto(d, "p", "home", "h/auto")
+			if gateErr(res) != nil || w.revCount() != 2 {
+				t.Fatalf("not moved as before: revisions %d, %+v", w.revCount(), res)
+			}
+			lines := w.c.GateLines()
+			if len(lines) != 1 || !strings.Contains(lines[0], "git could not tell whether docs/DESIGN.md") || !strings.Contains(lines[0], tc.want) {
+				t.Fatalf("the line does not say what git answered (%q): %q", tc.want, lines)
+			}
+			w.c.NoteGateLines("p", "s1")
+			w.c.gateFor().lines = lines
+			w.c.NoteGateLines("p", "s1")
+			b, _ := os.ReadFile(filepath.Join(w.c.root, "adapter.log"))
+			if n := strings.Count(string(b), "git could not tell"); n != 1 {
+				t.Fatalf("said %d times in one session", n)
+			}
+		})
+	}
+}
+
+// symbolic-ref with -q exits 1 for a ref that is not symbolic; any other
+// code is git failing to tell, never a detached HEAD.
+func TestBranchOfReadsOnlyOneAsNotSymbolic(t *testing.T) {
+	real := gitOut
+	t.Cleanup(func() { gitOut = real })
+	answers := map[string]gitResult{}
+	gitOut = func(dir string, args ...string) (gitResult, error) { return answers[args[len(args)-1]], nil }
+	answers["HEAD"] = gitResult{Code: 1}
+	answers["refs/remotes/origin/HEAD"] = gitResult{Code: 0, Out: "origin/main"}
+	if st := branchOf("top", ""); st.err != nil || st.branch != "" || st.docs != "main" {
+		t.Fatalf("detached: %+v", st)
+	}
+	answers["HEAD"] = gitResult{Code: 128, Stderr: "fatal: not a git repository"}
+	if st := branchOf("top", ""); st.err == nil || !strings.Contains(st.err.Error(), "exited 128: fatal: not a git repository") {
+		t.Fatalf("an error read as a branch state: %+v", st)
+	}
+	answers["HEAD"] = gitResult{Code: 0, Out: "feat"}
+	answers["refs/remotes/origin/HEAD"] = gitResult{Code: 129}
+	if st := branchOf("top", ""); st.err == nil {
+		t.Fatalf("an error read as no origin/HEAD: %+v", st)
+	}
+}
+
+// One run can serve two bindings under one git checkout (a nested binding
+// of another project): each is gated by its own "docs_branch".
+func TestAutoGateCacheKeysTheDocumentsBranch(t *testing.T) {
+	w := newGateWorld(t)
+	d := w.clone("co", "p", "", "feat")
+	sub := filepath.Join(d, "sub")
+	w.write(sub, ".aimem.json", `{"project":"q","hub":"home","docs":["../docs/DESIGN.md"],"docs_branch":"feat"}`)
+	if why := w.c.autoGate(d, "docs/DESIGN.md"); why == "" {
+		t.Fatal("the outer binding on feat is not gated")
+	}
+	if why := w.c.autoGate(sub, "../docs/DESIGN.md"); why != "" {
+		t.Fatalf("the binding whose documents branch is feat is gated: %s", why)
 	}
 }
 
@@ -505,5 +624,75 @@ func TestAutoPublishGatesARelativeCheckoutDir(t *testing.T) {
 	w.c.ReconcileDocsIn(w.hubCfg, "p", ".")
 	if got := w.read(d); got != "draft\n" {
 		t.Fatalf("the sync from \".\" wrote %q", got)
+	}
+}
+
+// D2 of the architect's break-it: a checkout on a feature branch that
+// never synced the tracked document hears of each newer hub revision once,
+// and the skip writes nothing into its record, so a later return to the
+// documents branch is received as v0.22.0 receives it.
+func TestSyncSaysEachRevisionOnceToANeverSyncedCheckout(t *testing.T) {
+	w := newGateWorld(t)
+	w.seed("p")
+	y := w.clone("y", "p", "", "feat")
+	x := w.clone("x", "p", "", "")
+	w.c.DocSyncRecord("p", x, "DESIGN", 1, hashBody([]byte("v1\n")))
+	w.write(x, "docs/DESIGN.md", "v2 from main\n")
+	if res := w.auto(x, "p"); len(res) != 1 || res[0].Rev != 2 {
+		t.Fatalf("x publishes: %+v", res)
+	}
+	log := filepath.Join(w.c.root, "adapter.log")
+	said := func() int {
+		b, _ := os.ReadFile(log)
+		return strings.Count(string(b), "not updated from the hub's rev")
+	}
+	for i := 0; i < 3; i++ {
+		w.c = NewClient(w.c.root)
+		w.c.ReconcileDocsIn(w.hubCfg, "p", y)
+	}
+	if n := said(); n != 1 {
+		t.Fatalf("rev 2 said %d times", n)
+	}
+	if st := w.c.DocSyncOf("p", y, "DESIGN"); st.Known {
+		t.Fatalf("the skip wrote a record entry: %+v", st)
+	}
+	if got := w.read(y); got != "v1\n" {
+		t.Fatalf("Y's file on feat: %q", got)
+	}
+	// A newer revision is said again, once.
+	w.write(x, "docs/DESIGN.md", "v3 from main\n")
+	w.auto(x, "p")
+	for i := 0; i < 2; i++ {
+		w.c = NewClient(w.c.root)
+		w.c.ReconcileDocsIn(w.hubCfg, "p", y)
+	}
+	if n := said(); n != 2 {
+		t.Fatalf("rev 3 not said once: %d lines", n)
+	}
+	// Back on the documents branch: received as before (adopted at the
+	// revision the file equals, then fast-forwarded).
+	w.git(y, "checkout", "-q", "main")
+	for i := 0; i < 2; i++ {
+		w.c = NewClient(w.c.root)
+		w.c.PublishDocsAuto(y, "p", "home", "h/auto")
+		w.c.ReconcileDocsIn(w.hubCfg, "p", y)
+	}
+	if got := w.read(y); got != "v3 from main\n" || w.revCount() != 3 {
+		t.Fatalf("on main: file %q, revisions %d", got, w.revCount())
+	}
+}
+
+// R1 of the architect's break-it: on a filesystem that ignores case the
+// binding may name the tracked file in another case; it is still tracked.
+func TestAutoGateMatchesTheCaseTheFilesystemIgnores(t *testing.T) {
+	w := newGateWorld(t)
+	w.seed("p")
+	d := w.clone("co", "p", "", "feat")
+	if w.git(d, "config", "--bool", "core.ignorecase") != "true" {
+		t.Skip("this filesystem tells case apart: docs/design.md is another file than docs/DESIGN.md")
+	}
+	w.write(d, ".aimem.json", `{"project":"p","hub":"home","docs":["docs/design.md"]}`)
+	if why := w.c.autoGate(d, "docs/design.md"); !strings.Contains(why, "has branch feat checked out") {
+		t.Fatalf("the file in another case reads as untracked: %q", why)
 	}
 }
