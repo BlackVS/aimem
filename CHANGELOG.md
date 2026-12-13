@@ -13,6 +13,18 @@ currently 28); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+## [0.22.0] — 2026-12-13
+
+A minor release of the shared-document sync (#486): one sync record per
+checkout instead of one per project, a file the checkout never synced
+adopted at the hub's matching revision or held as the checkout's own
+copy, and the docs commands reworked, `aimem docs push` without a name
+included. **No schema changes**: the access schema stays at 12, each
+project's store at 28 and `messages.db` at 8, and nothing changed on the
+hub side. A v0.21.0 hub serves v0.22.0 clients, and the hub and the
+clients can be upgraded in either order. Read the upgrade notes before
+upgrading a machine whose checkouts share documents.
+
 ### Data integrity
 
 - Two checkouts of one project on one machine (two clones, a linked
@@ -168,6 +180,45 @@ currently 28); a binary refuses a database newer than it understands.
   `merge`, `diff` and `rm` now say what that state needs; the unknown-subcommand
   error lists every subcommand; the size notice names the 64 KB a shared
   document should stay under and the hub's 256 KB limit.
+
+### Upgrade notes
+
+- **The record moves to one file per checkout, and an older client does
+  not read it.** At its first sync, checkpoint or docs command, v0.22.0
+  turns the project's record (`<state>/docsync/<project>.json`, with the
+  last checkout in `<project>.dir`) into the record of the checkout it
+  named, under `<state>/docsync/<project>/`, and removes the old files.
+  Every other checkout of the project starts as never synced: its file is
+  adopted at the hub's matching revision, or held as its own copy (below).
+  Do not run a machine on an older aimem after it upgraded. If it is run,
+  nothing is published silently: v0.21.0 finds no record, takes each
+  changed document as diverged, and the hub refuses its publish
+  ("diverged on the hub: rev N ... pull, merge, and push again"; its
+  `docs push` still exits 0). Its sync also writes a merge preview into
+  the checkout (`docs/SESSION-STATE.md.merge`) and an old-format
+  `<project>.dir`. Back on v0.22.0, the next sync removes that preview,
+  keeps the new record, and publishes the edit made meanwhile when the
+  hub has not moved since.
+- **`aimem docs push` without a name no longer publishes.** It lists what
+  it would push and exits 2, also when nothing is pending. Use `aimem
+  docs push --all` for every changed bound document, or `aimem docs push
+  NAME` for one. A script or alias that ran the bare form must change.
+- **The own-copy question.** A bound file that a checkout never synced
+  and that equals none of the revisions the hub kept is not published.
+  Session start says so once, then in one line at each start since when
+  and with how many local updates. The person chooses with one of two
+  commands: `aimem docs pull NAME --force` takes the hub's text, saving
+  this one under the state directory first and printing the path, and
+  `aimem docs push NAME --force` publishes this one over the hub's, which
+  keeps its revision in its history. `aimem docs diff NAME` compares them.
+  A second checkout or a newly cloned workspace whose committed handoff
+  differs from the hub's meets this question after the upgrade.
+- **The MCP tool `update_doc` answers differently for a bound file with
+  local text.** It still updates the hub's document, but it no longer
+  rewrites a bound file that holds text the hub does not have. Its answer
+  then ends "bound file ... was NOT rewritten: it holds local text the hub
+  does not have; run `aimem docs merge NAME` in the checkout to merge the
+  two". An agent that relied on the file being rewritten runs that merge.
 
 ## [0.21.0] — 2026-12-11
 
