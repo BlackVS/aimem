@@ -142,11 +142,12 @@ upgrading a machine whose checkouts share documents.
 
 ### Changed
 
-- A bound file a checkout has never synced is looked up among the
-  revisions the hub kept. One equal to a revision is recorded as synced
-  at it (an older one is then fast-forwarded by the sync), instead of
-  being refused at every checkpoint and given a "base rev 0" preview in
-  which the whole file is one conflict. One equal to none is the
+- A bound file a checkout has never synced is compared with the three
+  newest revisions of the same size that the hub kept. One equal to such
+  a revision is recorded as synced at it (an older one is then
+  fast-forwarded by the sync), instead of being refused at every
+  checkpoint and given a "base rev 0" preview in which the whole file is
+  one conflict. One equal to none of them is the
   checkout's own copy: it is not published, costs no hub request while
   neither its text nor the hub's revision changes, and session start
   explains the two choices once, then says
@@ -191,20 +192,27 @@ upgrading a machine whose checkouts share documents.
   Every other checkout of the project starts as never synced: its file is
   adopted at the hub's matching revision, or held as its own copy (below).
   Do not run a machine on an older aimem after it upgraded. If it is run,
-  nothing is published silently: v0.21.0 finds no record, takes each
-  changed document as diverged, and the hub refuses its publish
-  ("diverged on the hub: rev N ... pull, merge, and push again"; its
-  `docs push` still exits 0). Its sync also writes a merge preview into
-  the checkout (`docs/SESSION-STATE.md.merge`) and an old-format
-  `<project>.dir`. Back on v0.22.0, the next sync removes that preview,
-  keeps the new record, and publishes the edit made meanwhile when the
-  hub has not moved since.
+  v0.21.0 finds no record, and what it does depends on the file's text:
+  - A file that differs from the hub's current revision is refused by
+    the hub as diverged ("diverged on the hub: rev N ... pull, merge, and
+    push again"; its `docs push` still exits 0). Its sync also writes a
+    merge preview into the checkout (`docs/SESSION-STATE.md.merge`) and an
+    old-format `<project>.dir`. Back on v0.22.0, the next sync removes
+    that preview, keeps the new record, and publishes the edit made
+    meanwhile when the hub has not moved since.
+  - A file equal to the hub's current revision is recorded by v0.21.0's
+    next checkpoint as synced at that revision. From then on its
+    checkpoints publish later edits as usual, with no notice. Back on
+    v0.22.0, the sync takes up the revision the older client published.
 - **`aimem docs push` without a name no longer publishes.** It lists what
   it would push and exits 2, also when nothing is pending. Use `aimem
   docs push --all` for every changed bound document, or `aimem docs push
   NAME` for one. A script or alias that ran the bare form must change.
-- **The own-copy question.** A bound file that a checkout never synced
-  and that equals none of the revisions the hub kept is not published.
+- **The own-copy question.** A bound file that a checkout never synced is
+  compared with the hub's revisions of its document: the three newest
+  ones of the same size. A file equal to one of them is recorded as
+  synced at that revision. A file equal to none of them, one equal to a
+  revision older than those three included, is not published.
   Session start says so once, then in one line at each start since when
   and with how many local updates. The person chooses with one of two
   commands: `aimem docs pull NAME --force` takes the hub's text, saving
@@ -212,7 +220,9 @@ upgrading a machine whose checkouts share documents.
   `aimem docs push NAME --force` publishes this one over the hub's, which
   keeps its revision in its history. `aimem docs diff NAME` compares them.
   A second checkout or a newly cloned workspace whose committed handoff
-  differs from the hub's meets this question after the upgrade.
+  differs from the hub's meets this question after the upgrade. A bound
+  file whose document name the hub does not hold is not asked about: the
+  next checkpoint publishes it as the document's first revision.
 - **The MCP tool `update_doc` answers differently for a bound file with
   local text.** It still updates the hub's document, but it no longer
   rewrites a bound file that holds text the hub does not have. Its answer
