@@ -183,14 +183,21 @@ aimem docs list           # names, revisions, writers, local/hub state
 aimem docs sync           # reconcile NOW instead of waiting for the
                           #   periodic sync: fast-forward newer hub revs,
                           #   auto-apply clean merges, push local changes;
-                          #   conflicts drop a <file>.merge preview
-aimem docs push [name]    # publish the local file (refuses on conflict)
+                          #   conflicts leave a merge preview under the
+                          #   state directory (session start names it)
+aimem docs push <name>    # publish the local file (refuses on conflict;
+                          #   --force publishes over the hub's revision)
+aimem docs push --all     # publish every changed bound file; without a
+                          #   name or --all, push lists and exits 2
 aimem docs pull [name]    # fetch the hub copy (refuses to clobber local edits)
 aimem docs diff [name]    # local vs hub
 aimem docs merge <name>   # three-way merge vs the last-synced revision:
                           #   clean parts apply, overlaps become <<<<<<<
                           #   markers to resolve, then push
-aimem docs log  [name]    # recent revisions
+aimem docs log  <name>    # every revision the hub kept, newest first;
+                          #   -n N shows the N newest. Each names its
+                          #   writer: host/client, @ the checkout's key,
+                          #   s: the session where there is one
 aimem docs rm   <name>    # retire (tombstone; --force required)
 ```
 
@@ -200,6 +207,60 @@ this machine last saw. The periodic sync (~10 min) reconciles bound
 files git-style — `aimem docs sync` runs the same reconcile on demand.
 The console's Docs tab does the same over the web, including revision
 history and restore.
+
+**Which checkout publishes.** A bound document that git tracks (a design
+document committed to the repository) moves between the hub and a
+checkout automatically only while that checkout has the documents branch
+checked out: the `"docs_branch"` field of `.aimem.json`, or else the
+branch `origin/HEAD` names. On any other branch, and on a detached HEAD,
+a checkpoint, the periodic sync and `aimem docs sync` neither publish the
+file nor update it from the hub, and say so in one line naming the
+document, the branch and the documents branch: a draft on a feature
+branch stays the branch's. The checkpoint and the periodic sync say it
+once for each text or hub revision; `aimem docs sync`, run by a person,
+lists every document it holds back, in either direction, on every run,
+and never reports the documents in sync while it holds one. Where the documents branch cannot be told (no
+`"docs_branch"` and no `origin/HEAD`), a tracked document is not moved
+automatically either. The handoff, tracked or not, and any untracked
+bound file move as before, on any branch, and so does every document in
+a checkout outside git. The handoff is the bound document named
+`SESSION-STATE`, however its file is bound: it is session state, which
+sessions on feature branches hand over between them. In a project that
+commits its handoff, the periodic sync therefore writes the hub's text
+into the tracked file on any branch, and git shows the file as modified
+there, as before. The hand commands are never held back: `aimem docs
+push <name>` publishes and `aimem docs pull <name>` takes the hub's text
+on any branch.
+
+An automatic writer also does not publish a text equal to an older
+revision the hub kept (a checkout that went back to an earlier text):
+it says so once, and `aimem docs push <name>` publishes it if that is
+meant.
+
+`"docs_auto": false` in `.aimem.json` turns automatic publishing off for
+the checkout: no checkpoint, sync or session start publishes, updates or
+creates its bound documents, and the hand commands still work. The file
+is per checkout (`.aimem.json` is usually not committed), so set the
+switch in every checkout that should not publish.
+
+**Where a session creates a missing handoff.** Session start creates a
+missing handoff from the hub's, unless another binding of the same
+project governs the checkout: the main checkout of the linked worktree
+the session runs in, or a directory above the checkout (or above its
+main checkout) whose `.aimem.json` names the same project. Then it
+creates nothing and names the path where the project's handoff lives.
+
+**Without git.** Where the `git` program cannot be run, or git gives no
+answer it can read (a damaged index, a repository it refuses for its
+owner, no answer within two seconds), a tracked file cannot be told from
+an untracked one. The documents then move on any branch as in v0.22.0,
+a draft on a feature branch included, and one line says so and names
+what git answered: once per session at a checkpoint, once a day from
+the periodic sync.
+
+A binding may name a document in another letter case than git tracks
+it; on a filesystem that ignores case (`core.ignorecase`, as git sets it
+on Windows and macOS) it is still the tracked file.
 
 ## Structured collections
 

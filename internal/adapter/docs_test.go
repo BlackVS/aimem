@@ -113,9 +113,10 @@ func TestPublishDocsLifecycle(t *testing.T) {
 		t.Fatalf("conflicted doc not retried: puts %d->%d, %+v", before, fake.puts, res)
 	}
 
-	// No hub configured for the binding: silent no-op.
+	// No hub configured for the binding: silent no-op. The checkpoint of
+	// an unbound checkout carries "" (the binding as it is).
 	os.Remove(filepath.Join(root, "hub.json"))
-	if res := c.PublishDocs(proj, "projX", "home", "host/test"); res != nil {
+	if res := c.PublishDocs(proj, "projX", "", "host/test"); res != nil {
 		t.Fatalf("publish without hub: %+v", res)
 	}
 }
@@ -257,6 +258,7 @@ func TestReconcileDocs(t *testing.T) {
 	}
 	proj := t.TempDir()
 	os.MkdirAll(filepath.Join(proj, "docs"), 0o755)
+	os.WriteFile(filepath.Join(proj, ".aimem.json"), []byte(`{"project":"projR"}`), 0o644)
 	file := filepath.Join(proj, "docs", "SESSION-STATE.md")
 	os.WriteFile(file, []byte("a\nb\nc\n"), 0o644)
 	c := NewClient(root)
@@ -266,33 +268,33 @@ func TestReconcileDocs(t *testing.T) {
 	if res := c.PublishDocs(proj, "projR", "home", "h/t"); len(res) != 1 || res[0].Err != nil {
 		t.Fatalf("seed publish: %+v", res)
 	}
-	if c.DocDir("projR") == "" {
-		t.Fatal("publisher did not record the project dir")
+	if dirs := c.DocDirs("projR"); len(dirs) != 1 || !sameDir(dirs[0], proj) {
+		t.Fatalf("publisher did not record the checkout: %v", dirs)
 	}
 	history[1] = "a\nb\nc\n"
 
 	// FAST-FORWARD: console edits rev 2; local unchanged -> file follows.
 	fake.docs["SESSION-STATE"] = store.Doc{Name: "SESSION-STATE", Body: "a\nB2\nc\n", Rev: 2, UpdatedBy: "console"}
-	c.ReconcileDocs(hub, "projR")
+	c.ReconcileDocs(hub, "home", "projR")
 	if got, _ := os.ReadFile(file); string(got) != "a\nB2\nc\n" {
 		t.Fatalf("fast-forward did not apply: %q", got)
 	}
-	if c.DocSyncRev("projR", "SESSION-STATE") != 2 {
-		t.Fatalf("sidecar not rebased: %d", c.DocSyncRev("projR", "SESSION-STATE"))
+	if c.DocSyncRev("projR", proj, "SESSION-STATE") != 2 {
+		t.Fatalf("sidecar not rebased: %d", c.DocSyncRev("projR", proj, "SESSION-STATE"))
 	}
 	history[2] = "a\nB2\nc\n"
 
 	// CLEAN MERGE: hub rev 3 changes the tail, local changes the head.
 	fake.docs["SESSION-STATE"] = store.Doc{Name: "SESSION-STATE", Body: "a\nB2\nC3\n", Rev: 3, UpdatedBy: "console"}
 	os.WriteFile(file, []byte("A-local\nB2\nc\n"), 0o644)
-	c.ReconcileDocs(hub, "projR")
+	c.ReconcileDocs(hub, "home", "projR")
 	if got, _ := os.ReadFile(file); string(got) != "A-local\nB2\nC3\n" {
 		t.Fatalf("clean merge result: %q", got)
 	}
 	// Sidecar rebased onto rev 3 with the HUB body's hash, so PublishDocs
 	// pushes the merged file - the sync loop's next step.
-	if c.DocSyncRev("projR", "SESSION-STATE") != 3 {
-		t.Fatalf("merge did not rebase sidecar: %d", c.DocSyncRev("projR", "SESSION-STATE"))
+	if c.DocSyncRev("projR", proj, "SESSION-STATE") != 3 {
+		t.Fatalf("merge did not rebase sidecar: %d", c.DocSyncRev("projR", proj, "SESSION-STATE"))
 	}
 	if res := c.PublishDocs(proj, "projR", "home", "h/t"); len(res) != 1 || res[0].Err != nil || res[0].Rev != 4 {
 		t.Fatalf("merged push: %+v", res)
@@ -303,11 +305,14 @@ func TestReconcileDocs(t *testing.T) {
 	// file untouched, sidecar untouched.
 	fake.docs["SESSION-STATE"] = store.Doc{Name: "SESSION-STATE", Body: "A-local\nB2\nC-hub\n", Rev: 5, UpdatedBy: "console"}
 	os.WriteFile(file, []byte("A-local\nB2\nC-mine\n"), 0o644)
-	c.ReconcileDocs(hub, "projR")
+	c.ReconcileDocs(hub, "home", "projR")
 	if got, _ := os.ReadFile(file); string(got) != "A-local\nB2\nC-mine\n" {
 		t.Fatalf("conflict must not touch the bound file: %q", got)
 	}
-	prev, err := os.ReadFile(file + ".merge")
+	if _, err := os.Stat(file + ".merge"); err == nil {
+		t.Fatal("the preview was written inside the checkout")
+	}
+	prev, err := os.ReadFile(c.DocSyncOf("projR", proj, "SESSION-STATE").Preview)
 	if err != nil || !strings.Contains(string(prev), "<<<<<<<") ||
 		!strings.Contains(string(prev), "C-hub") || !strings.Contains(string(prev), "C-mine") {
 		t.Fatalf("preview missing or wrong: %q err=%v", prev, err)
@@ -315,7 +320,7 @@ func TestReconcileDocs(t *testing.T) {
 	if !strings.Contains(string(prev), "base rev 4") || !strings.Contains(string(prev), "hub rev 5") {
 		t.Fatalf("preview header must name base and hub revs: %q", prev)
 	}
-	if c.DocSyncRev("projR", "SESSION-STATE") != 4 {
-		t.Fatalf("conflict must not rebase sidecar: %d", c.DocSyncRev("projR", "SESSION-STATE"))
+	if c.DocSyncRev("projR", proj, "SESSION-STATE") != 4 {
+		t.Fatalf("conflict must not rebase sidecar: %d", c.DocSyncRev("projR", proj, "SESSION-STATE"))
 	}
 }
