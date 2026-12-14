@@ -109,12 +109,15 @@ func docsCmd(args []string) error {
 				"`aimem docs pull <name>` and `aimem docs push <name>` move a document by hand")
 			return nil
 		}
-		c.ReconcileDocsIn(hub, projID, dir)
+		// Run by a person, it reports every document it holds back, in
+		// either direction, on every run (the owner's decision of
+		// 2026-12-14); "said once" binds the automatic writers only.
+		held := c.ReconcileDocsByHand(hub, projID, dir)
 		res := c.PublishDocsAuto(dir, projID, hubSel, by)
-		for _, line := range c.GateLines() {
+		for _, line := range append(c.GateLines(), held...) {
 			fmt.Fprintln(os.Stderr, line)
 		}
-		if len(res) == 0 {
+		if len(res) == 0 && len(held) == 0 {
 			if err := hubGone(hubSel); err != nil {
 				return err
 			}

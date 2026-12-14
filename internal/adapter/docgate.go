@@ -94,6 +94,16 @@ func (c *Client) gateFor() *docGate {
 	return c.gate
 }
 
+// freshGate forgets what the gate learned about branches, so a phase of a
+// run reads them afresh: a checkout may switch branch between the sync's
+// receive and publish phases. The lines still to be said are kept.
+func (c *Client) freshGate() {
+	if c.gate != nil {
+		c.gate.checkouts = map[string]branchState{}
+		c.gate.icase = map[string]bool{}
+	}
+}
+
 // couldNotTell keeps the line for a file whose place git could not tell:
 // it moves as before, and the run says so (NoteGateLines).
 func (g *docGate) couldNotTell(top, rel string, err error) {

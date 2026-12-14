@@ -803,3 +803,44 @@ func TestHandoffIsExemptFromTheBranchGate(t *testing.T) {
 		})
 	}
 }
+
+// One client serves a whole periodic sync: its receive phase, then its
+// publish phase. A checkout switched to a feature branch between the two
+// is published by what it has checked out then, not by the branch the
+// receive phase read (external review, return 1, B1).
+func TestBranchSwitchBetweenSyncPhasesIsReadAfresh(t *testing.T) {
+	w := newGateWorld(t)
+	w.seed("p")
+	a := w.clone("a", "p", "", "")
+	w.c.DocSyncRecord("p", a, "DESIGN", 1, hashBody([]byte("v1\n")))
+	w.c = NewClient(w.c.root)
+	w.c.ReconcileDocsIn(w.hubCfg, "p", a) // reads main
+	w.git(a, "checkout", "-q", "feat")
+	w.write(a, "docs/DESIGN.md", "a committed draft on feat\n")
+	w.git(a, "commit", "-q", "-am", "draft")
+	res := w.c.PublishDocsAuto(a, "p", "home", "h/sync")
+	if gateErr(res) == nil || w.revCount() != 1 {
+		t.Fatalf("the draft on feat was published by the branch the receive phase read: %+v (revisions %d)", res, w.revCount())
+	}
+}
+
+// The repeat check reads every kept revision of the text's size, not the
+// adoption lookup's newest three (external review, return 1, B2).
+func TestAutoPublishDoesNotRepeatARevisionPastTheThird(t *testing.T) {
+	w := newGateWorld(t)
+	w.seed("p")
+	d := w.clone("co", "p", "", "")
+	w.auto(d, "p") // adopts rev 1
+	for i, body := range []string{"v2\n", "v3\n", "v4\n"} {
+		w.write(d, "docs/DESIGN.md", body)
+		if res := w.auto(d, "p"); len(res) != 1 || res[0].Rev != int64(i+2) {
+			t.Fatalf("%q: %+v", body, res)
+		}
+	}
+	w.write(d, "docs/DESIGN.md", "v1\n")
+	res := w.auto(d, "p")
+	var re *RepeatError
+	if len(res) != 1 || !errors.As(res[0].Err, &re) || re.Rev != 1 || w.revCount() != 4 {
+		t.Fatalf("v1, kept as rev 1 behind three of its size: %+v (revisions %d)", res, w.revCount())
+	}
+}

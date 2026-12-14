@@ -25,8 +25,10 @@ currently 28); a binary refuses a database newer than it understands.
   checked out: `"docs_branch"` in `.aimem.json`, else the branch
   `origin/HEAD` names. Elsewhere the checkpoint, the periodic sync and
   `aimem docs sync` leave it alone and say so in one line naming the
-  document, the branch and the documents branch; `aimem docs push` and
-  `aimem docs pull` move it by hand on any branch. The handoff (the
+  document, the branch and the documents branch: the automatic writers
+  once for each text or hub revision, `aimem docs sync` on every run, and
+  it never says "in sync" while it holds a document back. `aimem docs
+  push` and `aimem docs pull` move it by hand on any branch. The handoff (the
   bound document named `SESSION-STATE`), tracked or not, any untracked
   bound file and a checkout outside git are unchanged: a project that
   commits its handoff still sees the sync write the hub's text into it

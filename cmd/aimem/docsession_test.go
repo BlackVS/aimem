@@ -225,3 +225,74 @@ func TestDocsLogCountAndWriter(t *testing.T) {
 		t.Fatal("-n 0 accepted")
 	}
 }
+
+// `aimem docs sync` run by a person reports the full state on every run
+// (the owner's decision of 2026-12-14, external review return 1, B3 and
+// B4): every document it holds back, in either direction, is listed each
+// time, and it never says "in sync" while one is held. "Said once" binds
+// the automatic writers only.
+func TestDocsSyncByHandListsWhatItHoldsOnEveryRun(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not on PATH")
+	}
+	w := newDocWorld(t)
+	git := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@e", "-c", "core.autocrlf=false", "-C", dir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	const bind = `{"project":"projD","hub":"h","docs":["docs/DESIGN.md"]}`
+	src := filepath.Join(w.base, "src")
+	w.write(src, "docs/DESIGN.md", "v1\n")
+	w.write(src, ".gitignore", ".aimem.json\n")
+	git(src, "init", "-q", "-b", "main")
+	git(src, "add", "-A")
+	git(src, "commit", "-q", "-m", "one")
+	origin := filepath.Join(w.base, "origin.git")
+	git(w.base, "clone", "-q", "--bare", src, origin)
+	main := filepath.Join(w.base, "repo")
+	git(w.base, "clone", "-q", origin, main)
+	w.write(main, ".aimem.json", bind)
+	wt := filepath.Join(w.base, "wt")
+	git(main, "worktree", "add", "-q", "-b", "feat", wt)
+	w.write(wt, ".aimem.json", bind)
+	c := adapter.NewClient(w.root)
+	c.PublishDocsAuto(main, docProject, "h", "main")                     // rev 1
+	adapter.NewClient(w.root).PublishDocsAuto(wt, docProject, "h", "wt") // adopts rev 1
+	w.write(main, "docs/DESIGN.md", "v2 from main\n")
+	adapter.NewClient(w.root).PublishDocsAuto(main, docProject, "h", "main") // rev 2
+
+	t.Chdir(wt)
+	run := func() (string, string) {
+		t.Helper()
+		var errOut string
+		out, err := stdoutOf(t, func() error {
+			e, err := stderrOf(t, func() error { return docsCmd([]string{"sync"}) })
+			errOut = e
+			return err
+		})
+		if err != nil {
+			t.Fatalf("docs sync: %v\n%s%s", err, out, errOut)
+		}
+		return out, errOut
+	}
+	for i := 1; i <= 2; i++ { // the hub's rev 2 held back, the file unchanged
+		out, errOut := run()
+		if strings.Contains(out, "in sync") || !strings.Contains(errOut, "not updated from the hub's rev 2") {
+			t.Fatalf("run %d, held receive:\nstdout %q\nstderr %q", i, out, errOut)
+		}
+	}
+	w.write(wt, "docs/DESIGN.md", "a draft on feat\n")
+	for i := 3; i <= 4; i++ { // and a draft held back from the hub
+		out, errOut := run()
+		if strings.Contains(out, "in sync") || !strings.Contains(errOut, "not updated from the hub's rev 2") ||
+			!strings.Contains(errOut, "DESIGN not published") {
+			t.Fatalf("run %d, held both ways:\nstdout %q\nstderr %q", i, out, errOut)
+		}
+	}
+	if d := w.hubDoc("DESIGN"); d.Rev != 2 {
+		t.Fatalf("the hub moved: rev %d", d.Rev)
+	}
+}

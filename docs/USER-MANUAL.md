@@ -216,7 +216,10 @@ branch `origin/HEAD` names. On any other branch, and on a detached HEAD,
 a checkpoint, the periodic sync and `aimem docs sync` neither publish the
 file nor update it from the hub, and say so in one line naming the
 document, the branch and the documents branch: a draft on a feature
-branch stays the branch's. Where the documents branch cannot be told (no
+branch stays the branch's. The checkpoint and the periodic sync say it
+once for each text or hub revision; `aimem docs sync`, run by a person,
+lists every document it holds back, in either direction, on every run,
+and never reports the documents in sync while it holds one. Where the documents branch cannot be told (no
 `"docs_branch"` and no `origin/HEAD`), a tracked document is not moved
 automatically either. The handoff, tracked or not, and any untracked
 bound file move as before, on any branch, and so does every document in
