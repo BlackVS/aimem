@@ -16,6 +16,12 @@ import (
 // isolation). The fake hubs and services answer on loopback, later than
 // the clients' bounds on a loaded machine, which no test here is about.
 func TestMain(m *testing.M) {
+	// A copy of this binary named git stands in for a git that does not
+	// answer (TestAutoGateWhenGitCannotTell).
+	if os.Getenv("AIMEM_TEST_GIT_STANDIN") == "sleep" {
+		time.Sleep(time.Minute)
+		os.Exit(0)
+	}
 	isolation.ClearInherited()
 	PushTimeout = time.Minute
 	localTimeout = time.Minute

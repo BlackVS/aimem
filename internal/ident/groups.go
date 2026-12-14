@@ -41,6 +41,12 @@ type projectConfig struct {
 	// budget of recalled facts appended to the handoff (0/absent = off).
 	SessionFacts int          `json:"session_facts"`
 	Collections  []ColBinding `json:"collections"` // structured collections this project uses
+	// DocsBranch is the branch a bound document that git tracks is
+	// published from automatically; "" takes the branch origin/HEAD names.
+	DocsBranch string `json:"docs_branch"`
+	// DocsAuto false turns automatic publishing of the bound documents off
+	// in this checkout; absent or true keeps it on.
+	DocsAuto *bool `json:"docs_auto"`
 }
 
 // ColBinding declares one structured collection a project uses
@@ -52,6 +58,23 @@ type ColBinding struct {
 	Name   string `json:"name"`
 	Scope  string `json:"scope"`
 	Render string `json:"render"`
+}
+
+// DocsBranch returns the "docs_branch" field of the .aimem.json governing
+// dir, or "" when it is absent or the file cannot be read.
+func DocsBranch(dir string) string {
+	cfg, err := readConfig(dir)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(cfg.DocsBranch)
+}
+
+// DocsAutoOff reports whether the .aimem.json governing dir sets
+// "docs_auto": false.
+func DocsAutoOff(dir string) bool {
+	cfg, err := readConfig(dir)
+	return err == nil && cfg.DocsAuto != nil && !*cfg.DocsAuto
 }
 
 // SessionFactsBudget reads the opt-in session-start recall budget;
@@ -210,6 +233,10 @@ func ProjectGroups(dir string) ([]string, error) {
 // not need declaring.
 const DefaultDocPath = "docs/SESSION-STATE.md"
 
+// HandoffName is the hub name of the project's handoff: the bound document
+// whose file's base name is SESSION-STATE, however it is bound.
+const HandoffName = "SESSION-STATE"
+
 // ProjectDocs returns the project-relative paths of the files bound as
 // shared documents: the default handoff when present, plus any declared in
 // .aimem.json, relative to ProjectDir(dir), not to dir. Paths must stay
@@ -240,6 +267,14 @@ func ProjectDocs(dir string) []string {
 		out = append(out, p)
 	}
 	return out
+}
+
+// HandoffBound reports whether the checkout dir binds the default handoff
+// once the file exists: every checkout except one whose .aimem.json opts
+// out of all bindings with an empty "docs" list.
+func HandoffBound(dir string) bool {
+	cfg, err := readConfig(dir)
+	return err != nil || cfg.Docs == nil || len(cfg.Docs) > 0
 }
 
 // checkoutRel cleans a path declared in .aimem.json to slash form and

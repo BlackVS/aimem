@@ -108,3 +108,18 @@ func TestCheckHandoffFailsForAHandoffBehindALink(t *testing.T) {
 		}
 	}
 }
+
+// A checkout that binds its handoff to another file of that name gets no
+// template at the default path, which would bind first and strand it.
+func TestCheckHandoffKeepsADeclaredHandoff(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, ".aimem.json"), `{"project":"p","docs":["notes/SESSION-STATE.md"]}`)
+	write(t, filepath.Join(dir, "notes", "SESSION-STATE.md"), "# the declared handoff\n")
+	f := checkHandoff(dir, true)
+	if f.Level != "ok" || f.Repaired || !strings.Contains(f.Detail, "notes/SESSION-STATE.md") {
+		t.Fatalf("the finding: %+v", f)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "docs", "SESSION-STATE.md")); err == nil {
+		t.Fatal("a template was created over the declared handoff")
+	}
+}

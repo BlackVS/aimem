@@ -13,6 +13,281 @@ currently 28); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Data integrity
+
+- A shared document that git tracks was published by a checkpoint in
+  any checkout that bound it, on any branch, and the periodic sync wrote
+  the hub's text into every such checkout: a draft on a feature branch
+  in a linked worktree reached the hub, and the next sync fast-forwarded
+  it into the main checkout, where git then showed the file as modified.
+  A bound file that git tracks now moves between the hub and a checkout
+  automatically only while that checkout has the documents branch
+  checked out: `"docs_branch"` in `.aimem.json`, else the branch
+  `origin/HEAD` names. Elsewhere the checkpoint, the periodic sync and
+  `aimem docs sync` leave it alone and say so in one line naming the
+  document, the branch and the documents branch: the automatic writers
+  once for each text or hub revision, `aimem docs sync` on every run, and
+  it never says "in sync" while it holds a document back. `aimem docs
+  push` and `aimem docs pull` move it by hand on any branch. The handoff (the
+  bound document named `SESSION-STATE`), tracked or not, any untracked
+  bound file and a checkout outside git are unchanged: a project that
+  commits its handoff still sees the sync write the hub's text into it
+  on any branch.
+  An edited file still gets a conflict preview and is never overwritten.
+- An automatic writer no longer publishes a text equal to an older
+  revision the hub kept; it says so once, and `aimem docs push` publishes
+  it when that is meant.
+- Session start no longer creates a missing handoff in a checkout that
+  another binding of the same project governs (the main checkout of its
+  linked worktree, or a directory above it with a `.aimem.json` of the
+  same project); it names the path of the project's handoff instead.
+
+### Added
+
+- `"docs_auto": false` in `.aimem.json` turns automatic publishing of
+  the bound documents off for that checkout; the file is per checkout,
+  so set it in each checkout that should not publish.
+- `aimem docs log <name> -n N` shows the N newest revisions; without it
+  every revision the hub kept is shown. A revision's writer now names the
+  checkout (`@` and its record key) and the session (`s:`) as well as
+  `host/client`, so two checkouts of one machine are told apart. The hub
+  stores the label as text; nothing reads it but people.
+
+### Upgrade notes
+
+- A tracked bound document in a checkout that is not on its documents
+  branch stops publishing after the upgrade; the handoff is not one of
+  them. Where the documents branch
+  is not the one `origin/HEAD` names, or the clone has no `origin/HEAD`
+  (`git remote set-head origin --auto` sets it), set `"docs_branch"` in
+  that checkout's `.aimem.json`.
+- Without a `git` program, or where git gives no answer the client can
+  read (a damaged index, a repository it refuses for its owner, no answer
+  within two seconds), the documents move on any branch as before; one
+  line says so and names what git answered, once per session at a
+  checkpoint and once a day from the periodic sync.
+- An older client ignores `"docs_branch"` and `"docs_auto"` and keeps
+  publishing as before; upgrade every machine whose checkouts share a
+  tracked document. No schema or API change: the hub and the clients can
+  be upgraded in either order.
+
+## [0.22.0] — 2026-12-13
+
+A minor release of the shared-document sync (#486): one sync record per
+checkout instead of one per project, a file the checkout never synced
+adopted at the hub's matching revision or held as the checkout's own
+copy, and the docs commands reworked, `aimem docs push` without a name
+included. **No schema changes**: the access schema stays at 12, each
+project's store at 28 and `messages.db` at 8, and nothing changed on the
+hub side. A v0.21.0 hub serves v0.22.0 clients, and the hub and the
+clients can be upgraded in either order. Read the upgrade notes before
+upgrading a machine whose checkouts share documents.
+
+### Data integrity
+
+- Two checkouts of one project on one machine (two clones, a linked
+  worktree with its own `.aimem.json`, or a nested directory with one)
+  shared one shared-document record, so a checkpoint in one checkout
+  published its file against the revision another checkout had synced,
+  and the hub accepted it: a stale committed handoff could replace a
+  newer one with no notice. Each checkout now keeps its own record under
+  `<state>/docsync/<project>/`, and the periodic sync reconciles every
+  recorded checkout instead of the last one a checkpoint ran in. The
+  record of the project from an older version becomes the record of the
+  checkout it last named; every other checkout starts as never synced.
+  A directory inside a checkout that binds the same document of the same
+  project is refused on both sides until one binding is removed. Two
+  spellings of one checkout (a Windows junction, which is not resolved)
+  share one record: the checkout takes the other spelling's record over,
+  and the sync drops a second record of the same directory. A recorded
+  checkout that is missing (an unmounted volume, a renamed parent) keeps
+  its record and its sync base for 30 days and is skipped meanwhile.
+- A file `aimem docs merge` left with conflict markers was fast-forwarded
+  by the next sync once the hub moved on, losing the local side of the
+  conflict, and once one of its conflicts was resolved the next
+  checkpoint published the remaining markers to every machine. While such
+  a file still holds a line beginning `<<<<<<< local (` or `>>>>>>> hub
+  rev `, it is now neither published by the checkpoint or the sync nor
+  merged by the sync, `aimem docs push NAME` refuses it (`--force`
+  publishes it as it is), and session start names the first such line.
+  Only a file `docs merge` left with markers is scanned, so a document
+  that quotes such lines publishes as before. The flag belongs to the
+  file, not to one hub's record entry: a checkout moved to another hub
+  keeps it, so such a file is published to no hub and is not created on
+  a hub that lacks the document.
+- The checkpoint, the sync and the docs commands each read a checkout's
+  record, may wait on the hub, and write it back; a write could undo what
+  another one recorded meanwhile, such as a merge's markers and base. A
+  write now changes only the documents its writer changed, under a short
+  lock on the record that is never held across a hub request. Session
+  start, `aimem docs push NAME`, `aimem docs pull` and a clean `aimem docs
+  merge` write their record entry only if it is still the one they read
+  before their hub request.
+- The sync, `aimem docs pull`, `aimem docs merge`, `aimem handoff compact`
+  and the MCP `update_doc` tool wrote a bound file after their hub
+  requests without looking at it again, so an edit saved meanwhile was
+  lost. Each now writes only while the file still holds the text it read.
+  `update_doc` also no longer rewrites a bound file that holds text the
+  hub does not have; it says so and names `aimem docs merge`.
+- `aimem docs pull` replaced a file `aimem docs merge` left with conflict
+  markers, the only copy of its local side, because its hash was the
+  recorded one. It now refuses, and `--force` saves the text first.
+- With two checkouts of one project bound to different hubs, one hub's
+  periodic sync could publish the other checkout's edit to it. A hub's
+  sync now reconciles and publishes only the checkouts bound to it. A
+  machine still keeps one hub per project, so the periodic sync of the
+  other hub does not reconcile that checkout's documents: its checkpoints
+  publish them to its own hub, and session start and `aimem docs list`
+  there say that the machine's sync runs with another hub and that
+  `aimem docs sync` in the checkout reconciles them.
+- A record entry now names the hub it was synced with, by the hub's URL,
+  so an alias renamed in the hub list is still the same hub. A checkout
+  whose binding moved to another hub reads its documents as never synced
+  there (adopting a revision that hub kept, or asking which text it
+  keeps) instead of publishing with the old hub's revision number, which
+  the new hub accepted when its own number matched. Entries written by
+  an older version name no hub; they are taken as the hub the checkout
+  binds now and named at the next write.
+- A checkout moved to another hub while a push, pull, merge, sync or
+  checkpoint was waiting for the first hub had the first hub's answer
+  recorded for the second, so the second hub could later accept an edit
+  over its own text. Each writer now reads and records for the hub it
+  asked, and records nothing, and writes nothing into the checkout, once
+  the binding names another hub; it says so. A checkpoint or sync that
+  chose its hub before the move publishes nothing; the checkout's next
+  checkpoint publishes to the hub it binds now. `aimem docs push --all`
+  and `aimem docs sync` carry the hub they chose in the same way, the
+  default hub included, and fail naming the hub when the checkout was
+  moved meanwhile to a hub this machine has not configured, or the hub
+  they chose was removed from this machine, instead of reporting that
+  nothing needed publishing.
+- A conflicted `aimem docs merge` wrote the conflict markers into the
+  file before it recorded that the file holds them, and a failed record
+  write went unnoticed, so the file could later be published with its
+  markers. The merge now records the flag first; when the record cannot
+  be written it fails and leaves the file as it was. The docs commands,
+  the checkpoint, the sync and `update_doc` say when a record could not
+  be written.
+- `aimem docs pull` installed a hub answer older than a revision the
+  checkout recorded while the pull waited (a push meanwhile), rolling the
+  file back. Such an answer is now refused, and the pull can be run
+  again.
+- Session start read and created the handoff at `docs/SESSION-STATE.md`
+  even when `.aimem.json` declares another file of that name and the
+  default file is absent, so a declared handoff was shadowed by a new
+  default file and stranded. Session start, the handoff line of `aimem
+  handoff compact` and `aimem doctor`'s handoff check now use the
+  declared file, as the commands and the checkpoint do. The binding
+  notices at session start also appear when the only binding is the
+  absent default handoff.
+- A checkout whose `.aimem.json` cannot be parsed published its documents
+  to the default hub. Its documents now go to no hub: the checkpoint and
+  the sync name the file and keep its record, and the docs commands and
+  the MCP tools refuse. A binding naming a hub this machine has not
+  configured is named at session start and by the docs commands.
+- `aimem docs merge` on a file that already equals the hub's revision
+  could clear the markers another merge had just recorded; it now records
+  only if the entry is still the one it read.
+- With no default handoff file and a declared file of the same document
+  name, `aimem docs list`, `push NAME` and `pull` acted on the default
+  path; they now act on the declared file, as the checkpoint does.
+- A bound file that cannot be read (for a reason other than its absence)
+  was skipped silently, and `aimem docs push --all` reported success. It
+  is now a failed document, and `aimem docs list` says it cannot be read.
+- An old record whose replacement could not be written, whose
+  replacement's state could not be determined, or whose checkout file
+  could not be read, was removed anyway; it is now kept for the next run.
+
+### Changed
+
+- A bound file a checkout has never synced is compared with the three
+  newest revisions of the same size that the hub kept. One equal to such
+  a revision is recorded as synced at it (an older one is then
+  fast-forwarded by the sync), instead of being refused at every
+  checkpoint and given a "base rev 0" preview in which the whole file is
+  one conflict. One equal to none of them is the
+  checkout's own copy: it is not published, costs no hub request while
+  neither its text nor the hub's revision changes, and session start
+  explains the two choices once, then says
+  in one line since when it has not reached the hub and how many local
+  updates it holds. `aimem handoff compact` prints the same line and the
+  hub's current revision, read in one request bounded at 1.5 s (when the
+  hub does not answer in that time it says so), and compacts.
+- A checkout with no handoff gets the hub's at session start, in the one
+  request session start already makes, and a declared document it never
+  had is created at the next sync. A file the checkout synced and then
+  removed is not re-created; session start says how to restore or retire
+  it. Nothing is created or recorded when the hub does not answer.
+- Merge previews are written under the state directory beside the
+  checkout's record, never inside the checkout, so `git add` cannot pick
+  one up; a preview an older version left in the checkout is removed by
+  the next sync when its first line is the preview header.
+- `aimem docs push` without a name lists what it would push and exits 2,
+  also when nothing is pending; `aimem docs push --all` pushes every
+  changed bound document. Every form exits non-zero when a document was
+  not published, an own copy that waits included. `aimem docs push NAME`
+  refuses a nested binding of the same document, as the checkpoint does,
+  and `--force` publishes.
+- `aimem docs pull --force` saves the text it replaces under the state
+  directory first and prints the path.
+- `aimem docs list` lists every binding and marks a file that was never
+  synced, an own copy, unresolved conflict markers, a file removed from
+  the checkout (the default handoff included) and a bound file the hub
+  does not hold. `aimem docs merge` removes a `<file>.merge` in the
+  checkout only when its header shows an older version wrote it. On a
+  removed handoff, a retired document or unresolved markers, `push`,
+  `merge`, `diff` and `rm` now say what that state needs; the unknown-subcommand
+  error lists every subcommand; the size notice names the 64 KB a shared
+  document should stay under and the hub's 256 KB limit.
+
+### Upgrade notes
+
+- **The record moves to one file per checkout, and an older client does
+  not read it.** At its first sync, checkpoint or docs command, v0.22.0
+  turns the project's record (`<state>/docsync/<project>.json`, with the
+  last checkout in `<project>.dir`) into the record of the checkout it
+  named, under `<state>/docsync/<project>/`, and removes the old files.
+  Every other checkout of the project starts as never synced: its file is
+  adopted at the hub's matching revision, or held as its own copy (below).
+  Do not run a machine on an older aimem after it upgraded. If it is run,
+  v0.21.0 finds no record, and what it does depends on the file's text:
+  - A file that differs from the hub's current revision is refused by
+    the hub as diverged ("diverged on the hub: rev N ... pull, merge, and
+    push again"; its `docs push` still exits 0). Its sync also writes a
+    merge preview into the checkout (`docs/SESSION-STATE.md.merge`) and an
+    old-format `<project>.dir`. Back on v0.22.0, the next sync removes
+    that preview, keeps the new record, and publishes the edit made
+    meanwhile when the hub has not moved since.
+  - A file equal to the hub's current revision is recorded by v0.21.0's
+    next checkpoint as synced at that revision. From then on its
+    checkpoints publish later edits as usual, with no notice. Back on
+    v0.22.0, the sync takes up the revision the older client published.
+- **`aimem docs push` without a name no longer publishes.** It lists what
+  it would push and exits 2, also when nothing is pending. Use `aimem
+  docs push --all` for every changed bound document, or `aimem docs push
+  NAME` for one. A script or alias that ran the bare form must change.
+- **The own-copy question.** A bound file that a checkout never synced is
+  compared with the hub's revisions of its document: the three newest
+  ones of the same size. A file equal to one of them is recorded as
+  synced at that revision. A file equal to none of them, one equal to a
+  revision older than those three included, is not published.
+  Session start says so once, then in one line at each start since when
+  and with how many local updates. The person chooses with one of two
+  commands: `aimem docs pull NAME --force` takes the hub's text, saving
+  this one under the state directory first and printing the path, and
+  `aimem docs push NAME --force` publishes this one over the hub's, which
+  keeps its revision in its history. `aimem docs diff NAME` compares them.
+  A second checkout or a newly cloned workspace whose committed handoff
+  differs from the hub's meets this question after the upgrade. A bound
+  file whose document name the hub does not hold is not asked about: the
+  next checkpoint publishes it as the document's first revision.
+- **The MCP tool `update_doc` answers differently for a bound file with
+  local text.** It still updates the hub's document, but it no longer
+  rewrites a bound file that holds text the hub does not have. Its answer
+  then ends "bound file ... was NOT rewritten: it holds local text the hub
+  does not have; run `aimem docs merge NAME` in the checkout to merge the
+  two". An agent that relied on the file being rewritten runs that merge.
+
 ## [0.21.0] — 2026-12-11
 
 A minor release: team roles (architect and reviewer) and review records on

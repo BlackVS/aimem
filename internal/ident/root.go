@@ -88,6 +88,19 @@ func ProjectDir(dir string) string {
 	return d
 }
 
+// MainCheckout returns the main working tree of the linked git worktree
+// that dir belongs to, or "" when dir is in no linked worktree.
+func MainCheckout(dir string) string {
+	top := CheckoutDir(dir)
+	if top == "" {
+		return ""
+	}
+	return mainCheckout(top)
+}
+
+// HasConfig reports whether dir itself holds a .aimem.json file.
+func HasConfig(dir string) bool { return hasConfig(dir) }
+
 func hasConfig(dir string) bool {
 	fi, err := os.Stat(filepath.Join(dir, ".aimem.json"))
 	return err == nil && !fi.IsDir()
