@@ -207,7 +207,8 @@ func TestRemoteMCPTaskToolsUseTheCallersAuthority(t *testing.T) {
 	// public team guidance only, and hidden tools stay hidden when called by
 	// name.
 	names := toolNames(f.rpc(t, f.alice, "tools/list", nil))
-	if len(names) != len(taskSetDefs(false, reservationHolderTools))+len(scopedKnowledgeToolDefs)+len(guidanceToolDefs) {
+	// my_roles is listed; the two taking tools only for a marked user.
+	if len(names) != len(taskSetDefs(false, reservationHolderTools))+len(scopedKnowledgeToolDefs)+len(guidanceToolDefs)+1 {
 		t.Fatalf("ordinary token tool list: %v", names)
 	}
 	// The URL's tools=teams adds the team protocol's 26 work tools; absent
@@ -226,7 +227,7 @@ func TestRemoteMCPTaskToolsUseTheCallersAuthority(t *testing.T) {
 		}
 	}
 	for _, n := range names {
-		if !isTaskTool(n) && !isGuidanceTool(n) && !scopedKnowledgeTools[n] {
+		if !isTaskTool(n) && !isGuidanceTool(n) && !scopedKnowledgeTools[n] && !isRoleTool(n) {
 			t.Fatalf("legacy tool %q exposed to an ordinary token", n)
 		}
 	}
@@ -235,7 +236,7 @@ func TestRemoteMCPTaskToolsUseTheCallersAuthority(t *testing.T) {
 		t.Fatalf("hidden tool by name: %q %v", text, isErr)
 	}
 	// The admin sees everything.
-	if n := len(toolNames(f.rpc(t, f.env, "tools/list", nil))); n != len(toolDefs)+len(taskSetDefs(false, nil))+len(guidanceToolDefs) {
+	if n := len(toolNames(f.rpc(t, f.env, "tools/list", nil))); n != len(toolDefs)+len(taskSetDefs(false, nil))+len(guidanceToolDefs)+1 {
 		t.Fatalf("admin tool list: %d", n)
 	}
 
@@ -463,11 +464,29 @@ func TestFacadeTaskStateListing(t *testing.T) {
 	if !strings.Contains(string(resp), "isError") || !strings.Contains(string(resp), "not enabled") {
 		t.Fatalf("hidden tool called by name: %s", resp)
 	}
+	// A project's review gates are read with its tasks off: listed, and
+	// served by name through the task credential.
+	var gatesPath string
+	off.taskSetup = func() (TaskCallFunc, error) {
+		return func(_ context.Context, method, path string, _ map[string]string, _ []byte) (int, []byte, error) {
+			gatesPath = method + " " + path
+			return 200, []byte(`{"project":"alpha","status":"set","review_gates":{"external_review":"none"}}`), nil
+		}, nil
+	}
+	if out := list(off); !strings.Contains(out, `"project_review_gates"`) || strings.Contains(out, `"project_repository"`) {
+		t.Fatalf("disabled must list the review gates read alone of the task tools: %s", out)
+	}
+	resp = off.handle(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"project_review_gates","arguments":{}}}`))
+	if strings.Contains(string(resp), "isError\":true") || strings.Contains(string(resp), "not enabled") || !strings.Contains(string(resp), "external_review") ||
+		gatesPath != "GET /v1/projects/alpha/review-gates" {
+		t.Fatalf("review gates with tasks off: %s (%s)", resp, gatesPath)
+	}
 	// The probe against a hub.
 	var enabled atomic.Bool
 	var say atomic.Int32 // 0: answer with tasks_enabled; 1: omit it (older hub); 2: 500
 	ts := hubtest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/access/identity" || r.URL.Query().Get("project") != "alpha" {
+		// The project's read, and after a failed one the mark's read without a project.
+		if r.URL.Path != "/v1/access/identity" || (r.URL.Query().Get("project") != "alpha" && r.URL.RawQuery != "") {
 			t.Errorf("unexpected probe: %s %s", r.Method, r.URL)
 		}
 		switch say.Load() {
@@ -845,6 +864,47 @@ func TestMCPProjectRepository(t *testing.T) {
 	text, isErr = toolText(f.rpc(t, f.alice, "tools/call", map[string]any{"name": "project_repository", "arguments": map[string]any{"project": "beta"}}))
 	if !isErr {
 		t.Fatalf("read of an ungranted project: %s", text)
+	}
+}
+
+// project_review_gates reads the project's review gates under the caller's
+// own grant: not set reads as not_set with its note, a set record reads as
+// set, a user without a grant is refused, and the tool has no write.
+func TestMCPProjectReviewGates(t *testing.T) {
+	f := newHub(t)
+	call := func(bearer string, args map[string]any) (string, bool) {
+		return toolText(f.rpc(t, bearer, "tools/call", map[string]any{"name": "project_review_gates", "arguments": args}))
+	}
+	text, isErr := call(f.alice, map[string]any{"project": "alpha"})
+	if isErr || !strings.Contains(text, `"status": "not_set"`) || !strings.Contains(text, "never read it as") || !strings.Contains(text, `"review_gates": null`) {
+		t.Fatalf("not set: %v %s", isErr, text)
+	}
+	req := httptest.NewRequest("PUT", "/v1/projects/alpha/review-gates", strings.NewReader(`{"external_review":"none"}`))
+	req.Header.Set("Authorization", "Bearer "+f.env)
+	rec := httptest.NewRecorder()
+	f.h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("set the review gates: %d %s", rec.Code, rec.Body)
+	}
+	text, isErr = call(f.alice, map[string]any{"project": "alpha"})
+	if isErr || !strings.Contains(text, `"status": "set"`) || !strings.Contains(text, `"external_review": "none"`) {
+		t.Fatalf("granted read: %v %s", isErr, text)
+	}
+	text, isErr = call(f.stranger, map[string]any{"project": "alpha"})
+	if !isErr || strings.Contains(text, "external_review") {
+		t.Fatalf("read without a grant: %v %s", isErr, text)
+	}
+	if text, isErr = call(f.alice, map[string]any{"project": "beta"}); !isErr {
+		t.Fatalf("read of an ungranted project: %s", text)
+	}
+	// The tool takes only the project: a value in the arguments is not a write.
+	text, isErr = call(f.alice, map[string]any{"project": "alpha", "external_review": "required", "external_reviewer": "x"})
+	if !isErr && !strings.Contains(text, `"external_review": "none"`) {
+		t.Fatalf("arguments changed the record: %s", text)
+	}
+	text, _ = call(f.alice, map[string]any{"project": "alpha"})
+	if !strings.Contains(text, `"external_review": "none"`) {
+		t.Fatalf("the record changed through MCP: %s", text)
 	}
 }
 

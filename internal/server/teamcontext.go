@@ -59,12 +59,20 @@ func teamMode(r *http.Request) bool {
 // aicrew is contacted.
 var teamRoutes = append(append([]string{
 	"GET /v1/access/identity",
+	// The member's own team roles (session_context reports them); a
+	// taking is not part of a team conversation.
+	"GET /v1/access/roles",
 	"GET /v1/projects/{p}/tasks",
 	"GET /v1/projects/{p}/tasks/counts",
 	"GET /v1/tasks/{id}",
 	"GET /v1/tasks/{id}/history",
 	"GET /v1/tasks/{id}/comments",
 	"GET /v1/tasks/{id}/comments/{c}",
+	// Review records: any role of a team writes one on a task of a project
+	// granted to the team, also under another's reservation, and reads them.
+	"GET /v1/tasks/{id}/reviews",
+	"POST /v1/tasks/{id}/reviews",
+	"GET /v1/tasks/{id}/reviews/{rid}",
 	"GET /v1/projects/{p}/epics",
 	"GET /v1/projects/{p}/epics/{e}",
 	"GET /v1/projects/{p}/epics/{e}/features",
@@ -72,6 +80,8 @@ var teamRoutes = append(append([]string{
 	// and the process reference and stored set under the same rule
 	// (DESIGN-portable-team-context 1d; the reference for `aimem process pin`).
 	"GET /v1/projects/{p}/repository",
+	// The project's review gates under the same rule (internal/reviewgates).
+	"GET /v1/projects/{p}/review-gates",
 	"GET /v1/projects/{p}/process",
 	"GET /v1/projects/{p}/process/set",
 	// The hub-served skills sets under the same rule (increment 1e).
@@ -365,6 +375,7 @@ func (s *Server) teamContextReport(w http.ResponseWriter, r *http.Request, id Id
 		},
 		"task_read": "granted-projects", "task_write": teamTaskWrite(tc.Role), "projects": projects,
 		"knowledge": "read", "doc_write": teamReportPrefix + "*", "correlation_id": tc.CorrelationID,
+		"may_take_roles": false, // a team conversation never takes a role
 	}
 	if project := r.URL.Query().Get("project"); project != "" {
 		pdb, err := s.reg.OpenExisting(project)

@@ -58,7 +58,19 @@ func (s *Server) listHolds(w http.ResponseWriter, r *http.Request) {
 	s.ok(w, h)
 }
 
+// releaseConversation is an operator's command: rule W4's guard refuses it
+// from an agent's session before anything is read.
 func (s *Server) releaseConversation(w http.ResponseWriter, r *http.Request) {
+	// The refusal names the address only in its normal form, never the
+	// caller's own text.
+	tell := "the conversation is held and that they release it in their own terminal with `aimem conversations release`"
+	if n, err := msgstore.ParseConversation(r.PathValue("conv")); err == nil {
+		addr := msgstore.ConversationAddress(n)
+		tell = addr + " is held and that they release it in their own terminal with `aimem conversations release " + addr + "`"
+	}
+	if !s.operatorOnly(w, r, "releasing a held conversation", tell) {
+		return
+	}
 	db, ok := s.messages(w)
 	if !ok {
 		return
@@ -69,6 +81,7 @@ func (s *Server) releaseConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("conversation released", "conversation", h.Conversation, "bound", h.Bound, "refused", h.Refused)
+	s.waits.signal()
 	s.ok(w, h)
 }
 
@@ -194,6 +207,7 @@ func (s *Server) addParticipant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("participant added", "conversation", c.Address, "name", req.Name, "history", req.History)
+	s.waits.signal()
 	s.ok(w, c)
 }
 
@@ -232,6 +246,7 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) {
 	if !m.Repeated {
 		s.log.Info("message sent", "message", m.Address, "from", m.From, "recipients", len(m.Recipients), "undeliverable", len(m.Undeliverable()))
 	}
+	s.waits.signal()
 	s.ok(w, m)
 }
 
@@ -242,14 +257,36 @@ func (s *Server) deliverMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	var req msgstore.DeliverRequest
 	name, session, err := decodeAgent(w, r, &req, nil)
+	if err == nil {
+		err = validMark("mark", req.Mark)
+	}
 	if err != nil {
 		s.nameError(w, err)
 		return
 	}
+	// A prompt's running is marked before its delivery, so a wake check
+	// that starts once this request has reached the service reads it. A
+	// delivery the store refuses for the session takes back a mark it set
+	// (the session's wait is refused too); one that fails or comes too late
+	// keeps it, since the turn began at the prompt whatever the delivery did.
+	wasRunning := s.turns.running(name, session)
+	if req.Mark == msgstore.MarkRunning {
+		s.turns.set(name, session, msgstore.MarkRunning)
+	}
 	d, err := db.Deliver(name, session, req)
 	if err != nil {
+		var ref *msgstore.Refusal
+		if req.Mark == msgstore.MarkRunning && !wasRunning && errors.As(err, &ref) {
+			s.turns.set(name, session, msgstore.MarkIdle)
+		}
 		s.nameError(w, err)
 		return
+	}
+	// A stop that refused the turn's end sets nothing: the turn goes on,
+	// and the end of its continuation reaches the service only as the
+	// idle of the waiter armed there.
+	if !(req.Point == msgstore.PointStop && d.Refuse && d.Text != "") {
+		s.turns.set(name, session, req.Mark)
 	}
 	s.ok(w, d)
 }

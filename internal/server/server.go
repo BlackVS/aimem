@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -63,9 +64,13 @@ type Server struct {
 	accessClosed bool
 	// msgDB is the messages store (names.go), opened on first use by a
 	// local-only route.
-	msgMu        sync.Mutex
-	msgDB        *msgstore.Store
-	msgClosed    bool
+	msgMu     sync.Mutex
+	msgDB     *msgstore.Store
+	msgClosed bool
+	// waits tells the open wake requests that something changed or that
+	// the service stops (wake.go).
+	waits        waitBoard
+	turns        turnBoard
 	muxOnce      sync.Once
 	mux          http.Handler // route-table handler for in-process task dispatch
 	ordOnce      sync.Once
@@ -140,6 +145,35 @@ func socketPath(root string) string {
 	return filepath.Join(root, "aimem.sock")
 }
 
+// ClientSocketPath is where a client dials the service: SocketPath, except
+// for a client started with none of AIMEM_SOCKET, AIMEM_STATE_DIR and
+// XDG_RUNTIME_DIR (Codex starts its MCP servers with six variables only)
+// while nothing is at <root>/aimem.sock. Then, on Linux, the socket of the
+// account's systemd user unit in /run/user/<uid> is used when it is there
+// and the account's own. Every case that resolved before resolves the same,
+// and the listener never moves (it keeps SocketPath).
+func ClientSocketPath(root string) string {
+	p := clientSocketPath(root)
+	isolation.Require("local socket", p, "set AIMEM_STATE_DIR or AIMEM_SOCKET to a t.TempDir() path")
+	return p
+}
+
+func clientSocketPath(root string) string {
+	p := socketPath(root)
+	if os.Getenv("AIMEM_SOCKET") != "" || os.Getenv("AIMEM_STATE_DIR") != "" || os.Getenv("XDG_RUNTIME_DIR") != "" {
+		return p
+	}
+	// Anything at the root, or an error other than its absence, keeps
+	// the root as before.
+	if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
+		return p
+	}
+	if rs := accountRuntimeSocket(); rs != "" {
+		return rs
+	}
+	return p
+}
+
 // maxSocketPath is the longest Unix socket path every supported platform
 // accepts (sun_path is 104 bytes on macOS and BSD, 108 on Linux, NUL
 // included).
@@ -175,6 +209,10 @@ func (s *Server) Routes() []Route {
 		{"GET", "/v1/access/identity", s.accessIdentity, false},
 		{"POST", "/v1/access/users", s.createAccessUser, true},
 		{"PUT", "/v1/access/users/{id}", s.updateAccessUser, true},
+		{"PUT", "/v1/access/users/{id}/role-taking", s.setRoleTaking, true},
+		{"GET", "/v1/access/roles", s.ownRoles, false},
+		{"POST", "/v1/access/roles/takings", s.takeRole, false},
+		{"DELETE", "/v1/access/roles/takings/{id}", s.endRoleTaking, false},
 		{"POST", "/v1/access/groups", s.createAccessGroup, true},
 		{"PUT", "/v1/access/groups/{g}/members/{u}", s.setAccessMember, true},
 		{"DELETE", "/v1/access/groups/{g}/members/{u}", s.setAccessMember, true},
@@ -190,8 +228,11 @@ func (s *Server) Routes() []Route {
 		{"PUT", strings.TrimPrefix(teamRegisterPattern, "PUT "), s.registerTeam, false},
 		{"GET", strings.TrimPrefix(teamReadAllPattern, "GET "), s.readTeams, false},
 		{"GET", strings.TrimPrefix(teamReadOnePattern, "GET "), s.readTeams, false},
+		{"GET", strings.TrimPrefix(teamRoleHoldersPattern, "GET "), s.readTeamRoleHolders, false},
 		{"GET", strings.TrimPrefix(boardReadPattern, "GET "), s.readBoard, false},
 		{"GET", strings.TrimPrefix(taskReadPattern, "GET "), s.readTaskText, false},
+		{"GET", strings.TrimPrefix(reviewFeedPattern, "GET "), s.readReviewFeed, false},
+		{"GET", strings.TrimPrefix(reviewTaskPattern, "GET "), s.readReviewTask, false},
 		{"GET", "/v1/identity/peers", s.listIdentityPeers, true},
 		{"POST", "/v1/identity/peers", s.registerIdentityPeer, true},
 		{"PUT", "/v1/identity/peers/{service_id}", s.updateIdentityPeer, true},
@@ -211,6 +252,9 @@ func (s *Server) Routes() []Route {
 		{"PUT", "/v1/identity/peers/{service_id}/teams/{team_id}/grants/{project}", s.grantTeamProject, true},
 		{"DELETE", "/v1/identity/peers/{service_id}/teams/{team_id}/grants/{project}", s.revokeTeamProject, true},
 		{"DELETE", "/v1/identity/peers/{service_id}/teams/{team_id}/grant-instances/{instance}", s.revokeTeamInstance, true},
+		{"GET", "/v1/identity/peers/{service_id}/teams/{team_id}/roles", s.listTeamRoles, true},
+		{"PUT", "/v1/identity/peers/{service_id}/teams/{team_id}/roles/{user_id}", s.setTeamRoles, true},
+		{"DELETE", "/v1/identity/peers/{service_id}/teams/{team_id}/roles/{user_id}", s.setTeamRoles, true},
 		{"POST", "/v1/projects/{p}/tasks/{task_id}/reservation/claim", s.reservationMutate(store.ReservationClaim), false},
 		{"POST", "/v1/projects/{p}/tasks/{task_id}/reservation/transfer", s.reservationMutate(store.ReservationTransfer), false},
 		{"POST", "/v1/projects/{p}/tasks/{task_id}/reservation/update", s.reservationMutate(store.ReservationUpdate), false},
@@ -223,6 +267,8 @@ func (s *Server) Routes() []Route {
 		{"GET", "/v1/admin/reservations/{task_id}/recovery", s.recoveryStatus, true},
 		{"GET", "/v1/admin/comments/{id}", s.adminFindComment, true},
 		{"POST", "/v1/admin/comments/{id}/change", s.adminChangeComment, true},
+		{"GET", "/v1/admin/reviews/{rid}", s.adminFindReview, true},
+		{"POST", "/v1/admin/reviews/{rid}/change", s.adminChangeReview, true},
 		{"GET", "/v1/admin/reservations/{task_id}/recovery/receipts/{operation}/{request_key_digest}", s.recoveryReceipts, true},
 		{"GET", "/v1/projects/{p}/tasks", s.listTasks, false},
 		{"GET", "/v1/projects/{p}/tasks/counts", s.countTasks, false},
@@ -234,6 +280,9 @@ func (s *Server) Routes() []Route {
 		{"GET", "/v1/tasks/{id}/comments", s.listTaskComments, false},
 		{"POST", "/v1/tasks/{id}/comments", s.addTaskComment, false},
 		{"GET", "/v1/tasks/{id}/comments/{c}", s.getTaskComment, false},
+		{"GET", "/v1/tasks/{id}/reviews", s.listTaskReviews, false},
+		{"POST", "/v1/tasks/{id}/reviews", s.addTaskReview, false},
+		{"GET", "/v1/tasks/{id}/reviews/{rid}", s.getTaskReview, false},
 		{"PUT", "/v1/tasks/{id}/feature", s.setFeature, false},
 		{"POST", "/v1/tasks/{id}/feature/tasks", s.confirmFeatureTask, false},
 		{"GET", "/v1/projects/{p}/process", s.getProcessRef, false},
@@ -241,6 +290,7 @@ func (s *Server) Routes() []Route {
 		{"GET", strings.TrimPrefix(skillsIndexReadRoute, "GET "), s.getProjectSkills, false},
 		{"GET", strings.TrimPrefix(skillsSetReadRoute, "GET "), s.getProjectSkillsSet, false},
 		{"GET", "/v1/projects/{p}/repository", s.getRepository, false},
+		{"GET", "/v1/projects/{p}/review-gates", s.getReviewGates, false},
 		{"GET", "/v1/projects/{p}/epics", s.listEpics, false},
 		{"POST", "/v1/projects/{p}/epics", s.createEpic, false},
 		{"GET", "/v1/projects/{p}/epics/{e}", s.getEpic, false},
@@ -257,6 +307,7 @@ func (s *Server) Routes() []Route {
 		{"GET", "/v1/skills/{source}", s.getSkillsSet, true},
 		{"PUT", "/v1/skills/{source}", s.putSkillsSet, true},
 		{"PUT", "/v1/projects/{p}/repository", s.putRepository, true},
+		{"PUT", "/v1/projects/{p}/review-gates", s.putReviewGates, true},
 		{"GET", "/v1/projects/{p}/grants", s.getProjectGrants, true},
 		{"GET", "/v1/projects/{p}/teams", s.listTeams, true},
 		{"POST", "/v1/projects/{p}/teams", s.configureTeam, true},
@@ -582,6 +633,12 @@ func (s *Server) pin(w http.ResponseWriter, r *http.Request) {
 	s.ok(w, map[string]any{"id": r.PathValue("id"), "pinned": pinned})
 }
 
+// LocalDeadline bounds the local socket's reads and writes, and the wake
+// request's write past its wait. It is a var only so that test mains whose
+// in-process services the machine may pause can raise it; no request,
+// command or configuration changes it.
+var LocalDeadline = 30 * time.Second
+
 // ListenAndServe serves on the Unix socket until the listener is closed.
 // It manages the clean-shutdown sentinel: removed while running, written on
 // graceful stop by the caller via WriteSentinel.
@@ -610,7 +667,9 @@ func (s *Server) ListenAndServe(root string) (*http.Server, net.Listener, error)
 		ln.Close()
 		return nil, nil, err
 	}
-	srv := &http.Server{Handler: s.localTeamGate(s.LocalHandler()), ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second}
+	srv := &http.Server{Handler: s.localTeamGate(s.LocalHandler()), ReadTimeout: LocalDeadline, WriteTimeout: LocalDeadline, ConnContext: withConn}
+	// A stop ends the open wake requests, which Shutdown would wait for.
+	srv.RegisterOnShutdown(s.waits.stop)
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			s.log.Error("serve", "err", err)
@@ -726,7 +785,7 @@ func (s *Server) authWrapper(token string, next http.Handler) http.Handler {
 			case "proof":
 				s.identityRefuse(w, "credential_scope_forbidden")
 				return
-			case "team_register", "team_read", "board_read", "task_read":
+			case "team_register", "team_read", "board_read", "task_read", "review_read":
 				// Another operation's credential on a team operation's
 				// route: refused and audited under its peer.
 				s.teamOpRefuse(w, r, id.Peer, "peer_forbidden")

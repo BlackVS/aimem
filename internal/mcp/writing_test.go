@@ -13,10 +13,12 @@ var keptTextExempt = map[string]string{
 	"recall_memory": "read", "review_memories": "read", "search_journal": "read", "get_design_doc": "read",
 	"list_docs": "read", "read_doc": "read", "list_records": "read", "get_record": "read",
 	"list_tasks": "read", "search_tasks": "read", "get_task": "read", "get_task_history": "read", "list_task_comments": "read",
-	"get_task_comment": "read", "list_epics": "read", "get_epic": "read", "list_features": "read", "team_members": "read", "project_repository": "read",
+	"get_task_comment": "read", "list_epics": "read", "get_epic": "read", "list_features": "read", "team_members": "read", "project_repository": "read", "project_review_gates": "read",
 	"team_messages": "read", "team_inbox": "read", "team_list": "read", "team_assignment": "read",
 	"team_reserved": "read", "task_reservation_status": "read", "task_reservation_receipt": "read",
-	"process_context": "read", "team_context": "read", writingTool: "read", sessionContextTool: "read",
+	"process_context": "read", "team_context": "read", writingTool: "read", sessionContextTool: "read", myRolesTool: "read", listReviewsTool: "read",
+	// a role taking: ids, a role and a duration, no free text
+	takeRoleTool: "ids, a role and minutes", endRoleTool: "an id only",
 	// writes without free text
 	"forget_memory": "an id only", "confirm_memory": "an id only", "confirm_feature_task": "ids only",
 	"team_heartbeat": "availability state", "team_resume": "a session step", "team_leave": "a session step",
@@ -28,7 +30,7 @@ var keptTextExempt = map[string]string{
 // Every tool any facade lists is classified, and every write tool that
 // stores free text ends with the fixed sentence pointing to writing_rule.
 func TestEveryWriteToolCarriesTheKeptTextNote(t *testing.T) {
-	all := [][]map[string]any{toolDefs, taskToolDefs, scopedKnowledgeToolDefs, onboardToolDefs, processToolDefs, guidanceToolDefs, teamToolList()}
+	all := [][]map[string]any{toolDefs, taskToolDefs, scopedKnowledgeToolDefs, onboardToolDefs, processToolDefs, guidanceToolDefs, teamToolList(), roleToolDefs}
 	seen := map[string]bool{}
 	for _, defs := range all {
 		for _, d := range defs {

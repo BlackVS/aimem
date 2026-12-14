@@ -217,8 +217,33 @@ aimem project show --project my-project
 ```
 
 `--kind` is `github`, `gitea` or `gitlab`. `aimem project show` prints
-the repository, the process, when the hub lacks a required skill the
-warning above, and the readiness checklist.
+the repository, the review gates, the process, when the hub lacks a
+required skill the warning above, and the readiness checklist.
+
+**The review gates.** Record whether an external reviewer reviews this
+project's pull requests, so that no session asks for a review nobody
+answers. With an external reviewer, name the forge account its reviews
+are posted from (the project needs its repository first, since that
+account is on its forge):
+
+```sh
+aimem project gates set --project my-project --external required --reviewer review-bot
+```
+
+Without one, or for a project with no forge at all:
+
+```sh
+aimem project gates set --project my-project --external none
+```
+
+A session reads the record with `aimem project gates show` in its
+checkout, or with the `project_review_gates` MCP tool. Until it is set,
+the answer is "not set": unknown, and the session asks you; it is never
+read as "no external review". The record does not name whose other
+reviews count and holds no count: a pull request still needs a review
+from an identity other than its author, the external one where the
+record says required. `aimem project gates clear --project my-project`
+removes the record.
 
 ## 3. On the workstation
 
@@ -274,7 +299,7 @@ the periodic sync as launchd user agents, which start at each login:
 
 ```sh
 cd ~/src/my-project
-curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.14.1/boot.sh | bash
+curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.22.0/boot.sh | bash
 export PATH="$HOME/.local/bin:$PATH"
 launchctl list | grep io.github.blackvs.aimem
 ```
@@ -296,7 +321,7 @@ Ubuntu) and runs the service as a systemd user unit:
 
 ```sh
 cd ~/src/my-project
-curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.14.1/boot.sh | bash
+curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.22.0/boot.sh | bash
 ```
 
 **Windows.** The installer registers a logon task for the
@@ -307,7 +332,7 @@ script:
 
 ```powershell
 cd $HOME\src\my-project
-irm https://github.com/BlackVS/aimem/releases/download/v0.14.1/boot.ps1 | iex
+irm https://github.com/BlackVS/aimem/releases/download/v0.22.0/boot.ps1 | iex
 ```
 
 The install puts the hooks and the agent plugins in your user profile,
@@ -510,7 +535,7 @@ to 3.5 first. From the project directory:
 aimem health
 aimem project-id .
 aimem session-start
-aimem docs push
+aimem docs push --all
 aimem docs list
 aimem process show
 ```
@@ -520,7 +545,7 @@ aimem process show
 - `aimem project-id .` prints `my-project`, the pinned ID.
 - `aimem session-start` prints the hook output an agent receives at
   start: JSON that carries `docs/SESSION-STATE.md`.
-- `aimem docs push` publishes the bound documents now instead of at the
+- `aimem docs push --all` publishes the bound documents now instead of at the
   next checkpoint, and `aimem docs list` shows them on the hub,
   `SESSION-STATE` and each file you listed in `docs`.
 - `aimem process show` prints what a session receives about the
@@ -727,8 +752,8 @@ was installed, is never used on a workstation.
 | `aimem health` cannot connect | macOS: `launchctl print gui/$(id -u)/io.github.blackvs.aimem`, and its log in `~/Library/Logs/aimem/serve.log`. Linux: `systemctl --user status aimem`. Windows: the `aimem-serve` scheduled task. |
 | `aimem hub add` refuses the token file | The file is readable by other accounts; the error names the command that restricts it. |
 | `aimem project-id .` prints a hash-suffixed ID | `.aimem.json` has no `project` field, or aimem warns that it is unreadable: the JSON is not valid, or the file is not UTF-8 (on Windows, often UTF-16 from `Out-File` or `>`). |
-| `aimem docs push` or `aimem docs list` fails with `no hub configured (aimem hub add ...)` | The hub was never registered on this workstation, for example after a pause right after the one-liner. Do steps 3.3 to 3.5, then rerun step 3.6. |
-| `aimem docs list` says no shared documents | Run `aimem docs push`; check that the `docs` paths exist and that `hub` names the hub you added. |
+| `aimem docs push --all` or `aimem docs list` fails with `no hub configured (aimem hub add ...)` | The hub was never registered on this workstation, for example after a pause right after the one-liner. Do steps 3.3 to 3.5, then rerun step 3.6. |
+| `aimem docs list` says no shared documents | Run `aimem docs push --all`; check that the `docs` paths exist and that `hub` names the hub you added. |
 | The session starts with "no process reference is selected" | Tasks are on and no process is selected: do the process part of step 2, then start a new session. |
 | `aimem process show` says access denied or unavailable | Denied: this workstation's task token has no current grant on the project, or expired; check `aimem hub credential` and the grant. Unavailable: the hub is unreachable, or stores no set for the selection (an older hub, or a selection made before the upgrade): re-select the process on the hub host, which imports the files. |
 | The agent has no task tools | Start a new session; check `aimem hub credential team` and that tasks are on for the project on the hub. |

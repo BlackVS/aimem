@@ -37,6 +37,8 @@ var teamReadTools = map[string]bool{
 	"list_features": true,
 	// The project's repository under the profile's grant (DESIGN-AIFORGE-PILOT-1 §1).
 	"project_repository": true,
+	// The project's review gates under the same rule (internal/reviewgates).
+	"project_review_gates": true,
 }
 
 // teamTriageTools are the coordinator's triage writes (DESIGN-AIFORGE-PILOT-1
@@ -57,7 +59,7 @@ var sessionContextToolDef = map[string]any{
 func teamToolList() []map[string]any {
 	var out []map[string]any
 	for _, d := range taskToolDefs {
-		if n := d["name"].(string); teamReadTools[n] || reservationTools[n] || teamTriageTools[n] {
+		if n := d["name"].(string); teamReadTools[n] || reservationTools[n] || teamTriageTools[n] || reviewTools[n] {
 			out = append(out, d)
 		}
 	}
@@ -65,7 +67,9 @@ func teamToolList() []map[string]any {
 	out = append(out, writeReportToolDef)
 	// The reservation writes point to the rule for kept text; it is public
 	// and reads nothing but this binary.
-	return append(out, sessionContextToolDef, writingToolDef)
+	// The member's own team roles, read only; a taking is a personal
+	// session's (roles.go).
+	return append(out, sessionContextToolDef, writingToolDef, roleToolDefs[0])
 }
 
 type teamMode struct {
@@ -246,13 +250,18 @@ func (s *srv) teamToolCall(ctx context.Context, name string, raw []byte) (string
 		if err != nil {
 			return "", err
 		}
-		return string(body), nil
+		return s.withRoles(ctx, body), nil
+	case name == myRolesTool:
+		if err := s.team.ensureReady(ctx); err != nil {
+			return "", err
+		}
+		return s.roleTool(ctx, name, raw)
 	case reservationTools[name]:
 		if err := s.reservationTeamReady(ctx); err != nil {
 			return "", err
 		}
 		return s.taskTool(ctx, name, raw)
-	case teamReadTools[name], teamTriageTools[name]:
+	case teamReadTools[name], teamTriageTools[name], reviewTools[name]:
 		if err := s.team.ensureReady(ctx); err != nil {
 			return "", err
 		}
@@ -279,5 +288,5 @@ func (s *srv) teamToolCall(ctx context.Context, name string, raw []byte) (string
 		}
 		return s.writeReport(ctx, a)
 	}
-	return "", fmt.Errorf("tool %q is not available in a team conversation: team mode serves only the team's task and epic reads, the project's repository, the coordinator's triage (triage_task, add_task_comment), the reservation tools, the project knowledge reads (recall_memory, list_docs, read_doc), report documents (write_report), session_context and writing_rule; every other knowledge tool and every other write is off", name)
+	return "", fmt.Errorf("tool %q is not available in a team conversation: team mode serves only the team's task and epic reads, the project's repository, the coordinator's triage (triage_task, add_task_comment), the review records (add_task_review, list_task_reviews), the reservation tools, the project knowledge reads (recall_memory, list_docs, read_doc), report documents (write_report), session_context and writing_rule; every other knowledge tool and every other write is off", name)
 }

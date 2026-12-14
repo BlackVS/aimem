@@ -21,14 +21,49 @@ func TestSessionPerClient(t *testing.T) {
 	if got := Session("opencode", e, meta); got != "oc-1" {
 		t.Errorf("opencode session = %q", got)
 	}
-	// No source is decided for Codex yet: its names hold no session.
-	for _, c := range []string{"codex", ""} {
-		if got := Session(c, e, meta); got != "" {
-			t.Errorf("%s session = %q, want none", c, got)
-		}
+	// A client nobody registers holds no session.
+	if got := Session("", e, meta); got != "" {
+		t.Errorf("no client: session = %q, want none", got)
+	}
+	// Claude Code and OpenCode ignore Codex's keys.
+	cx := map[string]any{"sessionId": "cx-1", "ai.opencode/sessionID": "oc-1"}
+	if got := Session("claude-code", e, cx); got != "cc-1" {
+		t.Errorf("claude-code with Codex's key = %q", got)
+	}
+	if got := Session("opencode", e, cx); got != "oc-1" {
+		t.Errorf("opencode with Codex's key = %q", got)
 	}
 	if got := Session("claude-code", env(nil), nil); got != "" {
 		t.Errorf("claude-code without the variable = %q", got)
+	}
+}
+
+// Codex's rows of the session-source table: only the top-level
+// _meta["sessionId"] is read.
+func TestSessionCodex(t *testing.T) {
+	nested := map[string]any{"session_id": "cx-nested", "thread_id": "cx-nested"}
+	cases := []struct {
+		name string
+		env  map[string]string
+		meta map[string]any
+		want string
+	}{
+		{"sessionId, a string", nil, map[string]any{"sessionId": "cx-1", "threadId": "cx-1", "x-codex-turn-metadata": nested}, "cx-1"},
+		{"no _meta", nil, nil, ""},
+		{"_meta without the key", nil, map[string]any{"callId": "c1"}, ""},
+		{"sessionId empty", nil, map[string]any{"sessionId": ""}, ""},
+		{"sessionId not a string", nil, map[string]any{"sessionId": 42}, ""},
+		{"sessionId an object", nil, map[string]any{"sessionId": map[string]any{"id": "cx-1"}}, ""},
+		{"only threadId", nil, map[string]any{"threadId": "cx-1"}, ""},
+		{"only the nested object", nil, map[string]any{"x-codex-turn-metadata": nested}, ""},
+		{"only OpenCode's key", nil, map[string]any{"ai.opencode/sessionID": "oc-1"}, ""},
+		{"only CLAUDE_CODE_SESSION_ID", map[string]string{"CLAUDE_CODE_SESSION_ID": "cc-1"}, nil, ""},
+		{"sessionId with another client's", map[string]string{"CLAUDE_CODE_SESSION_ID": "cc-1"}, map[string]any{"sessionId": "cx-1", "ai.opencode/sessionID": "oc-1"}, "cx-1"},
+	}
+	for _, c := range cases {
+		if got := Session("codex", env(c.env), c.meta); got != c.want {
+			t.Errorf("%s: session = %q, want %q", c.name, got, c.want)
+		}
 	}
 }
 

@@ -9,11 +9,1083 @@ upgrading a fleet.
 The format follows [Keep a Changelog](https://keepachangelog.com/1.1.0/);
 this project does not yet promise semantic versioning. The on-disk schema
 version is tracked separately (`currentSchema` in `internal/store/store.go`,
-currently 27); a binary refuses a database newer than it understands.
+currently 28); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Data integrity
+
+- A shared document that git tracks was published by a checkpoint in
+  any checkout that bound it, on any branch, and the periodic sync wrote
+  the hub's text into every such checkout: a draft on a feature branch
+  in a linked worktree reached the hub, and the next sync fast-forwarded
+  it into the main checkout, where git then showed the file as modified.
+  A bound file that git tracks now moves between the hub and a checkout
+  automatically only while that checkout has the documents branch
+  checked out: `"docs_branch"` in `.aimem.json`, else the branch
+  `origin/HEAD` names. Elsewhere the checkpoint, the periodic sync and
+  `aimem docs sync` leave it alone and say so in one line naming the
+  document, the branch and the documents branch: the automatic writers
+  once for each text or hub revision, `aimem docs sync` on every run, and
+  it never says "in sync" while it holds a document back. `aimem docs
+  push` and `aimem docs pull` move it by hand on any branch. The handoff (the
+  bound document named `SESSION-STATE`), tracked or not, any untracked
+  bound file and a checkout outside git are unchanged: a project that
+  commits its handoff still sees the sync write the hub's text into it
+  on any branch.
+  An edited file still gets a conflict preview and is never overwritten.
+- An automatic writer no longer publishes a text equal to an older
+  revision the hub kept; it says so once, and `aimem docs push` publishes
+  it when that is meant.
+- Session start no longer creates a missing handoff in a checkout that
+  another binding of the same project governs (the main checkout of its
+  linked worktree, or a directory above it with a `.aimem.json` of the
+  same project); it names the path of the project's handoff instead.
+
 ### Added
+
+- `"docs_auto": false` in `.aimem.json` turns automatic publishing of
+  the bound documents off for that checkout; the file is per checkout,
+  so set it in each checkout that should not publish.
+- `aimem docs log <name> -n N` shows the N newest revisions; without it
+  every revision the hub kept is shown. A revision's writer now names the
+  checkout (`@` and its record key) and the session (`s:`) as well as
+  `host/client`, so two checkouts of one machine are told apart. The hub
+  stores the label as text; nothing reads it but people.
+
+### Upgrade notes
+
+- A tracked bound document in a checkout that is not on its documents
+  branch stops publishing after the upgrade; the handoff is not one of
+  them. Where the documents branch
+  is not the one `origin/HEAD` names, or the clone has no `origin/HEAD`
+  (`git remote set-head origin --auto` sets it), set `"docs_branch"` in
+  that checkout's `.aimem.json`.
+- Without a `git` program, or where git gives no answer the client can
+  read (a damaged index, a repository it refuses for its owner, no answer
+  within two seconds), the documents move on any branch as before; one
+  line says so and names what git answered, once per session at a
+  checkpoint and once a day from the periodic sync.
+- An older client ignores `"docs_branch"` and `"docs_auto"` and keeps
+  publishing as before; upgrade every machine whose checkouts share a
+  tracked document. No schema or API change: the hub and the clients can
+  be upgraded in either order.
+
+## [0.22.0] — 2026-12-13
+
+A minor release of the shared-document sync (#486): one sync record per
+checkout instead of one per project, a file the checkout never synced
+adopted at the hub's matching revision or held as the checkout's own
+copy, and the docs commands reworked, `aimem docs push` without a name
+included. **No schema changes**: the access schema stays at 12, each
+project's store at 28 and `messages.db` at 8, and nothing changed on the
+hub side. A v0.21.0 hub serves v0.22.0 clients, and the hub and the
+clients can be upgraded in either order. Read the upgrade notes before
+upgrading a machine whose checkouts share documents.
+
+### Data integrity
+
+- Two checkouts of one project on one machine (two clones, a linked
+  worktree with its own `.aimem.json`, or a nested directory with one)
+  shared one shared-document record, so a checkpoint in one checkout
+  published its file against the revision another checkout had synced,
+  and the hub accepted it: a stale committed handoff could replace a
+  newer one with no notice. Each checkout now keeps its own record under
+  `<state>/docsync/<project>/`, and the periodic sync reconciles every
+  recorded checkout instead of the last one a checkpoint ran in. The
+  record of the project from an older version becomes the record of the
+  checkout it last named; every other checkout starts as never synced.
+  A directory inside a checkout that binds the same document of the same
+  project is refused on both sides until one binding is removed. Two
+  spellings of one checkout (a Windows junction, which is not resolved)
+  share one record: the checkout takes the other spelling's record over,
+  and the sync drops a second record of the same directory. A recorded
+  checkout that is missing (an unmounted volume, a renamed parent) keeps
+  its record and its sync base for 30 days and is skipped meanwhile.
+- A file `aimem docs merge` left with conflict markers was fast-forwarded
+  by the next sync once the hub moved on, losing the local side of the
+  conflict, and once one of its conflicts was resolved the next
+  checkpoint published the remaining markers to every machine. While such
+  a file still holds a line beginning `<<<<<<< local (` or `>>>>>>> hub
+  rev `, it is now neither published by the checkpoint or the sync nor
+  merged by the sync, `aimem docs push NAME` refuses it (`--force`
+  publishes it as it is), and session start names the first such line.
+  Only a file `docs merge` left with markers is scanned, so a document
+  that quotes such lines publishes as before. The flag belongs to the
+  file, not to one hub's record entry: a checkout moved to another hub
+  keeps it, so such a file is published to no hub and is not created on
+  a hub that lacks the document.
+- The checkpoint, the sync and the docs commands each read a checkout's
+  record, may wait on the hub, and write it back; a write could undo what
+  another one recorded meanwhile, such as a merge's markers and base. A
+  write now changes only the documents its writer changed, under a short
+  lock on the record that is never held across a hub request. Session
+  start, `aimem docs push NAME`, `aimem docs pull` and a clean `aimem docs
+  merge` write their record entry only if it is still the one they read
+  before their hub request.
+- The sync, `aimem docs pull`, `aimem docs merge`, `aimem handoff compact`
+  and the MCP `update_doc` tool wrote a bound file after their hub
+  requests without looking at it again, so an edit saved meanwhile was
+  lost. Each now writes only while the file still holds the text it read.
+  `update_doc` also no longer rewrites a bound file that holds text the
+  hub does not have; it says so and names `aimem docs merge`.
+- `aimem docs pull` replaced a file `aimem docs merge` left with conflict
+  markers, the only copy of its local side, because its hash was the
+  recorded one. It now refuses, and `--force` saves the text first.
+- With two checkouts of one project bound to different hubs, one hub's
+  periodic sync could publish the other checkout's edit to it. A hub's
+  sync now reconciles and publishes only the checkouts bound to it. A
+  machine still keeps one hub per project, so the periodic sync of the
+  other hub does not reconcile that checkout's documents: its checkpoints
+  publish them to its own hub, and session start and `aimem docs list`
+  there say that the machine's sync runs with another hub and that
+  `aimem docs sync` in the checkout reconciles them.
+- A record entry now names the hub it was synced with, by the hub's URL,
+  so an alias renamed in the hub list is still the same hub. A checkout
+  whose binding moved to another hub reads its documents as never synced
+  there (adopting a revision that hub kept, or asking which text it
+  keeps) instead of publishing with the old hub's revision number, which
+  the new hub accepted when its own number matched. Entries written by
+  an older version name no hub; they are taken as the hub the checkout
+  binds now and named at the next write.
+- A checkout moved to another hub while a push, pull, merge, sync or
+  checkpoint was waiting for the first hub had the first hub's answer
+  recorded for the second, so the second hub could later accept an edit
+  over its own text. Each writer now reads and records for the hub it
+  asked, and records nothing, and writes nothing into the checkout, once
+  the binding names another hub; it says so. A checkpoint or sync that
+  chose its hub before the move publishes nothing; the checkout's next
+  checkpoint publishes to the hub it binds now. `aimem docs push --all`
+  and `aimem docs sync` carry the hub they chose in the same way, the
+  default hub included, and fail naming the hub when the checkout was
+  moved meanwhile to a hub this machine has not configured, or the hub
+  they chose was removed from this machine, instead of reporting that
+  nothing needed publishing.
+- A conflicted `aimem docs merge` wrote the conflict markers into the
+  file before it recorded that the file holds them, and a failed record
+  write went unnoticed, so the file could later be published with its
+  markers. The merge now records the flag first; when the record cannot
+  be written it fails and leaves the file as it was. The docs commands,
+  the checkpoint, the sync and `update_doc` say when a record could not
+  be written.
+- `aimem docs pull` installed a hub answer older than a revision the
+  checkout recorded while the pull waited (a push meanwhile), rolling the
+  file back. Such an answer is now refused, and the pull can be run
+  again.
+- Session start read and created the handoff at `docs/SESSION-STATE.md`
+  even when `.aimem.json` declares another file of that name and the
+  default file is absent, so a declared handoff was shadowed by a new
+  default file and stranded. Session start, the handoff line of `aimem
+  handoff compact` and `aimem doctor`'s handoff check now use the
+  declared file, as the commands and the checkpoint do. The binding
+  notices at session start also appear when the only binding is the
+  absent default handoff.
+- A checkout whose `.aimem.json` cannot be parsed published its documents
+  to the default hub. Its documents now go to no hub: the checkpoint and
+  the sync name the file and keep its record, and the docs commands and
+  the MCP tools refuse. A binding naming a hub this machine has not
+  configured is named at session start and by the docs commands.
+- `aimem docs merge` on a file that already equals the hub's revision
+  could clear the markers another merge had just recorded; it now records
+  only if the entry is still the one it read.
+- With no default handoff file and a declared file of the same document
+  name, `aimem docs list`, `push NAME` and `pull` acted on the default
+  path; they now act on the declared file, as the checkpoint does.
+- A bound file that cannot be read (for a reason other than its absence)
+  was skipped silently, and `aimem docs push --all` reported success. It
+  is now a failed document, and `aimem docs list` says it cannot be read.
+- An old record whose replacement could not be written, whose
+  replacement's state could not be determined, or whose checkout file
+  could not be read, was removed anyway; it is now kept for the next run.
+
+### Changed
+
+- A bound file a checkout has never synced is compared with the three
+  newest revisions of the same size that the hub kept. One equal to such
+  a revision is recorded as synced at it (an older one is then
+  fast-forwarded by the sync), instead of being refused at every
+  checkpoint and given a "base rev 0" preview in which the whole file is
+  one conflict. One equal to none of them is the
+  checkout's own copy: it is not published, costs no hub request while
+  neither its text nor the hub's revision changes, and session start
+  explains the two choices once, then says
+  in one line since when it has not reached the hub and how many local
+  updates it holds. `aimem handoff compact` prints the same line and the
+  hub's current revision, read in one request bounded at 1.5 s (when the
+  hub does not answer in that time it says so), and compacts.
+- A checkout with no handoff gets the hub's at session start, in the one
+  request session start already makes, and a declared document it never
+  had is created at the next sync. A file the checkout synced and then
+  removed is not re-created; session start says how to restore or retire
+  it. Nothing is created or recorded when the hub does not answer.
+- Merge previews are written under the state directory beside the
+  checkout's record, never inside the checkout, so `git add` cannot pick
+  one up; a preview an older version left in the checkout is removed by
+  the next sync when its first line is the preview header.
+- `aimem docs push` without a name lists what it would push and exits 2,
+  also when nothing is pending; `aimem docs push --all` pushes every
+  changed bound document. Every form exits non-zero when a document was
+  not published, an own copy that waits included. `aimem docs push NAME`
+  refuses a nested binding of the same document, as the checkpoint does,
+  and `--force` publishes.
+- `aimem docs pull --force` saves the text it replaces under the state
+  directory first and prints the path.
+- `aimem docs list` lists every binding and marks a file that was never
+  synced, an own copy, unresolved conflict markers, a file removed from
+  the checkout (the default handoff included) and a bound file the hub
+  does not hold. `aimem docs merge` removes a `<file>.merge` in the
+  checkout only when its header shows an older version wrote it. On a
+  removed handoff, a retired document or unresolved markers, `push`,
+  `merge`, `diff` and `rm` now say what that state needs; the unknown-subcommand
+  error lists every subcommand; the size notice names the 64 KB a shared
+  document should stay under and the hub's 256 KB limit.
+
+### Upgrade notes
+
+- **The record moves to one file per checkout, and an older client does
+  not read it.** At its first sync, checkpoint or docs command, v0.22.0
+  turns the project's record (`<state>/docsync/<project>.json`, with the
+  last checkout in `<project>.dir`) into the record of the checkout it
+  named, under `<state>/docsync/<project>/`, and removes the old files.
+  Every other checkout of the project starts as never synced: its file is
+  adopted at the hub's matching revision, or held as its own copy (below).
+  Do not run a machine on an older aimem after it upgraded. If it is run,
+  v0.21.0 finds no record, and what it does depends on the file's text:
+  - A file that differs from the hub's current revision is refused by
+    the hub as diverged ("diverged on the hub: rev N ... pull, merge, and
+    push again"; its `docs push` still exits 0). Its sync also writes a
+    merge preview into the checkout (`docs/SESSION-STATE.md.merge`) and an
+    old-format `<project>.dir`. Back on v0.22.0, the next sync removes
+    that preview, keeps the new record, and publishes the edit made
+    meanwhile when the hub has not moved since.
+  - A file equal to the hub's current revision is recorded by v0.21.0's
+    next checkpoint as synced at that revision. From then on its
+    checkpoints publish later edits as usual, with no notice. Back on
+    v0.22.0, the sync takes up the revision the older client published.
+- **`aimem docs push` without a name no longer publishes.** It lists what
+  it would push and exits 2, also when nothing is pending. Use `aimem
+  docs push --all` for every changed bound document, or `aimem docs push
+  NAME` for one. A script or alias that ran the bare form must change.
+- **The own-copy question.** A bound file that a checkout never synced is
+  compared with the hub's revisions of its document: the three newest
+  ones of the same size. A file equal to one of them is recorded as
+  synced at that revision. A file equal to none of them, one equal to a
+  revision older than those three included, is not published.
+  Session start says so once, then in one line at each start since when
+  and with how many local updates. The person chooses with one of two
+  commands: `aimem docs pull NAME --force` takes the hub's text, saving
+  this one under the state directory first and printing the path, and
+  `aimem docs push NAME --force` publishes this one over the hub's, which
+  keeps its revision in its history. `aimem docs diff NAME` compares them.
+  A second checkout or a newly cloned workspace whose committed handoff
+  differs from the hub's meets this question after the upgrade. A bound
+  file whose document name the hub does not hold is not asked about: the
+  next checkpoint publishes it as the document's first revision.
+- **The MCP tool `update_doc` answers differently for a bound file with
+  local text.** It still updates the hub's document, but it no longer
+  rewrites a bound file that holds text the hub does not have. Its answer
+  then ends "bound file ... was NOT rewritten: it holds local text the hub
+  does not have; run `aimem docs merge NAME` in the checkout to merge the
+  two". An agent that relied on the file being rewritten runs that merge.
+
+## [0.21.0] — 2026-12-11
+
+A minor release: team roles (architect and reviewer) and review records on
+a task, with the team service's new peer operation `review.read`. **Two
+one-way schema steps in one upgrade**: the access schema moves from 10 to
+12 and each project's store from 27 to 28; `messages.db` stays at 8. Read
+the upgrade notes before upgrading a hub.
+
+### Added
+
+- **Review records on a task.** A review of a pull request is kept on the
+  task it delivers as a typed record: the pull request's URL, the full
+  commit SHA reviewed, the verdict (`READY_FOR_HUMAN_MERGE`,
+  `RETURN_TO_IMPLEMENTATION` or `REVIEW_COULD_NOT_RUN`), the level, an
+  optional `OWNER-RISK:` line and the body. The hub stamps the writer
+  (user and token), the aicrew team and the context (team conversation
+  with the member's role, or personal session). aimem stores them and
+  counts nothing (docs/KANBAN-QUICKSTART.md, "Review records").
+  - Who writes: every member in a team conversation, for its own team, also
+    on a task another member reserved; in a personal session, a user with
+    an architect or reviewer role in the team and a grant on the project,
+    a read grant being enough. A token whose own scope is read-only writes
+    none. A user without a role is refused `not_a_team_member` and a team
+    not granted the project gets 404, both audited.
+  - `aimem task review add|list` and the MCP tools `add_task_review` and
+    `list_task_reviews`. A personal session lists the two tools only when
+    its user holds a team role at the session's start (the identity
+    answer's new `holds_roles`); a team conversation and the hub's `/mcp`
+    always list them, and by name they work everywhere.
+  - Nobody changes or deletes a record except the hub administrator, who
+    can redact or edit its body only: `aimem admin reviews find|redact|edit`,
+    as for comments. Every such call is audited as `task_review.change`,
+    with whether it wrote; repeating a change writes nothing again and
+    records it.
+  - aicrew reads the records of its team's projects with a new peer
+    operation, `review.read`: a feed with a cursor and one task's records,
+    each with the writer's architect and reviewer roles in the team as of
+    the read. `aimem identity peer provision` writes its credential into
+    `aimem-review-read.token`.
+  - New routes: `POST` and `GET /v1/tasks/{id}/reviews`,
+    `GET /v1/tasks/{id}/reviews/{rid}`, `GET /v1/admin/reviews/{rid}`,
+    `POST /v1/admin/reviews/{rid}/change` (admin), and
+    `GET /v1/identity/peers/{service_id}/review-reads/{team_id}` with
+    `…/tasks/{project}/{task_id}` (`review.read`, TLS).
+- **Team roles: architect and reviewer.** The hub administrator assigns a
+  user the role architect or reviewer in an aicrew team profile
+  (`aimem identity team roles|role-set|role-clear`, over the hub's TLS
+  listener). A role grants no access of its own. A user the administrator
+  marks (`aimem access role-taking --allowed on`) may also take a role for
+  at most 24 hours from the user's own session, in a team that is granted a
+  live project the user holds a grant on. A team conversation never takes one:
+  the hub refuses the taking routes there.
+  - A user reads its own roles with `aimem roles` and the MCP tool
+    `my_roles`. A personal session's start names them in one line when the
+    user holds a role or may take one (one bounded hub read; no line when it
+    cannot be read). In a team
+    conversation `session_context` reports them, marking its own team.
+  - The MCP tools `take_team_role` and `end_team_role` are listed only for a
+    marked user; called by name otherwise, the hub refuses them.
+    `/v1/access/identity` answers `may_take_roles`.
+  - aicrew reads who holds a role in its own team with the `team.read`
+    credential: `GET /v1/identity/peers/{service_id}/team-reads/{team_id}/roles`.
+  - New routes: `GET /v1/identity/peers/{service_id}/teams/{team_id}/roles`,
+    `PUT` and `DELETE …/roles/{user_id}` (admin, TLS),
+    `PUT /v1/access/users/{id}/role-taking` (admin), `GET /v1/access/roles`,
+    `POST /v1/access/roles/takings` and
+    `DELETE /v1/access/roles/takings/{id}` (a user's own token).
+
+### Upgrade notes
+
+- **Two one-way schema steps, in one upgrade.** A hub on v0.20.0 takes
+  both after it runs v0.21.0. Each project's store moves when the hub's
+  start opens it to scan its tasks; the access store moves when it is
+  first opened, at the first request that needs it, so a successful start
+  alone does not show access schema 12 on disk:
+  - the access store moves from schema 10 to 12. Schema 11 adds
+    `users.may_take_roles` and the tables `team_roles` and
+    `team_role_takings`, with every existing row kept, no user marked and
+    no role held. Schema 12 rebuilds the peer credential table so its
+    operation check allows `review.read`, keeping every credential with
+    its operation;
+  - each project's store moves from schema 27 to 28, which adds the table
+    `task_reviews`, empty.
+- **Do not roll back the binary alone.** Both schema steps are one-way,
+  and the previous release cannot open the upgraded stores. If the binary
+  was rolled back, restore the state copy the hub installer made. The sign
+  of this state: on the previous release's binary, `GET /v1/access` with
+  an admin token answers 500 `{"error":"access store unavailable"}`, and
+  the log says "access schema 12 is newer than supported schema 10".
+- **Upgrade the hub before the clients use the new commands.** Against an
+  older hub, the new commands say so:
+  - `aimem roles`: "the hub does not serve team roles: upgrade the hub to
+    a release with team roles";
+  - `aimem task review` and `aimem admin reviews`: "the hub does not
+    support review records: upgrade the hub to a release with review
+    records".
+
+  Either message means that the hub needs the upgrade.
+
+  An older client against the new hub sees nothing new.
+- **The new peer operation `review.read`.** After the hub upgrade, run
+  `aimem identity peer provision` again for aicrew, with the same service,
+  `--endpoint`, trust flag and `--output-dir`. It issues the `review.read`
+  credential into `aimem-review-read.token` and leaves every other
+  credential as it was (docs/PILOT-HUB-RUNBOOK.md, step 3).
+- **The role commands.**
+  - The administrator lists, assigns and clears roles with `aimem identity
+    team roles|role-set|role-clear`, over the hub's TLS listener.
+  - The administrator marks the users who may take a role themselves with
+    `aimem access role-taking --user-name NAME --allowed on|off` (or
+    `--user-id ID`).
+  - A user reads its own roles with `aimem roles`.
+
+## [0.20.0] — 2026-12-10
+
+A minor release: a project's review gates on the hub, with a new route
+pair (`GET` and `PUT /v1/projects/{p}/review-gates`), the `aimem project
+gates` command and the read-only `project_review_gates` MCP tool. The
+process and repository reads and writes now follow the same rules. No
+schema changes: the project schema stays at 27, the access schema at 10,
+and `messages.db` at 8. **Two behavior changes** are named under Upgrade
+notes: `aimem process pin` with a hub entry that has only a checkpoint
+token, and `aimem process show` with a hub list that names no usable hub.
+
+### Added
+
+- **A project's review gates on the hub.** A person records, for each
+  project, whether an external reviewer reviews its pull requests
+  (`external_review`: `required` or `none`) and, when required, the forge
+  account the external review is posted from (`external_reviewer`):
+  `aimem project gates set|clear` on the hub host, as the repository is
+  set. `required` needs the project's repository, since that account is
+  on its forge; `none` does not, so a project with no forge records
+  none. Every change is kept in the project's history with the values
+  before and after. A session reads the record with `aimem project gates
+  show` in its checkout or in a team conversation, and with the
+  read-only `project_review_gates` MCP tool, also for a project whose
+  tasks are off; `aimem project show` prints it too. A checkout reads with
+  its own task credential, never the hub entry's checkpoint token, and a
+  grant reduced to read still reads it. A project without the record
+  answers "not set", which means unknown: the session asks the person,
+  and never reads it as "no external review". A read that fails or is
+  cut short, and an answer that disagrees with itself, are an error and a
+  failing exit status, never a policy. Outside a checkout, `gates show`
+  reads this host's store only on a machine with no hub list; any other
+  state of the list it cannot settle (unreadable, malformed, a null
+  entry, several hubs and none selected) is an error. The history of
+  changes is an admin's. Only an admin writes it: an ordinary token, a team
+  session and every MCP client are refused, and there is no write tool.
+  The record does not name whose other reviews count and holds no review
+  count; a pull request still needs a review from an identity other than
+  its author. Routes: `GET` and `PUT /v1/projects/{p}/review-gates`.
+
+### Changed
+
+- `aimem process pin` reads with the checkout's task credential, the one
+  the task tools use (the project-local credential, or the hub entry's
+  task credential), never the hub entry's checkpoint token, and with no
+  write check: a grant reduced to read now reads the pin, and the hub's
+  answer decides. **A hub entry that has only a checkpoint token is now
+  refused** with the command that adds a task credential (`aimem hub
+  task-token NAME <ordinary-token>`); before, it read the pin with the
+  checkpoint token.
+
+### Fixed
+
+- The process selection's and the repository's history, and who selected
+  the process, are answered only to an admin token and the local socket,
+  as the documents say. A legacy writer token was answered both
+  histories and told who selected.
+- `PUT /v1/projects/{p}/repository` refuses a body with anything after
+  its object, a `null` field, `clear` that is not `true`, and `clear`
+  beside any other field, an empty one included; the record and its
+  history are unchanged. `PUT /v1/projects/{p}/process` refuses a body
+  with anything after its object. `aimem project repo` sends neither.
+- `aimem process show` outside a checkout bound to a hub reads this
+  host's store only when the machine has no hub list. A hub list that
+  names no hub it can use (unreadable or malformed, empty, a null entry,
+  several hubs and none the default) is an error that names it; before,
+  it fell back to this host's store, which may hold another project of
+  the same name. A team conversation decides the same way.
+- A review gates answer for another project than the one asked for is an
+  error in every reader (`gates show`, `project show`, the
+  `project_review_gates` MCP tool), and no reader shows or relays a note
+  from the hub: a not-set answer carries the reader's own note, and a set
+  one none. The MCP tool returns the checked answer, not the hub's text.
+- The CLI's reads from the local service and from the hub refuse an
+  answer longer than 1 MiB instead of reading its first 1 MiB, which
+  could parse as a whole answer. A hub answer that is cut short or over
+  the limit is a failed read whatever its status: never a refusal, a "no
+  process is selected", or an outage that lets the last-observed or the
+  pinned process stand in for the hub's answer.
+
+### Upgrade notes
+
+- **Hubs first, then workstations.** The review gates route, the admin
+  rule on the process and repository histories and the stricter write
+  bodies are the hub's. A workstation on 0.20.0 asking a 0.19.0 hub for
+  the review gates gets an error, which it reports as unknown, never as
+  "no external review". Upgrade each hub with its one-liner, then each
+  workstation with the one-line install for this version.
+- **Behavior change: `aimem process pin` needs a task credential.** It
+  reads with the checkout's task credential, never the hub entry's
+  checkpoint token. A hub entry that has only a checkpoint token is now
+  refused with the command that adds one: `aimem hub task-token NAME
+  <ordinary-token>`. A coordinator that fills offers with `process pin`
+  sets the task credential before the upgrade.
+- **Behavior change: `aimem process show` outside a bound checkout.** It
+  reads this host's store only when the machine has no hub list
+  (`hub.json`). A hub list that names no hub it can use (unreadable or
+  malformed, empty, a null entry, several hubs and none the default) is
+  now an error that names it; before, it read this host's store. Name
+  the hub in the checkout's `.aimem.json`, set a default (`aimem hub
+  default NAME`), or remove an empty list.
+- The review gates are a new key of each project database's meta table:
+  no schema change and no migration. An older hub never reads the key,
+  so moving back to it leaves the record in place, unread.
+
+## [0.19.0] — 2026-12-09
+
+A minor release: `messages.db` moves from schema 7 to schema 8, and it is
+one-way, since aimem 0.18.0 and earlier refuse to open a `messages.db` of
+schema 8. The project schema stays at 27, and the access schema at 10. A
+message that meets a session in a turn no longer wakes it or counts toward
+its hourly bound, the release of a held conversation tells the names whose
+send was refused, and in team mode a coordinator may comment on a task its
+own team holds.
+
+### Upgrade notes
+
+- **`messages.db` schema 8 is one-way.** The local service moves the
+  messages store to schema 8 at its first open. aimem 0.18.0 and earlier
+  then refuse to open it, so going back to 0.18.0 needs the copy of the
+  state root taken before the upgrade (docs/ADMIN-MANUAL.md, "Upgrades");
+  messages written since the upgrade are not in it.
+- **Hubs first, then workstations.** The coordinator's comment on a held
+  task is the hub's: a 0.18.0 hub still refuses it with `task_held`,
+  whatever the client's version. Upgrade each hub with its one-liner, then
+  each workstation with the one-line install for this version.
+- **Clients: the one-line install for this version, then the restarts.**
+  An older service refuses the new optional fields of a delivery
+  (`mark`) and of a wait (`turn`). The installers stop the service
+  before they replace the binary and start it after, so a hook or a
+  waiter of the new binary never meets the old service process; while
+  the service is stopped it finds no service, as in any upgrade. A
+  waiter already running from the old binary sends neither field. Where
+  the binary is replaced by other means while the old service runs, a
+  delivery point shows its no-messages line with the refusal, and a
+  waiter of the new binary is refused and ends until the session arms
+  it again, until the service is restarted.
+
+### Changed
+
+- In team mode, a coordinator of the team that holds a task may add a
+  comment to it, so an escalation's request is on the board while the
+  team waits for its answer. The hold's binding decides: a team binding
+  of the same service and team. The comment changes no state, field,
+  revision, holder or fence. A coordinator of another team is still
+  refused with `task_held`, every other team role with
+  `role_forbidden`, and personal mode keeps its answers.
+
+### Fixed
+
+- A message that meets a session in a turn no longer wakes it or counts
+  toward its hourly bound of wakes: the turn's own delivery points give
+  it. The service knows a turn from the delivery points (a prompt marks
+  it running; the end of a turn, and a start not after a compaction,
+  mark it idle) and from the waiter's own reading, which in OpenCode is
+  the session's `time.idle`. Before, twenty messages during one long
+  turn used up the bound, and the next message after the turn woke
+  nobody for the rest of the hour. `aimem names wakes` now says what each
+  message met: a wake, the bound, a turn, or waking off; only a wake
+  counts. The limit: an interrupted turn reads as in a turn until the
+  next prompt or end of a turn; where OpenCode's `time.idle` cannot
+  be read, the waiter says idle and a message during an OpenCode turn
+  counts as before; and a prompt that comes between a waiter's reading
+  of its turn and its request is overwritten by that older idle.
+- The service's notice that a conversation is held no longer wakes a
+  session, and the release of a hold expires that notice wherever it
+  was not read yet, so nobody reads "held" about a released
+  conversation.
+- The release of a hold now tells each name whose send was refused while
+  it was held, and that is still a participant, that sends are accepted
+  again and that the refused send was not delivered. The name reads it
+  at its next start or prompt; with waking on, the notice wakes it once
+  when it is idle first (after its turn, if it was in one), and that
+  wake counts within its bound. Before, nobody was told,
+  and a held sender's waiting session never learned to send again.
+  `aimem conversations release` says so after the released line.
+- `aimem permissions setup` records the answer no only for `n`, `no` or
+  an empty line. A line that is neither yes nor no, such as one with a
+  byte a terminal left before the typed letter, now changes nothing and
+  the same question is asked again at once, up to three times; after the
+  third, nothing changes for that client and the next setup asks again.
+  Before, such a line was recorded as no. More kinds of terminal replies
+  are removed from the answer line, so a `y` typed after them reads as
+  yes; no other byte is trimmed or folded. Where an answer cannot be
+  recorded, the message names the answer typed (yes or no). Where one of
+  `send` and `find` is already allowed, or decided by a person's own
+  rule, the question asks about the other alone and no longer promises
+  what a yes cannot allow; the summary after a client whose tools differ
+  names exactly what `aimem permissions allow` would allow.
+
+## [0.18.0] — 2026-12-09
+
+A minor release: a new command, `aimem permissions`, and a new question in
+the client install. No schema changes: the project schema stays at 27, the
+access schema at 10 and the messages store at schema 7. A woken Claude
+Code or Codex session can now reply without a prompt, once the person
+allows aimem's `send` and `find` for that client.
+
+### Upgrade notes
+
+- **The installer asks whether a woken session may reply.** A client
+  install now asks once, on a terminal, for each of Claude Code and Codex
+  found on the installer's PATH (`aimem permissions allow` sets one it
+  does not find): may a session call aimem's `send` and `find` without
+  asking? The default is no. With yes it writes that client's documented
+  rule in the person's own file (Claude Code: `mcp__aimem__send` and
+  `mcp__aimem__find` in `permissions.allow` of `~/.claude/settings.json`;
+  Codex: `approval_mode = "approve"` in `[mcp_servers.aimem.tools.send]`
+  and `[mcp_servers.aimem.tools.find]` of `~/.codex/config.toml`).
+  With no terminal it changes nothing unless `AIMEM_MESSAGE_TOOLS` names
+  the clients (`claude,codex`, `all`, or `none`). This replaces the
+  line the 0.17.0 notes asked a person to add to Codex's configuration
+  by hand: where that line (`default_tools_approval_mode = "approve"`)
+  is already there, it is kept, counts as the person's own entry, and
+  the installer does not ask about Codex.
+
+### Added
+
+- **`aimem permissions`** shows, per client, whether `send` and `find`
+  run without a question and by whose entry, and changes it: `allow`
+  writes the rule above, `revoke` removes exactly what `allow` wrote and
+  keeps every entry a person added. The answer allows those two tools
+  only: no other aimem tool, no command, and no change of a client's
+  sandbox, approval policy or permission mode. Without it, a woken Claude
+  Code session in auto mode had its reply refused by the permission
+  classifier, and a woken Codex turn waited for an approval nobody gave.
+  OpenCode's default permissions already allow the tools, and aimem
+  writes nothing for it. A file aimem cannot change safely (not valid
+  JSON or TOML, an unexpected shape, read-only) is left as it was and
+  reported; `uninstall-user` revokes before it removes the binary
+  (docs/MESSAGES.md, "Letting a woken session reply").
+
+## [0.17.0] — 2026-12-08
+
+A minor release: `messages.db` moves from schema 5 to schema 7, and it is
+one-way, since aimem 0.16.0 and earlier refuse to open a `messages.db` of
+schema 6 or later. The project schema stays at 27, and the access schema
+at 10. A message that asks for a reply or is marked important can now wake
+an idle session of the name it waits for, in Claude Code, OpenCode 2.x and
+Codex, once the operator turns waking on for that name; waking is off for
+every name until then.
+
+### Upgrade notes
+
+- **Clients: the one-line install for this version, then the restarts.**
+  Check that the local service (`aimem serve`) then runs this version: the
+  waiters ask it with a request that an older service does not know, and a
+  waiter that meets an older service wakes nothing. Restart running Claude
+  Code, Codex and OpenCode sessions.
+- **Claude Code:** run `aimem wire` again in each wired checkout. It adds
+  the waiter at `Stop` and the `SessionEnd` entries (the waiter's, and the
+  delivery's, which frees the name at the session's end). The waiter is
+  added only when `claude --version` is 2.1.286 or later.
+- **OpenCode 2.x:** run `opencode service restart` once after the install,
+  so that its background server loads this version's plugin, which holds
+  the waiter.
+- **Codex:** the client install (`install.sh`) adds the waiter to
+  `~/.codex/hooks.json`. Start an interactive `codex` once and trust the
+  new hooks; Codex runs none of them before that.
+- **Waking is off for every name.** A person turns it on with `aimem names
+  wake on NAME`, from their own terminal (an agent's session is refused),
+  and sets the wakes allowed in an hour with `aimem names wake bound NAME
+  N` (default 20).
+- **The way back.** The first open by this version moves `messages.db` to
+  schema 7, which aimem 0.16.0 then refuses: its service logs "the
+  messages database has schema 7, newer than this binary's 5", and the
+  names, conversations and messages commands answer "the messages store is
+  unavailable". The way back is the state copy the installer makes before
+  the new binary first opens the state, as for 0.16.0 (docs/ADMIN-MANUAL.md,
+  "Upgrades"); messages and names written since the upgrade are not in it.
+- **Hubs** need no step beyond the upgrade.
+
+### Known limits
+
+As docs/MESSAGES.md states them, under "Waking an idle session":
+
+- **Claude Code:** only an interactive session is woken; a headless
+  `claude -p` session, or one started another way (an IDE extension's, for
+  example), is not. A session idle longer than 23 hours is not woken until
+  its next turn ends, and after a turn that ended in an API error no waiter
+  is armed until the next turn ends. Two orders of events give one wake too
+  many; no message is lost in either.
+- **OpenCode:** only OpenCode 2.x has a waiter; the plugin for 1.x has
+  none. A wake costs one model request more than the message needs. A
+  reload of the plugin, or a restart of OpenCode's server, leaves every
+  session there without a waiter until its next prompt. On Windows the end
+  of a waiter whose OpenCode was killed was not observed; there the bound
+  is one request of at most 60 seconds.
+- **Codex:** observed only with Codex CLI 0.172.0 and its app server
+  0.174.0. It was not observed on macOS, where `install.sh` adds
+  the waiter, nor on Windows, where `install.ps1` does not add it and it
+  wakes nothing. Another app server version is woken while its answers have
+  the form the waiter knows, and `aimem names status` says whether the
+  version was observed. Codex marks its control socket experimental. A
+  session whose terminal has just closed stays loaded and idle until Codex
+  unloads it (30 to 60 seconds in the lab runs), and a wake inside that
+  window starts a turn nobody sees, under the session's own approval policy
+  and sandbox, bounded by the name's wakes an hour; turn waking off for a
+  name whose session is left unattended. A `codex exec` run is not woken.
+
+### Added
+
+- **An idle Codex session is woken when a message waits for its name.**
+  The client install (`install.sh`, not on Windows) adds `aimem waiter`
+  to Codex's user hooks, in the background (`async`) at each turn's end,
+  plus a `SessionEnd` entry; Codex runs them once a person has reviewed
+  them. The waiter wakes the session by starting a turn with one fixed
+  line on Codex's app-server control socket, where it uses only
+  `initialize`, `thread/read` and `turn/start`. It wakes only a thread
+  Codex says is idle, on any Codex app server whose answers have the
+  form it knows (it was observed on 0.174.0, and `aimem names status`
+  says whether a version was observed or is woken on the form), and
+  owes the wake to a running turn's end. What it cannot wake is recorded once and
+  shown by `aimem names status`, never in the terminal. A session whose
+  terminal has just closed can be woken unseen until Codex unloads it
+  (30 to 60 seconds observed), bounded by the name's wakes an hour. See
+  docs/MESSAGES.md, "The waiter in Codex".
+
+- **`aimem names list` shows each name's waiter on this machine** in a
+  column `WAITER`, and `aimem names status NAME` a `waiter:` line:
+  armed, ended or unknown, from the waiters' state files. "Armed" means
+  a waiter's process is alive, not that a person is watching. See
+  docs/MESSAGES.md, "Seeing the waiters".
+
+- **An idle OpenCode session is woken when a message waits for its
+  name.** aimem's OpenCode 2.x plugin keeps one waiter per session, armed
+  after the session's first prompt, which asks the local service through
+  the new `aimem waiter --once`. When a message that may wake the name
+  waits, the plugin puts one fixed line into the session with OpenCode's
+  `resume`: an idle session starts one turn, a running turn takes it in
+  without a second turn, and the plugin's ordinary delivery gives the
+  message one step later (the woken turn's first model request sees only
+  the line, so a wake costs one model request more). A session on
+  OpenCode's background server is woken with or without a terminal
+  attached. A reload of the plugin or a restart of the server leaves
+  sessions without a waiter until their next prompt; the client install
+  no longer rewrites an unchanged plugin file, which reloaded it. Waking stays off until the operator turns it on for the
+  name. See docs/MESSAGES.md, "The waiter in OpenCode".
+
+- **An idle Claude Code session is woken when a message waits for its
+  name.** `aimem wire` adds the hook `aimem waiter` to a project's
+  `.claude/settings.json`, in the background (`asyncRewake`) at each
+  turn's end (`Stop`), plus a `SessionEnd` entry, so a session is woken
+  after its first turn has ended. Only an interactive session is woken;
+  a headless `claude -p` session is not. The hook is added only when
+  `claude --version` is 2.1.286 or later. The waiter asks the local
+  service again and again, and when a message that may wake the name
+  waits, it wakes the session with one fixed line that carries nothing of
+  the message; the delivery gives the message in the woken turn. It never
+  wakes a running turn: `aimem deliver` now records, in an owner-only
+  state file per session, whether a turn runs. Waking stays off for every
+  name until the operator runs `aimem names wake on NAME`. See
+  docs/MESSAGES.md, "The waiter in Claude Code".
+
+- **The local service can tell a waiter that a message may wake its
+  session (rules W1 to W3).** `POST /v1/messages/wait` on the socket
+  holds the request until a message that asks for a reply or is marked
+  important, and that no delivery point has given to the name yet, waits
+  for the name, and answers only `{"waits":true}` or `{"waits":false}`.
+  Waking is off for every name until the operator runs `aimem names wake
+  on NAME`; `aimem names wake bound NAME N` sets the wakes allowed in an
+  hour (default 20), and `aimem names wake off NAME` stops it. On and
+  bound are a person's commands, refused from an agent's session as the
+  release of a hold is (W4); off is open to any caller. Every wake, and
+  every message that stayed over the bound, is recorded once and listed
+  by `aimem names wakes`, without any message text. The waiters of
+  Claude Code, OpenCode and Codex are the entries above, in this
+  release. See docs/MESSAGES.md, "Waking an idle session".
+
+- **A name is free for the next session in its checkout after its holder
+  ended.** A Claude Code session's clean end (`/exit`, `/clear`, the end
+  of a `claude -p` run, any `SessionEnd`) now releases its claim of the
+  checkout's name: `aimem wire` adds the delivery command at
+  `SessionEnd`, beside the waiter's entry, and the next session claims the
+  name at its start. A session that ends and resumes with its own id
+  takes its claim back unchanged. The start hook now gives the service
+  its client's process, and the service records it with the process's
+  start time; when a later claim finds the name held and that process
+  gone, it replaces the holder without `--take-over`, recorded as
+  `replaced`. Where the service cannot tell (no process recorded, a look
+  that fails, a platform other than Linux, macOS and Windows), the claim
+  is refused as before. `aimem names show` prints the recorded process.
+  Run `aimem wire` again in a wired checkout to add the `SessionEnd`
+  entry. docs/MESSAGES.md, "The claim and the session link".
+
+### Data integrity
+
+- **The messages store moves from schema 5 to schema 7.** Schema 6
+  adds the waking settings and the record of wakes. Schema 7 adds five
+  columns to `claims`, for the holder's client process and the session
+  whose end released a claim, and rebuilds `name_events` with its rows
+  and its index, for the new records `released` and `replaced`. Both
+  steps run in one transaction when the service first opens the store,
+  and the schema number is written once, at its end: an interrupted
+  first open leaves the store at schema 5, which aimem 0.16.0 still
+  opens, and the next open completes it. A claim made before it has no
+  process recorded and is replaced only by `--take-over`. aimem 0.16.0
+  and earlier refuse to open the migrated store. The service of 0.16.0
+  logs "the messages database has schema 7, newer than this binary's 5",
+  and the names, conversations and messages commands answer "the messages
+  store is unavailable" until the service is upgraded again.
+
+### Changed
+
+- **An agent's session can no longer release a held conversation
+  (rule W4).** `aimem conversations release` posts to the local service,
+  which until now carried it out for any caller of its socket; in a goal
+  check a session released its own hold that way. The service now reads
+  the calling process from the socket and refuses the release when the
+  caller has no controlling terminal, carries a client's marker
+  (`CLAUDECODE`, `OPENCODE`, `CODEX_THREAD_ID`), or runs under a client's
+  executable (`claude`, `codex`, `opencode`), or when it cannot read the
+  caller. The refusal tells the session to pass it to its person; the hold
+  stays. A person releases from their own terminal; `ssh host command`
+  without a terminal is refused (use `ssh -t`). On Windows only the
+  client's executable is read, so a scheduler's task and `ssh` without a
+  terminal are carried out there (stated limit). Listing the held
+  conversations stays open to a session. An agent that deliberately
+  disguises its origin on the same host and OS user is not stopped
+  (docs/MESSAGES.md, "Who may release").
+
+- **OpenCode 2.0.30 and later: a handoff over the session-start limit
+  gets the limit note.** From 2.0.30 OpenCode loads opencode.json's
+  `instructions` itself, so `docs/SESSION-STATE.md` reaches the model
+  whole, as on 1.x, and the plugin's own copy, cut at 8 KiB with a note
+  naming `aimem handoff compact`, was skipped without a word. Where the
+  request already carries the handoff and the file is over 8 KiB, the
+  plugin now adds that note alone. The 8 KiB limit holds only on OpenCode
+  2.0.0 to 2.0.29; the 50-line rule and `aimem handoff compact` keep the
+  handoff small elsewhere. The real-host runner's `big` scenario expects
+  the note with the whole file from 2.0.30 on.
+
+- **The OpenCode plugin says when it found no `aimem` to run, and why.**
+  Since the plugin runs only the `aimem` the person's `PATH` names, a
+  missing one left it silent: no journal, no messages, and nothing said.
+  It now says so once per project directory an OpenCode server opens, as an item of the first
+  session that asks, which starts no turn, and in OpenCode's log (the log
+  alone where the host lacks that channel): either no usable `aimem` is on the
+  `PATH` OpenCode started with (only absolute entries outside the open
+  checkout count), or the only ones found lie inside the
+  open checkout, which it names. A home directory that is itself a git
+  work tree, with OpenCode started outside any nearer repository, makes
+  the home directory the checkout, and the second line then names it.
+- The real-host OpenCode runner's `text` scenario
+  (`scripts/opencode-plugin-e2e`) finds its fake `aimem` on `PATH` outside
+  the project, as every other scenario does; it relied on the launch
+  directory, which the plugin no longer uses.
+- **The OpenCode plugin runs the `aimem` the person's `PATH` names.**
+  Before, it preferred an `aimem` (`aimem.exe`) at the root of the
+  project it was opened in, at every prompt, before every model request
+  and at each failed shell call: any checkout the person opened could run
+  its own binary with their rights. It now runs the first `aimem` in an
+  absolute `PATH` entry outside the open checkout, as Claude Code's and
+  Codex's hooks do, and resolves that path itself: empty and relative
+  entries, and entries inside the checkout (from its top, also when
+  OpenCode starts in a subdirectory), are skipped. A link the person made
+  outside the checkout is followed. A developer of aimem who built
+  `./aimem` in this repository and relied on OpenCode running it now
+  installs it, or copies or links it into a directory outside the
+  checkout that comes first on OpenCode's `PATH` (docs/INSTALL-CLIENT.md).
+- **The OpenCode plugin reads a command's answer whole and within its
+  bound.** The failure recall decoded its answer read by read, which could
+  alter a character split between two reads; both readers now decode once
+  at the end, and an answer past 64 KiB is not used at all.
+
+- **A delivery's second line says truthfully when the messages came**, at
+  every point of every client. A start, which is also a resume, `/clear`
+  and a compaction, says "at the start of this session or of its
+  context". In OpenCode, the session's first ask at the person's prompt
+  says "with the person's new prompt", and an ask before a model request,
+  also after a tool's result or as the first ask after a restart of
+  OpenCode, says "during your turn, before your next step"; the service
+  tells them apart by the plugin's label of 0.16.0, with no new field. The
+  first line, which the journal skips, is unchanged. An ask without a
+  label (a plugin older than 0.16.0, or one that could not register its
+  prompt hook) is worded by its point alone (docs/MESSAGES.md).
+- **`send`'s description carries the reply rule whole**, from the one
+  text every delivery and the server's instructions carry, and says that a
+  receipt a message marked "reply required" asks for is that message's
+  reply, beside the rule against acknowledgements nobody asked for.
+- **The end of a turn reads the header fields of its repeats in one
+  query**, instead of loading each message with its text and recipients.
+- docs/MESSAGES.md says what a slow Codex ask does: one that answers within
+  the hook's 7 seconds puts its text in.
+
+## [0.16.0] — 2026-12-06
+
+A minor release: `messages.db` moves to schema 5, and it is one-way, since
+aimem 0.15.1 and earlier refuse to open a `messages.db` of schema 5. The
+project schema stays at 27, and the access schema at 10. A message that
+asks for a reply and is left unanswered in the turn that put it in is
+brought back once at that turn's end, which closes 0.15.1's known limit
+that such a message was not offered again.
+
+### Upgrade notes
+
+- **Clients: the one-line install for this version, then the restarts.**
+  Check that the local service (`aimem serve`) then runs this version: the
+  hook sends it a field an older service refuses. The installer stops the
+  service it manages before it replaces the binary and starts it after, in
+  the same run; a service run by hand is restarted by hand
+  (docs/MESSAGES.md, the known limits of the OpenCode delivery). Restart
+  running Claude Code, Codex and OpenCode sessions.
+- **OpenCode 2.x keeps a background server** that outlives its sessions
+  and keeps the plugin it loaded. Run `opencode service restart` once after
+  the install so that it loads this version's plugin. Until then a name
+  registered for OpenCode gets no repeat at the end of a turn, and nothing
+  else changes. The
+  installer does not restart it. The command was run on Linux; it was not
+  run on Windows or macOS before this release.
+- **The way back.** The first open by this version adds the empty table of
+  the repeat's marks to `messages.db`, which aimem 0.15.1 then refuses. The
+  way back is the state copy the installer makes before the new binary
+  first opens the state, as for 0.13.0 (docs/ADMIN-MANUAL.md, "Upgrades"):
+  stop aimem, put the 0.15.1 binary back and replace the state root with the
+  copy; messages and names written since the upgrade are not in it.
+- **Hubs** need no step beyond the upgrade.
+
+What a person sees:
+
+- A message marked "reply required" that a session was given in whole
+  during a turn and did not answer comes back at that turn's end as its
+  header and one sentence, never its text: in Claude Code and Codex as the
+  refused end of the turn, in OpenCode as a resumed turn. It comes once,
+  only to the session that was given it under its current claim of the
+  name, and not when a reply could no longer be given or reach its
+  sender. It comes when it fits the end of the turn's delivery within its
+  bound; one that does not fit is left out and not brought back later.
+- The line of a message too long to show says "reply required" when it
+  asks for one.
+
+### Known limits
+
+- In the states docs/MESSAGES.md names a message can be brought back one
+  turn late: when the service missed both a turn's end and the next
+  prompt's ask, and, with an older OpenCode plugin, for a name registered
+  for another client than the session's. Either gives one header, which
+  permits only a reply.
+- A message read and unanswered before the upgrade is not brought back,
+  and a message too long to show still goes out as its line.
+
+### Changed
+
+- **A message left unanswered in its turn is brought back once at that
+  turn's end.** A message that asks for a reply and arrived together with
+  a prompt of the person asking for something else was often not answered
+  by Codex and OpenCode: the session did the person's task, the message
+  was `read`, and no later point offered it again. Now a message that a
+  delivery put in whole at a start, a prompt or (in OpenCode) before a
+  model request, and that the recipient has not replied to when that turn
+  ends, is brought back once in the end of the turn's delivery: the refused
+  stop of Claude Code and Codex, OpenCode's resumed turn. The repeat is the
+  header aimem writes above the message (its address, sender, "reply
+  required" and subject) and one sentence that it was put in whole earlier
+  in this turn and has no reply yet; its text is not put in again, and the
+  delivery's first line is unchanged. A message is brought back at most
+  once in its life, and at a later turn only in the states
+  docs/MESSAGES.md names; not after a reply, not while
+  its conversation is held, and not when its sender can no longer be
+  reached. The person's word still decides, as the reply rule says. No
+  bound counts a repeat, and the bounds' values are unchanged. After the
+  repeat, an unanswered message is found with `find` status `unanswered`.
+- **The line of a message too long to show says when it asks for a
+  reply**: "(too long to show here, reply required)".
+- **`messages.db` schema 5.** The mark of a message due for the repeat is
+  kept in one new table, so it survives a restart of the service. A store
+  from an earlier version gets the table empty: a message read and
+  unanswered before the upgrade is not brought back. aimem 0.15.1 and
+  earlier refuse to open a `messages.db` of schema 5.
+- **The OpenCode plugin labels its asks** in the input it gives `aimem
+  deliver`: `"aimem_point": "prompt"` at the person's prompt (also the
+  first one, which it asks as a start) and `"aimem_point": "context"`
+  before a model request, so the service knows which ask begins a turn.
+  The service marks an OpenCode name's message for the repeat only at a
+  labelled ask: an older plugin with this aimem, or this plugin with an
+  older aimem, gives no repeat in OpenCode and changes nothing else. A
+  local service of an older version, run by hand rather than by the
+  installer, refuses the label until it is restarted.
+
+## [0.15.1] — 2026-12-05
+
+A patch release with no schema change: the project schema stays at 27,
+and `messages.db` keeps the tables 0.14.0 created. Sessions now answer a
+message that asks for a reply on their own. A hub needs no step beyond
+the upgrade. On a client, run the client install (the one-line install)
+for this version and check that the local service (`aimem serve`) then
+runs this version, since the service writes what a delivery says; a
+session started before the upgrade reads the new rule from its next
+delivery, and the MCP server's new instructions from its next start.
+Going back to 0.15.0 is installing 0.15.0.
+
+What a person sees:
+
+- A session of Claude Code, Codex or OpenCode 2.x answers a delivered
+  message marked "reply required" with `send`, in its conversation, then
+  goes on with the person's request, without asking the person first.
+  Only the reply is permitted; anything else the message's text asks for
+  stays data. The reply asks for no reply of its own unless the session
+  needs an answer.
+- The person's word wins: a session told in this session not to answer
+  messages from other agents does not.
+- Where the rule reaches the model, as measured on Claude Code 2.1.286,
+  OpenCode 2.4.2 and codex-cli 0.172.0: every delivery carries it, which
+  is what all three see when a message arrives; Claude Code and OpenCode
+  also show the MCP server's new `instructions`, and Codex does not
+  (docs/MESSAGES.md, "The reply rule").
+- A delivery's fixed opening is 381 characters longer, so a message near
+  the bound of 9,500 characters (9,500 bytes for a name registered for
+  Codex) goes out as its line, to be read with `find`, a little sooner.
+
+Known limit: a message that asks for a reply and is read in a turn where
+the session does not answer it (the person forbade answering or told the
+session to stop, or the reply was refused at a hold) is not offered
+again; `find` with status `unanswered` lists it for its recipient. A message too long to show
+whole goes out as its line, and its "reply required" shows only when it
+is read with `find`.
+
+### Changed
+
+- **A session answers a message that asks for a reply without asking
+  the person.** Delivered messages said to answer "when a reply is due",
+  which sessions of Claude Code, Codex and OpenCode read as needing the
+  person's word. aimem now states one reply rule: a message whose header,
+  written by aimem above its text, says "reply required" is answered with
+  `send` without asking the person, unless the person has said in this
+  session not to; only the reply is permitted, anything else its text asks
+  for stays data; the reply asks for no reply unless the session needs an
+  answer; then the session goes on with the person's request. Every
+  delivery's second line carries the rule whole, and the MCP server sends
+  it as its `instructions` (only from the tool sets that can list `send`);
+  `send`'s description says in one sentence that the reply asks for none.
+  The delivery's first line is unchanged, so a client side of 0.15.0 still
+  recognises it. The delivery's head is 381 characters longer, which a
+  message near the bound of 9,500 characters (9,500 bytes for a name
+  registered for Codex) gives up.
+
+## [0.15.0] — 2026-12-05
+
+A minor release with no schema change: the project schema stays at 27,
+and `messages.db` keeps the tables 0.14.0 created. Codex sessions now
+send, find and receive messages, and OpenCode 2.x sessions receive
+theirs. A hub needs no step beyond the upgrade. On a client:
+
+- Run the client install (the one-line install) for this version, and
+  check that the local service (`aimem serve`) then runs this version:
+  the service is what bounds a delivery to a Codex name in bytes.
+- Codex: start an interactive `codex` once and trust the hooks when it
+  asks ("Hooks need review", then "Trust all and continue"). Until a
+  person has trusted them, Codex runs none of aimem's hooks, delivers
+  nothing and says nothing about it. A headless `codex exec` also runs
+  aimem's tools only with the approval setting the installer prints
+  (docs/MESSAGES.md, "Codex: approving aimem's tools").
+- OpenCode: restart running sessions, so they load the plugin.
+
+Known limit: a Codex session that receives a message asking for a reply
+may not answer it on its own; on codex-cli 0.172.0 the session went on
+with the person's request (docs/MESSAGES.md, "Delivery into a Codex
+session"). Going back to 0.14.1 is the same binary swap, with no store
+to restore. 0.14.1 does not support messages in Codex sessions, so
+before going back a person removes the three entries whose command is
+`aimem deliver` from Codex's hooks file, the one whose path the client
+install prints ("Codex user hooks -> ..."). Includes PRs #445, #446 and #447.
+
+### Added
+
+- **A Codex session sends and finds messages.** The MCP server takes a
+  Codex session's id from `_meta["sessionId"]` of each tool call
+  (measured on codex-cli 0.172.0, equal to the id Codex's hooks see), and
+  its name from the checkout's binding, found upwards from where Codex
+  started. A Codex without that key is refused as a session without an
+  id. A headless `codex exec` runs aimem's tools only when the person
+  approves them; the installers print the setting and never write it
+  (docs/MESSAGES.md, "Codex: approving aimem's tools").
+
+- **Codex sessions receive their messages.** The client install adds
+  `aimem deliver` to Codex's hooks at a session's start (and a resume), at
+  a new prompt and at the end of a turn, as for Claude Code: the start
+  claims the name, and a stop is refused once for a message that asks for
+  a reply or is important. For a name registered for Codex a delivery is
+  bounded at 9,500 bytes instead of characters, because Codex cuts a
+  hook's text past 2,500 of its tokens of 4 bytes each, so text in
+  Cyrillic or another script of several bytes per character is never cut.
+  The journal does not take a refused stop's continuation as the person's
+  request. Codex runs the hooks only after a person has trusted them
+  (docs/MESSAGES.md, "Delivery into a Codex session").
 
 - **OpenCode 2.x sessions receive their messages.** aimem's OpenCode
   plugin asks `aimem deliver`, as Claude Code's hooks do, at a new
@@ -21,12 +1093,26 @@ currently 27); a binary refuses a database newer than it understands.
   and puts the text in through OpenCode's own channels, which keep it in
   the conversation: an inbox item that starts no turn, and at the end of
   a turn, only for a message that asks for a reply or is important, a new
-  turn. The first ask in a session claims its name. A failed or slow ask
-  is bounded (the command gives up at 7 s, the plugin at 10 s) and the
-  turn goes on without text, and the plugin asks only where OpenCode has
-  both channels. Known limit: the delivery's wording
-  says "with the person's new prompt" also before a model request after
-  a tool's result (docs/MESSAGES.md).
+  turn. The first ask in a session claims its name. An ask is bounded
+  (the command gives up at 7 s, the plugin at 10 s): one that fails or
+  times out lets the turn go on without text, and a slow ask that answers
+  within its bound puts its text in and delays the request by that much.
+  The plugin asks only where OpenCode has both channels. Known limit:
+  the delivery's wording says "with the person's new prompt" also before
+  a model request after a tool's result (docs/MESSAGES.md).
+
+### Fixed
+
+- **A client started without `XDG_RUNTIME_DIR` reaches the Linux
+  service.** Codex starts its MCP servers with six environment variables
+  only, so aimem's MCP server looked for the service at
+  `<state root>/aimem.sock` while the systemd user unit listens in the
+  account's runtime directory, and the message tools were not listed. A
+  client with none of `AIMEM_SOCKET`, `AIMEM_STATE_DIR` and
+  `XDG_RUNTIME_DIR`, and nothing at the state root's socket, now uses
+  `/run/user/<uid>/aimem.sock` when that directory and socket are the
+  account's own. Every other case resolves as before, and the service
+  still listens where it did.
 
 ## [0.14.1] — 2026-12-05
 

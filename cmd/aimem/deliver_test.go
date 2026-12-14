@@ -17,14 +17,24 @@ import (
 // and returns what it printed.
 func (w *namesWorld) hook(event, session string, extra map[string]any) string {
 	w.t.Helper()
+	return w.hookCall(namesSocket, event, session, extra)
+}
+
+// hookCall is hook with the service reached through call. The release at
+// a session's end may take the hook's whole time: a test's release is
+// never dropped because the machine paused.
+func (w *namesWorld) hookCall(call operatorCall, event, session string, extra map[string]any) string {
+	w.t.Helper()
 	in := map[string]any{"hook_event_name": event, "session_id": session}
 	for k, v := range extra {
 		in[k] = v
 	}
 	raw, _ := json.Marshal(in)
 	var out bytes.Buffer
-	err := runDeliver(deliverEnv{call: namesSocket, root: w.root, dir: w.checkout, getenv: func(k string) string { return w.env[k] },
-		in: bytes.NewReader(raw), out: &out, deadline: time.Now().Add(time.Minute)})
+	deadline := time.Now().Add(time.Minute)
+	err := runDeliver(deliverEnv{call: call, root: w.root, dir: w.checkout, getenv: func(k string) string { return w.env[k] },
+		in: bytes.NewReader(raw), out: &out, deadline: deadline, releaseBy: deadline,
+		client: w.client, host: w.host})
 	if err != nil {
 		w.t.Fatalf("deliver: %v", err)
 	}
@@ -153,8 +163,12 @@ func TestDeliverHookFailsOpen(t *testing.T) {
 	down := func(string, string, any) (int, []byte, error) {
 		return 0, nil, fmt.Errorf("%w: dial unix: no such file", errSocketUnreachable)
 	}
+	// The late answer comes only when the test ends: the hook must give up
+	// at its deadline, and nothing else ends the call.
+	ended := make(chan struct{})
+	t.Cleanup(func() { close(ended) })
 	slow := func(string, string, any) (int, []byte, error) {
-		time.Sleep(2 * time.Second)
+		<-ended
 		return 200, []byte(`{"text":"late"}`), nil
 	}
 	writeKey(t, msgstore.DefaultKeyFile(root, "b"), "k")
@@ -164,22 +178,33 @@ func TestDeliverHookFailsOpen(t *testing.T) {
 		input    string
 		deadline time.Duration
 	}{
-		{"service down at start", down, `{"hook_event_name":"SessionStart","session_id":"S"}`, time.Minute},
-		{"service down at a prompt", down, `{"hook_event_name":"UserPromptSubmit","session_id":"S"}`, time.Minute},
+		{"service down at start", down, `{"hook_event_name":"SessionStart","session_id":"S"}`, time.Hour},
+		{"service down at a prompt", down, `{"hook_event_name":"UserPromptSubmit","session_id":"S"}`, time.Hour},
 		{"answer after the deadline", slow, `{"hook_event_name":"UserPromptSubmit","session_id":"S"}`, 100 * time.Millisecond},
-		{"not JSON", down, `not json`, time.Minute},
-		{"no session id", down, `{"hook_event_name":"SessionStart"}`, time.Minute},
-		{"another event", down, `{"hook_event_name":"PreCompact","session_id":"S"}`, time.Minute},
+		{"not JSON", down, `not json`, time.Hour},
+		{"no session id", down, `{"hook_event_name":"SessionStart"}`, time.Hour},
+		{"another event", down, `{"hook_event_name":"PreCompact","session_id":"S"}`, time.Hour},
 	} {
 		var out bytes.Buffer
-		start := time.Now()
-		err := runDeliver(deliverEnv{call: c.call, root: root, dir: dir, getenv: getenv, in: strings.NewReader(c.input), out: &out, deadline: start.Add(c.deadline)})
+		err := hookWithin(t, deliverEnv{call: c.call, root: root, dir: dir, getenv: getenv, in: strings.NewReader(c.input), out: &out, deadline: time.Now().Add(c.deadline)})
 		if err != nil || out.Len() != 0 {
 			t.Fatalf("%s: %v %q", c.name, err, out.String())
 		}
-		if time.Since(start) > time.Second {
-			t.Fatalf("%s: the hook waited past its deadline", c.name)
-		}
+	}
+}
+
+// hookWithin runs the delivery hook and fails the test when it hangs: a
+// hook that waited past its deadline for an answer that never comes.
+func hookWithin(t *testing.T, env deliverEnv) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- runDeliver(env) }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(hangGuard):
+		t.Fatalf("the hook waited past its deadline")
+		return nil
 	}
 }
 
@@ -252,9 +277,50 @@ func TestDeliverHookSendsItsDeadline(t *testing.T) {
 	env := deliverEnv{call: call, root: root, dir: t.TempDir(), getenv: getenv,
 		in: strings.NewReader(`{"hook_event_name":"UserPromptSubmit","session_id":"S"}`), out: &bytes.Buffer{}, deadline: time.Now().Add(time.Minute)}
 	env.deadline = deadline
-	deliverAsk(env, "S", msgstore.PointPrompt)
+	deliverAsk(env, "S", msgstore.PointPrompt, "", "")
 	if got["deadline"] != deadline.Add(-deliverMargin).Format(time.RFC3339Nano) || got["point"] != "prompt" {
 		t.Fatalf("request: %v", got)
+	}
+}
+
+// The OpenCode plugin labels its asks with aimem_point "prompt" or
+// "context", and the hook passes the label on as turn, never at a stop and
+// never another value; without the field (an older plugin, Claude Code,
+// Codex) it sends none. An older binary does not read the field, which is
+// the same request as an older plugin's.
+func TestDeliverHookPassesThePluginsLabel(t *testing.T) {
+	root := t.TempDir()
+	writeKey(t, msgstore.DefaultKeyFile(root, "b"), "k")
+	getenv := func(k string) string {
+		if k == msgstore.NameEnv {
+			return "b"
+		}
+		return ""
+	}
+	for input, want := range map[string]any{
+		`{"hook_event_name":"UserPromptSubmit","session_id":"S","aimem_point":"context"}`: "context",
+		`{"hook_event_name":"UserPromptSubmit","session_id":"S","aimem_point":"prompt"}`:  "prompt",
+		`{"hook_event_name":"UserPromptSubmit","session_id":"S"}`:                         nil,
+		`{"hook_event_name":"UserPromptSubmit","session_id":"S","aimem_point":"other"}`:   nil,
+		`{"hook_event_name":"Stop","session_id":"S","aimem_point":"context"}`:             nil,
+		`{"hook_event_name":"Stop","session_id":"S","aimem_point":"prompt"}`:              nil,
+	} {
+		var got map[string]any
+		call := func(method, path string, body any) (int, []byte, error) {
+			if path == "/v1/messages/deliver" {
+				raw, _ := json.Marshal(body)
+				json.Unmarshal(raw, &got)
+			}
+			return 200, []byte(`{"text":""}`), nil
+		}
+		env := deliverEnv{call: call, root: root, dir: t.TempDir(), getenv: getenv,
+			in: strings.NewReader(input), out: &bytes.Buffer{}, deadline: time.Now().Add(time.Minute)}
+		if err := runDeliver(env); err != nil {
+			t.Fatal(err)
+		}
+		if got == nil || got["turn"] != want {
+			t.Fatalf("%s: request %v", input, got)
+		}
 	}
 }
 
@@ -412,6 +478,34 @@ func TestDeliverRefusedLine(t *testing.T) {
 	for _, code := range []string{"", "Bad", "a`b", strings.Repeat("a", 33)} {
 		if got := refusedLine(code); got != "the local service refused this session's request. "+helpLine {
 			t.Fatalf("%q: %q", code, got)
+		}
+	}
+}
+
+// turnMark is what each client's delivery point says of its turn: for
+// Claude Code and Codex what markTurn writes, for OpenCode's labelled asks
+// running, and every stop idle.
+func TestDeliverTurnMark(t *testing.T) {
+	for _, c := range []struct {
+		event, source, label string
+		marks                bool
+		want                 string
+	}{
+		{"SessionStart", "startup", "", true, msgstore.MarkIdle},
+		{"SessionStart", "resume", "", true, msgstore.MarkIdle},
+		{"SessionStart", "compact", "", true, ""},
+		{"UserPromptSubmit", "", "", true, msgstore.MarkRunning},
+		{"Stop", "", "", true, msgstore.MarkIdle},
+		{"SessionStart", "", "prompt", false, msgstore.MarkRunning}, // OpenCode's first ask
+		{"UserPromptSubmit", "", "prompt", false, msgstore.MarkRunning},
+		{"UserPromptSubmit", "", "context", false, msgstore.MarkRunning},
+		{"Stop", "", "", false, msgstore.MarkIdle},
+		{"UserPromptSubmit", "", "", false, ""}, // OpenCode without its prompt hook: unlabelled
+		{"SessionStart", "", "", false, ""},
+	} {
+		in := hookInput{Event: c.event, Source: c.source, AimemPoint: c.label}
+		if got := turnMark(in, hookPoints[c.event], c.marks); got != c.want {
+			t.Errorf("%+v: %q", c, got)
 		}
 	}
 }

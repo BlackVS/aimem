@@ -1,11 +1,14 @@
 package main
 
 // aimem deliver: the hook that puts a session's waiting messages into its
-// context (docs/DESIGN-agent-messaging.md, section 5). Claude Code runs it
-// at the session's start, at each new prompt and at the end of each turn;
+// context (docs/DESIGN-agent-messaging.md, section 5). Claude Code's and
+// Codex's hooks run it at the session's start, at each new prompt and at
+// the end of each turn, with the same input and output forms;
 // it reads the hook's input, asks the local service once, and prints what
 // the service answers. It never blocks a session: where the service does
-// not answer in time, or is not running, it prints nothing.
+// not answer in time, or is not running, it prints nothing. Claude Code's
+// SessionEnd runs it too, where it releases the session's claim of the
+// name and prints nothing.
 
 import (
 	"encoding/json"
@@ -18,15 +21,25 @@ import (
 
 	"aimem/internal/adapter"
 	"aimem/internal/msgstore"
+	"aimem/internal/procid"
 	"aimem/internal/teamsession"
 )
 
-// hookInput is the part of a Claude Code hook's input the delivery reads.
+// hookInput is the part of a Claude Code or Codex hook's input the
+// delivery reads. Codex gives no CLAUDE_PROJECT_DIR, so its cwd decides.
+// AimemPoint is the OpenCode plugin's own label of its ask: "prompt" at
+// the person's prompt (also when asked as a start), "context" before a
+// model request of a turn already begun.
 type hookInput struct {
 	Event          string `json:"hook_event_name"`
 	Session        string `json:"session_id"`
 	Cwd            string `json:"cwd"`
 	StopHookActive bool   `json:"stop_hook_active"`
+	AimemPoint     string `json:"aimem_point"`
+	Source         string `json:"source"`
+	// TranscriptPath is the session's transcript; Codex keeps it under its
+	// home, which locates Codex's control socket for its waiter.
+	TranscriptPath string `json:"transcript_path"`
 }
 
 // deliverEnv is what the delivery reads from its surroundings, so a test
@@ -39,7 +52,21 @@ type deliverEnv struct {
 	in       io.Reader
 	out      io.Writer
 	deadline time.Time
+	// releaseBy is when the release at a session's end stops waiting for
+	// the service: the client kills a SessionEnd hook soon (1.25 to 1.5 s
+	// after its start, seen on Claude Code 2.1.337).
+	releaseBy time.Time
+	// client finds the client process that ran the hook, for the claim's
+	// record.
+	client func() (procid.Process, bool)
+	// host names the program of the nearest ancestor that is not a shell:
+	// `codex` for a hook of Codex. nil: unknown.
+	host func() string
 }
+
+// releaseBudget is the release's whole time from the hook's start,
+// connect included.
+const releaseBudget = time.Second
 
 func deliverCmd(args []string) error {
 	if len(args) > 0 {
@@ -55,6 +82,9 @@ func deliverCmd(args []string) error {
 	return runDeliver(deliverEnv{
 		call: namesSocket, root: stateRoot(), dir: dir, getenv: os.Getenv,
 		in: os.Stdin, out: os.Stdout, deadline: adapter.HookDeadline(),
+		releaseBy: adapter.HookDeadline().Add(releaseBudget - adapter.HookBudget),
+		client:    procid.Client,
+		host:      func() string { _, name, _ := procid.Host(); return name },
 	})
 }
 
@@ -81,20 +111,46 @@ func runDeliver(env deliverEnv) error {
 		return nil
 	}
 	point, ok := hookPoints[in.Event]
-	if !ok || (point == msgstore.PointStop && in.StopHookActive) {
-		// The end of a turn already refused once goes on: a turn is
-		// refused at most once.
+	if !ok && in.Event != "SessionEnd" {
 		return nil
 	}
 	// The checkout whose name the session uses: the project directory the
 	// client gives its hooks, as the MCP server's working directory is.
 	// The input's cwd follows the session's shell, so it is the fallback.
-	if pd := env.getenv("CLAUDE_PROJECT_DIR"); pd != "" {
+	pd := env.getenv("CLAUDE_PROJECT_DIR")
+	if pd != "" {
 		env.dir = pd
 	} else if in.Cwd != "" {
 		env.dir = in.Cwd
 	}
-	text, refuse := deliverText(env, in.Session, point)
+	if in.Event == "SessionEnd" {
+		releaseAtEnd(env, in.Session)
+		return nil
+	}
+	// The clients whose waiter reads the turn: Claude Code, the only one
+	// that gives CLAUDE_PROJECT_DIR, and Codex, whose hooks run under its
+	// app server (no Codex variable reaches a hook: the lab, app server
+	// 0.174.0). OpenCode's plugin keeps no turn state.
+	marks := pd != "" || env.host != nil && env.host() == "codex"
+	if marks {
+		markTurn(env, in, point)
+	}
+	if point == msgstore.PointStop && in.StopHookActive {
+		// The end of a turn already refused once goes on: a turn is
+		// refused at most once.
+		return nil
+	}
+	turn := ""
+	if point != msgstore.PointStop && (in.AimemPoint == msgstore.TurnPrompt || in.AimemPoint == msgstore.TurnContext) {
+		turn = in.AimemPoint
+	}
+	text, refuse, asked := deliverText(env, in.Session, point, turn, turnMark(in, point, marks))
+	blocked := point == msgstore.PointStop && text != "" && refuse
+	if marks {
+		// Before the hook answers: when the asking began, and at a refused
+		// end that the turn goes on, so no waiter wakes it.
+		markAsked(env, in.Session, asked, blocked)
+	}
 	if text == "" {
 		return nil
 	}
@@ -112,73 +168,112 @@ func runDeliver(env deliverEnv) error {
 	})
 }
 
+// turnMark is what a delivery point says of the session's turn, for the
+// service's reading of it (docs/MESSAGES.md, "Waking an idle session"). For
+// Claude Code and Codex (marks) it is what markTurn writes into the
+// waiter's own state; for OpenCode's plugin, whose asks are labelled, a
+// prompt or a context ask begins or goes on with a turn. Every stop ends
+// one; a stop that refuses the end, the service leaves unmarked. Anything
+// else says nothing.
+func turnMark(in hookInput, point string, marks bool) string {
+	labelled := in.AimemPoint == msgstore.TurnPrompt || in.AimemPoint == msgstore.TurnContext
+	switch {
+	case point == msgstore.PointStop:
+		return msgstore.MarkIdle
+	case labelled:
+		return msgstore.MarkRunning
+	case !marks:
+		return ""
+	case point == msgstore.PointPrompt:
+		return msgstore.MarkRunning
+	case point == msgstore.PointStart && in.Source != "compact":
+		return msgstore.MarkIdle
+	}
+	return ""
+}
+
 // deliverText is what the hook puts in, within the hook's deadline: the
-// delivery, one line on why there is none, or "".
-func deliverText(env deliverEnv, session, point string) (string, bool) {
+// delivery, one line on why there is none, or "". asked is when the
+// asking that the service answered began, zero when none was answered in
+// time.
+func deliverText(env deliverEnv, session, point, turn, mark string) (string, bool, time.Time) {
 	type answer struct {
 		text   string
 		refuse bool
+		asked  time.Time
 	}
 	done := make(chan answer, 1)
 	go func() {
-		t, r := deliverAsk(env, session, point)
-		done <- answer{t, r}
+		t, r, at := deliverAsk(env, session, point, turn, mark)
+		done <- answer{t, r, at}
 	}()
 	wait := time.Until(env.deadline)
 	if wait <= 0 {
-		return "", false
+		return "", false, time.Time{}
 	}
 	select {
 	case a := <-done:
-		return a.text, a.refuse
+		return a.text, a.refuse, a.asked
 	case <-time.After(wait):
-		return "", false
+		return "", false, time.Time{}
 	}
 }
 
-func deliverAsk(env deliverEnv, session, point string) (string, bool) {
+func deliverAsk(env deliverEnv, session, point, turn, mark string) (string, bool, time.Time) {
 	id, err := msgstore.Resolve(env.root, env.dir, "", "", env.getenv)
 	if errors.Is(err, msgstore.ErrNoName) {
-		return "", false // the checkout configures no name: messaging is not used here
+		return "", false, time.Time{} // the checkout configures no name: messaging is not used here
 	}
 	if err != nil {
 		// AIMEM_NAME or the checkout's binding cannot be read. The reason
 		// carries paths and values from outside the service; the line
 		// carries none of them.
-		return noMessages(point, "this checkout's name (AIMEM_NAME or its name binding) cannot be read. "+helpLine), false
+		return noMessages(point, "this checkout's name (AIMEM_NAME or its name binding) cannot be read. "+helpLine), false, time.Time{}
 	}
 	if msgstore.ValidSession(session) != nil {
-		return noMessages(point, "the client gave this session an id that aimem does not accept, so it cannot hold a name. "+helpLine), false
+		return noMessages(point, "the client gave this session an id that aimem does not accept, so it cannot hold a name. "+helpLine), false, time.Time{}
 	}
 	if point == msgstore.PointStart {
 		if line, ok := claimAtStart(env, id, session); !ok {
-			return line, false
+			return line, false, time.Time{}
 		}
 	}
 	// The service commits only before this time, so an answer the hook
 	// would no longer wait for sets no status.
 	commitBy := env.deadline.Add(-deliverMargin).UTC().Format(time.RFC3339Nano)
-	code, data, err := env.call(http.MethodPost, "/v1/messages/deliver", map[string]any{
-		"name": id.Name, "session": session, "point": point, "deadline": commitBy,
-	})
+	req := map[string]any{"name": id.Name, "session": session, "point": point, "deadline": commitBy}
+	if turn != "" {
+		// Only when set: a service older than the field refuses it.
+		req["turn"] = turn
+	}
+	if mark != "" {
+		req["mark"] = mark
+	}
+	began := stampNow()
+	code, data, err := env.call(http.MethodPost, "/v1/messages/deliver", req)
 	if err != nil {
-		return "", false // the service is not running: fail open
+		return "", false, time.Time{} // the service is not running: fail open
 	}
 	if code < 200 || code > 299 {
 		e, ok := refusalOf(data)
 		if !ok || code == http.StatusNotFound {
-			return "", false // an older service without delivery
+			return "", false, time.Time{} // an older service without delivery
 		}
 		if e.Code == "not_holder" {
-			return advise(env, id, point), false
+			return advise(env, id, point), false, time.Time{}
 		}
-		return noMessages(point, refusedLine(e.Code)), false
+		return noMessages(point, refusedLine(e.Code)), false, time.Time{}
 	}
 	var d msgstore.Delivery
 	if json.Unmarshal(data, &d) != nil {
-		return "", false
+		return "", false, time.Time{}
 	}
-	return d.Text, d.Refuse
+	if d.Text == "" {
+		// Nothing given: an empty answer may be a delivery the service
+		// rolled back at its deadline, so it records no asking (EB5).
+		return "", d.Refuse, time.Time{}
+	}
+	return d.Text, d.Refuse, began
 }
 
 type refusal struct {
@@ -216,6 +311,41 @@ func refusedLine(code string) string {
 // safe depends on whose key a file holds, which the hook cannot know.
 const helpLine = "`aimem names help` lists the commands that register, bind and claim a name"
 
+// releaseAtEnd ends this session's claim of the checkout's name at the
+// session's end, so the next session in the checkout claims it at its
+// start. It prints nothing and waits for the service until releaseBy at
+// most: a request the client kills meanwhile has released the name or
+// left it held, both of which are safe. The service releases only a claim
+// this session id holds.
+func releaseAtEnd(env deliverEnv, session string) {
+	if msgstore.ValidSession(session) != nil {
+		return
+	}
+	id, err := msgstore.Resolve(env.root, env.dir, "", "", env.getenv)
+	if err != nil {
+		return
+	}
+	key, err := msgstore.ReadKey(id.KeyFile)
+	if err != nil {
+		return
+	}
+	// Reads that took the whole budget send nothing: a request begun so
+	// late would be killed with the client in any case.
+	wait := time.Until(env.releaseBy)
+	if wait <= 0 {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		env.call(http.MethodPost, namePath(id.Name, "/release"), map[string]any{"key": key, "session": session})
+	}()
+	select {
+	case <-done:
+	case <-time.After(wait):
+	}
+}
+
 // claimAtStart claims the checkout's name for this session, never taking
 // it from another session. A session that holds it already changes
 // nothing. When the claim is refused it gives the one line to print.
@@ -235,9 +365,21 @@ func claimAtStart(env deliverEnv, id msgstore.Identity, session string) (string,
 		return noMessages(msgstore.PointStart, fmt.Sprintf("the name %s cannot be claimed: %s. %s",
 			msgstore.Address(id.Name), keyFileState(id), helpLine)), false
 	}
-	code, data, err := env.call(http.MethodPost, namePath(id.Name, "/claim"), map[string]any{
-		"key": key, "session": session, "take_over": false,
-	})
+	req := map[string]any{"key": key, "session": session, "take_over": false}
+	if env.client != nil {
+		// The client's process, which the service records so that a later
+		// session can take the name once this one's client is gone.
+		if p, ok := env.client(); ok {
+			req["pid"] = p.PID
+		}
+	}
+	code, data, err := env.call(http.MethodPost, namePath(id.Name, "/claim"), req)
+	if _, sent := req["pid"]; sent && err == nil && code == http.StatusBadRequest {
+		// A service older than the field refuses it as unknown (it runs
+		// until restarted after an upgrade): the claim as it knows it.
+		delete(req, "pid")
+		code, data, err = env.call(http.MethodPost, namePath(id.Name, "/claim"), req)
+	}
 	if err != nil {
 		return "", false // the service is not running: no claim, nothing printed
 	}

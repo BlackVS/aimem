@@ -107,8 +107,11 @@ func (s *Server) getProcessRef(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusInternalServerError, err)
 		return
 	}
+	// Who selected is an admin read: only the local socket (no identity)
+	// and an admin token see it; a team session, a user and any other
+	// role (a legacy writer, a peer) do not.
 	id, ok := IdentityFrom(r.Context())
-	if _, team := teamContextFrom(r.Context()); ref != nil && (team || ok && id.Role == "user") {
+	if _, team := teamContextFrom(r.Context()); ref != nil && (team || ok && id.Role != "admin") {
 		ref.SelectedBy = ""
 	}
 	out := map[string]any{"project": r.PathValue("p"), "current": ref}
@@ -189,6 +192,10 @@ func (s *Server) putProcessRef(w http.ResponseWriter, r *http.Request) {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		s.fail(w, http.StatusBadRequest, fmt.Errorf("invalid JSON body: %w", err))
+		return
+	}
+	if err := nothingAfter(dec); err != nil {
+		s.fail(w, http.StatusBadRequest, err)
 		return
 	}
 	ref := req.Ref

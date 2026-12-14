@@ -68,6 +68,9 @@ var taskRoutes = map[string]bool{
 	"GET /v1/tasks/{id}/comments":                                          true,
 	"POST /v1/tasks/{id}/comments":                                         true,
 	"GET /v1/tasks/{id}/comments/{c}":                                      true,
+	"GET /v1/tasks/{id}/reviews":                                           true,
+	"POST /v1/tasks/{id}/reviews":                                          true,
+	"GET /v1/tasks/{id}/reviews/{rid}":                                     true,
 	"PUT /v1/tasks/{id}/feature":                                           true,
 	"POST /v1/tasks/{id}/feature/tasks":                                    true,
 	"GET /v1/projects/{p}/epics":                                           true,
@@ -101,6 +104,11 @@ var taskRoutes = map[string]bool{
 // surface and, through the project_repository tool, on /mcp.
 const repositoryReadRoute = "GET /v1/projects/{p}/repository"
 
+// reviewGatesReadRoute is the project review gates read, under the
+// repository's rule: on the ordinary surface and, through the
+// project_review_gates tool, on /mcp.
+const reviewGatesReadRoute = "GET /v1/projects/{p}/review-gates"
+
 // isIdentityRead is the caller's own identity (GET /v1/access/identity),
 // which list_tasks' mine reads for the caller's user id. Every token may
 // already call it directly (the bearer middleware exempts it from the
@@ -128,11 +136,13 @@ var ordinaryRoutes = func() map[string]bool {
 	m["GET /v1/projects"] = true
 	m["GET /v1/projects/{p}/process"] = true // the selected process reference; the handler requires a grant on the project, history and the selector are admin reads
 	m[repositoryReadRoute] = true            // the project's repository; the handler requires a grant on the project
+	m[reviewGatesReadRoute] = true           // the project's review gates; the handler requires a grant on the project
 	m[processSetReadRoute] = true            // the stored process set; the handler requires a grant on the project
 	m[skillsIndexReadRoute] = true           // the imported skills sets and the effective skills; the handler requires a grant on the project
 	m[skillsSetReadRoute] = true             // one skills set's files; the handler requires a grant on the project
 	m["GET /v1/access/directory"] = true     // id, kind, name, enabled of every user and group: what the board labels assignees with
 	m["POST /v1/identity/proofs"] = true     // identity.v1 proof receipt: the handler requires a live user-scoped token and TLS
+	maps.Copy(m, roleRoutes)                 // the caller's own team roles and takings (teamroles.go)
 	return m
 }()
 
@@ -945,7 +955,8 @@ func (s *Server) addTaskComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// In team mode a comment is a coordinator's triage write: role checked,
-	// and refused on a held task (DESIGN-AIFORGE-PILOT-1 §4).
+	// and refused on a held task unless the coordinator's own team holds it
+	// (DESIGN-AIFORGE-PILOT-1 §4). Personal mode checks no hold.
 	team, ok := s.authorizeTriageWrite(w, r, project)
 	if !ok {
 		return
@@ -964,11 +975,14 @@ func (s *Server) addTaskComment(w http.ResponseWriter, r *http.Request) {
 		s.refuseText(w, ref)
 		return
 	}
-	add := db.AddTaskComment
+	var c store.TaskComment
+	var err error
 	if team {
-		add = db.AddTaskCommentUnheld
+		tc, _ := teamContextFrom(r.Context())
+		c, err = db.AddTaskCommentAsTeam(r.PathValue("id"), body.Body, taskActor(r), key, tc.ServiceID, tc.TeamID)
+	} else {
+		c, err = db.AddTaskComment(r.PathValue("id"), body.Body, taskActor(r), key)
 	}
-	c, err := add(r.PathValue("id"), body.Body, taskActor(r), key)
 	if err != nil {
 		if team && heldTask(err) {
 			s.teamTaskHeld(w, r, project)
@@ -1035,8 +1049,8 @@ func (s *Server) MCPPrincipal(r *http.Request) (func(ctx context.Context, method
 		if err != nil {
 			return 0, nil, err
 		}
-		if _, pattern := s.ordinaryMux().Handler(req); !canonicalPath(req) || !(taskRoutes[pattern] || knowledgeRoute[pattern] || pattern == repositoryReadRoute || pattern == processSetReadRoute || isIdentityRead(req)) {
-			return 0, nil, errors.New("not a task, project repository, process set or pilot knowledge route")
+		if _, pattern := s.ordinaryMux().Handler(req); !canonicalPath(req) || !(taskRoutes[pattern] || knowledgeRoute[pattern] || roleRoutes[pattern] || pattern == repositoryReadRoute || pattern == reviewGatesReadRoute || pattern == processSetReadRoute || isIdentityRead(req)) {
+			return 0, nil, errors.New("not a task, project repository, review gates, process set, team role or pilot knowledge route")
 		}
 		req.Header.Set("Content-Type", "application/json")
 		for k, v := range headers {

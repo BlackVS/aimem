@@ -63,6 +63,14 @@ read the key file (docs/MESSAGES.md).
                           whether this session holds the name, and if not,
                           why; the session id is --session, else the one the
                           name's client gives its processes
+  wake on NAME            let a message that asks for a reply or is marked
+                          important wake NAME's idle session (an operator's
+                          command: refused from an agent's session)
+  wake off NAME           stop waking NAME's session; any caller may
+  wake bound NAME N       at most N wakes of NAME in an hour, 1 to 360
+                          (default 20; an operator's command)
+  wakes [NAME]            the waking settings and the record of wakes,
+                          newest first, without any message text
 `
 
 // namesEnv is what the names commands read from their surroundings, so a
@@ -113,6 +121,10 @@ func runNames(args []string, env namesEnv) error {
 		return namesClaim(rest, env)
 	case "status":
 		return namesStatus(rest, env)
+	case "wake":
+		return namesWake(rest, env)
+	case "wakes":
+		return namesWakes(rest, env)
 	}
 	return fmt.Errorf("unknown names command %q (aimem names help)", cmd)
 }
@@ -329,10 +341,11 @@ func namesList(args []string, env namesEnv) error {
 		fmt.Fprintln(env.out, "no names are registered; register one with `aimem names register`")
 		return nil
 	}
+	looks := waiterLooks(env.root, out.Names)
 	tw := tabwriter.NewWriter(env.out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ADDRESS\tSTATE\tCLIENT\tKEY\tCLAIMED\tROLE")
+	fmt.Fprintln(tw, "ADDRESS\tSTATE\tCLIENT\tKEY\tCLAIMED\tWAITER\tROLE")
 	for _, n := range out.Names {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", n.Address, n.State, n.Client, keyState(n), claimState(n), n.Role)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", n.Address, n.State, n.Client, keyState(n), claimState(n), looks[n.Name].column(), n.Role)
 	}
 	return tw.Flush()
 }
@@ -389,9 +402,19 @@ func printName(w io.Writer, n msgstore.Name) {
 		fmt.Fprintf(w, "checkout: %s\n", n.Checkout)
 	}
 	fmt.Fprintf(w, "key:      %s\n", keyState(n))
-	if n.Holder != "" {
+	switch {
+	case n.Holder != "":
 		fmt.Fprintf(w, "claim:    session %s, claim %d, since %s\n", n.Holder, n.Claim, n.ClaimedAt)
-	} else {
+		// The process a later claim looks at to see whether this holder's
+		// client is gone; with none, only a take-over replaces the holder.
+		proc := n.HolderProcess
+		if proc == "" {
+			proc = "none recorded: only --take-over replaces this holder"
+		}
+		fmt.Fprintf(w, "process:  %s\n", proc)
+	case n.ReleasedBy != "":
+		fmt.Fprintf(w, "claim:    none; released at %s by the end of session %s, which takes it back as claim %d\n", n.ReleasedAt, n.ReleasedBy, n.Claim)
+	default:
 		fmt.Fprintln(w, "claim:    none")
 	}
 }
@@ -769,6 +792,9 @@ func namesStatus(args []string, env namesEnv) error {
 		return withBoundAbove(env, id.BoundAt, fmt.Errorf("this session does not hold %s: %s", h.Address, h.Reason))
 	}
 	fmt.Fprintf(env.out, "this session (%s) holds %s\n", sid, h.Address)
+	// The local view needs only the name and its holder, both known here.
+	printWaiter(env.out, waiterLooks(env.root, []msgstore.Name{{Name: id.Name, Holder: sid}})[id.Name])
+	printCodexStatus(env.out, env.root)
 	if line := boundAbove(env, id.BoundAt); line != "" {
 		fmt.Fprintln(env.out, line)
 	}

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"aimem/internal/ident"
+	"aimem/internal/reviewgates"
 	"aimem/internal/store"
 	"aimem/internal/taskcred"
 	"aimem/internal/teamsession"
@@ -117,6 +118,17 @@ var taskToolDefs = append([]map[string]any{
 		"description": "The project's one repository: its forge kind, clone URL, host (the credential a member needs is named by it, " +
 			"with the port when the URL has one) and the access members need. Null when none is set. In a team conversation it reads a " +
 			"project the team is granted.",
+		"inputSchema": objSchema(map[string]any{
+			"project": prop("string", "project id (defaults to the current project)"),
+		}),
+	},
+	{
+		"name": "project_review_gates",
+		"description": "The project's review gates: whether an external review is done for its pull requests (external_review: " +
+			"required or none) and, when required, the forge account the external review is posted from (external_reviewer). " +
+			"Read-only; a person sets it on the hub. status not_set means unknown: ask the person, and never read it as no external " +
+			"review. A project with no forge records none. The record does not name whose other reviews count and holds no count. " +
+			"In a team conversation it reads a project the team is granted.",
 		"inputSchema": objSchema(map[string]any{
 			"project": prop("string", "project id (defaults to the current project)"),
 		}),
@@ -256,14 +268,15 @@ var taskToolDefs = append([]map[string]any{
 	{
 		"name": "add_task_comment",
 		"description": "Append a Markdown comment to a task (never edits the task). Requires an idempotency_key; " +
-			"the author and time are recorded by the service.",
+			"the author and time are recorded by the service. In a team conversation only the coordinator may comment, " +
+			"and a task under a reservation accepts it only from a coordinator of the team that holds it (otherwise task_held).",
 		"inputSchema": objSchema(map[string]any{
 			"id":              prop("string", taskIDArg),
 			"body":            prop("string", "Markdown body (at most 32 KiB)"),
 			"idempotency_key": prop("string", "your unique key for this comment (retry-safe)"),
 		}, "id", "body", "idempotency_key"),
 	},
-}, append(append(teamToolDefs, teamWorkToolDefs...), reservationToolDefs...)...)
+}, append(append(append(reviewToolDefs, teamToolDefs...), teamWorkToolDefs...), reservationToolDefs...)...)
 
 // taskIDArg and commentIDArg describe an id argument: the full id or the
 // short form people write (docs/KANBAN-QUICKSTART.md).
@@ -364,6 +377,30 @@ var taskToolNames = func() map[string]bool {
 }()
 
 func isTaskTool(name string) bool { return taskToolNames[name] }
+
+// reviewGatesTool reads a project's review gates. It is a task tool for its
+// credential and its listing in a team, but it is listed and served also
+// for a project whose tasks are off: the record is the project's, not its
+// tasks'.
+const reviewGatesTool = "project_review_gates"
+
+// reviewGatesPath says whether path is a project's review gates read,
+// /v1/projects/{p}/review-gates with no query.
+func reviewGatesPath(path string) bool {
+	rest, ok := strings.CutPrefix(path, "/v1/projects/")
+	p, ok2 := strings.CutSuffix(rest, "/review-gates")
+	return ok && ok2 && p != "" && !strings.ContainsAny(p, "/?#")
+}
+
+// taskToolDef is the definition of the named task tool.
+func taskToolDef(name string) map[string]any {
+	for _, d := range taskToolDefs {
+		if d["name"] == name {
+			return d
+		}
+	}
+	panic("no task tool " + name)
+}
 
 // taskArgs are the task-tool arguments: the editable content is the
 // storage type itself (one spelling, so a new field cannot be dropped on
@@ -519,9 +556,12 @@ func (s *srv) taskTool(ctx context.Context, name string, raw json.RawMessage) (s
 	if reservationTools[name] {
 		return callReservationTool(ctx, tasks, s.project, name, raw)
 	}
-	a, err := decodeTaskArgs(raw)
-	if err != nil {
-		return "", err
+	var a taskArgs
+	if !reviewTools[name] {
+		var err error
+		if a, err = decodeTaskArgs(raw); err != nil {
+			return "", err
+		}
 	}
 	if name != "create_epic" && name != "update_epic" && (a.Check != nil || argPresent(raw, "check")) {
 		return "", errors.New("check belongs to an epic (create_epic, update_epic): a feature's check is its acceptance_criteria")
@@ -529,7 +569,7 @@ func (s *srv) taskTool(ctx context.Context, name string, raw json.RawMessage) (s
 	call := func(method, path string, body any, key string) (string, error) {
 		var payload []byte
 		if body != nil {
-			payload, _ = json.Marshal(body)
+			payload, _ = PlainJSON(body)
 		}
 		headers := map[string]string{}
 		if key != "" {
@@ -592,6 +632,9 @@ func (s *srv) taskTool(ctx context.Context, name string, raw json.RawMessage) (s
 		}
 		return url.PathEscape(id), nil
 	}
+	if reviewTools[name] {
+		return callReviewTool(name, raw, call, taskID)
+	}
 	switch name {
 	case "project_repository":
 		p, err := project()
@@ -599,6 +642,28 @@ func (s *srv) taskTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", err
 		}
 		return call("GET", "/v1/projects/"+url.PathEscape(p)+"/repository", nil, "")
+	case "project_review_gates":
+		p, err := project()
+		if err != nil {
+			return "", err
+		}
+		text, err := call("GET", "/v1/projects/"+url.PathEscape(p)+"/review-gates", nil, "")
+		if err != nil {
+			return "", err
+		}
+		// Relayed only once it is a review gates answer for p that agrees
+		// with itself, and re-encoded: the hub's own text (its note
+		// included) is never relayed. Anything else is unknown, never a
+		// policy.
+		ans, err := reviewgates.Decode([]byte(text), p)
+		if err != nil {
+			return "", fmt.Errorf("project %s's review gates: %w; unknown, not \"no external review\"", p, err)
+		}
+		out, err := json.MarshalIndent(ans, "", "  ")
+		if err != nil {
+			return "", err
+		}
+		return string(out), nil
 	case "list_tasks", "search_tasks":
 		p, err := project()
 		if err != nil {
@@ -890,6 +955,8 @@ const errOlderHub = "this hub does not serve features: upgrade the hub to a rele
 // ever stored as work by mistake.
 func olderHubAnswer(name string, status int, resp []byte) string {
 	switch {
+	case reviewTools[name] && olderReviewHub(status, resp):
+		return errOlderReviewHub
 	case featureTools[name] && status == http.StatusNotFound && !bytes.Contains(resp, []byte(`"error"`)):
 		return errOlderHub
 	case featureTools[name] && status == http.StatusForbidden && bytes.Contains(resp, []byte("ordinary token is not authorized for this endpoint")):
@@ -1015,29 +1082,71 @@ var taskCheckTimeout = 5 * time.Second
 // hub unreachable, a non-200, or a hub too old to say. Bounded so a slow
 // hub cannot hold the session start.
 func probeTaskState(dir, root, project string) string {
+	state, _ := probeStart(dir, root, project)
+	return state
+}
+
+// probeStart is probeTaskState and, from the same identity answer, whether
+// the credential's user may take a team role (roles.go): anything short of
+// a definite true is false.
+func probeStart(dir, root, project string) (state string, facts roleFacts) {
 	if project == "" {
-		return taskStateUnknown
+		return taskStateUnknown, facts
 	}
 	call, err := taskCallerIn(dir, root)
 	if err != nil {
-		return taskStateUnknown
+		return taskStateUnknown, facts
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), taskCheckTimeout)
 	defer cancel()
 	status, body, err := call(ctx, "GET", "/v1/access/identity?project="+url.QueryEscape(project), nil, nil)
 	if err != nil || status != http.StatusOK {
-		return taskStateUnknown
+		// The mark is the user's, not the project's: a project the hub
+		// does not know or does not show the user still has one identity
+		// read without the project decide it.
+		return taskStateUnknown, identityRoleFacts(ctx, call)
 	}
 	var id struct {
 		TasksEnabled *bool `json:"tasks_enabled"`
+		MayTakeRoles bool  `json:"may_take_roles"`
+		HoldsRoles   bool  `json:"holds_roles"`
 	}
-	if json.Unmarshal(body, &id) != nil || id.TasksEnabled == nil {
-		return taskStateUnknown
+	if json.Unmarshal(body, &id) != nil {
+		return taskStateUnknown, facts
 	}
-	if *id.TasksEnabled {
-		return taskStateEnabled
+	facts = roleFacts{may: id.MayTakeRoles, holds: id.HoldsRoles}
+	switch {
+	case id.TasksEnabled == nil:
+		return taskStateUnknown, facts
+	case *id.TasksEnabled:
+		return taskStateEnabled, facts
 	}
-	return taskStateDisabled
+	return taskStateDisabled, facts
+}
+
+// identityRoleFacts is may_take_roles and holds_roles of one identity read
+// that names no project; anything short of a definite true is false.
+func identityRoleFacts(ctx context.Context, call TaskCallFunc) roleFacts {
+	status, body, err := call(ctx, "GET", "/v1/access/identity", nil, nil)
+	if err != nil || status != http.StatusOK {
+		return roleFacts{}
+	}
+	var id struct {
+		MayTakeRoles bool `json:"may_take_roles"`
+		HoldsRoles   bool `json:"holds_roles"`
+	}
+	if json.Unmarshal(body, &id) != nil {
+		return roleFacts{}
+	}
+	return roleFacts{may: id.MayTakeRoles, holds: id.HoldsRoles}
+}
+
+// startIdentityPath reports whether METHOD and PATH are the session
+// start's identity read, GET /v1/access/identity with or without its
+// project query.
+func startIdentityPath(method, path string) bool {
+	rest, ok := strings.CutPrefix(path, "/v1/access/identity")
+	return ok && method == http.MethodGet && (rest == "" || strings.HasPrefix(rest, "?project=") && !strings.ContainsAny(rest, "&#"))
 }
 
 // taskCallerIn resolves dir's hub binding strictly: a .aimem.json that
@@ -1058,10 +1167,20 @@ func taskCallerIn(dir, root string) (TaskCallFunc, error) {
 	}
 	call := hubCaller(selected.Hub.URL, selected.Token, client)
 	return func(ctx context.Context, method, path string, headers map[string]string, body []byte) (int, []byte, error) {
-		checkCtx, cancel := context.WithTimeout(ctx, taskCheckTimeout)
-		defer cancel()
-		if err := selected.Validate(checkCtx); err != nil {
-			return 0, nil, err
+		// The review gates read is authorized by the hub as a read: a
+		// project-local credential whose grant was reduced to read still
+		// reads it, so the write check before task calls is not made. Nor
+		// is it made for the role calls, which the hub decides for the
+		// caller's user whatever the project grant, nor for the review
+		// record calls, which a read grant authorizes (01a263fc, D6), nor for
+		// the session start's identity read, which only reads the caller's
+		// own facts (a reviewer with a read grant must see holds_roles).
+		if !(method == http.MethodGet && reviewGatesPath(path)) && !rolePath(method, path) && !reviewPath(method, path) && !startIdentityPath(method, path) {
+			checkCtx, cancel := context.WithTimeout(ctx, taskCheckTimeout)
+			defer cancel()
+			if err := selected.Validate(checkCtx); err != nil {
+				return 0, nil, err
+			}
 		}
 		status, raw, err := call(ctx, method, path, headers, body)
 		if err == nil && status == http.StatusUnauthorized {
@@ -1071,6 +1190,20 @@ func taskCallerIn(dir, root string) (TaskCallFunc, error) {
 		}
 		return status, raw, err
 	}, nil
+}
+
+// PlainJSON encodes V without HTML escaping: a review body (Markdown, at
+// most 64 KiB) with <, > and & escaped to six bytes each would outgrow the
+// hub's 256 KiB request bound; plain, it at most doubles (writeReviewJSON
+// in the hub states the classes).
+func PlainJSON(v any) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(b.Bytes(), []byte{'\n'}), nil
 }
 
 // maxTaskResponseBytes bounds one hub response. The largest legal page is

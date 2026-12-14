@@ -397,6 +397,11 @@ func TestNewEnrollPendingAbandonedEmpty(t *testing.T) {
 
 	// Runs that start together from an abandoned file all resume with one
 	// set of keys: no run recovers a file another has already replaced.
+	// One of them may hold the lock while the machine pauses it: the
+	// others wait for it rather than ask to be repeated.
+	oldWait := enrollLockWait
+	enrollLockWait = hangGuard
+	t.Cleanup(func() { enrollLockWait = oldWait })
 	shared := empty("shared.json", 2*enrollAbandonedAfter)
 	out := make(chan *enrollPending, 8)
 	for range 8 {

@@ -153,6 +153,8 @@ func TestTeamModeToolListMatchesHubTeamRoutes(t *testing.T) {
 		"list_epics": "GET /v1/projects/{p}/epics", "get_epic": "GET /v1/projects/{p}/epics/{e}",
 		"list_features":    "GET /v1/projects/{p}/epics/{e}/features",
 		sessionContextTool: "GET /v1/access/identity",
+		// The member's own team roles; session_context reads them too.
+		myRolesTool: "GET /v1/access/roles",
 		// The member reservation tools (C6a).
 		"task_reservation_claim":    "POST /v1/projects/{p}/tasks/{task_id}/reservation/claim",
 		"task_reservation_transfer": "POST /v1/projects/{p}/tasks/{task_id}/reservation/transfer",
@@ -162,9 +164,13 @@ func TestTeamModeToolListMatchesHubTeamRoutes(t *testing.T) {
 		"task_reservation_status":   "GET /v1/projects/{p}/tasks/{task_id}/reservation",
 		"task_reservation_receipt":  "GET /v1/projects/{p}/tasks/{task_id}/reservation/receipts/{operation}/{request_key}",
 		"project_repository":        "GET /v1/projects/{p}/repository",
+		"project_review_gates":      "GET /v1/projects/{p}/review-gates",
 		// The coordinator's triage writes (DESIGN-AIFORGE-PILOT-1 §4).
 		"triage_task":      "POST /v1/tasks/{id}/triage",
 		"add_task_comment": "POST /v1/tasks/{id}/comments",
+		// Review records, every role (01a263fc).
+		"add_task_review":   "POST /v1/tasks/{id}/reviews",
+		"list_task_reviews": "GET /v1/tasks/{id}/reviews",
 		// The pilot's knowledge reads (19d8).
 		"recall_memory": "GET /v1/projects/{p}/memories/recall",
 		"list_docs":     "GET /v1/projects/{p}/docs",
@@ -209,7 +215,10 @@ func TestTeamModeToolListMatchesHubTeamRoutes(t *testing.T) {
 	for _, r := range toolRoute {
 		toolRoutes = append(toolRoutes, r)
 	}
-	alsoReached := []string{"GET /v1/projects/{p}/tasks/counts"}
+	// One review record by its ID is served in team mode (an aicrew reader
+	// follows a record's ID) though no tool reads it alone: the list tool
+	// carries every record whole.
+	alsoReached := []string{"GET /v1/projects/{p}/tasks/counts", "GET /v1/tasks/{id}/reviews/{rid}"}
 	toolRoutes = append(toolRoutes, alsoReached...)
 	sort.Strings(hubRoutes)
 	sort.Strings(toolRoutes)
@@ -264,7 +273,8 @@ func TestTeamModeCarriesTheHandleAndVerifiesFirst(t *testing.T) {
 			t.Fatalf("a request without the handle or the individual credential: %+v", r)
 		}
 	}
-	if n := len(h.requests()); n != 5 {
+	// session_context reads the roles after it verifies: one request more.
+	if n := len(h.requests()); n != 6 || h.requests()[5].path != "/v1/access/roles" {
 		t.Fatalf("%d requests; a standing verification must not repeat", n)
 	}
 

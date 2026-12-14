@@ -27,6 +27,14 @@ FAILURE_RECALL_CMD='command -v aimem >/dev/null 2>&1 && aimem failure-recall || 
 # verified against codex-cli 0.153: quoted paths fail, shell operators
 # would too), so the command must be a bare program + args.
 CODEX_SUBMIT_CMD='aimem submit-codex'
+# The message delivery's hook at Codex's session start, new prompt and end
+# of turn (docs/MESSAGES.md), the same command Claude Code runs.
+CODEX_DELIVER_CMD='aimem deliver'
+# Codex's message waiter (docs/MESSAGES.md, "The waiter in Codex"): an
+# async entry at Codex's Stop that lives up to a day and wakes the session
+# with a turn on Codex's control socket, and an entry at its end that
+# removes the session's state. Not on Windows, where it was not observed.
+CODEX_WAITER_CMD='aimem waiter'
 
 say() { printf '==> %s\n' "$*"; }
 
@@ -276,6 +284,46 @@ remove_codex_hooks() { # file marker
     else . end' "$file" > "$tmp" && mv "$tmp" "$file"
 }
 
+# The message delivery's Codex hooks are found by their exact command, never
+# by a substring: a person's own command that mentions "aimem deliver" (a
+# wrapper, an audit tool's arguments) is theirs, so it is neither taken for
+# aimem's entry at install nor removed with it. Removal takes out aimem's
+# handler alone, keeps any sibling in its group, and drops a group, an event
+# or the hooks key only when aimem's removal emptied it.
+add_exact_agent_hook() { # file event command status [timeout async]
+  local file=$1 event=$2 cmd=$3 status=$4 timeout=${5:-10} async=${6:-false}
+  mkdir -p "$(dirname "$file")"
+  [ -s "$file" ] || echo '{}' > "$file"
+  jq -e . "$file" >/dev/null || { echo "error: $file is not valid JSON; fix it first" >&2; exit 1; }
+  local tmp
+  tmp=$(mktemp)
+  jq --arg ev "$event" --arg cmd "$cmd" --arg st "$status" --argjson to "$timeout" --argjson isAsync "$async" '
+    .hooks[$ev] = ((.hooks[$ev] // []) |
+      if any(.[]; any(.hooks[]?; .command == $cmd))
+      then .
+      else . + [{"hooks":[{"type":"command","command":$cmd,"timeout":$to}
+        + (if $isAsync then {"async":true} else {} end)
+        + (if $st == "" then {} else {"statusMessage":$st} end)]}]
+      end)' "$file" > "$tmp" && mv "$tmp" "$file"
+}
+
+remove_exact_agent_hook() { # file command
+  local file=$1 cmd=$2
+  [ -s "$file" ] || return 0
+  local tmp
+  tmp=$(mktemp)
+  jq --arg cmd "$cmd" '
+    def ours: any(.hooks[]?; .command == $cmd);
+    if (.hooks | type) == "object" and any(.hooks[]; type == "array" and any(.[]; ours)) then
+      .hooks |= with_entries(
+        if (.value | type) == "array" and any(.value[]; ours) then
+          .value |= map(if ours then (.hooks |= map(select(.command != $cmd))) | select(.hooks | length > 0) else . end)
+          | select(.value | length > 0)
+        else . end)
+      | if (.hooks | length) == 0 then del(.hooks) else . end
+    else . end' "$file" > "$tmp" && mv "$tmp" "$file"
+}
+
 # service_kind prints the service manager this installation uses: systemd
 # user units on Linux, launchd user agents on macOS, or none.
 # AIMEM_NO_SERVICE=1 (or the older AIMEM_NO_SYSTEMD=1) keeps the manual mode.
@@ -483,9 +531,16 @@ EOF
       "supports (before 1.14 it would stop OpenCode at startup), so $OC_PLUGIN_DIR/aimem.ts" \
       "was not installed or updated. Upgrade OpenCode, then re-run this install." >&2
   else
-    say "OpenCode global plugin -> $OC_PLUGIN_DIR/aimem.ts"
-    mkdir -p "$OC_PLUGIN_DIR"
-    cp "$REPO_DIR/.opencode/plugin/aimem.ts" "$OC_PLUGIN_DIR/aimem.ts"
+    # An unchanged plugin is not written again: OpenCode reloads the plugin
+    # when its file is replaced, which ends every waiter of a running
+    # OpenCode until each session's next prompt (docs/MESSAGES.md).
+    if cmp -s "$REPO_DIR/.opencode/plugin/aimem.ts" "$OC_PLUGIN_DIR/aimem.ts" 2>/dev/null; then
+      say "OpenCode global plugin unchanged: $OC_PLUGIN_DIR/aimem.ts"
+    else
+      say "OpenCode global plugin -> $OC_PLUGIN_DIR/aimem.ts"
+      mkdir -p "$OC_PLUGIN_DIR"
+      cp "$REPO_DIR/.opencode/plugin/aimem.ts" "$OC_PLUGIN_DIR/aimem.ts"
+    fi
   fi
 
   # Codex CLI: same checkpoint hooks, user-level (loads regardless of
@@ -496,6 +551,13 @@ EOF
   say "Codex user hooks -> $codex_hooks"
   add_agent_hook "$codex_hooks" Stop       "$CODEX_SUBMIT_CMD" "Checkpointing turn" "aimem submit-codex"
   add_agent_hook "$codex_hooks" PreCompact "$CODEX_SUBMIT_CMD" "Journaling compaction marker" "aimem submit-codex"
+  add_exact_agent_hook "$codex_hooks" SessionStart     "$CODEX_DELIVER_CMD" "Checking messages from other agents"
+  add_exact_agent_hook "$codex_hooks" UserPromptSubmit "$CODEX_DELIVER_CMD" "Checking messages from other agents"
+  add_exact_agent_hook "$codex_hooks" Stop             "$CODEX_DELIVER_CMD" "Checking messages from other agents"
+  add_exact_agent_hook "$codex_hooks" Stop             "$CODEX_WAITER_CMD" "" 86400 true
+  # Codex clamps a SessionEnd hook to 3 s (and lists a larger timeout as
+  # an issue on its hooks page), so the entry asks for exactly that.
+  add_exact_agent_hook "$codex_hooks" SessionEnd       "$CODEX_WAITER_CMD" "" 3
   # MCP recall facade: Codex registers MCP servers globally in
   # ~/.codex/config.toml. Prefer the official CLI writer; the guarded
   # TOML append is the fallback BOTH when codex is off PATH and when
@@ -519,6 +581,7 @@ EOF
     fi
   fi
   say "Codex wired (first Codex run will ask once to trust the new hooks)"
+  say "Codex: until a person has trusted these hooks, Codex runs none of them: no message from other agents is delivered and nothing says so (docs/MESSAGES.md)"
 
   if [ "$TXN_MANAGED" = 1 ]; then
     "$BIN_DIR/aimem" spool-flush >/dev/null 2>&1 || true
@@ -528,7 +591,17 @@ EOF
     say "skipping the service manager (unavailable, AIMEM_NO_SERVICE=1 or AIMEM_NO_SYSTEMD=1); run 'aimem serve' manually"
   fi
 
+  # Whether a session may call aimem's message tools (send, find) without
+  # asking is the operator's answer: asked once per client on a terminal,
+  # default no, or given by AIMEM_MESSAGE_TOOLS; with neither, nothing
+  # changes (docs/MESSAGES.md, "Letting a woken session reply").
+  local perm_in=/dev/null
+  if ( : </dev/tty ) 2>/dev/null; then perm_in=/dev/tty; fi
+  "$BIN_DIR/aimem" permissions setup <"$perm_in" \
+    || echo "warning: aimem permissions setup failed; run it again with: aimem permissions setup" >&2
+
   say "user install done. Restart running OpenCode, Claude Code, and Codex sessions to activate."
+  say "OpenCode 2.x keeps a background server that holds the plugin it loaded: run \`opencode service restart\` once to load this one."
 }
 
 install_project() {
@@ -735,9 +808,17 @@ uninstall_user() {
     launchd_stop "$LAUNCHD_LABEL"
   fi
   rm -f "$(launchd_plist "$LAUNCHD_LABEL")" "$(launchd_plist "$LAUNCHD_SYNC_LABEL")"
+  # Take out the permission entries aimem wrote while aimem, which reads
+  # its record of them, is still installed; a person's own entries stay.
+  if [ -x "$BIN_DIR/aimem" ]; then
+    "$BIN_DIR/aimem" permissions revoke --forget all \
+      || echo "warning: aimem permissions revoke failed; remove aimem's entries by hand (docs/MESSAGES.md)" >&2
+  fi
   rm -f "$UNIT_DIR/aimem.service" "$BIN_DIR/aimem" "$OC_PLUGIN_DIR/aimem.ts"
   remove_claude_hooks "$CLAUDE_SETTINGS"
   remove_codex_hooks "$CODEX_HOME_DIR/hooks.json" "aimem submit-codex"
+  remove_exact_agent_hook "$CODEX_HOME_DIR/hooks.json" "$CODEX_DELIVER_CMD"
+  remove_exact_agent_hook "$CODEX_HOME_DIR/hooks.json" "$CODEX_WAITER_CMD"
   if command -v codex >/dev/null 2>&1; then
     codex mcp remove aimem >/dev/null 2>&1 || true
   fi

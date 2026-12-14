@@ -17,9 +17,9 @@ node scripts/opencode-plugin-e2e/run.cjs /path/to/opencode text fail  # a subset
 
 Each scenario uses a disposable project and HOME and a scripted
 OpenAI-compatible provider on 127.0.0.1. It needs no API key and never
-calls a paid model. A fake `aimem`, first on PATH (in the launch
-directory for `text`, which the plugin prefers), records every
-`aimem submit` payload. The checks cover the journal events and what
+calls a paid model. A fake `aimem`, first on PATH in a directory outside
+the project (the plugin runs only the `aimem` the PATH names, never one
+in the open checkout), records every `aimem submit` payload. The checks cover the journal events and what
 reached the model; the real `aimem` binary and MCP are not involved,
 except in `recall` and `norecall`. There the fake `aimem` hands
 `aimem failure-recall` to the real binary named by `AIMEM_E2E_AIMEM`, which

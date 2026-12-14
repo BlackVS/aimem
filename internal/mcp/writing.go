@@ -15,7 +15,7 @@ const keptTextNote = "Write free text as complete, normally spaced sentences a r
 // evidence.
 var keptTextTools = map[string]bool{
 	"remember": true, "update_doc": true, "put_record": true,
-	"create_task": true, "update_task": true, "triage_task": true, "add_task_comment": true, "create_epic": true, "update_epic": true,
+	"create_task": true, "update_task": true, "triage_task": true, "add_task_comment": true, "add_task_review": true, "create_epic": true, "update_epic": true,
 	"set_feature": true, // ground_note and alternative
 	"team_send":   true, "team_offer": true, "team_decline": true, "team_withdraw": true, "team_block": true,
 	"team_resume_work": true, "team_cancel": true, "team_stopped": true, "team_close_stop": true,

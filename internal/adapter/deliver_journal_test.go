@@ -39,6 +39,17 @@ func TestDeliveredTextIsNotAPrompt(t *testing.T) {
 			wantUser: "fix the build", wantReply: "answered the message",
 		},
 		{
+			// The one repeat at the end of a turn is a refused stop too, with
+			// the same opening and no message text (task 01a2474c).
+			name: "refused stop with a repeat",
+			lines: []string{user("fix the build", false), assistant("a1", "done"),
+				user(stopFeedback+"\n"+msgstore.DeliveryOpening+"\naimem delivered them to local:b, the name this session holds, at the end of your turn, ...\n\n"+
+					"local:c1#3 from local:a at 2026-12-06T10:00:00.000000Z\nreply required\nsubject: which port\n"+
+					"aimem put this message in whole earlier in this turn, and it has no reply from you yet; its text is above.", true),
+				assistant("a2", "replied to it")},
+			wantUser: "fix the build", wantReply: "replied to it",
+		},
+		{
 			// The text put in at a start or a prompt is an attachment, which
 			// the journal never reads (seen in a real transcript: type
 			// "attachment", attachment.type "hook_additional_context").

@@ -9,6 +9,7 @@ import (
 	"aimem/internal/isolation"
 	"aimem/internal/taskcred"
 	"aimem/internal/textcheck"
+	"aimem/internal/wiring"
 )
 
 // TestMain starts every test of the package without the developer's
@@ -26,5 +27,6 @@ func TestMain(m *testing.M) {
 	taskcred.ClientTimeout = time.Minute
 	os.Setenv(textcheck.ModelKey, "") // no real model behind an in-process hub
 	os.Setenv(textcheck.FilterKey, "")
+	wiring.ClaudeVersion = func() string { return wiring.WaiterFloor } // never a real client
 	os.Exit(m.Run())
 }

@@ -101,7 +101,7 @@ func (d *DB) ChangeTaskComment(ctx context.Context, id, form, text, by, reason s
 	if !taskIDRE.MatchString(id) {
 		return TaskComment{}, false, ErrTaskNotFound
 	}
-	if err := commentChangeArgs(form, text, by, reason); err != nil {
+	if err := changeArgs(form, text, by, reason, MaxTaskCommentBytes); err != nil {
 		return TaskComment{}, false, err
 	}
 	conn, err := d.sql.Conn(ctx)
@@ -150,7 +150,9 @@ var scrubResidue = func(ctx context.Context, conn *sql.Conn) error {
 	return checkpoint(ctx, conn)
 }
 
-func commentChangeArgs(form, text, by, reason string) error {
+// changeArgs checks an administrator's change to a comment or a review
+// record's body; max bounds the new text.
+func changeArgs(form, text, by, reason string, max int) error {
 	if err := taskText(by, maxTaskActorName, true); err != nil || strings.ContainsAny(by, "\r\n[]") {
 		return invalid(errors.New("the administrator's name must be one line without brackets"))
 	}
@@ -169,7 +171,7 @@ func commentChangeArgs(form, text, by, reason string) error {
 		if strings.TrimSpace(text) == "" {
 			return invalid(errors.New("an edit that leaves no text is a redaction: redact the comment instead"))
 		}
-		if err := taskText(text, MaxTaskCommentBytes, true); err != nil {
+		if err := taskText(text, max, true); err != nil {
 			return invalid(fmt.Errorf("text: %w", err))
 		}
 	default:
@@ -284,30 +286,5 @@ func (r *Registry) LocateComment(id string) (string, *DB, TaskComment, error) {
 }
 
 func (r *Registry) scanForComment(id string) (string, *DB, TaskComment, error) {
-	projects, err := r.Projects()
-	if err != nil {
-		return "", nil, TaskComment{}, err
-	}
-	var unreadable error
-	for _, p := range projects {
-		if IsReservedProject(p) {
-			continue
-		}
-		db, err := r.OpenExisting(p)
-		if err != nil {
-			unreadable = fmt.Errorf("project %q could not be opened: %w", p, err)
-			continue
-		}
-		c, err := db.FindTaskComment(id)
-		switch {
-		case err == nil:
-			return p, db, c, nil
-		case !errors.Is(err, ErrTaskNotFound):
-			unreadable = fmt.Errorf("project %q could not be read: %w", p, err)
-		}
-	}
-	if unreadable != nil {
-		return "", nil, TaskComment{}, fmt.Errorf("comment lookup incomplete: %w", unreadable)
-	}
-	return "", nil, TaskComment{}, ErrTaskNotFound
+	return scanProjects(r, func(db *DB) (TaskComment, error) { return db.FindTaskComment(id) })
 }

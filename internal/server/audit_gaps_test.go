@@ -6,8 +6,10 @@ package server
 // project by a commit selected only on another.
 
 import (
+	"database/sql"
 	"encoding/base64"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -89,15 +91,15 @@ func TestMCPAtTheHubGateRefusesARevokedAndAnExpiredToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, short, err := db.Issue("admin", f.aliceUser, "mcp-short", f.alphaInstance, time.Now().Add(3*time.Second))
+	expiringTok, expiring, err := db.Issue("admin", f.aliceUser, "mcp-expiring", f.alphaInstance, time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if code := call(revoked); code != 200 || hits != 1 {
 		t.Fatalf("a live token: %d, %d hits", code, hits)
 	}
-	if code := call(short); code != 200 || hits != 2 {
-		t.Fatalf("a fresh short token: %d, %d hits", code, hits)
+	if code := call(expiring); code != 200 || hits != 2 {
+		t.Fatalf("a live token to expire: %d, %d hits", code, hits)
 	}
 
 	if err := db.Revoke("admin", revokedTok.ID); err != nil {
@@ -106,11 +108,29 @@ func TestMCPAtTheHubGateRefusesARevokedAndAnExpiredToken(t *testing.T) {
 	if code := call(revoked); code != http.StatusUnauthorized || hits != 2 {
 		t.Fatalf("a revoked token on /mcp: %d, %d hits", code, hits)
 	}
-	// The store keeps expiry in whole seconds, so the token lives two to
-	// three seconds; wait past the third.
-	time.Sleep(3100 * time.Millisecond)
-	if code := call(short); code != http.StatusUnauthorized || hits != 2 {
+	expireNow(t, f.s.reg.Root(), "tokens", expiringTok.ID)
+	if code := call(expiring); code != http.StatusUnauthorized || hits != 2 {
 		t.Fatalf("an expired token on /mcp: %d, %d hits", code, hits)
+	}
+}
+
+// expireNow moves a token or peer credential's expiry one second into
+// the past, through a second connection to the hub's access store. The
+// store refuses to issue one already expired, and a test that waits for a
+// short expiry depends on the runner's speed.
+func expireNow(t *testing.T, root, table, id string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(root, "access.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	res, err := db.Exec("UPDATE "+table+" SET expires_at=? WHERE id=?", time.Now().Unix()-1, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		t.Fatalf("expire %s %s: %d rows, %v", table, id, n, err)
 	}
 }
 

@@ -152,12 +152,18 @@ func TestTeamRoutesAreTheApprovedMatrix(t *testing.T) {
 		// (01a15e64): a deliberate widening.
 		"GET /v1/projects/{p}/tasks/counts",
 		"GET /v1/tasks/{id}", "GET /v1/tasks/{id}/history",
-		"GET /v1/tasks/{id}/comments", "GET /v1/tasks/{id}/comments/{c}", "GET /v1/projects/{p}/epics", "GET /v1/projects/{p}/epics/{e}",
+		"GET /v1/tasks/{id}/comments", "GET /v1/tasks/{id}/comments/{c}",
+		// Review records: every role writes and reads them, also under
+		// another's reservation (01a263fc, V1 and V15).
+		"GET /v1/tasks/{id}/reviews", "POST /v1/tasks/{id}/reviews", "GET /v1/tasks/{id}/reviews/{rid}",
+		"GET /v1/projects/{p}/epics", "GET /v1/projects/{p}/epics/{e}",
 		// A goal's features, a read like the epic's (DESIGN-feature-record §6).
 		"GET /v1/projects/{p}/epics/{e}/features",
 		// The project's repository under the profile's grant (DESIGN-AIFORGE-PILOT-1 §1),
 		// and the stored process set under the same rule (DESIGN-portable-team-context 1d).
 		"GET /v1/projects/{p}/repository",
+		// The project's review gates under the same rule (internal/reviewgates).
+		"GET /v1/projects/{p}/review-gates",
 		// The selected process reference under the same rule (01a1884e):
 		// the member's `aimem process pin` reads it with the set.
 		"GET /v1/projects/{p}/process",
@@ -175,6 +181,9 @@ func TestTeamRoutesAreTheApprovedMatrix(t *testing.T) {
 		// The pilot's knowledge reads (19d8).
 		"GET /v1/projects/{p}/memories/recall", "GET /v1/projects/{p}/docs", "GET /v1/projects/{p}/docs/{name}",
 	}
+	// The member's own team roles, read only (session_context reports them);
+	// a taking is never a team route.
+	want = append(want[:1], append([]string{"GET /v1/access/roles"}, want[1:]...)...)
 	if !reflect.DeepEqual(teamRoutes, want) {
 		t.Fatalf("teamRoutes changed without review: %v", teamRoutes)
 	}
@@ -286,6 +295,23 @@ func TestTeamContextReport(t *testing.T) {
 	}
 	if r := g.team(t, "GET", "/v1/access/identity?project=alpha"); !strings.Contains(string(r.body), `"project_read":true`) {
 		t.Fatalf("report for alpha: %s", r.body)
+	}
+	// A marked user's team conversation may not take a role: the identity
+	// report and the own-roles read say so, as its personal session says it may.
+	db, err := g.s.openAccess(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetMayTakeRoles("admin", g.aliceID, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/v1/access/identity", "/v1/access/roles"} {
+		if r := g.team(t, "GET", path); r.status != 200 || !strings.Contains(string(r.body), `"may_take_roles":false`) {
+			t.Fatalf("team %s: %d %s", path, r.status, r.body)
+		}
+		if r := g.call(t, g.tls, "GET", path, g.alice, nil, "", true); r.status != 200 || !strings.Contains(string(r.body), `"may_take_roles":true`) {
+			t.Fatalf("personal %s: %d %s", path, r.status, r.body)
+		}
 	}
 	g.assertNoSecretLeak(t)
 }

@@ -42,10 +42,13 @@ const (
 	// One task's text in its teams' granted projects, which aicrew freezes
 	// on an attempt at the offer.
 	PeerOperationTaskRead = "task.read"
+	// The review records on the tasks of one of its teams' granted
+	// projects, with each writer's roles in that team as of the read.
+	PeerOperationReviewRead = "review.read"
 )
 
 // PeerOperations lists every operation a peer credential can be issued for.
-var PeerOperations = []string{PeerOperationRedeem, PeerOperationReservationRead, PeerOperationTeamRegister, PeerOperationTeamRead, PeerOperationBoardRead, PeerOperationTaskRead}
+var PeerOperations = []string{PeerOperationRedeem, PeerOperationReservationRead, PeerOperationTeamRegister, PeerOperationTeamRead, PeerOperationBoardRead, PeerOperationTaskRead, PeerOperationReviewRead}
 
 const (
 	peerCredentialPrefix      = "aimem_peer_"

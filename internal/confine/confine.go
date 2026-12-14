@@ -180,6 +180,53 @@ func WriteFile(root, path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
+// CreateFile writes data to path only if no file is there, after Check,
+// creating missing parent directories. The data goes to a temporary file
+// first and is then linked to path, which fails when path exists, so a file
+// made meanwhile is never replaced and a reader never sees a half-written
+// file. Where the file system cannot link, the file is created with
+// O_EXCL and written in place. An existing path gives an error for which
+// errors.Is(err, fs.ErrExist) holds.
+func CreateFile(root, path string, data []byte, perm os.FileMode) error {
+	if err := Check(root, path); err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, perm); err != nil {
+		return err
+	}
+	err = os.Link(tmp, path)
+	if err == nil || errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := out.Write(data); err != nil {
+		out.Close()
+		os.Remove(path)
+		return err
+	}
+	return out.Close()
+}
+
 // MkdirAll is os.MkdirAll after Check.
 func MkdirAll(root, path string, perm os.FileMode) error {
 	if err := Check(root, path); err != nil {

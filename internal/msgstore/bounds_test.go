@@ -2,6 +2,7 @@ package msgstore
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -341,8 +342,14 @@ func TestReleaseThenHeldByAnotherKind(t *testing.T) {
 	if len(h) != 1 || h[0].Bound != "sender per minute" {
 		t.Fatalf("held = %+v", h)
 	}
-	if n := notices(t, s, "b"); len(n) != 2 {
-		t.Fatalf("notices = %d, want one per hold", len(n))
+	// One notice per hold, and one of the release, to a, whose send the
+	// first hold refused.
+	var subjects []string
+	for _, m := range notices(t, s, "b") {
+		subjects = append(subjects, m.Subject)
+	}
+	if !slices.Equal(subjects, []string{"conversation held", "conversation released", "conversation held"}) {
+		t.Fatalf("notices = %q, want one per hold and one of the release", subjects)
 	}
 	var holds, released int
 	s.db.QueryRow(`SELECT COUNT(*), COUNT(NULLIF(released_at, '')) FROM holds`).Scan(&holds, &released)
@@ -453,7 +460,7 @@ func TestMigrationToVersion4(t *testing.T) {
 	for i := range 3 {
 		m = send(t, s, []string{"b", "a"}[i%2], SendRequest{Conversation: "local:c1", ReplyTo: m.Seq, Subject: "old" + string(rune('a'+i)), Text: "t"})
 	}
-	if _, err := s.db.Exec(rollBack4 + `PRAGMA user_version = 3`); err != nil {
+	if _, err := s.db.Exec(rollBack6 + rollBack5 + rollBack4 + `PRAGMA user_version = 3`); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -476,7 +483,7 @@ func TestMigrationToVersion4(t *testing.T) {
 
 	// an empty store
 	e, eroot := open(t)
-	if _, err := e.db.Exec(rollBack4 + `PRAGMA user_version = 3`); err != nil {
+	if _, err := e.db.Exec(rollBack6 + rollBack5 + rollBack4 + `PRAGMA user_version = 3`); err != nil {
 		t.Fatal(err)
 	}
 	e.Close()

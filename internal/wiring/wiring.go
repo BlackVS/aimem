@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"aimem/internal/confine"
+	"aimem/internal/ident"
 )
 
 // Finding is one verified fact about one file or client. Level is ok,
@@ -111,8 +112,10 @@ var stopHooks = []string{"Stop", "StopFailure", "PreCompact"}
 const guardedDeliverCommand = "command -v aimem >/dev/null 2>&1 && aimem deliver || true"
 
 // deliverEvents are the points of delivery (docs/DESIGN-agent-messaging.md,
-// section 5): a session's start, a new prompt and the end of a turn.
-var deliverEvents = []string{"SessionStart", "UserPromptSubmit", "Stop"}
+// section 5): a session's start, a new prompt and the end of a turn; and
+// the session's end, where the same command releases the session's claim
+// of the name (docs/MESSAGES.md, "The claim and the session link").
+var deliverEvents = []string{"SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"}
 
 const handoffTemplate = `# Session State
 
@@ -137,6 +140,7 @@ func Check(dir string, o Options) Report {
 	r.Findings = append(r.Findings, checkHandoff(dir, o.Repair))
 	r.Findings = append(r.Findings, checkHooks(dir, filepath.Join(dir, ".claude", "settings.json"), "Claude Code", o)...)
 	r.Findings = append(r.Findings, checkDeliverHooks(dir, filepath.Join(dir, ".claude", "settings.json"), o.Repair))
+	r.Findings = append(r.Findings, checkWaiterHooks(dir, filepath.Join(dir, ".claude", "settings.json"), o.Repair))
 	r.Findings = append(r.Findings, checkHooks(dir, filepath.Join(dir, ".codex", "hooks.json"), "Codex", o)...)
 	r.Findings = append(r.Findings, checkMCPJSON(dir, filepath.Join(dir, ".mcp.json"), o.Repair))
 	r.Findings = append(r.Findings, checkOpenCode(dir, filepath.Join(dir, "opencode.json"), o.Repair)...)
@@ -160,6 +164,13 @@ func checkHandoff(dir string, repair bool) Finding {
 	}
 	if fi, err := os.Stat(path); err == nil && fi.Mode().IsRegular() {
 		return Finding{File: rel, Level: "ok", Detail: "handoff file present"}
+	}
+	// A checkout that binds the handoff to another file keeps it there: a
+	// template at the default path would bind first and strand that file.
+	for _, d := range ident.ProjectDocs(dir) {
+		if d != rel && ident.DocName(d) == ident.DocName(rel) {
+			return Finding{File: d, Level: "ok", Detail: "handoff bound to " + d + " in .aimem.json"}
+		}
 	}
 	if !repair {
 		return Finding{File: rel, Level: "warn", Detail: "handoff file missing", Fix: "run without --no-repair to create the template"}
@@ -279,9 +290,10 @@ func checkHooks(root, path, client string, o Options) []Finding {
 			continue
 		}
 		// Decoded, not text-matched: `[ ]`, a multi-line empty array and
-		// null hold no hook. The delivery's entry journals nothing.
+		// null hold no hook. The delivery's and the waiter's entries
+		// journal nothing.
 		var list []hookEntry
-		if json.Unmarshal(raw, &list) != nil || slices.ContainsFunc(list, func(e hookEntry) bool { return ev != "Stop" || !isDeliverEntry(e) }) {
+		if json.Unmarshal(raw, &list) != nil || slices.ContainsFunc(list, func(e hookEntry) bool { return ev != "Stop" || !isDeliverEntry(e) && !isWaiterEntry(e) }) {
 			present = append(present, ev)
 		}
 	}
@@ -344,7 +356,7 @@ func isDeliverHook(h hookCommand) bool {
 }
 
 // checkDeliverHooks verifies the message delivery hook in Claude Code's
-// settings.json at its three points and adds what is missing. The hook
+// settings.json at its four points and adds what is missing. The hook
 // prints nothing in a checkout that configures no name.
 func checkDeliverHooks(root, path string, repair bool) Finding {
 	rel := relName(path)

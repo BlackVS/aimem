@@ -22,6 +22,7 @@ since, request a focused probe instead of proposing speculative hardening.
 | `Invoke-WebRequest` does **not** follow a redirect from https to http | PowerShell 7.6 on `windows-latest` | refused with an InvalidOperationException unless `-AllowInsecureRedirect` is given; https to https is followed | 2026-11-15 · runs 43704068123 and 43704265021 |
 | A 3xx is returned to the caller with `-MaximumRedirection 0` | 5.1 and 7.6 | 5.1 returns it only with `-ErrorAction SilentlyContinue` (with `Stop` it throws); 7 only with `-SkipHttpErrorCheck` | 2026-11-15 · run 43704265021 |
 | aimem reads a path lexically: it is made absolute and cleaned, then its links are resolved (`msgstore.Canonical`), for the writers of name bindings (`bind`, `unbind`) and for their readers (the binding search) alike. A spelling with `..` through a missing component, `missing/../sub`, names the cleaned directory `sub`, and the search for a binding starts there because the same command's write acts on it | Go's `filepath.Abs` and `EvalSymlinks`, on Linux (`golang:1.26`) and on Windows 11 | Linux refuses the raw spelling (`os.Stat` fails) while the cleaned path exists and resolves; Windows resolves the raw spelling itself | 2026-12-05 · a throwaway Go program on both platforms; pinned by `TestADotDotSpellingNamesTheCleanedDirectory` |
+| OpenCode 2.x gives the plugin the physical launch directory, not the spelling of a directory alias: a launch through a symlink that points at a checkout's subdirectory reaches the plugin as that subdirectory's physical path, so `checkoutTop`'s walk-up sees the checkout's `.git` | OpenCode 2.4.2 on Linux, the plugin of 3de7094; observed on Linux only | a checkout with `.git`, `sub` and `bin`, a symlink outside it pointing at `sub`, a marker script `aimem` in the checkout's `bin`, that `bin` first (absolute) on the server's PATH: a launch from the symlink and a control launch from the physical `sub` both recorded the session's location as the physical path of `sub`, and the marker never ran | 2026-12-06 · the architect's lab reproducer for task 01a24b4e (follow-up of pull request 458) |
 | An unsigned script run with `-ExecutionPolicy RemoteSigned -File` from a share | 5.1 and 7.6 on `windows-latest` | 5.1 refuses a share named by an address or a dotted host name; 7 runs the address and refuses the dotted name; an undotted name runs in both. A `Copy-Item` copy in a local folder runs in both and carries no Zone.Identifier, so the documented export form copies `boot.ps1` first | 2026-11-15 · runs 43703910712 and 43704504385 |
 
 ## Rejected hypotheses
@@ -38,3 +39,9 @@ since, request a focused probe instead of proposing speculative hardening.
   existing directory the same command writes to. Following the kernel's
   reading of the raw spelling on Linux only would make the lookup and the
   write disagree there.
+- "A launch through a directory alias escapes `checkoutTop`, because the
+  walk-up reads the alias's spelling" (external review of pull request 458,
+  round 2, PLAUSIBLE-RUNTIME): rejected 2026-12-06 (the OpenCode row
+  above). OpenCode 2.x reports the physical launch directory, on Linux,
+  where it was observed; another platform or a later OpenCode is a new
+  probe, not a reason to resolve the launch path in the plugin.

@@ -105,12 +105,14 @@ func TestTriageTheCoordinatorPathToAClaim(t *testing.T) {
 		t.Fatalf("claim after triage: %+v", o)
 	}
 
-	// Under the hold, triage and comments are refused with task_held.
+	// Under the hold, triage is refused with task_held; a comment by the
+	// holding team's coordinator is accepted (task 01a25b7d,
+	// comment_held_test.go has every other caller).
 	if r := g.triage(t, g.alice, coord(), task.ID, map[string]any{"expected_revision": o.TaskRevision, "next_action": "x"}); r.status != 409 || r.code() != "task_held" {
 		t.Fatalf("triage under a hold: %d %s", r.status, r.body)
 	}
-	if r := g.call(t, g.tls, "POST", "/v1/tasks/"+task.ID+"/comments", g.alice, merge(coord(), map[string]string{"Idempotency-Key": "c-2"}), `{"body":"while held"}`, true); r.status != 409 || r.code() != "task_held" {
-		t.Fatalf("comment under a hold: %d %s", r.status, r.body)
+	if r := g.call(t, g.tls, "POST", "/v1/tasks/"+task.ID+"/comments", g.alice, merge(coord(), map[string]string{"Idempotency-Key": "c-2"}), `{"body":"while held"}`, true); r.status != 201 {
+		t.Fatalf("the holding team's coordinator commenting under its hold: %d %s", r.status, r.body)
 	}
 
 	// A coordinator on a project the profile is not granted.

@@ -426,6 +426,7 @@ func TestOrdinaryTokenGateMatrix(t *testing.T) {
 		"GET /v1/projects/{p}/process/set",                               // the stored process set, grant-checked in the handler (TestProcessSet*)
 		"GET /v1/projects/{p}/skills", "GET /v1/projects/{p}/skills/set", // the hub-served skills sets, grant-checked in the handler (TestSkills*)
 		"GET /v1/projects/{p}/repository",                                                                                               // the project's repository, grant-checked in the handler (TestProjectRepository*)
+		"GET /v1/projects/{p}/review-gates",                                                                                             // the project's review gates, grant-checked in the handler (TestProjectReviewGates*)
 		"GET /v1/projects/{p}/epics", "POST /v1/projects/{p}/epics", "GET /v1/projects/{p}/epics/{e}", "PUT /v1/projects/{p}/epics/{e}", // epics (TestEpicRoutes)
 		"GET /v1/access/directory", // the identity directory (TestAccessDirectory)
 		// the feature routes, under the task read and write checks (TestFeatureRoutes*)
@@ -433,6 +434,12 @@ func TestOrdinaryTokenGateMatrix(t *testing.T) {
 		// the pilot's knowledge reads, grant-checked in the handler (TestKnowledgeReads*)
 		"GET /v1/projects/{p}/memories/recall", "GET /v1/projects/{p}/docs", "GET /v1/projects/{p}/docs/{name}",
 		"POST /v1/identity/proofs", // identity.v1 proof receipt over TLS only (TestIdentityRoutes*)
+		// the caller's own team roles and its takings; the store requires the
+		// administrator's mark and a shared grant for a taking (TestTeamRole*)
+		"GET /v1/access/roles", "POST /v1/access/roles/takings", "DELETE /v1/access/roles/takings/{id}",
+		// review records: the read check, and for a write a role in the team
+		// or its team conversation, with the team's grant (TestTaskReview*)
+		"GET /v1/tasks/{id}/reviews", "POST /v1/tasks/{id}/reviews", "GET /v1/tasks/{id}/reviews/{rid}",
 		// the member reservation routes; the C5 authorizer refuses every
 		// credential but an individual's (TestReservationRoutes*)
 		"POST /v1/projects/{p}/tasks/{task_id}/reservation/claim", "POST /v1/projects/{p}/tasks/{task_id}/reservation/transfer",
@@ -683,17 +690,16 @@ func TestTaskRoutesCASCommentsAndPermissionChanges(t *testing.T) {
 	if w := taskReq(t, h, "POST", "/v1/projects/alpha/tasks", f.alice, "k10", taskBody); w.Code != 401 {
 		t.Fatalf("revoked token: %d", w.Code)
 	}
-	// Expiry: a token issued for two seconds (the store truncates expiry
-	// to whole seconds) is refused once it has passed.
-	_, short, err := db.Issue("admin", f.aliceUser, "short", f.alphaInstance, time.Now().Add(2*time.Second))
+	// Expiry: a live token is refused once its expiry has passed.
+	expiringTok, expiring, err := db.Issue("admin", f.aliceUser, "expiring", f.alphaInstance, time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w := taskReq(t, h, "GET", "/v1/tasks/"+other.ID, short, "", ""); w.Code != 200 {
-		t.Fatalf("fresh short token: %d", w.Code)
+	if w := taskReq(t, h, "GET", "/v1/tasks/"+other.ID, expiring, "", ""); w.Code != 200 {
+		t.Fatalf("live token to expire: %d", w.Code)
 	}
-	time.Sleep(2100 * time.Millisecond)
-	if w := taskReq(t, h, "POST", "/v1/projects/alpha/tasks", short, "k11", taskBody); w.Code != 401 {
+	expireNow(t, f.s.reg.Root(), "tokens", expiringTok.ID)
+	if w := taskReq(t, h, "POST", "/v1/projects/alpha/tasks", expiring, "k11", taskBody); w.Code != 401 {
 		t.Fatalf("expired token: %d", w.Code)
 	}
 }

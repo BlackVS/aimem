@@ -7,6 +7,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -19,16 +20,23 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"aimem/internal/mcp"
 	"aimem/internal/store"
 )
 
 const adminUsage = `usage: aimem admin comments find   ID... [hub flags]
        aimem admin comments redact [--reason TEXT] [--yes] ID... [hub flags]
        aimem admin comments edit   --text-file PATH [--reason TEXT] [--yes] ID [hub flags]
+       aimem admin reviews  find | redact | edit   (the same, for review records)
 
 The hub administrator's change to a task comment that holds text which must
 not be there. Comments are append-only for every agent and ordinary role;
 this is the one exception, for the person who administers the hub.
+
+aimem admin reviews does the same for a task's review record: only its
+body changes. Its pull request, head, verdict, level, owner risk, writer,
+team and context never change. find shows the record's team, verdict and
+head besides where it is, and never its body.
 
 find shows where each comment is: project, task, sequence, author, time and
 the body's length, never the body. redact replaces each body with a line
@@ -81,6 +89,21 @@ func stdinIsTerminal() bool {
 
 // adminFound is the lookup's answer.
 type adminFound struct {
+	// A review record's fields (aimem admin reviews).
+	TaskSequence int64  `json:"task_sequence"`
+	At           string `json:"at"`
+	Verdict      string `json:"verdict"`
+	Writer       struct {
+		Name string `json:"name"`
+	} `json:"writer"`
+	Team struct {
+		ServiceID string `json:"service_id"`
+		TeamID    string `json:"team_id"`
+	} `json:"team"`
+	Subject struct {
+		Value string `json:"value"`
+	} `json:"subject"`
+
 	ID        string `json:"id"`
 	Project   string `json:"project"`
 	TaskID    string `json:"task_id"`
@@ -98,6 +121,14 @@ type adminFound struct {
 }
 
 func (f adminFound) line() string {
+	if f.Verdict != "" {
+		s := fmt.Sprintf("%s  project %s  task %s  #%d  by %s  for %s/%s  at %s  %s  head %s  %d bytes", f.ID, f.Project, f.TaskID,
+			f.TaskSequence, f.Writer.Name, f.Team.ServiceID, f.Team.TeamID, f.At, f.Verdict, f.Subject.Value, f.BodyBytes)
+		if f.Changed != nil {
+			s += "  (" + f.Changed.Form + ")"
+		}
+		return s
+	}
 	s := fmt.Sprintf("%s  project %s  task %s  #%d  by %s  at %s  %d bytes", f.ID, f.Project, f.TaskID, f.Sequence, f.Actor.Name, f.CreatedAt, f.BodyBytes)
 	if f.Changed != nil {
 		s += "  (" + f.Changed.Form + ")"
@@ -107,11 +138,12 @@ func (f adminFound) line() string {
 
 func runAdmin(args []string, stdin io.Reader, out io.Writer, terminal bool) error {
 	usage := fmt.Errorf("%s", adminUsage)
-	if len(args) < 2 || args[0] != "comments" {
+	if len(args) < 2 || args[0] != "comments" && args[0] != "reviews" {
 		return usage
 	}
-	verb := args[1]
-	fs := flag.NewFlagSet("aimem admin comments "+verb, flag.ContinueOnError)
+	kind, verb := args[0], args[1]
+	noun := map[string]string{"comments": "comment", "reviews": "review record"}[kind]
+	fs := flag.NewFlagSet("aimem admin "+kind+" "+verb, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	hub := fs.String("hub", "", "")
 	tokenFile := fs.String("admin-token-file", "", "")
@@ -147,12 +179,12 @@ func runAdmin(args []string, stdin io.Reader, out io.Writer, terminal bool) erro
 		}
 	case "redact":
 		if *textFile != "" {
-			return errors.New("redact takes no --text-file; use edit to keep part of a comment")
+			return fmt.Errorf("redact takes no --text-file; use edit to keep part of a %s", noun)
 		}
 		body["form"] = "redacted"
 	case "edit":
 		if len(ids) != 1 || *textFile == "" {
-			return errors.New("edit takes one comment ID and --text-file")
+			return fmt.Errorf("edit takes one %s ID and --text-file", noun)
 		}
 		raw, err := os.ReadFile(*textFile)
 		if err != nil {
@@ -175,11 +207,11 @@ func runAdmin(args []string, stdin io.Reader, out io.Writer, terminal bool) erro
 	// A change waits for the hub's rewrite of the project's store.
 	c.http.Timeout = adminCommentWait
 
-	// The list first: where each comment is, never its text.
+	// The list first: where each one is, never its text.
 	var found []string
 	missing := 0
 	for _, id := range ids {
-		f, status, err := adminCall(c, http.MethodGet, "/v1/admin/comments/"+url.PathEscape(id), nil)
+		f, status, err := adminCall(c, http.MethodGet, "/v1/admin/"+kind+"/"+url.PathEscape(id), nil)
 		switch {
 		case err != nil && verb != "find":
 			// Every lookup comes before the first change.
@@ -196,19 +228,19 @@ func runAdmin(args []string, stdin io.Reader, out io.Writer, terminal bool) erro
 	}
 	if verb == "find" {
 		if missing > 0 {
-			return fmt.Errorf("%d of %d comments not found", missing, len(ids))
+			return fmt.Errorf("%d of %d %ss not found", missing, len(ids), noun)
 		}
 		return nil
 	}
 	if len(found) == 0 {
-		return errors.New("no comment to change")
+		return fmt.Errorf("no %s to change", noun)
 	}
 	if !*yes {
 		if !terminal {
-			fmt.Fprintf(out, "Nothing changed: %s %d comments with --yes, or answer at a terminal.\n", verb, len(found))
+			fmt.Fprintf(out, "Nothing changed: %s %d %ss with --yes, or answer at a terminal.\n", verb, len(found), noun)
 			return nil
 		}
-		fmt.Fprintf(out, "%s %d comments? The removed text cannot be recovered. Type yes: ", verb, len(found))
+		fmt.Fprintf(out, "%s %d %ss? The removed text cannot be recovered. Type yes: ", verb, len(found), noun)
 		answer, _ := bufio.NewReader(stdin).ReadString('\n')
 		if strings.TrimSpace(answer) != "yes" {
 			fmt.Fprintln(out, "Nothing changed.")
@@ -216,13 +248,13 @@ func runAdmin(args []string, stdin io.Reader, out io.Writer, terminal bool) erro
 		}
 	}
 
-	// The change, one comment at a time; a stop names what was written,
+	// The change, one at a time; a stop names what was written,
 	// what was already so, and what is not confirmed.
 	var changed, already []string
 	residue := false
 	past := map[string]string{"redact": "redacted", "edit": "edited"}[verb]
 	for i, id := range found {
-		f, _, err := adminCall(c, http.MethodPost, "/v1/admin/comments/"+url.PathEscape(id)+"/change", body)
+		f, _, err := adminCall(c, http.MethodPost, "/v1/admin/"+kind+"/"+url.PathEscape(id)+"/change", body)
 		if err != nil {
 			return fmt.Errorf("%w\nchanged: %s\nalready so: %s\nnot confirmed: %s\nThe same command again changes only what is left.",
 				err, orNoneList(changed), orNoneList(already), strings.Join(found[i:], " "))
@@ -243,7 +275,7 @@ func runAdmin(args []string, stdin io.Reader, out io.Writer, terminal bool) erro
 	case residue:
 		return errors.New("the removed text may remain in a project's store file: run the same command again to complete it")
 	case missing > 0:
-		return fmt.Errorf("%d of %d comments not found", missing, len(ids))
+		return fmt.Errorf("%d of %d %ss not found", missing, len(ids), noun)
 	}
 	return nil
 }
@@ -275,7 +307,7 @@ func adminCall(c *identityClient, method, path string, body any) (adminFound, in
 	var raw []byte
 	if body != nil {
 		var err error
-		if raw, err = json.Marshal(body); err != nil {
+		if raw, err = mcp.PlainJSON(body); err != nil {
 			return adminFound{}, 0, err
 		}
 	}
@@ -291,6 +323,10 @@ func adminCall(c *identityClient, method, path string, body any) (adminFound, in
 		}
 		return f, status, nil
 	case http.StatusNotFound:
+		// A hub before review records answers from its route mux.
+		if strings.HasPrefix(path, "/v1/admin/reviews/") && !bytes.Contains(data, []byte(`"error"`)) {
+			return f, status, errors.New(errOlderReviewHub)
+		}
 		if method == http.MethodGet {
 			return f, status, nil
 		}

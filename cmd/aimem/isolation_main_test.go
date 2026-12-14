@@ -8,8 +8,10 @@ import (
 
 	"aimem/internal/adapter"
 	"aimem/internal/isolation"
+	"aimem/internal/server"
 	"aimem/internal/taskcred"
 	"aimem/internal/textcheck"
+	"aimem/internal/wiring"
 )
 
 // TestMain starts every test of the package without the developer's
@@ -24,11 +26,16 @@ func TestMain(m *testing.M) {
 	isolation.ClearInherited()
 	os.Setenv(textcheck.ModelKey, "") // no real model behind an in-process hub
 	os.Setenv(textcheck.FilterKey, "")
+	wiring.ClaudeVersion = func() string { return wiring.WaiterFloor } // never a real client
 	hubAddWarn = func(io.Writer, string, *adapter.HubConfig) {}
 	// The fake hubs answer on loopback, later than these bounds on a
 	// loaded machine, which no test here is about.
 	adapter.PushTimeout = time.Minute
 	sourceTimeout = time.Minute
 	taskcred.ClientTimeout = time.Minute
+	localClientTimeout = hangGuard // a service the test paused still answers
+	groupMetaTimeout = time.Minute // a fake hub the machine paused still answers
+	hubAddProbeTimeout = time.Minute
+	server.LocalDeadline = hangGuard // the in-process local service, paused, still answers
 	os.Exit(m.Run())
 }

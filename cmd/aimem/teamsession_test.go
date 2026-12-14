@@ -397,7 +397,7 @@ func runAimemEnv(t *testing.T, dir, state, stdin string, env []string, args ...s
 	select {
 	case err := <-done:
 		return out.String(), errOut.String(), err
-	case <-time.After(90 * time.Second):
+	case <-time.After(hangGuard):
 		cmd.Process.Kill()
 		t.Errorf("aimem %v did not finish; stderr: %s", args, errOut.String())
 		return "", "", nil

@@ -33,10 +33,12 @@ type Pin struct {
 	InstructionDigest string `json:"instruction_digest"`
 }
 
-// ReadPin reads the pin of the project's current selection. The
-// credential is selected as Load selects it: a required local credential
-// that is missing or refused ends the read. The set is read from the hub
-// and must digest to the selection's digest before the manifest is hashed.
+// ReadPin reads the pin of the project's current selection. A checkout
+// reads with its task credential (taskReadHub), as the review gates are
+// read: never the hub entry's checkpoint token, and no write check, so a
+// grant reduced to read still reads and the hub's answer decides. The set
+// is read from the hub and must digest to the selection's digest before
+// the manifest is hashed.
 //
 // With AIMEM_TEAM_SESSION set, it reads as that team conversation instead,
 // as the member's MCP tools and the reservation commands do, and never
@@ -45,12 +47,11 @@ func ReadPin(dir, root, projectID string) (*Pin, error) {
 	if path := os.Getenv(teamsession.EnvVar); path != "" {
 		return readTeamPin(path, dir, root, projectID)
 	}
-	r := &Result{Project: projectID}
-	hub, client, ok := r.connect(dir, root)
-	if !ok {
-		return nil, pinError(r.Detail, r.Fix)
+	hub, client, id, err := taskReadHub(dir, root, projectID, "the process pin")
+	if err != nil {
+		return nil, err
 	}
-	return readPin(hub, client, r.Project, credentialFix)
+	return readPin(hub, client, id, credentialFix)
 }
 
 // teamPinFix is the next step when the team's grant does not reach the

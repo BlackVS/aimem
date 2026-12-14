@@ -50,6 +50,7 @@ func (s *Server) openAccess(create bool) (*access.Store, error) {
 
 // Close releases server-owned storage after its HTTP listeners have stopped.
 func (s *Server) Close() error {
+	s.waits.stop()
 	merr := s.closeMessages()
 	if err := s.closeAccess(); err != nil {
 		return err
@@ -418,6 +419,22 @@ func (s *Server) accessIdentity(w http.ResponseWriter, r *http.Request) {
 		} else {
 			s.log.Warn("read token label for identity", "err", err)
 		}
+		// Whether the client lists the tools that take a team role; the
+		// hub decides again on every taking. Only a user-scoped token
+		// takes one, so another scope answers false.
+		may, err := db.MayTakeRoles(id.UserID)
+		if err != nil {
+			s.log.Warn("read may_take_roles for identity", "err", err)
+		}
+		out["may_take_roles"] = may && id.Scope == access.ScopeUser
+		// Whether a personal session lists the review record tools: the
+		// user holds a role (assigned, or taken and unexpired) in an
+		// enabled team. The hub decides every write again (01a263fc).
+		roles, err := db.RolesOf(id.UserID)
+		if err != nil {
+			s.log.Warn("read holds_roles for identity", "err", err)
+		}
+		out["holds_roles"] = id.UserID != "" && len(roles) > 0
 	}
 	s.ok(w, out)
 }

@@ -157,22 +157,133 @@ const HANDOFF_NOTE =
   "continuing; verify volatile state against git/tests; recent completed " +
   "turns are recoverable from the aimem journal."
 
-// makePoster returns postDetached for one project: it hands one payload
-// to `aimem submit` in a way that survives host-process teardown (see
-// header comment). Binary resolution: project-local build first
-// (development), else PATH (user-level install via install.sh). `$` is
-// the V1 Bun shell helper; V2 has none, so without it the spawn goes
-// through node:child_process with the same detach semantics.
-function aimemBin(directory: string): string {
-  const localBin = `${directory}/aimem${process.platform === "win32" ? ".exe" : ""}`
-  return fs.existsSync(localBin) ? localBin : "aimem"
+// aimemBin is the `aimem` the person's PATH names, as an absolute path:
+// the first `aimem` (`aimem.exe` on Windows) in an absolute PATH entry
+// outside the open checkout, or "" when there is none, and the plugin then
+// says so once (noAimemLine). A checkout is not trusted more than the
+// person who opened it, so the plugin never takes an `aimem` because it
+// lies in the open checkout: an empty or relative entry (which would resolve against the
+// launch directory, the working directory of every command it runs) and
+// an entry inside the checkout are skipped. The checkout is its top, the
+// first directory up from the launch directory that holds a .git entry,
+// else the launch directory itself. A link the person made outside the
+// checkout is followed where it leads. The path is resolved here, never by
+// the runtime's lookup of a bare name. Claude Code's and Codex's hooks run
+// the `aimem` on PATH too.
+function checkoutTop(directory: string): string {
+  for (let d = path.resolve(directory); ; ) {
+    try {
+      fs.lstatSync(path.join(d, ".git"))
+      return d
+    } catch {}
+    const up = path.dirname(d)
+    if (up === d) return path.resolve(directory)
+    d = up
+  }
 }
 
-function makePoster(directory: string, $?: any) {
-  const bin = aimemBin(directory)
+// usable reports a file the plugin would run: a regular file, and off
+// Windows one it may execute.
+function usable(bin: string): boolean {
+  try {
+    if (!fs.statSync(bin).isFile()) return false
+    if (process.platform !== "win32") fs.accessSync(bin, fs.constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+// findAimem is aimemBin's lookup with what it passed over: skipped is the
+// first usable `aimem` in a directory it skipped as the open checkout or
+// inside it, reached through an entry inside it or through an empty or
+// relative one (resolved against the launch directory), for the one line
+// that says why none is run. A relative entry that resolves outside the
+// checkout is skipped too, and is not noted.
+function findAimem(directory: string): { bin: string; top: string; skipped: string } {
+  const name = process.platform === "win32" ? "aimem.exe" : "aimem"
+  let root = checkoutTop(directory)
+  try {
+    root = fs.realpathSync(root)
+  } catch {}
+  const inside = (dir: string) => {
+    const rel = path.relative(root, dir)
+    return rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel)
+  }
+  let skipped = ""
+  for (const entry of (process.env.PATH ?? "").split(path.delimiter)) {
+    let dir: string
+    try {
+      dir = fs.realpathSync(path.isAbsolute(entry) ? entry : path.resolve(directory, entry))
+    } catch {
+      continue
+    }
+    const bin = path.join(dir, name)
+    if (!entry || !path.isAbsolute(entry) || inside(dir)) {
+      if (!skipped && inside(dir) && usable(bin)) skipped = bin
+      continue
+    }
+    if (usable(bin)) return { bin, top: root, skipped }
+  }
+  return { bin: "", top: root, skipped }
+}
+
+function aimemBin(directory: string): string {
+  return findAimem(directory).bin
+}
+
+// noAimemLine is the one line a process says when it found no `aimem` to
+// run, with the reason: none on PATH, or only ones in the open checkout.
+function noAimemLine(directory: string): string {
+  const f = findAimem(directory)
+  const cost = "so this session is not journaled and gets no messages from other agents."
+  if (f.skipped) {
+    return (
+      `aimem: the OpenCode plugin found \`aimem\` only inside the open checkout \`${f.top}\` (\`${f.skipped}\`), ` +
+      `and it never runs one from there, ${cost} Put an installed \`aimem\` in a PATH directory outside \`${f.top}\`, then restart OpenCode.`
+    )
+  }
+  return (
+    "aimem: the OpenCode plugin found no usable `aimem` on the PATH OpenCode started with " +
+    `(it uses only absolute PATH entries outside the open checkout), ${cost} Install aimem (its client install guide), then restart OpenCode.`
+  )
+}
+
+// OUTPUT_MAX bounds what the plugin reads of a command's answer. An answer
+// past it is not used at all, never cut: a cut JSON answer, or a cut
+// character, would put in a text the command did not write.
+const OUTPUT_MAX = 64 * 1024
+
+// readOutput collects a child's stdout within OUTPUT_MAX. It decodes the
+// bytes once, at the end, so a character split between two reads stays
+// whole; it returns undefined when the answer passed the bound.
+function readOutput(child: any): () => string | undefined {
+  const chunks: Buffer[] = []
+  let size = 0
+  child.stdout.on("data", (c: Buffer) => {
+    size += c.length
+    if (size <= OUTPUT_MAX) chunks.push(c)
+  })
+  return () => (size > OUTPUT_MAX ? undefined : Buffer.concat(chunks).toString("utf8"))
+}
+
+// makePoster returns postDetached for one project: it hands one payload
+// to `aimem submit` in a way that survives host-process teardown (see
+// header comment). `$` is the V1 Bun shell helper; V2 has none, so without
+// it the spawn goes through node:child_process with the same detach
+// semantics.
+// V1_SUBMIT is the 1.x Bun-shell submit's script, with the binary as $0
+// and the payload file as $1.
+const V1_SUBMIT = 'nohup "$0" submit < "$1" >/dev/null 2>&1 && rm -f "$1" &'
+
+function makePoster(directory: string, $?: any, onMissing?: () => void) {
   return async (payload: unknown) => {
     try {
-      if (bin.includes("/") && !fs.existsSync(bin)) return false
+      const bin = aimemBin(directory)
+      if (!bin) {
+        onMissing?.()
+        return false
+      }
       const tmp = path.join(os.tmpdir(), `aimem-oc-${Date.now()}-${Math.random().toString(36).slice(2)}.json`)
       fs.writeFileSync(tmp, JSON.stringify(payload), { mode: 0o600 })
       if (process.platform === "win32") {
@@ -190,8 +301,9 @@ function makePoster(directory: string, $?: any) {
         return true
       }
       if (typeof $ === "function") {
-        const cmd = `nohup "${bin}" submit < "${tmp}" >/dev/null 2>&1 && rm -f "${tmp}" &`
-        await $`bash -c ${cmd}`.quiet()
+        // Paths travel as positional parameters, never spliced into the
+        // script: Bun's `$` passes each interpolation as one argument.
+        await $`bash -c ${V1_SUBMIT} ${bin} ${tmp}`.quiet()
         return true
       }
       // Paths travel as positional parameters, never spliced into the
@@ -236,7 +348,7 @@ const DELIVER_GAVE_UP_MS = 6_500
 // (msgstore.DeliveryOpening).
 const DELIVERY_OPENING = "aimem: messages from other agents on this machine."
 
-type DeliverAnswer = { ok: boolean; text: string; refuse: boolean }
+type DeliverAnswer = { ok: boolean; text: string; refuse: boolean; missing?: boolean }
 
 // isDelivery reports a text that carries messages, as opposed to the one
 // line saying why a session gets none.
@@ -249,14 +361,13 @@ function isDelivery(text: string): boolean {
 // The frame, the bounds and the delivery record are the command's and the
 // service's; the plugin only carries the text. ok is false when the run
 // failed or timed out, which never fails the session.
-function askDeliver(directory: string, event: string, sessionID: string): Promise<DeliverAnswer> {
+function askDeliver(directory: string, event: string, sessionID: string, label?: "prompt" | "context"): Promise<DeliverAnswer> {
   const failed: DeliverAnswer = { ok: false, text: "", refuse: false }
-  const input = JSON.stringify({ hook_event_name: event, session_id: sessionID, cwd: directory })
+  // aimem_point labels the ask: "prompt" at the person's prompt, also when
+  // it is asked as a start, and "context" before a model request of a turn
+  // already begun. An older aimem ignores it.
+  const input = JSON.stringify({ hook_event_name: event, session_id: sessionID, cwd: directory, ...(label ? { aimem_point: label } : {}) })
   return new Promise((resolve) => {
-    // Bytes, decoded once at the end: a character split between two reads
-    // stays whole.
-    const chunks: Buffer[] = []
-    let size = 0
     let done = false
     const started = Date.now()
     const finish = (a: DeliverAnswer) => {
@@ -270,7 +381,9 @@ function askDeliver(directory: string, event: string, sessionID: string): Promis
       // that Claude Code started, it would name another checkout.
       const env: NodeJS.ProcessEnv = { ...process.env }
       delete env.CLAUDE_PROJECT_DIR
-      const child = spawn(aimemBin(directory), ["deliver"], {
+      const bin = aimemBin(directory)
+      if (!bin) return finish({ ...failed, missing: true })
+      const child = spawn(bin, ["deliver"], {
         stdio: ["pipe", "pipe", "ignore"],
         windowsHide: true,
         cwd: directory,
@@ -284,16 +397,12 @@ function askDeliver(directory: string, event: string, sessionID: string): Promis
         clearTimeout(timer)
         finish(failed)
       })
-      child.stdout.on("data", (c: Buffer) => {
-        if (size < 64 * 1024) {
-          chunks.push(c)
-          size += c.length
-        }
-      })
+      const output = readOutput(child)
       child.on("close", (code: number | null) => {
         clearTimeout(timer)
-        if (code !== 0) return finish(failed)
-        const text = Buffer.concat(chunks).toString("utf8").trim()
+        const out = output()
+        if (code !== 0 || out === undefined) return finish(failed)
+        const text = out.trim()
         if (!text) return finish({ ok: Date.now() - started < DELIVER_GAVE_UP_MS, text: "", refuse: false })
         try {
           const j = JSON.parse(text)
@@ -312,6 +421,81 @@ function askDeliver(directory: string, event: string, sessionID: string): Promis
   })
 }
 
+// The waiter (docs/MESSAGES.md, "The waiter in OpenCode"). WAKE_LINE is
+// the service's fixed line (cmd/aimem waiterLine): it carries nothing of a
+// message and asks the model for nothing. A run of `aimem waiter --once`
+// asks the service for at most 60 s; WAIT_RUN_MS kills one that runs on.
+// An answer of `none` sooner than WAIT_FAST_MS counts as `unavailable`, so
+// a service that answers false at once (the claim lost while a request was
+// open, the service stopping) is asked after a backoff, never in a loop.
+const WAKE_LINE = "aimem: a message from another agent waits for this session."
+const WAIT_RUN_MS = 75_000
+const WAIT_FAST_MS = 3_000
+const WAIT_KILL_MS = 2_000
+const WAIT_BACKOFF_MIN_MS = 2_000
+const WAIT_BACKOFF_MAX_MS = 30_000
+const WAIT_WORDS = new Set(["waits", "none", "refused", "unsupported", "unavailable"])
+
+type WaitWord = "waits" | "none" | "refused" | "unsupported" | "unavailable"
+
+// askWait runs `aimem waiter --once` for one session and gives its word
+// and how long it ran, or undefined when signal stopped it. stdin stays
+// open while the request runs: the child ends its request when stdin
+// ends, which is how a stop, the plugin's teardown or the host's death
+// reach it. A run that exits non-zero without a word is an aimem without
+// this mode (unsupported); any other run without one of the words, one
+// past WAIT_RUN_MS, and no aimem found at all (an upgrade replaces the
+// file, and Windows has none in place for a moment) are unavailable.
+function askWait(directory: string, sessionID: string, signal: AbortSignal, turn?: "running" | "idle"): Promise<{ word: WaitWord; ms: number } | undefined> {
+  return new Promise((resolve) => {
+    const started = Date.now()
+    let done = false
+    let child: any
+    // Ending stdin lets the child cancel its request and exit by itself; a
+    // child still running WAIT_KILL_MS later is killed.
+    const finish = (word: WaitWord | undefined) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      signal.removeEventListener("abort", onAbort)
+      try {
+        child?.stdin?.end()
+        if (child && child.exitCode === null && child.signalCode === null) {
+          const t = setTimeout(() => {
+            try {
+              if (child.exitCode === null && child.signalCode === null) child.kill()
+            } catch {}
+          }, WAIT_KILL_MS) as any
+          t.unref?.()
+        }
+      } catch {}
+      resolve(word === undefined || signal.aborted ? undefined : { word, ms: Date.now() - started })
+    }
+    const onAbort = () => finish(undefined)
+    const timer = setTimeout(() => finish("unavailable"), WAIT_RUN_MS)
+    if (signal.aborted) return finish(undefined)
+    signal.addEventListener("abort", onAbort, { once: true })
+    try {
+      const env: NodeJS.ProcessEnv = { ...process.env }
+      delete env.CLAUDE_PROJECT_DIR
+      const bin = aimemBin(directory)
+      if (!bin) return finish("unavailable")
+      child = spawn(bin, ["waiter", "--once"], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true, cwd: directory, env })
+      child.on("error", () => finish("unavailable"))
+      const output = readOutput(child)
+      child.on("close", (code: number | null) => {
+        const word = (output() ?? "").trim()
+        if (WAIT_WORDS.has(word)) return finish(word as WaitWord)
+        finish(code !== 0 && code !== null ? "unsupported" : "unavailable")
+      })
+      child.stdin.on("error", () => {})
+      child.stdin.write(JSON.stringify({ session_id: sessionID, cwd: directory, ...(turn ? { turn } : {}) }) + "\n")
+    } catch {
+      finish("unavailable")
+    }
+  })
+}
+
 // recallFailure runs `aimem failure-recall`, the Claude Code hook (#219),
 // with the failure as that hook's payload, and returns the context it
 // prints, or "" when it prints nothing, fails or times out. The query,
@@ -320,7 +504,6 @@ function askDeliver(directory: string, event: string, sessionID: string): Promis
 function recallFailure(directory: string, errorText: string): Promise<string> {
   if (Buffer.byteLength(errorText) > FAILURE_TEXT_MAX) return Promise.resolve("")
   return new Promise((resolve) => {
-    let out = ""
     let done = false
     const finish = (v: string) => {
       if (!done) {
@@ -329,7 +512,9 @@ function recallFailure(directory: string, errorText: string): Promise<string> {
       }
     }
     try {
-      const child = spawn(aimemBin(directory), ["failure-recall"], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true })
+      const bin = aimemBin(directory)
+      if (!bin) return finish("")
+      const child = spawn(bin, ["failure-recall"], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true })
       const timer = setTimeout(() => {
         child.kill()
         finish("")
@@ -338,11 +523,11 @@ function recallFailure(directory: string, errorText: string): Promise<string> {
         clearTimeout(timer)
         finish("")
       })
-      child.stdout.on("data", (c: Buffer) => {
-        if (out.length < 64 * 1024) out += c.toString("utf8")
-      })
+      const output = readOutput(child)
       child.on("close", () => {
         clearTimeout(timer)
+        const out = output()
+        if (out === undefined) return finish("")
         try {
           const ctx = JSON.parse(out)?.hookSpecificOutput?.additionalContext
           finish(typeof ctx === "string" ? ctx : "")
@@ -658,6 +843,37 @@ function handoffText(file: string, size: number): string {
     "Read the file for the rest, and run `aimem handoff compact` to move its history to docs/SESSION-STATE-ARCHIVE.md, which is never injected.]"
 }
 
+// handoffProbe is how the context hook recognises the handoff in a
+// request: the file's own first 200 characters, trimmed, read from its
+// first HANDOFF_INJECT_LIMIT bytes. For a file within the limit that is
+// the whole file, so the probe is the one the hook always used. It is
+// taken from the file, never from handoffText's output, whose cut and note
+// are the plugin's and never in OpenCode's copy.
+function handoffProbe(file: string): string {
+  const buf = Buffer.alloc(HANDOFF_INJECT_LIMIT)
+  const fd = fs.openSync(file, "r")
+  let n = 0
+  try {
+    n = fs.readSync(fd, buf, 0, buf.length, 0)
+  } finally {
+    fs.closeSync(fd)
+  }
+  return buf.subarray(0, n).toString("utf8").replace(/^\uFEFF/, "").replace(/\uFFFD+$/, "").trim().slice(0, 200)
+}
+
+// handoffOverNote is the one line the context hook adds instead of its own
+// copy when the handoff is over HANDOFF_INJECT_LIMIT and the request already
+// carries it: OpenCode 1.x and 2.0.30 and later resolve opencode.json's
+// `instructions` themselves and put the file in whole, so the limit does
+// not hold there, and the line tells the session how to make it small.
+function handoffOverNote(size: number): string {
+  return (
+    `[aimem: ${HANDOFF_REL} is ${size} bytes, over the ${HANDOFF_INJECT_LIMIT}-byte session-start limit; ` +
+    "OpenCode puts it in whole on every request. " +
+    "Run `aimem handoff compact` to move its history to docs/SESSION-STATE-ARCHIVE.md, which is never injected.]"
+  )
+}
+
 // handoffRoot finds the project directory that opted into loading the
 // handoff through opencode.json(c) `instructions` (what `aimem doctor` and
 // install.sh wire): the nearest of `dir` and its parents, up to `stop`
@@ -773,7 +989,22 @@ async function setupV2(ctx: any) {
         "tune opencode.json `compaction` instead",
     )
   }
-  const postDetached = makePoster(directory)
+  // noAimem says once per setup (one per project directory an OpenCode
+  // server opens) that no `aimem` is run, and why: to OpenCode's log, and
+  // where the host has the channels, as an item of the session whose ask
+  // found none, which starts no turn. A submit says it only on a host
+  // without them: there an ask always follows. Nothing else changes.
+  let noticed = false
+  const noAimem = async (sid?: string) => {
+    if (noticed) return
+    noticed = true
+    const line = noAimemLine(directory)
+    console.error(line)
+    if (sid && canDeliver) await putIn(sid, line)
+  }
+  const postDetached = makePoster(directory, undefined, () => {
+    if (!canDeliver) void noAimem()
+  })
   // fallbackID names a turn that ends before any model step (it is fixed
   // when the turn starts); a turn is dropped once submitted.
   const turns = new Map<
@@ -801,6 +1032,9 @@ async function setupV2(ctx: any) {
   // 2.4.2): without them nothing is asked, since the service records what
   // it answers as put in.
   const canDeliver = typeof ctx.session.synthetic === "function" && typeof ctx.session.prompt === "function"
+  // Aborted at teardown (the host's end, or a reload of this file): it ends
+  // the event stream and every waiter, whose child sees its stdin end.
+  const controller = new AbortController()
   const claimed = new Set<string>() // sessions whose first ask (a start) completed in this process
   const reclaim = new Set<string>() // sessions whose next prompt asks as the start again
   const quiet = new Set<string>() // sessions whose ask failed in the running turn: no more asks before a request
@@ -816,19 +1050,38 @@ async function setupV2(ctx: any) {
   // after one that got a line instead of a delivery is a start again, and
   // only a prompt uses that. The end of a turn is always Stop, and its
   // failure, which may come after the next turn began, touches no state.
+  // Set once the prompt hook is in: only then do the asks say which one is
+  // the person's prompt, so they are labelled. Without it no ask is
+  // labelled, and the service marks nothing for the repeat.
+  let promptHooked = false
+  // lastAsk is when the latest labelled prompt or context ask of a session
+  // began: the service reads the session in a turn from it, and the
+  // waiter's reading of OpenCode's status (turnNow) is judged against it.
+  const lastAsk = new Map<string, number>()
   const ask = async (sid: string, point: "prompt" | "context" | "stop") => {
+    if (promptHooked && point !== "stop") {
+      lastAsk.set(sid, Date.now())
+      bounded(lastAsk)
+    }
     const start = point === "prompt" ? !claimed.has(sid) || reclaim.has(sid) : point === "context" && !claimed.has(sid)
     const event = point === "stop" ? "Stop" : start ? "SessionStart" : "UserPromptSubmit"
-    const a = await askDeliver(directory, event, sid)
-    if (point === "stop") return { ...a, start }
-    if (!a.ok) {
-      quiet.add(sid)
-      bounded(quiet)
-    } else if (start) {
-      claimed.add(sid)
-      bounded(claimed)
-      if (point === "prompt") reclaim.delete(sid)
+    const a = await askDeliver(directory, event, sid, promptHooked && point !== "stop" ? point : undefined)
+    if (a.missing) await noAimem(sid)
+    if (point !== "stop") {
+      if (!a.ok) {
+        quiet.add(sid)
+        bounded(quiet)
+      } else if (start) {
+        claimed.add(sid)
+        bounded(claimed)
+        if (point === "prompt") reclaim.delete(sid)
+      }
     }
+    // An ask the service answered as the session's name (nothing, or a
+    // delivery; a line says the session does not act as it) arms the
+    // session's waiter when it has none: at the start, and again after a
+    // waiter ended (a refusal, a failed wake) at any later point.
+    if (a.ok && claimed.has(sid) && (!a.text || isDelivery(a.text))) arm(sid)
     return { ...a, start }
   }
   const remember = (sid: string, text: string) => {
@@ -862,6 +1115,101 @@ async function setupV2(ctx: any) {
       console.error("aimem delivery:", err)
     }
   }
+  // The waiter: one per session, a loop of `aimem waiter --once` runs. On
+  // `waits` the session is woken with WAKE_LINE by the synthetic call with
+  // resume: an idle session starts one turn, and a running turn takes the
+  // line in at its step's end and starts no second one (OpenCode 2.4.2,
+  // lab). A wake fires no prompt hook, so the context hook is the first
+  // ask, and the step's items are taken before it runs: the first request
+  // sees only the line, the delivery goes in as an item at that step's
+  // end, and the next step has the message (the lab, 2.4.2; pinned by the
+  // harness). The waiter ends on `refused` or a wake call that failed (the
+  // next ask answered as the name arms it again), and on `unsupported`,
+  // after which this instance arms none. Teardown stops every waiter.
+  const waiters = new Map<string, AbortController>()
+  let waitUnsupported = false
+  const pause = (ms: number, signal: AbortSignal) =>
+    new Promise<void>((r) => {
+      const t = setTimeout(done, ms) as any
+      t.unref?.()
+      signal.addEventListener("abort", done, { once: true })
+      function done() {
+        clearTimeout(t)
+        signal.removeEventListener("abort", done)
+        r()
+      }
+    })
+  // turnNow is the session's turn as OpenCode itself says at an asking of
+  // the wait: idle when the session went idle at or after the latest
+  // labelled ask (the turn that ask was part of has ended, a failed or an
+  // interrupted one included), running when it went idle only before it.
+  // It reads the field the journal reads after a stream gap (time.idle of
+  // ctx.session.get, observed on OpenCode 2.4.2; OpenCode's plugin
+  // documentation does not describe it). A failed read, a missing field or
+  // one of another shape gives undefined: `aimem waiter --once` then asks
+  // with idle, so the service reads the session idle, never running.
+  const turnNow = async (sid: string): Promise<"running" | "idle" | undefined> => {
+    try {
+      const res: any = await ctx.session.get({ sessionID: sid })
+      const info = res?.data ?? res
+      const idle = info?.time?.idle
+      if (typeof idle !== "number" || !Number.isFinite(idle)) return undefined
+      const since = lastAsk.get(sid)
+      return since !== undefined && idle < since ? "running" : "idle"
+    } catch {
+      return undefined
+    }
+  }
+  const wake = async (sid: string): Promise<boolean> => {
+    remember(sid, WAKE_LINE) // before the call: its item may be enqueued before it returns
+    try {
+      await ctx.session.synthetic({ sessionID: sid, text: WAKE_LINE, resume: true })
+      return true
+    } catch (err) {
+      usedUp(sid, WAKE_LINE)
+      console.error("aimem waiter:", err)
+      return false
+    }
+  }
+  const arm = (sid: string) => {
+    if (!canDeliver || waitUnsupported || controller.signal.aborted || waiters.has(sid)) return
+    const stop = new AbortController()
+    const onTeardown = () => stop.abort()
+    controller.signal.addEventListener("abort", onTeardown, { once: true })
+    waiters.set(sid, stop)
+    void (async () => {
+      let backoff = 0
+      try {
+        while (!stop.signal.aborted) {
+          if (backoff) await pause(backoff, stop.signal)
+          if (stop.signal.aborted) return
+          const r = await askWait(directory, sid, stop.signal, await turnNow(sid))
+          if (!r) return
+          if (r.word === "refused") return
+          if (r.word === "unsupported") {
+            waitUnsupported = true
+            return
+          }
+          if (r.word === "waits") {
+            backoff = 0
+            if (!(await wake(sid))) return
+            continue
+          }
+          if (r.word === "none" && r.ms >= WAIT_FAST_MS) {
+            backoff = 0
+            continue
+          }
+          backoff = Math.min(Math.max(backoff * 2, WAIT_BACKOFF_MIN_MS), WAIT_BACKOFF_MAX_MS)
+        }
+      } catch (err) {
+        console.error("aimem waiter:", err)
+      } finally {
+        controller.signal.removeEventListener("abort", onTeardown)
+        if (waiters.get(sid) === stop) waiters.delete(sid)
+      }
+    })()
+  }
+
   // atTurnEnd asks at the end of a successful turn. Only a message that
   // refuses the end (one asking for a reply, or important) resumes the
   // session; that turn's own end asks again, and only a new such message
@@ -1030,6 +1378,7 @@ async function setupV2(ctx: any) {
           console.error("aimem prompt hook:", err)
         }
       })
+      promptHooked = true
     } catch (err) {
       console.error("aimem: no prompt hook, messages come before a model request:", err)
     }
@@ -1079,6 +1428,22 @@ async function setupV2(ctx: any) {
           const st = fs.statSync(file)
           if (st.isFile() && st.size > 0) {
             const body = handoffText(file, st.size)
+            if (st.size > HANDOFF_INJECT_LIMIT) {
+              // Over the limit what the request shows decides, never a
+              // version: when it already carries the handoff (OpenCode
+              // resolved `instructions` itself, as 2.0.30 and later do), the
+              // plugin adds only the note, else its cut copy. The system
+              // prompt is built anew for each request, so the note goes into
+              // each, as the copy does. A probe shorter than 200 characters
+              // (a file that opens with nearly 8 KiB of blanks) is too weak
+              // to say OpenCode carries it, and the note would then be false.
+              const probe = handoffProbe(file)
+              if (probe.length >= 200 && existing.includes(probe)) {
+                e.system.push({ type: "text", text: handoffOverNote(st.size) })
+              } else if (body.trim()) {
+                e.system.push({ type: "text", text: `Instructions from: ${file}\n${body}` })
+              }
+            } else
             // Skip when the handoff is already present, e.g. once OpenCode
             // starts honoring `instructions` itself.
             if (body.trim() && !existing.includes(body.trim().slice(0, 200))) {
@@ -1117,7 +1482,6 @@ async function setupV2(ctx: any) {
     }
   })
 
-  const controller = new AbortController()
   const handle = async (ev: any) => {
     const d: any = ev?.data
     const sid: string | undefined = d?.sessionID

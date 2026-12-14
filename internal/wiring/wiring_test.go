@@ -48,7 +48,7 @@ func TestEmptyCheckoutIsWiredAndIdempotent(t *testing.T) {
 			repaired++
 		}
 	}
-	if repaired != 7 { // handoff, two handoff hooks, the delivery hooks, .mcp.json, two opencode entries
+	if repaired != 8 { // handoff, two handoff hooks, the delivery hooks, the waiter hooks, .mcp.json, two opencode entries
 		t.Fatalf("repaired %d: %+v", repaired, r.Findings)
 	}
 	// The written files have the installers' shapes, no BOM, a trailing newline.
@@ -114,7 +114,7 @@ func TestInstallerShapesAndForeignKeysSurvive(t *testing.T) {
 		t.Fatalf("%+v", r.Findings)
 	}
 	by := findingsByFile(r)
-	if f := by[".claude/settings.json"]; len(f) != 2 || f[0].Level != "ok" || f[0].Repaired || f[1].Level != "ok" || !f[1].Repaired {
+	if f := by[".claude/settings.json"]; len(f) != 3 || f[0].Level != "ok" || f[0].Repaired || f[1].Level != "ok" || !f[1].Repaired || f[2].Level != "ok" || !f[2].Repaired {
 		t.Fatalf("claude settings: %+v", f)
 	}
 	s := read(t, filepath.Join(dir, ".claude", "settings.json"))
@@ -163,7 +163,7 @@ func TestInvalidJSONIsNeverOverwritten(t *testing.T) {
 		fs := by[f]
 		want := 1
 		if f == ".claude/settings.json" {
-			want = 2 // the handoff hook and the delivery hooks
+			want = 3 // the handoff hook, the delivery hooks and the waiter hooks
 		}
 		if len(fs) != want || slices.ContainsFunc(fs, func(f Finding) bool { return f.Level != "fail" }) {
 			t.Fatalf("%s: %+v", f, fs)
@@ -286,13 +286,15 @@ func TestBothHookSpellingsSatisfy(t *testing.T) {
 			dir := t.TempDir()
 			hooks := `{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": ` + jsonString(cmd) + `}]}]}}`
 			if f == ".claude/settings.json" {
-				// with the delivery hooks, so that only the handoff hook is in question
-				hooks = `{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": ` + jsonString(cmd) + `}]}, {"hooks": [{"type": "command", "command": ` + jsonString(guardedDeliverCommand) + `}]}],` +
-					` "UserPromptSubmit": [{"hooks": [{"type": "command", "command": ` + jsonString(guardedDeliverCommand) + `}]}], "Stop": [{"hooks": [{"type": "command", "command": ` + jsonString(guardedDeliverCommand) + `}]}]}}`
+				// with the delivery and waiter hooks, so that only the handoff hook is in question
+				deliver := `{"hooks": [{"type": "command", "command": ` + jsonString(guardedDeliverCommand) + `}]}`
+				waiter := `{"hooks": [{"type": "command", "command": ` + jsonString(guardedWaiterCommand) + `}]}`
+				hooks = `{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": ` + jsonString(cmd) + `}]}, ` + deliver + `],` +
+					` "UserPromptSubmit": [` + deliver + `], "Stop": [` + deliver + `, ` + waiter + `], "SessionEnd": [` + waiter + `, ` + deliver + `]}}`
 			}
 			write(t, filepath.Join(dir, f), hooks)
 			r := Check(dir, Options{Repair: true})
-			if got := findingsByFile(r)[f]; len(got) != 1+b2i(f == ".claude/settings.json") || slices.ContainsFunc(got, func(f Finding) bool { return f.Level != "ok" || f.Repaired }) {
+			if got := findingsByFile(r)[f]; len(got) != 1+2*b2i(f == ".claude/settings.json") || slices.ContainsFunc(got, func(f Finding) bool { return f.Level != "ok" || f.Repaired }) {
 				t.Fatalf("%s %q: %+v", f, cmd, got)
 			}
 			if after := read(t, filepath.Join(dir, f)); after != hooks {
@@ -324,15 +326,44 @@ func b2i(b bool) int {
 	return 0
 }
 
+// A checkout wired by an earlier release has the delivery at three points
+// and the waiter at Stop and SessionEnd: a repairing run adds the
+// delivery's SessionEnd entry beside the waiter's, which it keeps, and a
+// second run changes nothing.
+func TestDeliverHookAddedAtSessionEnd(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".claude", "settings.json")
+	deliver := `{"hooks": [{"type": "command", "command": ` + jsonString(guardedDeliverCommand) + `, "timeout": 10}]}`
+	waiter := `{"hooks": [{"type": "command", "command": ` + jsonString(guardedWaiterCommand) + `}]}`
+	write(t, path, `{"hooks": {"SessionStart": [`+deliver+`], "UserPromptSubmit": [`+deliver+`], "Stop": [`+deliver+`, `+waiter+`], "SessionEnd": [`+waiter+`]}}`)
+	if f := checkDeliverHooks(dir, path, true); f.Level != "ok" || !f.Repaired || !strings.Contains(f.Detail, "SessionEnd") || strings.Contains(f.Detail, "Stop") {
+		t.Fatalf("repair: %+v", f)
+	}
+	var got struct {
+		Hooks map[string][]hookEntry `json:"hooks"`
+	}
+	first := read(t, path)
+	if err := json.Unmarshal([]byte(first), &got); err != nil {
+		t.Fatal(err)
+	}
+	end := got.Hooks["SessionEnd"]
+	if len(end) != 2 || !isWaiterEntry(end[0]) || !isDeliverEntry(end[1]) {
+		t.Fatalf("SessionEnd: %+v", end)
+	}
+	if f := checkDeliverHooks(dir, path, true); f.Repaired || read(t, path) != first {
+		t.Fatalf("second run: %+v", f)
+	}
+}
+
 // The message delivery hook (docs/DESIGN-agent-messaging.md, section 5):
-// a repairing run adds it at its three points once, a second run changes
+// a repairing run adds it at its four points once, a second run changes
 // nothing, a check-only run reports it missing, and its Stop entry is not
 // a journaling hook, while a journaling Stop hook beside it still is.
 func TestDeliverHooks(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, ".claude", "settings.json")
 	write(t, path, `{"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "echo mine"}]}]}}`)
-	if f := checkDeliverHooks(dir, path, false); f.Level != "warn" || f.Repaired || !strings.Contains(f.Detail, "SessionStart, UserPromptSubmit, Stop") {
+	if f := checkDeliverHooks(dir, path, false); f.Level != "warn" || f.Repaired || !strings.Contains(f.Detail, "SessionStart, UserPromptSubmit, Stop, SessionEnd") {
 		t.Fatalf("check only: %+v", f)
 	}
 	if strings.Contains(read(t, path), "aimem deliver") {
@@ -342,7 +373,7 @@ func TestDeliverHooks(t *testing.T) {
 		t.Fatalf("repair: %+v", f)
 	}
 	first := read(t, path)
-	if strings.Count(first, guardedDeliverCommand) != 3 || !strings.Contains(first, "echo mine") {
+	if strings.Count(first, guardedDeliverCommand) != 4 || !strings.Contains(first, "echo mine") {
 		t.Fatalf("written:\n%s", first)
 	}
 	if f := checkDeliverHooks(dir, path, true); f.Level != "ok" || f.Repaired {

@@ -108,6 +108,8 @@ type Client struct {
 	// hubFailed holds the hubs (by URL) that failed a request in this run;
 	// they are not asked again in it.
 	hubFailed map[string]bool
+	// gate holds what the documents-branch gate learned in this run.
+	gate *docGate
 }
 
 // localTimeout bounds each call to the local service: hooks must never
@@ -116,7 +118,7 @@ type Client struct {
 var localTimeout = 5 * time.Second
 
 func NewClient(stateRoot string) *Client {
-	sock := server.SocketPath(stateRoot)
+	sock := server.ClientSocketPath(stateRoot)
 	return &Client{
 		root: stateRoot,
 		http: &http.Client{

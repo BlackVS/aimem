@@ -139,7 +139,7 @@ func TestScopeMigrationPreservesLegacyTokens(t *testing.T) {
 DROP TABLE team_access_profiles;
 DROP TABLE hub_identity;
 ALTER TABLE tokens DROP COLUMN scope;
-ALTER TABLE grants DROP COLUMN access; PRAGMA user_version=1;`); err != nil {
+DROP TABLE team_role_takings; DROP TABLE team_roles; ALTER TABLE users DROP COLUMN may_take_roles; ALTER TABLE grants DROP COLUMN access; PRAGMA user_version=1;`); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {

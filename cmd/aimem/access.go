@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"aimem/internal/mcp"
 )
 
 const accessUsage = `usage: aimem access list [--project PROJECT] [--user NAME] [--all] [--json]
@@ -27,6 +29,7 @@ const accessUsage = `usage: aimem access list [--project PROJECT] [--user NAME] 
                                 --expires TIME --output FILE|-
        aimem access token-issue-user (--user-name NAME | --user-id ID) --label LABEL --expires TIME --output FILE|-
        aimem access token-revoke --token-id ID
+       aimem access role-taking (--user-name NAME | --user-id ID) --allowed on|off
 
 Run on the aimem host with its local service running. list prints, per
 project, who is granted and which live tokens can write to it, then the
@@ -37,6 +40,11 @@ time, a date or a number of days ago (7d). A user or group is
 named by exactly one of its name or its ID; an unknown name is refused with
 the names that exist. user-add and group-add take the name only, since the
 hub generates the ID; user-set takes the ID and the new name.
+
+role-taking marks a user as allowed to take a team role (architect or
+reviewer) for a time, at most 24 hours, from the user's own session (the
+MCP tool take_team_role); off unmarks the user and ends no taking already
+made. The administrator assigns a role with 'aimem identity team role-set'.
 
 A grant is a write grant unless grant add takes --read. A read grant
 lets the user's tokens read the project's tasks, knowledge, repository,
@@ -69,7 +77,8 @@ Examples, one per command:
   aimem access grant-rm-instance --instance 01a0e1f2-0000-7000-8000-000000000002 --user-name pilot-worker
   aimem access token-issue --user-name pilot-worker --label example-laptop --project example --expires 2026-12-28T00:00:00Z --output example.token
   aimem access token-issue-user --user-name pilot-worker --label pilot-worker --expires +90d --output worker.token
-  aimem access token-revoke --token-id 01a0e1f2-0000-7000-8000-000000000003`
+  aimem access token-revoke --token-id 01a0e1f2-0000-7000-8000-000000000003
+  aimem access role-taking --user-name pilot-worker --allowed on`
 
 // accessDirectory resolves user and group names to IDs; accessCmd reads it
 // from the hub, tests supply one.
@@ -184,6 +193,9 @@ func accessDo(method, path string, body any) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK && strings.HasSuffix(path, "/role-taking") && mcp.OlderHubRoles(resp.StatusCode, data) {
+		return nil, fmt.Errorf("the local service does not serve team roles (HTTP %d): upgrade aimem to a release with team roles", resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, data)
@@ -341,6 +353,7 @@ func namedAccessRequest(cmd, verb string, args []string, dir accessDirectory) (a
 	expires := f.fs.String("expires", "", "")
 	output := f.fs.String("output", "", "")
 	tokenID := f.fs.String("token-id", "", "")
+	allowed := f.fs.String("allowed", "", "")
 	if err := f.fs.Parse(args); err != nil {
 		return accessCall{}, err
 	}
@@ -348,7 +361,7 @@ func namedAccessRequest(cmd, verb string, args []string, dir accessDirectory) (a
 		return accessCall{}, fmt.Errorf("unexpected argument %q", f.fs.Arg(0))
 	}
 	// Each command accepts only its own flags.
-	allowed := map[string]string{
+	permitted := map[string]string{
 		"user-add":          "user-name",
 		"user-set":          "user-id user-name state",
 		"group-add":         "group-name",
@@ -358,13 +371,14 @@ func namedAccessRequest(cmd, verb string, args []string, dir accessDirectory) (a
 		"token-issue":       "user-name user-id label project p read-only expires output",
 		"token-issue-user":  "user-name user-id label expires output",
 		"token-revoke":      "token-id",
+		"role-taking":       "user-name user-id allowed",
 	}[cmd]
-	if allowed == "" {
+	if permitted == "" {
 		return accessCall{}, errAccessUsage
 	}
 	var stray error
 	f.fs.Visit(func(fl *flag.Flag) {
-		if stray == nil && !strings.Contains(" "+allowed+" ", " "+fl.Name+" ") {
+		if stray == nil && !strings.Contains(" "+permitted+" ", " "+fl.Name+" ") {
 			stray = fmt.Errorf("--%s does not apply here", fl.Name)
 		}
 	})
@@ -462,6 +476,15 @@ func namedAccessRequest(cmd, verb string, args []string, dir accessDirectory) (a
 			return accessCall{}, errors.New("--token-id is required")
 		}
 		return accessCall{method: "DELETE", path: "/v1/access/tokens/" + q(*tokenID)}, nil
+	case "role-taking":
+		if *allowed != "on" && *allowed != "off" {
+			return accessCall{}, errors.New("needs --allowed on|off")
+		}
+		_, id, err := f.subject(dir, true, false)
+		if err != nil {
+			return accessCall{}, err
+		}
+		return accessCall{method: "PUT", path: "/v1/access/users/" + q(id) + "/role-taking", body: map[string]any{"allowed": *allowed == "on"}}, nil
 	}
 	return accessCall{}, errAccessUsage
 }

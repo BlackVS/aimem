@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -38,8 +39,9 @@ func Serve(api *http.Client, projectID string, groups []string) error {
 		// A team conversation: nothing personal is probed or served.
 		s = newTeamSrv(path, mcpStateRoot(), projectID)
 	} else {
+		state, facts := probeStart(".", mcpStateRoot(), projectID)
 		s = &srv{api: api, project: projectID, groups: groups, taskSetup: localTaskCaller,
-			taskState: probeTaskState(".", mcpStateRoot(), projectID), local: &localCheckout{dir: ".", root: mcpStateRoot()}}
+			taskState: state, mayTake: &facts.may, holdsRoles: &facts.holds, local: &localCheckout{dir: ".", root: mcpStateRoot()}}
 	}
 	return s.serve(os.Stdin, os.Stdout)
 }
@@ -104,6 +106,11 @@ type srv struct {
 	// getenv reads this process's environment for the session's name and
 	// session id (messages.go); nil is os.Getenv.
 	getenv func(string) string
+	// mayTake caches the hub's may_take_roles for this facade (roles.go).
+	mayTake *bool
+	// holdsRoles caches the hub's holds_roles: a personal session lists
+	// the review record tools only for a role holder (reviews.go).
+	holdsRoles *bool
 }
 
 // newTeamSrv is the facade of a team conversation: no local API client, no
@@ -152,11 +159,17 @@ func (s *srv) handle(ctx context.Context, raw []byte) []byte {
 			// teams setting on during the session.
 			tools["listChanged"] = true
 		}
-		return reply(req.ID, map[string]any{
+		res := map[string]any{
 			"protocolVersion": protocolVersion,
 			"capabilities":    map[string]any{"tools": tools},
 			"serverInfo":      map[string]any{"name": "aimem", "version": "0.1.0"},
-		}, nil)
+		}
+		// A team member and the tasks-only set are not told about a tool
+		// they do not have.
+		if s.offersMessages() {
+			res["instructions"] = serverInstructions
+		}
+		return reply(req.ID, res, nil)
 	case "notifications/initialized", "notifications/cancelled":
 		return nil // notifications get no response
 	case "ping":
@@ -166,17 +179,29 @@ func (s *srv) handle(ctx context.Context, raw []byte) []byte {
 		if s.team != nil {
 			return reply(req.ID, map[string]any{"tools": memberToolList()}, nil)
 		}
+		roles := s.roleDefs(ctx)
 		// The public team guidance is listed for every caller a facade
 		// admits: it reads nothing but this binary.
 		if s.tasksOnly {
 			tools := append(taskSetDefs(s.teamsOn(), reservationHolderTools), scopedKnowledgeToolDefs...)
+			tools = append(tools, roles...)
 			return reply(req.ID, map[string]any{"tools": append(tools, guidanceToolDefs...)}, nil)
 		}
 		if s.taskState == taskStateDisabled {
+			// A project's review gates are read whether or not it keeps
+			// tasks on the hub.
 			tools := append(append([]map[string]any{}, toolDefs...), s.messageTools()...)
+			tools = append(tools, taskToolDef(reviewGatesTool))
+			// The review record tools address their task by id, any
+			// project's, and are listed to a role holder as elsewhere.
+			if s.local == nil || s.roleFactsOf(ctx).holds {
+				tools = append(tools, reviewToolDefs...)
+			}
+			tools = append(tools, roles...)
 			return reply(req.ID, map[string]any{"tools": append(tools, guidanceToolDefs...)}, nil)
 		}
-		tools := append(append([]map[string]any{}, toolDefs...), taskSetDefs(s.teamsOn(), nil)...)
+		tools := append(append([]map[string]any{}, toolDefs...), s.personalTaskDefs(ctx)...)
+		tools = append(tools, roles...)
 		if s.local != nil {
 			tools = append(tools, onboardToolDefs...)
 			tools = append(tools, processToolDefs...)
@@ -400,8 +425,13 @@ func (s *srv) toolCall(ctx context.Context, req rpcRequest) []byte {
 		text, err = s.teamToolCall(ctx, head.Name, head.Arguments)
 	case isGuidanceTool(head.Name):
 		text, err = guidanceTool(head.Name, head.Arguments)
-	case (isTaskTool(head.Name) || isOnboardTool(head.Name) || isProcessTool(head.Name)) && s.taskState == taskStateDisabled:
-		// Hidden tools stay hidden when called by name.
+	case isRoleTool(head.Name):
+		// No project is read: served whether or not its tasks are on.
+		text, err = s.roleTool(ctx, head.Name, head.Arguments)
+	case (isTaskTool(head.Name) && head.Name != reviewGatesTool && !reviewTools[head.Name] || isOnboardTool(head.Name) || isProcessTool(head.Name)) && s.taskState == taskStateDisabled:
+		// Hidden tools stay hidden when called by name. The review record
+		// tools name their task, which may be another project's: the hub
+		// decides them per task.
 		err = errors.New("tasks are not enabled for this project (as of this session's start); an admin enables them on the hub, then restart the session")
 		if reservationTools[head.Name] {
 			err = newReservationRefusal("task_unavailable", err.Error(), "", false, "")
@@ -961,8 +991,8 @@ func (s *srv) docCall(p *toolParams, d *docScope) (string, error) {
 		// The handoff is file-only by decision: it already has a dedicated
 		// flow (edit docs/SESSION-STATE.md; the checkpoint publishes it),
 		// and a second write path would race that flow.
-		if a.Name == "SESSION-STATE" {
-			return "", fmt.Errorf("SESSION-STATE is file-only: edit docs/SESSION-STATE.md - it publishes automatically on the next checkpoint")
+		if a.Name == ident.HandoffName {
+			return "", fmt.Errorf("SESSION-STATE is file-only: edit the checkout's handoff file (docs/SESSION-STATE.md, unless .aimem.json binds another file of that name) - it publishes automatically on the next checkpoint")
 		}
 		// The document policy the hub applies too, before any hub call: a
 		// refusal here costs no request and says what to do.
@@ -970,6 +1000,20 @@ func (s *srv) docCall(p *toolParams, d *docScope) (string, error) {
 		if len(refuse) > 0 {
 			return "", fmt.Errorf("project %s: document %s is not published: it contains secret-shaped content (%s) — %s",
 				project, a.Name, strings.Join(refuse, ", "), redact.DocumentFix)
+		}
+		// The bound file and its record as they are before the hub request:
+		// the file is rewritten afterwards only if it still holds this text
+		// and that text had nothing unpublished.
+		var rel, root string
+		var before []byte
+		var beforeErr error
+		var was adapter.DocSync
+		if !strings.HasPrefix(a.Scope, "group:") {
+			if rel = boundDocPath(".", a.Name); rel != "" {
+				root = ident.ProjectDir(".")
+				before, beforeErr = confine.ReadFile(root, filepath.Join(root, filepath.FromSlash(rel)))
+				was = c.DocSyncAt(project, root, a.Name, hub)
+			}
 		}
 		host, _ := os.Hostname()
 		doc, err := c.PutHubDoc(hub, project, a.Name, a.Body, host+"/mcp", a.BaseRev)
@@ -991,25 +1035,48 @@ func (s *srv) docCall(p *toolParams, d *docScope) (string, error) {
 		// to push followed by pull) — otherwise the next checkpoint's
 		// hash-publish would fight this very write with a spurious
 		// conflict, and the local file would silently go stale.
-		if !strings.HasPrefix(a.Scope, "group:") {
-			if rel := boundDocPath(".", a.Name); rel != "" {
-				root := ident.ProjectDir(".")
-				path := filepath.Join(root, filepath.FromSlash(rel))
-				if werr := confine.WriteFile(root, path, []byte(a.Body), 0o644); werr == nil {
-					c.DocSyncRecord(project, a.Name, doc.Rev, adapter.DocBodyHash([]byte(a.Body)))
-					msg += ", bound file " + rel + " rewritten"
-				} else if errors.Is(werr, confine.ErrLink) {
-					// docs pull refuses the same link, so it is no advice here.
-					msg += fmt.Sprintf(" — but bound file %s was NOT rewritten (%v); aimem never writes through a link: replace the link with a real file", rel, werr)
-				} else {
-					msg += fmt.Sprintf(" — but bound file %s was NOT rewritten (%v); run `aimem docs pull %s`", rel, werr, a.Name)
+		// A bound file with text the hub does not have (edited since its
+		// last sync, an own copy, or unresolved conflict markers) is never
+		// overwritten: it is left, unrecorded, for `aimem docs merge`.
+		if rel != "" {
+			path := filepath.Join(root, filepath.FromSlash(rel))
+			var werr error
+			if berr := c.StillBinds(root, hub); berr != nil {
+				msg += fmt.Sprintf(" — but bound file %s was NOT rewritten: %v", rel, berr)
+				return msg, nil
+			}
+			switch {
+			case errors.Is(beforeErr, fs.ErrNotExist):
+				werr = confine.CreateFile(root, path, []byte(a.Body), 0o644)
+			case beforeErr != nil:
+				werr = beforeErr
+			case string(before) != a.Body && (!was.Synced() || adapter.DocBodyHash(before) != was.Hash || (was.Markers && adapter.FirstMarkerLine(before) != "")):
+				werr = errLocalChanges
+			default:
+				werr = adapter.ReplaceIfUnchanged(root, path, before, []byte(a.Body))
+			}
+			if werr == nil {
+				msg += ", bound file " + rel + " rewritten"
+				if rerr := c.DocSyncRecordIf(project, root, a.Name, was, doc.Rev, adapter.DocBodyHash([]byte(a.Body))); rerr != nil && !errors.Is(rerr, adapter.ErrRecordChanged) {
+					msg += fmt.Sprintf(" — but not recorded as synced: %v", rerr)
 				}
+			} else if errors.Is(werr, errLocalChanges) || errors.Is(werr, adapter.ErrChangedMeanwhile) || errors.Is(werr, fs.ErrExist) {
+				msg += fmt.Sprintf(" — but bound file %s was NOT rewritten: it holds local text the hub does not have; run `aimem docs merge %s` in the checkout to merge the two", rel, a.Name)
+			} else if errors.Is(werr, confine.ErrLink) {
+				// docs pull refuses the same link, so it is no advice here.
+				msg += fmt.Sprintf(" — but bound file %s was NOT rewritten (%v); aimem never writes through a link: replace the link with a real file", rel, werr)
+			} else {
+				msg += fmt.Sprintf(" — but bound file %s was NOT rewritten (%v); run `aimem docs pull %s`", rel, werr, a.Name)
 			}
 		}
 		return msg, nil
 	}
 	return "", fmt.Errorf("unknown doc tool %q", p.Name)
 }
+
+// errLocalChanges is a bound file left as it is because it holds text the
+// hub does not have.
+var errLocalChanges = errors.New("the bound file has local changes")
 
 // colTool handles the structured-collection tools (DESIGN-structured-docs).
 // Collections are hub-authoritative like documents; the scope defaults to

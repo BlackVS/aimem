@@ -5,8 +5,10 @@ package server
 // its next action. In team mode it is the coordinator's only task write,
 // with comments; the verified context's role must be coordinator and the
 // profile must hold a live grant on the task's project (locateTask). A task
-// under any reservation refuses both with task_held. Personal mode keeps the
-// ordinary task-write authorization.
+// under any reservation refuses a triage with task_held. A comment on a
+// held task is accepted from a coordinator of the team whose attempt holds
+// it, and refused with task_held from any other team (§4, "Comments on a
+// held task"). Personal mode keeps the ordinary task-write authorization.
 
 import (
 	"errors"

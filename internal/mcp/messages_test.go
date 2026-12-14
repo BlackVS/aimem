@@ -151,10 +151,10 @@ func TestMessageToolsListedOnlyWithAName(t *testing.T) {
 			t.Errorf("%s: send called by name answered %q", label, text)
 		}
 	}
-	// A name of a client this version cannot tell sessions of lists neither.
+	// A Codex name lists both: its session comes with each call.
 	m.register("cx", "codex")
-	if l := listed(t, m.agent(map[string]string{msgstore.NameEnv: "cx"})); l["send"] {
-		t.Error("a codex name lists send")
+	if l := listed(t, m.agent(map[string]string{msgstore.NameEnv: "cx"})); !l["send"] || !l["find"] {
+		t.Error("a codex name lists neither send nor find")
 	}
 	// The checkout's binding names the session as AIMEM_NAME does.
 	s := m.agent(map[string]string{"CLAUDE_CODE_SESSION_ID": "s-arch"})
@@ -163,6 +163,70 @@ func TestMessageToolsListedOnlyWithAName(t *testing.T) {
 	}
 	if l := listed(t, s); !l["send"] {
 		t.Fatal("a bound checkout lists no send")
+	}
+}
+
+// instructions is what initialize answers in its instructions field.
+func instructions(t *testing.T, s *srv) string {
+	t.Helper()
+	var out struct {
+		Result struct {
+			Instructions *string `json:"instructions"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(s.handle(t.Context(), []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Result.Instructions == nil {
+		return ""
+	}
+	return *out.Result.Instructions
+}
+
+// The reply rule stands in the server's instructions of every facade whose
+// sets can list send, named or not, worded so it is true without a name;
+// a team member, the tasks-only set and the hub's facade are not told. send's
+// description, read when its schema is loaded to call it, says the reply
+// asks for none.
+func TestReplyRuleStanding(t *testing.T) {
+	m := newMessaging(t)
+	arch := m.named("arch")
+	for label, s := range map[string]*srv{
+		"named":                   arch,
+		"no name":                 m.agent(map[string]string{"CLAUDE_CODE_SESSION_ID": "s-x"}),
+		"tasks disabled, no name": {api: m.api, taskState: taskStateDisabled, local: &localCheckout{dir: t.TempDir(), root: m.root}, getenv: func(string) string { return "" }},
+	} {
+		in := instructions(t, s)
+		if !strings.Contains(in, msgstore.ReplyRule) || !strings.Contains(in, "When a name is registered for this checkout, ") {
+			t.Errorf("%s: instructions %q", label, in)
+		}
+	}
+	for label, s := range map[string]*srv{
+		"no checkout": {api: m.api, taskState: taskStateEnabled, getenv: func(string) string { return "arch" }},
+		"tasks-only":  {api: m.api, tasksOnly: true, local: &localCheckout{dir: t.TempDir(), root: m.root}},
+		"team member": {team: &teamMode{}, local: &localCheckout{dir: t.TempDir(), root: m.root}},
+	} {
+		if in := instructions(t, s); in != "" {
+			t.Errorf("%s: instructions %q", label, in)
+		}
+	}
+	for _, raw := range listedTools(t, arch) {
+		var d struct{ Name, Description string }
+		json.Unmarshal(raw, &d)
+		// The reply rule has one source: send reads msgstore.ReplyRule
+		// whole, as every delivery and the instructions do (comment 807
+		// of task 01a2456b). A receipt asked for is a reply, not a bare
+		// acknowledgement.
+		if d.Name == "send" && (!strings.Contains(d.Description, msgstore.ReplyRule) ||
+			!strings.Contains(d.Description, `a receipt that a message marked "reply required" asks for is its reply`)) {
+			t.Fatalf("send's description: %s", d.Description)
+		}
+	}
+	for _, part := range []string{`says "reply required"`, "without asking the person", "unless the person has said in this session not to answer",
+		"Only the reply is permitted", "The reply asks for no reply unless you need an answer", "go on with the person's request"} {
+		if !strings.Contains(msgstore.ReplyRule, part) {
+			t.Errorf("the rule lost %q", part)
+		}
 	}
 }
 

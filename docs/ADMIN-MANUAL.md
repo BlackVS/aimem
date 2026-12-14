@@ -10,7 +10,7 @@ One-liner in any project directory (installs the binary if missing, then
 wires the project):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.14.1/boot.sh | bash
+curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.22.0/boot.sh | bash
 ```
 
 Windows (supported, tested less than Linux), in a PowerShell window.
@@ -18,7 +18,7 @@ From cmd, or from the Run dialog (Win+R) for an upgrade, type
 `powershell` first:
 
 ```powershell
-irm https://github.com/BlackVS/aimem/releases/download/v0.14.1/boot.ps1 | iex
+irm https://github.com/BlackVS/aimem/releases/download/v0.22.0/boot.ps1 | iex
 ```
 
 `boot.ps1` checks the aimem binary against the release's `SHA256SUMS`
@@ -86,7 +86,7 @@ never wires the home directory.
 `AIMEM_USER_ONLY=1` upgrades the user level and wires nothing:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.14.1/boot.sh | AIMEM_USER_ONLY=1 bash
+curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.22.0/boot.sh | AIMEM_USER_ONLY=1 bash
 ```
 
 The `VAR=value bash` form sets the knob for that `bash` only; your shell
@@ -97,7 +97,7 @@ On Windows, set the knob just before the run and take it out again in a
 `AIMEM_*` variable:
 
 ```powershell
-$env:AIMEM_USER_ONLY = 1; try { irm https://github.com/BlackVS/aimem/releases/download/v0.14.1/boot.ps1 | iex } finally { Remove-Item Env:AIMEM_USER_ONLY }
+$env:AIMEM_USER_ONLY = 1; try { irm https://github.com/BlackVS/aimem/releases/download/v0.22.0/boot.ps1 | iex } finally { Remove-Item Env:AIMEM_USER_ONLY }
 ```
 
 `$env:` is the whole process's environment: a knob set in your window
@@ -167,7 +167,7 @@ Fresh host (Debian/Ubuntu LXC or VM), as root — one command does user,
 binary, env, units, timers:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.14.1/install-hub.sh | bash
+curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.22.0/install-hub.sh | bash
 ```
 
 Knobs (env): `AIMEM_HUB_USER` (default sessiond), `AIMEM_HTTP_LISTEN`
@@ -201,7 +201,7 @@ directory, a share, or an internal https server. Its layout (format 1):
 
 ```text
 <base>/MANIFEST                 aiforge-export 1
-                                aimem v0.14.1
+                                aimem v0.22.0
                                 <product> <tag> ...
 <base>/aimem/<tag>/             the release's assets as published,
                                 with its SHA256SUMS
@@ -223,13 +223,13 @@ that does not match. Several releases can sit side by side;
 
 ```sh
 # a workstation, the export mounted at /media/aiforge-export
-AIMEM_BASE=/media/aiforge-export bash /media/aiforge-export/aimem/v0.14.1/boot.sh
+AIMEM_BASE=/media/aiforge-export bash /media/aiforge-export/aimem/v0.22.0/boot.sh
 
 # the same from an internal https server
-curl -fsSL https://dist.example.internal/aiforge/aimem/v0.14.1/boot.sh | AIMEM_BASE=https://dist.example.internal/aiforge bash
+curl -fsSL https://dist.example.internal/aiforge/aimem/v0.22.0/boot.sh | AIMEM_BASE=https://dist.example.internal/aiforge bash
 
 # a hub, as root
-AIMEM_BASE=/media/aiforge-export bash /media/aiforge-export/aimem/v0.14.1/install-hub.sh
+AIMEM_BASE=/media/aiforge-export bash /media/aiforge-export/aimem/v0.22.0/install-hub.sh
 ```
 
 On Windows, set `AIMEM_BASE` to the export (a drive path such as
@@ -246,7 +246,7 @@ never run:
 $env:AIMEM_BASE = '\\fileserver.example.internal\aiforge-export'
 $boot = Join-Path $env:TEMP 'aimem-boot.ps1'
 try {
-  Copy-Item -LiteralPath "$env:AIMEM_BASE\aimem\v0.14.1\boot.ps1" -Destination $boot -ErrorAction Stop
+  Copy-Item -LiteralPath "$env:AIMEM_BASE\aimem\v0.22.0\boot.ps1" -Destination $boot -ErrorAction Stop
   powershell -NoProfile -ExecutionPolicy RemoteSigned -File $boot
 } finally { Remove-Item Env:AIMEM_BASE; Remove-Item -LiteralPath $boot -ErrorAction SilentlyContinue }
 ```
@@ -1208,8 +1208,10 @@ reads through `AIMEM_PROCESS_FORGE_TOKEN(S)` above. The selection's log
 line records `userinfo=none`. A token with a grant on the project reads
 the current selection (repository, ref, commit, manifest, digest, name,
 when); a token without one is refused, as for the set. The history, the
-kept sets and who selected are admin reads (`process show --full` and
-`process list` on the hub host).
+kept sets and who selected are admin reads: an admin token or the local
+socket (`process show --full` and `process list` on the hub host). Every
+other token, a legacy writer token included, is refused the history and
+is not told who selected; the repository's history follows the same rule.
 
 The manifest is JSON (`version` 1 or 2): `handbook` (Markdown path),
 `checklists` (task state to a JSON file of `{state, items:[{id,text}]}`),
@@ -1261,11 +1263,15 @@ refused and nothing is stored.
 `aimem process show` prints what a session receives for the project. In
 a checkout bound to a hub, or on a machine with a default hub, it asks
 that hub with this machine's credential, exactly as the session-start hook
-does. In a directory with no hub binding, on a machine with no hub
-configured, such as the service user's home on the hub host where
-`select` runs, it reads the project's selection and its stored set from
-this host's service, as `list` and `select` do, and prints the same unit;
-`--full` and `--template` work there too. A project with no selection, or
+does. In a directory with no hub binding, on a machine with no hub list
+(no `hub.json` in the state directory), such as the service user's home
+on the hub host where `select` runs, it reads the project's selection and
+its stored set from this host's service, as `list` and `select` do, and
+prints the same unit; `--full` and `--template` work there too. A hub
+list that names no hub it can use (unreadable or malformed, empty, a null
+entry, or several hubs and none the default) is an error that names it,
+never this host's store, which may hold another project of the same name.
+A project with no selection, or
 a selection without a stored set, is an error that says so, never an
 empty line.
 
@@ -1278,10 +1284,15 @@ as an offer names it, for a coordinator that fills offers from the hub:
 
 `instruction_digest` is `sha256:` and the SHA-256 of the manifest file's
 exact bytes at that commit; `set_digest` is the digest of the whole
-stored set. The command runs with the checkout's credential, which needs
-the project grant (the reference and the set are served under it), reads
-the hub's stored set, checks it against the selection's digest, and needs
-no Git and no route to the process repository. It caches nothing. A
+stored set. The command runs with the checkout's task credential, the one
+the task tools use (the project-local credential, or the hub entry's task
+credential set with `aimem hub task-token`), never the entry's checkpoint
+token. It needs the project grant, and a grant reduced to read is enough:
+the hub's answer decides (the reference and the set are served under it).
+A hub entry without a task credential is refused with the command that
+adds one. The command reads the hub's stored set, checks it against the
+selection's digest, and needs no Git and no route to the process
+repository. It caches nothing. A
 project with no selection, a selection without a stored set, a set that
 does not match, or a refused credential is an error with a non-zero exit.
 
@@ -1445,6 +1456,7 @@ request.
 | Binary update doesn't take effect | service restart required; copy over a running binary via `cp new .new && mv` (text-busy) |
 | Context toast shows absurd % (e.g. "296% of 200000") | OpenCode reports limit 0 for custom-provider models (it ignores `/v1/models` `max_input_tokens`) — declare `limit:{context,output}` per model in opencode.jsonc (section 3b); plugins from v0.1.4 stay silent when the limit is unknown |
 | No 80% context warning at all | model limit unknown (see above) and `AIMEM_CTX_LIMIT` unset — declaring the limit re-enables the warning |
+| `aimem conversations release` answers "refused: releasing a held conversation is the operator's command" | The local service refuses the release from an agent's session: a process without a terminal, with a client's marker variable, or under a client's executable (docs/MESSAGES.md, "Who may release"). Run it in your own terminal, not through `ssh host command` (use `ssh -t`) and not from a terminal opened inside a client. On Windows only the client's executable counts |
 
 ## 7. Data locations
 

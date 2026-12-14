@@ -2,7 +2,12 @@
 //
 // The OpenCode 2.x plugin's message delivery (docs/MESSAGES.md), driven
 // through the plugin's own setup with a fake OpenCode context and a fake
-// aimem (scripts/testdata/fakeaimem) at the plugin's local-binary path.
+// aimem (scripts/testdata/fakeaimem) installed in a directory on PATH.
+// Copies of the fake are also planted where the plugin must never run one:
+// at the project's root and in a PATH entry inside the project, reached
+// also through the relative and empty PATH entries put first. Every call
+// the fake records names its executable, and a case fails when a planted
+// copy ran.
 // The rows are those of the delivery task's table; the service's side of
 // each row is tested in Go.
 import assert from 'node:assert/strict';
@@ -21,17 +26,30 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aimem-oc-delivery-'));
 const project = path.join(tmp, 'project');
 fs.mkdirSync(project);
 const exe = process.platform === 'win32' ? '.exe' : '';
-execFileSync('go', ['build', '-o', path.join(project, 'aimem' + exe), './scripts/testdata/fakeaimem'], {cwd: repo, stdio: 'inherit'});
+const installed = path.join(tmp, 'bin');
+const projectBin = path.join(project, 'bin');
+fs.mkdirSync(installed);
+fs.mkdirSync(projectBin);
+execFileSync('go', ['build', '-o', path.join(installed, 'aimem' + exe), './scripts/testdata/fakeaimem'], {cwd: repo, stdio: 'inherit'});
+for (const dir of [project, projectBin]) fs.copyFileSync(path.join(installed, 'aimem' + exe), path.join(dir, 'aimem' + exe));
+fs.chmodSync(path.join(projectBin, 'aimem' + exe), 0o755);
+fs.chmodSync(path.join(project, 'aimem' + exe), 0o755);
+const realInstalled = fs.realpathSync(installed);
+const pathWith = (...dirs) => ['.', '', projectBin, ...dirs].join(path.delimiter);
+process.env.PATH = pathWith(installed, process.env.PATH ?? '');
+// OpenCode runs in the project, so a relative PATH entry names a
+// directory of it, here as there.
+process.chdir(project);
 
 const source = fs.readFileSync(path.join(repo, '.opencode', 'plugin', 'aimem.ts'), 'utf8');
 const pluginFile = path.join(tmp, 'plugin.mjs');
 fs.writeFileSync(pluginFile, module.stripTypeScriptTypes(source));
 const plugin = (await import(pathToFileURL(pluginFile).href)).default;
 
-const logFile = path.join(tmp, 'calls.jsonl');
-const scriptFile = path.join(tmp, 'script.json');
-process.env.FAKE_AIMEM_LOG = logFile;
-process.env.FAKE_AIMEM_SCRIPT = scriptFile;
+// Each case owns its log and its scripts: world gives it a directory of
+// its own and points the fake there, so a late child of one case writes
+// into that case's log, never into the next one's.
+let logFile = path.join(tmp, 'none.jsonl');
 process.env.CLAUDE_PROJECT_DIR = path.join(tmp, 'another-checkout');
 
 // A rejection nobody handled is a failure of the plugin, whichever case
@@ -44,8 +62,9 @@ const delivery = (body) => `${OPENING}\nThey came with the person's new prompt.\
 const context = (text) => JSON.stringify({hookSpecificOutput: {hookEventName: 'UserPromptSubmit', additionalContext: text}});
 const block = (text) => JSON.stringify({decision: 'block', reason: text});
 
-const calls = () => fs.existsSync(logFile)
-  ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+const callsIn = (file) => fs.existsSync(file)
+  ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+const calls = () => callsIn(logFile);
 const delivers = () => calls().filter((c) => c.args[0] === 'deliver').map((c) => ({...c, input: JSON.parse(c.stdin)}));
 const waitFor = async (cond, what, ms = 5000) => {
   const until = Date.now() + ms;
@@ -56,16 +75,26 @@ const waitFor = async (cond, what, ms = 5000) => {
 };
 
 // world starts the plugin with a fake OpenCode 2.x context.
-async function world(script, {owner = project, channels = true, reject = false} = {}) {
-  fs.rmSync(logFile, {force: true});
-  fs.writeFileSync(scriptFile, JSON.stringify(script));
+async function world(script, {launch = project, owner = launch, channels = true, reject = false, promptHook = true, recall = {}, waits = []} = {}) {
+  const dir = fs.mkdtempSync(path.join(tmp, 'case-'));
+  logFile = path.join(dir, 'calls.jsonl');
+  process.env.FAKE_AIMEM_LOG = logFile;
+  process.env.FAKE_AIMEM_SCRIPT = path.join(dir, 'script.json');
+  process.env.FAKE_AIMEM_RECALL = path.join(dir, 'recall.json');
+  process.env.FAKE_AIMEM_WAIT = path.join(dir, 'wait.json');
+  fs.writeFileSync(process.env.FAKE_AIMEM_SCRIPT, JSON.stringify(script));
+  fs.writeFileSync(process.env.FAKE_AIMEM_RECALL, JSON.stringify(recall));
+  fs.writeFileSync(process.env.FAKE_AIMEM_WAIT, JSON.stringify(waits));
   const hooks = {};
   const synthetic = [];
   const prompts = [];
   const queue = [];
   let wake = () => {};
   const session = {
-    hook: async (name, fn) => { hooks[name] = fn; },
+    hook: async (name, fn) => {
+      if (name === 'prompt' && !promptHook) throw new Error('no prompt hook');
+      hooks[name] = fn;
+    },
     get: async () => ({location: {directory: owner}}),
     context: async () => [],
   };
@@ -81,7 +110,7 @@ async function world(script, {owner = project, channels = true, reject = false} 
     };
   }
   const ctx = {
-    location: {directory: project, project: {id: 'global', directory: project}},
+    location: {directory: launch, project: {id: 'global', directory: launch}},
     model: {list: async () => []},
     session,
     event: {
@@ -109,8 +138,12 @@ async function world(script, {owner = project, channels = true, reject = false} 
   };
   const emit = (type, data) => { queue.push({type, data}); wake(); };
   const prompt = (sid) => hooks.prompt?.({sessionID: sid, messageID: 'm', prompt: {text: 'hi'}});
-  const request = (sid) => hooks.context({sessionID: sid, system: [], messages: [], model: undefined});
-  return {hooks, synthetic, prompts, emit, prompt, request, stop};
+  const request = async (sid) => {
+    const e = {sessionID: sid, system: [], messages: [], model: undefined};
+    await hooks.context(e);
+    return e;
+  };
+  return {hooks, synthetic, prompts, emit, prompt, request, stop, abort};
 }
 
 const tests = [];
@@ -365,11 +398,726 @@ test('row 18: an item the plugin put in is not journaled as the person\'s reques
   await w.stop();
 });
 
+// The repeat (task 01a2474c): the plugin labels each ask, so the service
+// knows which one is the person's prompt, also the first one, which goes as
+// a start.
+const repeat = (addr) => `${OPENING}\nat the end of your turn\n\n${addr} from local:a at now\nreply required\nsubject: asks\n` +
+  'aimem put this message in whole earlier in this turn, and it has no reply from you yet; its text is above.';
+
+test('repeat: a prompt-hook ask is labelled prompt, also the first one sent as a start; a request\'s ask context; an end none', async () => {
+  const w = await world([{out: ''}, {out: ''}, {out: ''}, {out: ''}]);
+  await w.prompt('r1');
+  await w.request('r1');
+  await w.prompt('r1');
+  w.emit('session.execution.succeeded', {sessionID: 'r1'});
+  await waitFor(() => delivers().length === 4, 'the end ask');
+  const d = delivers();
+  assert.deepEqual(d.map((c) => [c.input.hook_event_name, c.input.aimem_point]),
+    [['SessionStart', 'prompt'], ['UserPromptSubmit', 'context'], ['UserPromptSubmit', 'prompt'], ['Stop', undefined]]);
+  await w.stop();
+});
+
+test('repeat: without a prompt hook no ask is labelled, so the service marks nothing (no repeat)', async () => {
+  const w = await world([{out: ''}, {out: ''}], {promptHook: false});
+  await w.request('r2');
+  await w.request('r2');
+  const d = delivers();
+  assert.deepEqual(d.map((c) => [c.input.hook_event_name, c.input.aimem_point]),
+    [['SessionStart', undefined], ['UserPromptSubmit', undefined]]);
+  await w.stop();
+});
+
+test('repeat: a repeat at the end of a turn resumes it steered, and its item is not journaled as the person\'s', async () => {
+  const text = repeat('local:c1#3');
+  const w = await world([{out: ''}, {out: block(text)}, {out: ''}]);
+  await w.prompt('r3');
+  w.emit('session.execution.succeeded', {sessionID: 'r3'});
+  await waitFor(() => w.prompts.length === 1, 'the resume');
+  assert.deepEqual(w.prompts[0], {sessionID: 'r3', text, resume: true, delivery: 'steer'});
+  w.emit('session.inbox.enqueued', {sessionID: 'r3', inboxID: 'j1', item: {type: 'user', payload: {text}}});
+  w.emit('session.inbox.delivered', {sessionID: 'r3', inboxID: 'j1'});
+  w.emit('session.text.ended', {sessionID: 'r3', text: 'replied', assistantMessageID: 'a9'});
+  w.emit('session.execution.succeeded', {sessionID: 'r3'});
+  await waitFor(() => delivers().length === 3, 'the resumed turn\'s end ask');
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(w.prompts.length, 1, 'the resumed turn ends without another resume');
+  const submitted = calls().filter((c) => c.args[0] === 'submit').map((c) => c.stdin).join('\n');
+  assert.ok(!submitted.includes('no reply from you yet'), 'the repeat was journaled as the request');
+  await w.stop();
+});
+
+test('P1: the plugin runs the installed aimem, never one in the project or a relative or empty PATH entry', async () => {
+  const w = await world([{out: context(delivery('one'))}]);
+  await w.prompt('p1');
+  const c = calls();
+  assert.ok(c.length >= 1, 'the installed aimem ran');
+  assert.ok(c.every((x) => path.dirname(fs.realpathSync(x.exe)) === realInstalled), 'only the installed aimem ran');
+  assert.equal(w.synthetic.length, 1);
+  await w.stop();
+});
+
+// logged collects what the plugin writes to console.error while fn runs.
+async function logged(fn) {
+  const lines = [];
+  const original = console.error;
+  console.error = (...args) => lines.push(args.map(String).join(' '));
+  try {
+    await fn();
+  } finally {
+    console.error = original;
+  }
+  return lines;
+}
+const NOT_JOURNALED = 'so this session is not journaled and gets no messages from other agents.';
+const NONE_LINE = 'aimem: the OpenCode plugin found no usable `aimem` on the PATH OpenCode started with ' +
+  `(it uses only absolute PATH entries outside the open checkout), ${NOT_JOURNALED} ` +
+  'Install aimem (its client install guide), then restart OpenCode.';
+const insideLine = (top, bin) => `aimem: the OpenCode plugin found \`aimem\` only inside the open checkout \`${top}\` ` +
+  `(\`${bin}\`), and it never runs one from there, ${NOT_JOURNALED} ` +
+  `Put an installed \`aimem\` in a PATH directory outside \`${top}\`, then restart OpenCode.`;
+const noticeLines = (lines) => lines.filter((l) => l.startsWith('aimem: the OpenCode plugin found'));
+
+test('P2: with only planted aimem copies the plugin runs none, says why once, and the session goes on', async () => {
+  const saved = process.env.PATH;
+  process.env.PATH = pathWith();
+  try {
+    let w, e;
+    const lines = await logged(async () => {
+      w = await world([{out: context(delivery('one'))}]);
+      await w.prompt('p2');
+      e = await w.request('p2');
+      await w.prompt('p2');
+      w.emit('session.tool.input.started', {sessionID: 'p2', id: 't1', name: 'shell'});
+      w.emit('session.tool.failed', {sessionID: 'p2', id: 't1', error: {message: 'boom'}});
+      w.emit('session.execution.succeeded', {sessionID: 'p2'});
+      await new Promise((r) => setTimeout(r, 300));
+    });
+    const top = fs.realpathSync(project);
+    const line = `aimem: the OpenCode plugin found \`aimem\` only inside the open checkout \`${top}\` ` +
+      `(\`${path.join(top, 'aimem' + exe)}\`), and it never runs one from there, ${NOT_JOURNALED} ` +
+      `Put an installed \`aimem\` in a PATH directory outside \`${top}\`, then restart OpenCode.`;
+    assert.deepEqual(calls(), [], 'no aimem ran, a planted one least of all');
+    assert.deepEqual(w.synthetic, [{sessionID: 'p2', text: line, resume: false}], 'the one line, once, as an item without a turn');
+    assert.deepEqual(lines.filter((l) => l.startsWith('aimem: the OpenCode plugin found')), [line], 'the same line logged once');
+    assert.deepEqual(w.prompts, [], 'no turn started');
+    assert.deepEqual(e.system, []);
+    await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test('P5: with no aimem anywhere on PATH the line says so, once per process, also across sessions', async () => {
+  const saved = process.env.PATH;
+  process.env.PATH = fs.mkdtempSync(path.join(tmp, 'empty-'));
+  const line = NONE_LINE;
+  try {
+    let w;
+    const lines = await logged(async () => {
+      w = await world([]);
+      await w.request('n1');
+      await w.prompt('n1');
+      await w.prompt('n2');
+      await new Promise((r) => setTimeout(r, 100));
+    });
+    assert.deepEqual(w.synthetic, [{sessionID: 'n1', text: line, resume: false}], 'once, to the session that asked first');
+    assert.deepEqual(lines.filter((l) => l.startsWith('aimem: the OpenCode plugin found')), [line]);
+    await w.stop();
+    // A host without the channels: the log line alone, at the first submit.
+    let v;
+    const alone = await logged(async () => {
+      v = await world([], {channels: false});
+      v.emit('session.text.ended', {sessionID: 'n3', text: 'a reply', assistantMessageID: 'a1'});
+      v.emit('session.execution.succeeded', {sessionID: 'n3'});
+      await new Promise((r) => setTimeout(r, 200));
+    });
+    assert.deepEqual(v.synthetic, []);
+    assert.deepEqual(alone.filter((l) => l.startsWith('aimem: the OpenCode plugin found')), [line]);
+    await v.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+// The notice's decision: one PATH entry (its kind) by what sits there
+// gives a run, wording 1 (none usable) or wording 2 (only inside the open
+// checkout). Expectations first; off Windows a file without the execute
+// bit is a column of its own (Windows has no such bit).
+const RUNS = 'runs';
+const NOTICE_TABLE = {
+  //                 executable  non-exec  directory  nothing
+  'absolute outside': [RUNS, 1, 1, 1],
+  'absolute inside': [2, 1, 1, 1],
+  'relative inside': [2, 1, 1, 1],
+  'relative outside': [1, 1, 1, 1],
+  'empty': [2, 1, 1, 1],
+};
+const CONTENTS = ['executable', 'non-exec', 'directory', 'nothing'];
+
+test('N: the notice table, every PATH entry kind by what sits there', async () => {
+  const saved = process.env.PATH;
+  let cell = 0;
+  try {
+    for (const [kind, row] of Object.entries(NOTICE_TABLE)) {
+      for (const [i, what] of CONTENTS.entries()) {
+        if (what === 'non-exec' && process.platform === 'win32') continue;
+        const base = fs.mkdtempSync(path.join(tmp, `notice-${cell++}-`));
+        const top = path.join(base, 'checkout');
+        const out = path.join(base, 'out');
+        fs.mkdirSync(path.join(top, '.git'), {recursive: true});
+        fs.mkdirSync(path.join(top, 'bin'));
+        fs.mkdirSync(out);
+        const [dir, entry] = {
+          'absolute outside': [out, out],
+          'absolute inside': [path.join(top, 'bin'), path.join(top, 'bin')],
+          'relative inside': [path.join(top, 'bin'), 'bin'],
+          'relative outside': [out, path.join('..', 'out')],
+          'empty': [top, ''],
+        }[kind];
+        const bin = path.join(dir, 'aimem' + exe);
+        if (what === 'executable' || what === 'non-exec') {
+          fs.copyFileSync(path.join(installed, 'aimem' + exe), bin);
+          fs.chmodSync(bin, what === 'executable' ? 0o755 : 0o644);
+        } else if (what === 'directory') {
+          fs.mkdirSync(bin);
+        }
+        process.env.PATH = entry;
+        if (row[i] === RUNS) allowedExe.add(fs.realpathSync(dir));
+        let w;
+        const lines = await logged(async () => {
+          w = await world([], {launch: top});
+          await w.prompt('n');
+          await new Promise((r) => setTimeout(r, 50));
+        });
+        const want = row[i] === RUNS ? [] : [row[i] === 1 ? NONE_LINE : insideLine(fs.realpathSync(top), path.join(fs.realpathSync(dir), 'aimem' + exe))];
+        const where = `${kind} / ${what}`;
+        assert.deepEqual(w.synthetic.map((x) => x.text).filter((t) => t.startsWith('aimem: the OpenCode plugin found')), want, `${where}: the item`);
+        assert.deepEqual(noticeLines(lines), want, `${where}: the log`);
+        assert.equal(calls().length > 0, row[i] === RUNS, `${where}: whether an aimem ran`);
+        await w.stop();
+      }
+    }
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test('N: an aimem gone between a turn\'s prompt and its end is said at the end, in the session, not used up by the submit', async () => {
+  const saved = process.env.PATH;
+  try {
+    let w;
+    const lines = await logged(async () => {
+      w = await world([{out: ''}]);
+      await w.prompt('g');
+      process.env.PATH = fs.mkdtempSync(path.join(tmp, 'gone-'));
+      w.emit('session.text.ended', {sessionID: 'g', text: 'a reply', assistantMessageID: 'a1'});
+      w.emit('session.execution.succeeded', {sessionID: 'g'});
+      await waitFor(() => w.synthetic.length > 0, 'the notice item');
+    });
+    assert.deepEqual(w.synthetic, [{sessionID: 'g', text: NONE_LINE, resume: false}]);
+    assert.deepEqual(noticeLines(lines), [NONE_LINE]);
+    assert.deepEqual(w.prompts, []);
+    await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+// A project wired for the handoff (opencode.json names it in
+// `instructions`, as aimem's wiring writes), with a handoff of `body`.
+function handoffProject(body) {
+  const dir = fs.mkdtempSync(path.join(tmp, 'handoff-'));
+  fs.mkdirSync(path.join(dir, '.git'));
+  fs.mkdirSync(path.join(dir, 'docs'));
+  fs.writeFileSync(path.join(dir, 'opencode.json'), JSON.stringify({instructions: ['docs/SESSION-STATE.md']}));
+  fs.writeFileSync(path.join(dir, 'docs', 'SESSION-STATE.md'), body);
+  return dir;
+}
+const BIG_HANDOFF = '# Handoff\n\nMARKER-HEAD\n\n' + Array.from({length: 400}, (_, i) => `- item ${i}: an old line kept for the record\n`).join('') + '\nMARKER-TAIL\n';
+const OVER_NOTE = (size) => `[aimem: ${path.join('docs', 'SESSION-STATE.md')} is ${size} bytes, over the 8192-byte session-start limit; ` +
+  'OpenCode puts it in whole on every request. ' +
+  'Run `aimem handoff compact` to move its history to docs/SESSION-STATE-ARCHIVE.md, which is never injected.]';
+// openCodeCopy is the system text OpenCode 2.0.30 and later build from
+// `instructions` (instruction-discovery.ts render()): the file whole,
+// joined with the other instruction files.
+const openCodeCopy = (dir, body) => `Instructions from: ${path.join(dir, 'AGENTS.md')}\nbe brief\n\nInstructions from: ${path.join(dir, 'docs', 'SESSION-STATE.md')}\n${body}`;
+// The plugin names the handoff by the wired root, which on Windows comes
+// case-folded: the first line is compared without case there.
+const fold = (t) => (process.platform === 'win32' ? t.replace(/^[^\n]*/, (l) => l.toLowerCase()) : t);
+const pluginCopy = (dir, body) => fold(`Instructions from: ${path.join(dir, 'docs', 'SESSION-STATE.md')}\n${body}`);
+const requestWith = async (w, sid, system) => {
+  const e = {sessionID: sid, system: system.map((text) => ({type: 'text', text})), messages: [], model: undefined};
+  await w.hooks.context(e);
+  return e.system.map((p) => p.text);
+};
+
+test('H1: without OpenCode\'s copy a handoff over the limit goes in as its head and the note, never its tail', async () => {
+  // The planted copies lie outside this project: only the installed one on PATH.
+  const saved = process.env.PATH;
+  process.env.PATH = installed;
+  try {
+    const dir = handoffProject(BIG_HANDOFF);
+    const w = await world([], {launch: dir});
+    const sys = await requestWith(w, 'h1', []);
+    assert.equal(sys.length, 1);
+    assert.ok(fold(sys[0]).startsWith(pluginCopy(dir, '# Handoff')));
+    assert.ok(sys[0].includes('MARKER-HEAD') && !sys[0].includes('MARKER-TAIL'));
+    assert.ok(sys[0].includes('over the 8192-byte session-start limit; only its first'));
+    await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test('H2: with OpenCode\'s whole copy over the limit only the note goes in, at each request, and no second copy', async () => {
+  // The planted copies lie outside this project: only the installed one on PATH.
+  const saved = process.env.PATH;
+  process.env.PATH = installed;
+  try {
+    const dir = handoffProject(BIG_HANDOFF);
+    const size = Buffer.byteLength(BIG_HANDOFF);
+    const w = await world([], {launch: dir});
+    for (const sid of ['h2', 'h2']) {
+      const sys = await requestWith(w, sid, [openCodeCopy(dir, BIG_HANDOFF)]);
+      assert.deepEqual(sys, [openCodeCopy(dir, BIG_HANDOFF), OVER_NOTE(size)]);
+    }
+    await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test('H3: with OpenCode\'s copy within the limit nothing is added; without it the plugin adds the file whole', async () => {
+  // The planted copies lie outside this project: only the installed one on PATH.
+  const saved = process.env.PATH;
+  process.env.PATH = installed;
+  try {
+    const small = '# Handoff\n\nMARKER-HEAD\n\nshort.\n';
+    const dir = handoffProject(small);
+    const w = await world([], {launch: dir});
+    assert.deepEqual(await requestWith(w, 'h3', [openCodeCopy(dir, small)]), [openCodeCopy(dir, small)]);
+    assert.deepEqual((await requestWith(w, 'h3', [])).map(fold), [pluginCopy(dir, small)]);
+    await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test('H4: a first paragraph past the limit: OpenCode\'s copy is recognised by the file\'s own start, and the fallback still cuts', async () => {
+  // The external review's fixture: the cut falls right after the heading,
+  // so the plugin's own copy starts with its note, never in OpenCode's.
+  const saved = process.env.PATH;
+  process.env.PATH = installed;
+  try {
+    const long = '# Handoff\n\n' + 'x'.repeat(9000);
+    const dir = handoffProject(long);
+    const w = await world([], {launch: dir});
+    assert.deepEqual(await requestWith(w, 'h4', [openCodeCopy(dir, long)]), [openCodeCopy(dir, long), OVER_NOTE(Buffer.byteLength(long))]);
+    const own = await requestWith(w, 'h4', []);
+    assert.equal(own.length, 1);
+    assert.ok(fold(own[0]).startsWith(pluginCopy(dir, '# Handoff\n\n[aimem: ')), 'the fallback is the cut head and its note');
+    assert.ok(!own[0].includes('xxx'));
+    await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test('H5: a handoff that opens with a kilobyte of blanks is still found by its text, so a request without OpenCode\'s copy gets the plugin\'s', async () => {
+  const saved = process.env.PATH;
+  process.env.PATH = installed;
+  try {
+    const blank = ' '.repeat(1100) + '# Handoff\n\n' + 'y'.repeat(9000);
+    const dir = handoffProject(blank);
+    const w = await world([], {launch: dir});
+    const sys = await requestWith(w, 'h5', []);
+    assert.equal(sys.length, 1, 'one part: the plugin\'s copy');
+    assert.ok(fold(sys[0]).startsWith(pluginCopy(dir, '')), 'the plugin\'s copy, not the note alone');
+    await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+// The probe's table (external review 2, B2): file size by leading blanks
+// by what the request carries gives what the hook adds. Expectations first.
+// `none`: nothing; `note`: the limit note alone; `copy`: the plugin's copy
+// (over the limit: the cut head and its note).
+const LEAD = {none: '', some: ' '.repeat(1023), near: ' '.repeat(8100), all: ' '.repeat(8192)};
+const PROBE_TABLE = {
+  //              present  absent  unrelated
+  'within/none': ['none', 'copy', 'copy'],
+  'within/some': ['none', 'copy', 'copy'],
+  'within/near': ['none', 'copy', 'copy'],
+  'within/all': ['none', 'none', 'none'],
+  // External review 3, B3: a literal U+FFFD in a file within the limit is
+  // its text, matched as the base always did.
+  'within/fffd': ['none', 'copy', 'copy'],
+  'within/investigate': ['none', 'copy', 'copy'],
+  'over/none': ['note', 'copy', 'copy'],
+  'over/some': ['note', 'copy', 'copy'],
+  'over/near': ['copy', 'copy', 'copy'],
+  'over/all': ['copy', 'copy', 'copy'],
+};
+const UNRELATED = '# Project rules\nbe brief';
+// Rows whose file is not a lead of blanks before HANDOFF_TEXT, and rows
+// whose unrelated part shares more than a few characters with the file.
+const BODY_OF = {'within/fffd': '\uFFFD', 'within/investigate': 'Investigate \uFFFD'};
+const UNRELATED_OF = {'within/investigate': 'Investigate the build'};
+const HANDOFF_TEXT = '# Handoff\nResume the migration.\n';
+
+test('H6: the probe table, file size by leading blanks by what the request carries', async () => {
+  const saved = process.env.PATH;
+  process.env.PATH = installed;
+  try {
+    for (const [cell, row] of Object.entries(PROBE_TABLE)) {
+      const [size, lead] = cell.split('/');
+      let body = BODY_OF[cell] ?? (lead === 'all' && size === 'within' ? LEAD.all : LEAD[lead] + HANDOFF_TEXT);
+      if (size === 'over') body += Array.from({length: 400}, (_, i) => `- item ${i}: an old line kept for the record\n`).join('');
+      assert.equal(Buffer.byteLength(body) > 8192, size === 'over', `${cell}: the fixture's size`);
+      const dir = handoffProject(body);
+      const w = await world([], {launch: dir});
+      for (const [i, carries] of ['present', 'absent', 'unrelated'].entries()) {
+        const given = carries === 'present' ? [openCodeCopy(dir, body)] : carries === 'unrelated' ? [UNRELATED_OF[cell] ?? UNRELATED] : [];
+        const sys = await requestWith(w, 'h6', given);
+        const where = `${cell} / ${carries}`;
+        const added = sys.slice(given.length);
+        assert.deepEqual(sys.slice(0, given.length), given, `${where}: what the request carried is kept`);
+        if (row[i] === 'none') assert.deepEqual(added, [], `${where}: nothing added`);
+        if (row[i] === 'note') assert.deepEqual(added, [OVER_NOTE(Buffer.byteLength(body))], `${where}: the note alone`);
+        if (row[i] === 'copy') {
+          assert.equal(added.length, 1, `${where}: one part`);
+          assert.ok(fold(added[0]).startsWith(pluginCopy(dir, '')), `${where}: the plugin's copy`);
+          if (size === 'within') assert.equal(fold(added[0]), pluginCopy(dir, body), `${where}: the whole file, as the base delivered it`);
+          assert.equal(added[0].includes('session-start limit; only its first'), size === 'over', `${where}: cut with the note only over the limit`);
+        }
+      }
+      await w.stop();
+    }
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+// failed shell call, then the next request: what the recall put in.
+async function recalled(w, sid) {
+  w.emit('session.tool.input.started', {sessionID: sid, id: 't1', name: 'shell'});
+  w.emit('session.tool.failed', {sessionID: sid, id: 't1', error: {message: 'boom'}});
+  await waitFor(() => calls().some((c) => c.args[0] === 'failure-recall'), 'the recall');
+  return (await w.request(sid)).system.map((x) => x.text);
+}
+
+test('R1: a character split between two reads of the recall goes in whole', async () => {
+  const text = 'aimem recall: café, naïve';
+  const out = JSON.stringify({hookSpecificOutput: {hookEventName: 'PostToolUseFailure', additionalContext: text}});
+  const at = Buffer.from(out).indexOf(Buffer.from('é')) + 1; // inside the two bytes of é
+  const w = await world([], {recall: {out, split_at: at}});
+  await w.prompt('r1');
+  assert.ok((await recalled(w, 'r1')).includes(text), 'the recall whole');
+  await w.stop();
+});
+
+test('R2: a recall past the bound is not used, and a delivery past it puts nothing in', async () => {
+  const big = 'x'.repeat(70 * 1024);
+  const out = JSON.stringify({hookSpecificOutput: {hookEventName: 'PostToolUseFailure', additionalContext: big}});
+  const w = await world([{out: context(delivery(big))}], {recall: {out, split_at: 1000}});
+  await w.prompt('r2');
+  assert.deepEqual(w.synthetic, [], 'no part of the delivery');
+  const texts = await recalled(w, 'r2');
+  assert.ok(!texts.some((t) => t.includes('xxxx')), 'no part of the recall');
+  await w.stop();
+});
+
+// The directories an aimem may run from in the current case: the install
+// directory, and in P4 the target of the person's own link.
+let allowedExe = new Set([realInstalled]);
+
+test('P3: launched in a subdirectory, an entry inside the checkout is still skipped', async () => {
+  const top = fs.mkdtempSync(path.join(tmp, 'checkout-'));
+  const sub = path.join(top, 'sub');
+  const topBin = path.join(top, 'bin');
+  fs.mkdirSync(path.join(top, '.git'));
+  fs.mkdirSync(sub);
+  fs.mkdirSync(topBin);
+  fs.copyFileSync(path.join(installed, 'aimem' + exe), path.join(topBin, 'aimem' + exe));
+  fs.chmodSync(path.join(topBin, 'aimem' + exe), 0o755);
+  const saved = process.env.PATH;
+  process.env.PATH = [topBin, installed].join(path.delimiter);
+  try {
+    const w = await world([{out: context(delivery('one'))}], {launch: sub});
+    await w.prompt('p3');
+    assert.ok(calls().length >= 1, 'the installed aimem ran');
+    assert.equal(w.synthetic.length, 1);
+    await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test('P4: a link the person made outside the checkout is followed where it leads', async () => {
+  const linkBin = fs.mkdtempSync(path.join(tmp, 'linkbin-'));
+  try {
+    fs.symlinkSync(path.join(project, 'aimem' + exe), path.join(linkBin, 'aimem' + exe), 'file');
+  } catch (err) {
+    if (process.platform === 'win32' && err.code === 'EPERM') {
+      console.log('note: P4 skipped: this Windows account may not create symlinks');
+      return;
+    }
+    throw err;
+  }
+  allowedExe.add(fs.realpathSync(project));
+  const saved = process.env.PATH;
+  process.env.PATH = [linkBin, installed].join(path.delimiter);
+  try {
+    const w = await world([{out: context(delivery('one'))}]);
+    await w.prompt('p4');
+    const c = calls();
+    assert.ok(c.length >= 1);
+    assert.ok(c.every((x) => path.dirname(fs.realpathSync(x.exe)) === fs.realpathSync(project)), 'the link ran');
+    assert.equal(w.synthetic.length, 1);
+    await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test('R3: a whole answer followed by padding past the bound in a later read is not used', async () => {
+  const pad = ' '.repeat(70 * 1024);
+  const answer = context(delivery('one'));
+  const recallAnswer = JSON.stringify({hookSpecificOutput: {hookEventName: 'PostToolUseFailure', additionalContext: 'aimem recall: whole'}});
+  const w = await world([{out: answer + pad, split_at: Buffer.byteLength(answer)}],
+    {recall: {out: recallAnswer + pad, split_at: Buffer.byteLength(recallAnswer)}});
+  await w.prompt('r3');
+  assert.deepEqual(w.synthetic, [], 'no delivery from an answer past the bound');
+  const texts = await recalled(w, 'r3');
+  assert.ok(!texts.some((t) => t.includes('aimem recall: whole')), 'no recall from an answer past the bound');
+  await w.stop();
+});
+
+test('X3: the 1.x submit passes the binary and the payload as arguments, never in the script', async () => {
+  if (process.platform === 'win32') {
+    console.log('note: X3 runs off Windows only: the 1.x Windows submit spawns the binary directly');
+    return;
+  }
+  const odd = fs.mkdtempSync(path.join(tmp, 'in$tools-'));
+  fs.copyFileSync(path.join(installed, 'aimem'), path.join(odd, 'aimem'));
+  fs.chmodSync(path.join(odd, 'aimem'), 0o755);
+  allowedExe.add(fs.realpathSync(odd));
+  const saved = process.env.PATH;
+  process.env.PATH = [odd, installed].join(path.delimiter);
+  try {
+    await world([]);
+    const lines = [];
+    const $ = (strings, ...values) => {
+      lines.push({strings: [...strings], values});
+      return {quiet: async () => {}};
+    };
+    const hooks = await plugin.server({directory: project, client: {}, $});
+    await hooks.event({event: {type: 'session.compacted', properties: {sessionID: 'x3'}}});
+    assert.equal(lines.length, 1, 'one submit');
+    const {strings, values} = lines[0];
+    assert.deepEqual(strings, ['bash -c ', ' ', ' ', ''], 'nothing spliced into the command');
+    assert.equal(values[1], path.join(fs.realpathSync(odd), 'aimem'), 'the binary as $0');
+    assert.ok(!values[0].includes(values[1]) && !values[0].includes(values[2]), 'the script holds no path');
+    // The built line, run as Bun's $ runs it: one argument per value.
+    execFileSync('bash', ['-c', values[0], values[1], values[2]], {env: {...process.env, PATH: saved}});
+    await waitFor(() => calls().some((c) => c.args[0] === 'submit'), 'the submit through a path with $');
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+// The waiter (docs/MESSAGES.md, "The waiter in OpenCode"): the rows of the
+// waiter task's table 2. The fake answers `aimem waiter --once` from the
+// case's `waits` list; past its end a run holds until its stdin ends.
+const WAKE_LINE = 'aimem: a message from another agent waits for this session.';
+const waiterRuns = () => calls().filter((c) => c.args[0] === 'waiter');
+const waiterEnded = () => calls().filter((c) => c.args[0] === 'waiter-stdin-ended');
+const wakes = (w) => w.synthetic.filter((s) => s.text === WAKE_LINE);
+
+test('waiter R3: armed at the first ask; waits wakes with the fixed line and resume, then it asks again', async () => {
+  const w = await world([{out: ''}], {waits: [{out: 'waits\n'}]});
+  await w.prompt('w1');
+  await waitFor(() => waiterRuns().length === 2, 'the second request after the wake');
+  const runs = waiterRuns();
+  assert.deepEqual(runs[0].args, ['waiter', '--once']);
+  assert.deepEqual(JSON.parse(runs[0].stdin), {session_id: 'w1', cwd: project});
+  assert.equal(runs[0].claude_project_dir, '', 'CLAUDE_PROJECT_DIR is not passed on');
+  assert.deepEqual(wakes(w), [{sessionID: 'w1', text: WAKE_LINE, resume: true}]);
+  assert.equal(w.prompts.length, 0, 'the wake is never a prompt');
+  await w.stop();
+  await waitFor(() => waiterEnded().length === 1, 'the held request ended with its stdin');
+});
+
+test('waiter: one waiter per session, whatever the number of asks', async () => {
+  const w = await world([{out: ''}, {out: ''}, {out: context(delivery('d'))}, {out: ''}]);
+  await w.prompt('w2');
+  await w.request('w2');
+  await w.prompt('w2');
+  await w.request('w2');
+  await waitFor(() => waiterRuns().length >= 1, 'the waiter');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(waiterRuns().length, 1);
+  await w.prompt('w2b'); // another session has its own
+  await waitFor(() => waiterRuns().length === 2, 'the second session\'s waiter');
+  assert.deepEqual(waiterRuns().map((c) => JSON.parse(c.stdin).session_id), ['w2', 'w2b']);
+  await w.stop();
+  await waitFor(() => waiterEnded().length === 2, 'both ended at teardown');
+});
+
+test('waiter: a line instead of a delivery arms nothing; the ask after the claim came back arms', async () => {
+  const held = 'aimem: this session gets no messages from other agents: the name local:b is held by another session.';
+  const w = await world([{out: context(held)}, {out: context(notHolderLine)}, {out: context(delivery('mine again'))}]);
+  await w.prompt('w3'); // the start finds the name held
+  await w.prompt('w3'); // still not the name's
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(waiterRuns().length, 0);
+  await w.prompt('w3'); // the start again: claimed, and a delivery
+  await waitFor(() => waiterRuns().length === 1, 'the waiter after the claim');
+  await w.stop();
+});
+
+test('waiter: refused ends it; the next ask answered as the name arms it again (disable and enable, a take-over that came back)', async () => {
+  const w = await world([{out: ''}, {out: ''}], {waits: [{out: 'refused\n'}]});
+  await w.prompt('w4');
+  await waitFor(() => waiterRuns().length === 1, 'the first request');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(waiterRuns().length, 1, 'refused: no second request by itself');
+  await w.request('w4'); // an ordinary ask, answered as the name
+  await waitFor(() => waiterRuns().length === 2, 'armed again');
+  await w.stop();
+});
+
+test('waiter: a wake call that throws ends it; the next ask arms it again', async () => {
+  const w = await world([{out: ''}, {out: ''}], {waits: [{out: 'waits\n'}], reject: true});
+  await w.prompt('w5');
+  await waitFor(() => wakes(w).length === 1, 'the wake call');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(waiterRuns().length, 1, 'no request after the failed call');
+  await w.request('w5');
+  await waitFor(() => waiterRuns().length === 2, 'armed again');
+  await w.stop();
+});
+
+test('waiter: unsupported, or an aimem without the mode, ends it for the instance', async () => {
+  for (const [i, answer] of [{out: 'unsupported\n'}, {out: 'waiter takes no arguments\n', exit: 1}].entries()) {
+    const sid = `w6${i}`;
+    const w = await world([{out: ''}, {out: ''}, {out: ''}], {waits: [answer]});
+    await w.prompt(sid);
+    await waitFor(() => waiterRuns().length === 1, 'the request');
+    await new Promise((r) => setTimeout(r, 200));
+    await w.request(sid);
+    await w.prompt(`${sid}b`);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(waiterRuns().length, 1, `${JSON.stringify(answer)}: no request after it`);
+    await w.stop();
+  }
+});
+
+// An upgrade replaces the executable; on Windows the old one is moved aside
+// before the new one is copied in, so for a moment there is none. The
+// waiter asks again after the pause and wakes the same session, with no
+// new prompt.
+test('waiter: no aimem for a moment (an upgrade) is asked again after the pause, not the end', async () => {
+  const bin = path.join(installed, 'aimem' + exe);
+  const parked = bin + '.old';
+  // Only the harness's own directories: with the fake moved aside, an aimem
+  // elsewhere on the machine's PATH must not be found and run instead.
+  const saved = process.env.PATH;
+  process.env.PATH = pathWith(installed);
+  try {
+    const w = await world([{out: ''}], {waits: [{out: 'none\n'}, {out: 'waits\n'}]});
+    await w.prompt('w11');
+    await waitFor(() => waiterRuns().length === 1, 'the first request');
+    fs.renameSync(bin, parked); // the quick none's pause of 2 s ends with no aimem in place
+    try {
+      await new Promise((r) => setTimeout(r, 3000));
+    } finally {
+      fs.renameSync(parked, bin);
+    }
+    assert.equal(waiterRuns().length, 1, 'nothing ran while the executable was missing');
+    await waitFor(() => wakes(w).length === 1, 'the wake after the executable came back', 10000);
+    assert.equal(w.prompts.length, 0, 'no prompt was needed');
+    await w.stop();
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test('waiter: a quick none, and a run without a word, are asked again only after a backoff', async () => {
+  const w = await world([{out: ''}], {waits: [{out: 'none\n'}, {out: ''}, {out: 'none\n'}]});
+  await w.prompt('w7');
+  await waitFor(() => waiterRuns().length === 1, 'the first request');
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.equal(waiterRuns().length, 1, 'no second request within the first backoff of 2 s');
+  await waitFor(() => waiterRuns().length === 2, 'the second request after 2 s', 4000);
+  await waitFor(() => waiterRuns().length === 3, 'the third after 4 s', 6000);
+  assert.equal(wakes(w).length, 0);
+  await w.stop();
+});
+
+test('waiter R7: teardown (a reload, the host\'s end) ends the open request; the new instance arms only at an ask', async () => {
+  const w = await world([{out: ''}]);
+  await w.prompt('w8');
+  await waitFor(() => waiterRuns().length === 1, 'the request');
+  w.abort();
+  await waitFor(() => waiterEnded().length === 1, 'the request ended with its stdin');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(waiterRuns().length, 1, 'no request after the teardown');
+  const v = await world([{out: ''}]);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(waiterRuns().length, 0, 'the new instance waits for an ask');
+  await v.prompt('w8');
+  await waitFor(() => waiterRuns().length === 1, 'armed at the ask');
+  await v.stop();
+});
+
+test('waiter: two wakes queued before either is delivered are both the plugin\'s, never the person\'s request', async () => {
+  const w = await world([{out: ''}], {waits: [{out: 'waits\n'}, {out: 'waits\n'}]});
+  await w.prompt('w9');
+  await waitFor(() => wakes(w).length === 2, 'two wakes');
+  for (const id of ['x1', 'x2']) w.emit('session.inbox.enqueued', {sessionID: 'w9', inboxID: id, item: {type: 'user', payload: {text: WAKE_LINE}}});
+  for (const id of ['x1', 'x2']) w.emit('session.inbox.delivered', {sessionID: 'w9', inboxID: id});
+  w.emit('session.text.ended', {sessionID: 'w9', text: 'read the mail', assistantMessageID: 'a9'});
+  w.emit('session.execution.succeeded', {sessionID: 'w9'});
+  await waitFor(() => calls().some((c) => c.args[0] === 'submit'), 'the journal submit');
+  const payload = JSON.parse(calls().find((c) => c.args[0] === 'submit').stdin);
+  assert.equal(payload.event.user_request, '', 'the line is not the person\'s request');
+  await w.stop();
+});
+
+// The order in a woken turn as it is (the lab, OpenCode 2.4.2): a wake
+// fires no prompt hook, so the context hook is the first ask, and its
+// delivery goes in as an item without a turn, for the step after. Nothing
+// goes into the request itself. A change of this order is a decision of
+// the owner (section 6a's threat model), not an accident of a refactor.
+test('waiter: in a woken turn the delivery goes in as an item, never into the request\'s system parts', async () => {
+  const w = await world([{out: ''}, {out: context(delivery('mail'))}], {waits: [{out: 'waits\n'}]});
+  await w.prompt('w10');
+  await waitFor(() => wakes(w).length === 1, 'the wake');
+  const e = await w.request('w10'); // the woken turn's first model request
+  assert.deepEqual(w.synthetic, [
+    {sessionID: 'w10', text: WAKE_LINE, resume: true},
+    {sessionID: 'w10', text: delivery('mail'), resume: false},
+  ], 'the wake, then the delivery as an item');
+  assert.ok(!e.system.some((p) => p.text.includes('mail')), 'nothing of the delivery in the request');
+  assert.equal(w.prompts.length, 0, 'no prompt');
+  await w.stop();
+});
+
 let failed = 0;
 for (const [name, fn] of tests) {
   unhandled.length = 0;
+  allowedExe = new Set([realInstalled]);
   try {
     await fn();
+    // Checked for every case: a rejection nobody handled, and a run of a
+    // planted aimem, fail the case they happen in.
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(unhandled, [], 'no unhandled rejection');
+    for (const c of calls()) {
+      assert.ok(allowedExe.has(path.dirname(fs.realpathSync(c.exe))), `the installed aimem ran, not ${c.exe}`);
+    }
     console.log(`ok   ${name}`);
   } catch (err) {
     failed++;
@@ -378,6 +1126,7 @@ for (const [name, fn] of tests) {
 }
 // The plugin's journal submits are detached spawns of the fake, which may
 // still hold a file here on Windows: the cleanup never fails the run.
+process.chdir(repo);
 try {
   fs.rmSync(tmp, {recursive: true, force: true, maxRetries: 10, retryDelay: 200});
 } catch (err) {

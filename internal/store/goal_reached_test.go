@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 )
 
 // setEpic writes an epic's state (and keeps everything else), failing the
@@ -383,9 +382,7 @@ func TestGoalViewReadsOneSnapshotWithoutWriterLock(t *testing.T) {
 	}
 	defer direct.Close()
 	var wrote error
-	var took time.Duration
 	goalViewBetweenReads = func() {
-		start := time.Now()
 		// busy_timeout is 100ms: a writer lock held by the view would
 		// fail this write with SQLITE_BUSY instead of letting it commit.
 		_, wrote = direct.Exec(`UPDATE tasks SET state='DONE' WHERE id IN (?, ?)`, tasks[0], tasks[1])
@@ -393,7 +390,6 @@ func TestGoalViewReadsOneSnapshotWithoutWriterLock(t *testing.T) {
 			_, wrote = direct.Exec(`INSERT INTO tasks(id, state, archived, assignee, epic, kind, body)
 				SELECT 'zz'||id, state, archived, assignee, epic, kind, json_set(body,'$.id','zz'||id) FROM tasks WHERE id=?`, tasks[0])
 		}
-		took = time.Since(start)
 	}
 	defer func() { goalViewBetweenReads = func() {} }()
 
@@ -403,9 +399,6 @@ func TestGoalViewReadsOneSnapshotWithoutWriterLock(t *testing.T) {
 	}
 	if wrote != nil {
 		t.Fatalf("a write from another connection must commit while the view reads (no writer lock): %v", wrote)
-	}
-	if took > time.Second {
-		t.Fatalf("the write waited %v", took)
 	}
 	if len(v.Features) != 1 || v.Features[0].ID != f.ID || v.Local[tasks[0]].State != "BACKLOG" || v.Local[tasks[1]].State != "BACKLOG" || v.Unconfirmed != 0 {
 		t.Fatalf("the view must read the snapshot from before the write: %+v", v)

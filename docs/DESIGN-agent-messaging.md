@@ -42,7 +42,8 @@ Measured facts this design rests on:
   no hook fires until something starts a turn. Channels wake an idle session but need a development
   flag, deliver duplicates, and a hint during a busy turn may be ignored. A headless session wakes by
   a message on its standard input. OpenCode: a prompt through its server API wakes an idle session
-  (aicrew `docs/CLIENT-WAKE-PROBE.md`, 2026-10-05; versions have moved since).
+  (aicrew `docs/CLIENT-WAKE-PROBE.md`, 2026-10-05; versions have moved since). The probes of
+  2026-12-06 at current versions are in section 6a.
 - Claude Code 2.1.286 passes at most 10,000 characters of one hook's output into the context; a longer
   output is saved to a file with a short preview (lab measurement of 2026-12-01).
 - The aimem client already installs, on every workstation, a local service on a local socket, hooks
@@ -246,7 +247,8 @@ No model call is spent on asking whether something arrived.
 
 1. **To the recipient's machine.** The local service fetches the agent's unread messages from the
    registry (the hub, or itself). For the first version it fetches when a hook asks, with a short
-   timeout; a held connection to the hub is needed only for waking an idle session (later work, section 11).
+   timeout. Waking an idle session is section 6a; a held connection to the hub would be needed only to
+   wake through the hub, which section 6a leaves out.
 2. **Into the session.** The client's hook asks the local service for the claimed name. Nothing
    waiting: the hook prints nothing, zero tokens. Something waiting: it puts it into the context.
 
@@ -281,8 +283,29 @@ skips a turn whose next line is the delivery's fixed first line; a hook's added 
 a prompt is recorded as an attachment, which the journal never reads. A session without a configured
 name gets nothing, not a line (operator decision on the part's table).
 
-**An idle session** gets its messages at its next turn. Waking it is later work (section 11) and differs per
-client; launcher-run team members are already woken by their launcher.
+**As built (Codex).** Codex's hooks run the same `aimem deliver` at the three points, installed in the
+account's `~/.codex/hooks.json` by the client install; Codex runs them only once a person has trusted
+them. Codex cuts a hook's text past 2,500 of its tokens at every point, and counts a token as 4 UTF-8
+bytes (its source at `rust-v0.172.0`), so for a name registered for Codex the service counts the same
+9,500 in bytes: at most 2,375 tokens whatever the script. The measure follows the name's registered
+client, as the session source does, and the request is unchanged. A refused stop's reason reaches
+Codex's rollout as a user item that opens with `<hook_prompt `, which the journal's adapter skips; the
+continuation keeps the turn's id, so the journal holds the turn as it stood at the first stop.
+
+**As built (the repeat at the end of a turn).** A message that asks for a reply and was put in whole
+with the person's prompt was often left unanswered: Codex and OpenCode did the person's task, and the
+message, now `read`, was never offered again (measured on v0.15.1). The owner decided on 2026-12-06 that
+such a message, still unanswered when that turn ends, is brought back once at the end of the same turn,
+through the point each client already has there. The repeat is the message's header and one sentence,
+never its text. Its mark is a row in `messages.db` (schema 5) that a delivery writes when it raises
+the message to `read`, and the next end of a turn, start or person's prompt deletes; so a message comes
+back at most once, and at a later turn only in the states docs/MESSAGES.md names. The mark records the generation of the name's claim, so a session that did not have the
+turn, or took the name back since, is not given it. docs/MESSAGES.md, "The repeat at the end of a turn",
+has the rules.
+
+**An idle session** gets its messages at its next turn. Where the operator has turned waking on for
+its name, a message with `reply_required` or `important` can start that turn (section 6a). Waking
+differs per client; launcher-run team members are already woken by their launcher.
 
 ## 6. Flood control
 
@@ -305,9 +328,14 @@ is recorded once, the hold with the number of sends refused since and the last o
 record per refused send. The bounds are checked by the sender's local service and again by the hub.
 An exhausted quota always has an owner-side release (the lesson of aimem audit finding A-6).
 
+Correction (2026-12-06, the architect, with rule W4 of section 6a): on the local service no agent
+releases a hold, a team's coordinator included; the release is a person's only. A right of that kind
+for a team belongs to the hub channel and is decided with that goal.
+
 What the service cannot do is tell a useful long talk from a slow loop of different texts. The tool
 description therefore says, in one sentence: do not answer a notice, do not send thanks or bare
-acknowledgements, do not reply without new content. That reduces noise; the bounds are the protection.
+acknowledgements nobody asked for, do not reply without new content; a receipt that a message marked
+"reply required" asks for is its reply. That reduces noise; the bounds are the protection.
 
 Numbers are not fixed here. Start cautious, read a week of real use between the architect and the
 workers, then set them.
@@ -321,6 +349,243 @@ sender is `_service`, outside the name grammar. A release frees the bound that h
 from it, and so do the minute and hour counts of the key that held, while other counts are untouched,
 so a loop that goes on can be held again by another bound. Schema version 4 stores each message's
 depth; the upgrade gives the existing messages depth 0, as if just released.
+
+## 6a. Waking an idle session
+
+Added on 2026-12-06 for the goal "A message wakes an idle session". The section is numbered 6a so
+that the sections after it keep their numbers. Its rules are the owner's. The probes behind it are the
+architect's board record 01a24acd-f9de-7000-84a8-aebca647d0d2 and its comments.
+
+**What waking is.** A session that is open and idle can start a turn by itself. It does so when a
+message that may wake it waits for the name it holds. Waking adds no delivery point and changes no
+delivered text: the woken turn gets the message by the ordinary delivery of section 5. A wake is a hint
+and never the carrier. When a waiter dies, the service restarts or a wake is lost, the message stays as
+it was, and it is delivered at the next ordinary point.
+
+**The owner's rules.** The owner decided all of them on 2026-12-06, in the architect's conversation.
+Here they are W1 to W4, so that they are not confused with the requirements of section 3; the feature's
+tasks call them R1 to R4.
+
+- W1. Only a message with `reply_required` or `important` wakes. Every other message waits for the
+  next ordinary point.
+- W2. Waking is off by default. The operator turns it on for a name when it is needed, and turns it off
+  again.
+- W3. A name is woken at most 20 times in an hour by default, and the operator can change that bound
+  for a name. Over the bound, a message wakes nobody and waits for the next ordinary point. The operator
+  sees it in the list of wakes. Correction of 2026-12-09, from the goal check of v0.18.0: only a wake
+  counts. A message that meets the name's session in a turn, or meets waking off, is recorded as such
+  and counts toward nothing, since the turn's own points give it; the service's notice of a hold never
+  wakes.
+- W4. The service refuses three operator commands when they come from an agent's session: releasing a
+  held conversation, turning waking on for a name, and changing a name's bound. A caller counts as an
+  agent's session when it comes from a client's process tree, carries a client's marker variables, or
+  has no terminal.
+  - The stated limit: an agent that deliberately disguises its origin, on the same host and under the
+    same OS user, is not stopped.
+  - The owner's remedy where that matters: such sessions run on a separate host, where they cannot
+    reach the operator's service, as a team's headless member sessions do.
+  - The wider closing (a store written directly, a separate OS user for the service) stays in backlog
+    task 01a249e7-03c8-7000-b13f-b137d0195078.
+  - For Codex, W4 rests on two of the signs. A command that Codex runs carries the client's marker
+    variables and has no terminal, but Codex's sandbox hides its process ancestry.
+  - On Windows the signs are probed first, by the task of W4.
+
+As built (2026-12-06, for the release of a held conversation; the operator's guide is
+docs/MESSAGES.md, "Who may release"):
+
+- The service reads the calling process from the socket and its signs from outside any sandbox. A
+  marker is one exact variable per client, never a prefix: `CLAUDECODE`, `OPENCODE`,
+  `CODEX_THREAD_ID`. An ancestor is matched on its executable's base name without `.exe`: `claude`,
+  `codex`, `opencode`.
+- Codex (correcting the line above): read from outside the sandbox, a tool's command has `codex` among
+  its ancestors, so all three signs work for Codex. In Codex's default sandbox a tool's command does
+  not reach the local service at all (measured on Codex CLI 0.172.0).
+- Windows (the owner's decision of 2026-12-06): the service reads the calling process and its
+  ancestors, but no documented interface gives another process's environment or tells whether it has
+  a console, so W4 rests on the ancestor sign alone there. The stated limit for Windows: a scheduler's
+  task and `ssh` without a terminal are carried out. An ancestor that cannot be read still refuses.
+- A client run as an interpreter with a script is caught by its marker on Linux and macOS; where only
+  the ancestor sign exists, it is a stated limit.
+- macOS is unverified until a run on a Mac is shown.
+
+A conversation on hold wakes nobody (section 6). Section 6's bounds are counted before the bound of
+wakes.
+
+**The threat model.** A woken turn runs with no person present; that is the one new fact. The threats
+and their answers:
+
+- **A sender makes another session spend turns.** The answer is W1, section 6's bounds, W3, and the
+  hold.
+- **A sender's text steers a session that no person watches.** The text that wakes is a fixed line of
+  the service and carries nothing of the message. The message itself arrives by the ordinary delivery,
+  marked as another agent's message as today (section 9). Waking grants nothing: the woken turn runs
+  under the session's own permission mode, and aimem passes no approval or bypass flag to any client.
+  For this reason W2 keeps waking off by default. The documents tell the operator to consider a
+  session's permission mode before turning waking on for its name.
+- **An agent widens its own waking or frees its own hold.** The answer is W4, with its stated limit.
+- **The wait itself.** The request that waits is answered only to a caller that proves the name's key,
+  as every call of section 8 is. The answer says only that something waits, never what.
+- **A wake during a turn.** Measured on Claude Code 2.1.286: a background hook ended with a text while
+  a turn ran, and its text was put into that turn. The model answered the hook and dropped the rest of
+  the person's request. So a waiter never fires with a text that asks for something. Either it fires
+  only when the session is idle, or its line says only that mail waits.
+
+Two more rules close the model:
+
+- A wake with nothing to deliver (the message was read meanwhile) ends without asking the model for
+  anything, where the client permits.
+- Every wake is recorded once, with the name, the time, the conversation and the message. So is every
+  message that stayed over the bound. The operator's list shows both.
+
+As built (2026-12-06, the service's part; the operator's guide is docs/MESSAGES.md, "Waking an idle
+session"):
+
+- The request is `POST /v1/messages/wait` on the local socket with the name, the session and
+  `wait_seconds` from 1 to 600. "Proves the name's key" is the session holding the name's live claim,
+  refused as delivery refuses and before any message is read. The answer is `{"waits":true}` or
+  `{"waits":false}` and nothing else. The request extends its own write deadline past the socket's
+  30 seconds. A stop of the service ends a parked wait with false and records nothing; a check
+  already running at the stop completes, and its answer is given. The claim taken over while a request
+  is open ends it with false at its next check, unless its session holds the claim again by then;
+  disabling the name and reissuing or revoking its key signal the open waits, as a claim does. While
+  waking is off the request stays open to its own time and
+  answers false then, so a waiter that asks again does not spin; turning waking on takes effect in an
+  open wait, and turning it off does not end one early.
+- "Not yet read" is the recipient status `accepted`: no delivery point has given the message to the
+  name, in whole, as a notice line or counted among the messages that wait. The admission rule is the
+  one delivery uses. A held conversation wakes nobody and records nothing; after the release a message
+  that no point gave meanwhile may wake once.
+- One true answer covers every message that may wake at that moment: each gets a record, and they
+  count as one wake toward the bound. The hour is a sliding window over wakes only. A message recorded
+  over the bound never wakes later.
+- A send, an admission, a claim, a release and a change of the settings signal the open waits in the
+  service's process; an open wait also looks again every 10 seconds.
+- Migration 6 of the messages store adds `wake_settings` (no row is off with a bound of 20) and
+  `wakes`, keyed by conversation, message and name. aimem 0.16.0 refuses a store at schema 6.
+- `aimem names wake on` and `wake bound` call the guard of W4 unchanged; `wake off` and `aimem names
+  wakes` are open to a session, and a setting records the OS user, with the sign of an agent's
+  session when one turned it off.
+
+As built (2026-12-07, Claude Code's waiter; the guide is docs/MESSAGES.md, "The waiter in Claude
+Code"):
+
+- `aimem waiter` is armed in the background (`asyncRewake`) at `Stop` only, from
+  Claude Code 2.1.286, the version it was observed on. It asks the request for 60 seconds at a time
+  and wakes the session with one fixed line by exit code 2; the delivery gives the message in the woken
+  turn, at its start or its end. Its other ends are quiet. It is not armed at `SessionStart`: Claude
+  Code 2.1.337 holds a session's start until an `asyncRewake` hook there ends (observed on the lab),
+  so a session is woken only after its first turn has ended. It is armed only in an interactive
+  session (`CLAUDE_CODE_ENTRYPOINT` is `cli`, observed on 2.1.337 and not documented): a print-mode
+  client does not exit while a background hook runs, so a headless session is not woken.
+- It never wakes a running turn. `aimem deliver` writes whether a turn runs into an owner-only state
+  file per session, and the waiter wakes only an idle session, after the delivery's verdict on the
+  latest turn's end is in (10 seconds after the later of the latest arming and the turn's idle mark).
+  A wake the service recorded while a turn ran is kept as owed when no delivery has asked since, so
+  the end of a refused end's continuation, which does not ask, does not lose it; the next waiter
+  gives it.
+  Every read and write of that state is made under one lock, because on Windows a file cannot be
+  opened while it is being replaced, nor replaced while it is open. Since the service records the wake when it answers true, a waiter that
+  finds a turn running leaves, and that turn's end delivers the message.
+- A wake with nothing left to deliver still starts a turn: Claude Code starts one on every exit code
+  2, so the session shows the fixed line and the model's short answer. This happens only when a
+  delivery point gives the message between the service's answer and the turn.
+- One waiter per session: arming a new one makes the old one finish its open request and ask no more.
+  `SessionEnd`, or the end of the client's process, ends a waiter at once.
+
+As built (2026-12-07, OpenCode's waiter; the guide is docs/MESSAGES.md, "The waiter in OpenCode"):
+
+- The OpenCode 2.x plugin holds one waiter per session in its own memory. It is armed at an ask the
+  service answers as the session's name, so a session is woken only after its first prompt in a running
+  plugin. Each request is a child, `aimem waiter --once`, that asks once for 60 seconds and prints one
+  of five words (`waits`, `none`, `refused`, `unsupported`, `unavailable`); it ends its request when
+  its standard input ends.
+- The wake is the synthetic call with `resume` and the fixed line. Observed on OpenCode 2.4.2: an idle
+  session starts one turn, and in a running turn the item joins that turn at its step's end and starts
+  no second one. So the waiter keeps no state of the turn, and no wake is owed. The terminal shows the
+  model's answer, not the line; unsent input stays.
+- The order in a woken turn (the lab, 2.4.2, all five wakes): a wake fires no prompt hook, and the
+  step's inbox is taken before the context hook runs (`inbox.delivered`, `hook.context`,
+  `step.started`). So the first model request sees only the line and the model answers it alone; the
+  context hook's delivery goes in as an item (synthetic, `resume` false) at that step's end, and the
+  next step has the message. A wake costs one model request more than the message needs. Any delivery
+  the context hook makes is one step late for the same reason. Putting the delivery into the request's
+  system parts, or waking with the delivery itself, would remove the extra request; both change this
+  section's threat model or the task's non-goals and are the owner's to open. The plugin's harness pins
+  the order as it is.
+- A turn interrupted after the line joined it (the lab, 2.4.2): the line starts a new turn about 20 ms
+  after the interrupted one ends, and that turn gets the message. Nothing is lost or doubled; waking off
+  for the name is how a person keeps a session stopped.
+- The owner decided on 2026-12-07 that a session on OpenCode's background server is woken with or
+  without a terminal attached, after `opencode run` too. Waking off for the name or a disabled name
+  stops it.
+- A reload of the plugin or a restart of the server leaves every session without a waiter until its
+  next prompt. The client install does not rewrite an unchanged plugin file, which would reload it.
+- Not observed: a session deleted while it holds the name (2.4.2's terminal client has no delete), and a
+  child's end on Windows under OpenCode's own runtime.
+
+As built (2026-12-08, Codex's waiter; the guide is docs/MESSAGES.md, "The waiter in Codex"):
+
+- The same `aimem waiter`, armed by an `async` entry at Codex's `Stop`. A hook knows it runs under
+  Codex by its nearest ancestor that is not a shell, the shared app server (`codex`); no Codex variable
+  reaches a hook (the lab, Codex CLI 0.172.0, app server 0.174.0). The session id is the thread id.
+- The owner bounded the socket on 2026-12-08: on the control socket the waiter uses `initialize` with its
+  `initialized` notification, `thread/read` for the holder's thread, and `turn/start` in the holder's
+  thread, and nothing else.
+- Versions by form (the owner, 2026-12-08, criterion 5 as it now reads): any app server version is
+  woken whose answers have the known form, checked at every wake: `initialize` answers a result;
+  `thread/read` a thread with the id asked for and a status type among `idle`, `active`, `notLoaded`,
+  `systemError`; only `idle` wakes. The observed versions (0.174.0) are one list in the code and one
+  in docs/MESSAGES.md; `aimem names status` says whether the server's version is among them. A change
+  of meaning behind an unchanged form is not detected by the waiter; the lab run on the current Codex
+  before each release finds it.
+- Two sources must say idle: the state file, as for Claude Code, and `thread/read` just before the
+  wake. `active` owes the wake to that turn's end; `notLoaded` (`codex exec`, a session not on the
+  shared app server) is not armed. What cannot be woken is recorded once, in an owner-only file shown by
+  `aimem names status`.
+- No read of the socket shows whether a terminal is attached. The window between a terminal's exit and
+  the thread's unload (60 s after a `/quit` in the lab run at the candidate, 30 to 60 s earlier; a thread
+  waiting on a tool approval stays `active`, seen for 80 s) is a known limit the owner accepted on
+  2026-12-08, bounded by W3; the guide states it. At the unload Codex ended the async waiter before it
+  ran `SessionEnd`.
+- The lab at the candidate (Codex CLI 0.172.0, app server 0.174.0): a socket-started turn fires
+  `UserPromptSubmit`, so the delivery comes in the woken turn itself, with no extra model request
+  (unlike OpenCode); a `turn/start` that joins a running turn fires it too, and the model still
+  finished the person's request. Unsent input stayed; nothing of the async entry showed in the
+  terminal, also from an older aimem without the waiter. `codex exec` (its hooks' host is the exec
+  process, its thread `notLoaded` on the shared server) armed nothing and exited in 9 s.
+- The fault model (the owner, 2026-12-08). Codex's app server is the person's own process, behind a socket that only that user can reach (the checks at arming and at every wake: a socket with no permission bits for the group or for others, of the same user, in a directory that others cannot write). It is not an adversary of the waiter. An answer in a form the waiter does not know is a fault of that process or a change of its interface, and the waiter owes one thing there: to fail safe. Failing safe means that it starts no turn on such an answer to a status read, and that after `turn/start` it gives at most one wake more than the messages ask for, inside the hourly bound of wakes for the name. The closed table of members against kinds of JSON value is the form the waiter knows. A malformed answer that no Codex
+  version is known to send is a defect of the waiter only where it does not fail safe so; elsewhere it
+  belongs to the surface "the form of Codex's answers".
+
+**What the probes showed.** The architect ran them on the lab container on 2026-12-06, on aimem
+v0.16.0 and builds of its main branch after it.
+Each client has a way to wake an idle session, and none of them needs a flag that the client marks
+dangerous.
+
+- **Claude Code 2.1.286**, by a background hook with the option `asyncRewake`.
+  - A headless session and a session open in an interactive terminal were each woken and answered.
+    The `Stop` hook then armed a new waiter.
+  - Characters that stood unsent in the terminal's input line stayed untouched.
+  - A hook with a timeout of 7,200 seconds woke a session that had been idle for 25 minutes.
+- **OpenCode 2.4.2**, by its server's operation that puts a synthetic part into a session, with
+  `resume`. A turn started within a second, in the background server and in a session open in a
+  terminal, which showed it. aimem's own delivery was put into that turn as at any prompt. The aimem
+  plugin already calls the same operation for the repeat at the end of a turn (section 5).
+- **Codex CLI 0.172.0**, with its background app server 0.174.0, by the app server's control socket,
+  which Codex marks experimental. A turn started there, in the thread of a session open in a terminal,
+  appeared in that terminal and was answered. aimem's hooks run in such a turn: it got the delivery of
+  a message that asks for a reply. It could not send the reply until the aimem tools were approved in
+  the person's own Codex configuration. So a woken Codex turn can answer only when that configuration
+  approves the aimem tools.
+
+Not shown yet, and said so:
+
+- a wait of hours;
+- what happens to a long unsent prompt in Codex when a wake arrives (in OpenCode 2.4.2 it stays, as
+  in Claude Code).
+
+**Outside this section:** waking through the hub, a session whose client is not running, and the signs
+of W4 on Windows.
 
 ## 7. Search and retention
 
@@ -504,7 +769,8 @@ with the title of the task filed, while holding no grant on that board; a team m
 | B2 | One registration with aicrew (section 10.1): `join` registers the member's name; a team as a set of names | M, sensitive, in both repositories |
 | B3 | The page for a person: conversations, statuses, the hold and its release | S |
 
-Outside both goals, later: waking an idle session per client (probe first); a person as a participant
+Outside both goals: waking an idle session, now the goal "A message wakes an idle session" with the
+rules of section 6a. Later: a person as a participant
 with the console, the web view and the messenger bridge (section 4.5); the invite code for an agent
 whose name is not known; the issue object of the board-issues design.
 
@@ -513,7 +779,8 @@ Goal A alone closes case 1 of section 1. Goal B closes cases 2 and 3.
 ## 12. Not in the first version
 
 A person as a participant in any form (section 4.5); invite codes; presence, edits, reactions, attachments; roles inside a conversation; public channels
-one subscribes to; the issue object and any automatic link to a board; other hubs; waking; moving
+one subscribes to; the issue object and any automatic link to a board; other hubs; waking (its own
+goal, section 6a); moving
 aicrewd's members onto this layer.
 
 ## 13. Probes needed first
@@ -522,7 +789,7 @@ aicrewd's members onto this layer.
   context at session start, at a new prompt and at the end of a turn, and the size limit of each.
 - Claude Code: `UserPromptSubmit` output into the context and its limit; whether a refused stop is
   shown acceptably in the interactive client (the earlier probe saw it labelled as a hook error).
-- For waking, later: channels, headless standard input and OpenCode's prompt API at current versions.
+- For waking: run on 2026-12-06 at current versions; the results are in section 6a.
 
 The probes run on the lab container, not on a workstation; Codex and OpenCode need a login there.
 
@@ -531,7 +798,7 @@ The probes run on the lab container, not on a workstation; Codex and OpenCode ne
 | # | Decision | Proposal |
 | --- | --- | --- |
 | D1 | Who registers an agent | Decided in chat, to confirm: the operator registers a name, which issues its name key; the operator sees the directory and can disable any name or reissue its key |
-| D2 | Is waking in the first version | No: later work outside both goals, after probes |
+| D2 | Is waking in the first version | No: later work outside both goals, after probes. The probes ran on 2026-12-06, and the owner's rules of that day are in section 6a |
 | D3 | Where this stands in the plan | Decided (owner, 2026-12-02): two goals of their own, outside the current ones: local messages first, messages through the hub second. Their checks are proposed in section 11; naming a goal and its check is the owner's, and neither is filed yet |
 | D4 | Case 3: message with required reply first, or the issue object first | Message first; the issue object when volume shows the need |
 | D5 | The store | New name-addressed store; it replaces aimem's unused team messages; aicrewd's inbox stays for now |

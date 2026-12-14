@@ -19,7 +19,7 @@ Every later release installs with `aimem upgrade`, from any directory
 **Linux / macOS**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.14.1/boot.sh | bash
+curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.22.0/boot.sh | bash
 ```
 
 **Windows**, in a PowerShell window. From cmd, or from the Run dialog
@@ -27,7 +27,7 @@ curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.14.1/boot.sh | bas
 in your home directory, which is never wired):
 
 ```powershell
-irm https://github.com/BlackVS/aimem/releases/download/v0.14.1/boot.ps1 | iex
+irm https://github.com/BlackVS/aimem/releases/download/v0.22.0/boot.ps1 | iex
 ```
 
 The line runs the release's `boot.ps1` in your window. `boot.ps1` checks
@@ -52,8 +52,8 @@ PowerShell 7 marks a downloaded file as coming from the internet and
   $ErrorActionPreference = 'Stop'
   $d = New-Item -ItemType Directory -Force (Join-Path $env:TEMP 'aimem-boot')
   $f = Join-Path $d 'boot.ps1'; $s = Join-Path $d 'SHA256SUMS'
-  Invoke-WebRequest https://github.com/BlackVS/aimem/releases/download/v0.14.1/boot.ps1 -OutFile $f -UseBasicParsing
-  Invoke-WebRequest https://github.com/BlackVS/aimem/releases/download/v0.14.1/SHA256SUMS -OutFile $s -UseBasicParsing
+  Invoke-WebRequest https://github.com/BlackVS/aimem/releases/download/v0.22.0/boot.ps1 -OutFile $f -UseBasicParsing
+  Invoke-WebRequest https://github.com/BlackVS/aimem/releases/download/v0.22.0/SHA256SUMS -OutFile $s -UseBasicParsing
   $want = ((Select-String -LiteralPath $s -Pattern '\sboot\.ps1$').Line -split '\s+')[0]
   if ((Get-FileHash -LiteralPath $f).Hash -ne $want) { throw 'boot.ps1 does not match SHA256SUMS' }
   Unblock-File -LiteralPath $f
@@ -62,8 +62,27 @@ PowerShell 7 marks a downloaded file as coming from the internet and
 ```
 
 Then **restart any running Claude Code, OpenCode, or Codex session** —
-hooks and plugins are read at startup. Codex additionally asks once, in
-its own UI, to review-and-trust the new hooks before running them.
+hooks and plugins are read at startup. OpenCode 2.x also keeps a background server that outlives its sessions
+and keeps the plugin it loaded: after an install or an upgrade, run
+`opencode service restart` once so that it loads the new plugin. Codex
+additionally asks once, in its own UI, to review-and-trust the new hooks
+before running them.
+
+The OpenCode plugin runs the `aimem` your `PATH` names, as Claude Code's
+and Codex's hooks do: the first `aimem` (`aimem.exe` on Windows) in an
+absolute `PATH` entry outside the open checkout. It never takes an
+`aimem` because it lies in the open checkout: it skips empty and relative
+`PATH` entries and every entry inside the checkout, whose top is the
+first directory up from where OpenCode started that holds a `.git` entry.
+A checkout is not trusted more than the person who opened it. A link you
+made outside the checkout is followed where it leads. With no such
+`aimem` the plugin runs nothing, and the session goes on: it says so once
+per project directory an OpenCode server opens, in the first session that asks and in OpenCode's
+log, with the reason (no usable `aimem` on `PATH`, or only ones inside the open
+checkout, which it names). To use an
+`aimem` you built yourself, install it, or copy or link it into a
+directory outside the checkout that comes first on the `PATH` OpenCode
+starts with.
 
 If the Windows line stops with `checksum mismatch for
 aimem-windows-amd64.exe`, or the optional block with `boot.ps1 does not
@@ -82,11 +101,11 @@ ADMIN-MANUAL, "Releases", explains what it proves.
 | Path | What |
 |---|---|
 | `~/.local/bin/aimem` (`%LOCALAPPDATA%\aimem\bin\aimem.exe`) | the single static binary: CLI, service, hub, MCP server, curator |
-| `~/.claude/settings.json` | `Stop`, `StopFailure`, `PreCompact` hooks running `aimem submit-claude`, and a `PostToolUseFailure` hook for `Bash` running `aimem failure-recall`: when a command fails, it recalls the project's and the user's memories with the error's distinctive words (redacted; paths, numbers and hashes left out) and gives the agent at most 3 that share enough of them (2 words, or 3 for an error of 8 words or more), at most 1500 bytes. It says nothing when none qualifies, when the local service is not running, or in a team conversation. |
+| `~/.claude/settings.json` | On the operator's yes (or `AIMEM_MESSAGE_TOOLS`), `"mcp__aimem__send"` and `"mcp__aimem__find"` in `permissions.allow`, so a woken session can reply (docs/MESSAGES.md, "Letting a woken session reply"). Always: `Stop`, `StopFailure`, `PreCompact` hooks running `aimem submit-claude`, and a `PostToolUseFailure` hook for `Bash` running `aimem failure-recall`: when a command fails, it recalls the project's and the user's memories with the error's distinctive words (redacted; paths, numbers and hashes left out) and gives the agent at most 3 that share enough of them (2 words, or 3 for an error of 8 words or more), at most 1500 bytes. It says nothing when none qualifies, when the local service is not running, or in a team conversation. |
 | `~/.config/opencode/plugins/aimem.ts` | the OpenCode plugin (1.18+ and 2.x). It journals turns, injects the handoff on 2.x, and, when a shell call fails, runs `aimem failure-recall` and gives the model at most 3 matching memories, as the Claude Code hook does. On 2.x it also delivers messages from other agents through `aimem deliver` (docs/MESSAGES.md) |
-| `~/.codex/hooks.json` | `Stop`, `PreCompact` hooks running `aimem submit-codex` |
-| `~/.codex/config.toml` | `[mcp_servers.aimem]` MCP registration (via `codex mcp add` when codex is on PATH) |
-| `~/.config/systemd/user/aimem.service` | the local service (macOS: launchd user agents, see section 6; Windows: an `aimem-serve` logon scheduled task) |
+| `~/.codex/hooks.json` | `Stop`, `PreCompact` hooks running `aimem submit-codex`, and `SessionStart`, `UserPromptSubmit`, `Stop` hooks running `aimem deliver`, which put messages from other agents into a Codex session (docs/MESSAGES.md, "Delivery into a Codex session"). They are added after the hooks already in the file; aimem's `aimem deliver` hooks are found by their exact command, and `uninstall-user` removes only those, keeping a person's hook that only mentions the command and any other hook in the same group. Codex runs none of them until a person has trusted them, and says nothing about the ones it skips |
+| `~/.codex/config.toml` | `[mcp_servers.aimem]` MCP registration (via `codex mcp add` when codex is on PATH). On the operator's yes (or `AIMEM_MESSAGE_TOOLS`), also `approval_mode = "approve"` in `[mcp_servers.aimem.tools.send]` and `[mcp_servers.aimem.tools.find]`, so a woken session can reply; without it nothing more (docs/MESSAGES.md, "Letting a woken session reply") |
+| `~/.config/systemd/user/aimem.service` | the local service (macOS: launchd user agents, see section 6; Windows: an `aimem-serve` logon scheduled task). On Linux it listens at `$XDG_RUNTIME_DIR/aimem.sock`, and a client started without `XDG_RUNTIME_DIR` (Codex's MCP server) finds it in `/run/user/<uid>` |
 | `~/.local/state/aimem/` | journals and memories, one SQLite database per project |
 
 Checkpoint hooks are installed at **user level only**. Never add
@@ -100,9 +119,9 @@ or `.codex/hooks.json`: registering them twice journals every turn twice.
 | `docs/SESSION-STATE.md` | local | the handoff file, re-injected at session start |
 | `AGENTS.md` | committed | the handoff protocol (edit its project-context section) |
 | `CLAUDE.md` | committed | a one-line stub importing `AGENTS.md` |
-| `.claude/settings.json` | committed | a `SessionStart` hook running `aimem session-start`, guarded as `command -v aimem >/dev/null 2>&1 && aimem session-start \|\| true` so that a collaborator without aimem gets no hook error (Claude Code runs hooks through sh on every platform, Git Bash on Windows). It injects `docs/SESSION-STATE.md` at the start of a session and after each compaction: at most its first 8 KiB, followed by a one-line note when the file is longer. `docs/SESSION-STATE-ARCHIVE.md`, where history goes, is never injected. `aimem handoff compact` moves the history there: everything below the line `<!-- aimem: history below -->`, or without that line everything past the head that fits 50 lines and 8 KiB, keeping a closing section of up to 10 lines headed "Pick up here", "Pick up", "Exact next action", "Next action", "Next" or "Next steps" (any case). `--summarize` adds a short summary of what moved, written by the curation backend (`aimem curate`'s), and `--dry-run` only reports |
+| `.claude/settings.json` | committed | a `SessionStart` hook running `aimem session-start`, guarded as `command -v aimem >/dev/null 2>&1 && aimem session-start \|\| true` so that a collaborator without aimem gets no hook error (Claude Code runs hooks through sh on every platform, Git Bash on Windows). It injects `docs/SESSION-STATE.md` at the start of a session and after each compaction: at most its first 8 KiB, followed by a one-line note when the file is longer. `docs/SESSION-STATE-ARCHIVE.md`, where history goes, is never injected. `aimem handoff compact` moves the history there: everything below the line `<!-- aimem: history below -->`, or without that line everything past the head that fits 50 lines and 8 KiB, keeping a closing section of up to 10 lines headed "Pick up here", "Pick up", "Exact next action", "Next action", "Next" or "Next steps" (any case). `--summarize` adds a short summary of what moved, written by the curation backend (`aimem curate`'s), and `--dry-run` only reports. The file also holds the hooks of messages from other agents: `aimem deliver` at `SessionStart`, `UserPromptSubmit` and `Stop` (docs/MESSAGES.md, "Delivery into a session"), and, when `claude --version` is 2.1.286 or later, `aimem waiter` at `Stop` and `SessionEnd`, which wakes an idle session when a message may wake its name (docs/MESSAGES.md, "The waiter in Claude Code") |
 | `.codex/hooks.json` | committed | the same `SessionStart` hook for Codex (runs once the project is trusted in Codex). Codex runs hook commands without a shell, so this one cannot guard on aimem's presence: a collaborator without aimem sees one `hook: SessionStart Failed` line per session start, and the session goes on |
-| `.mcp.json`, `opencode.json` | committed | MCP registration for recall. `opencode.json` also lists `docs/SESSION-STATE.md` in `instructions`. OpenCode 1.x loads that file whole into every session, with no size limit aimem can apply, so the handoff's 50-line rule and `aimem handoff compact`, which moves history to `docs/SESSION-STATE-ARCHIVE.md`, are what keep it small there. OpenCode 2.x ignores `instructions`; the aimem plugin injects the handoff instead, with the same 8 KiB limit and note as `aimem session-start`. |
+| `.mcp.json`, `opencode.json` | committed | MCP registration for recall. `opencode.json` also lists `docs/SESSION-STATE.md` in `instructions`. OpenCode 1.x loads that file whole into every session, with no size limit aimem can apply, so the handoff's 50-line rule and `aimem handoff compact`, which moves history to `docs/SESSION-STATE-ARCHIVE.md`, are what keep it small there. OpenCode 2.0.30 and later load it whole as well; for a handoff over 8 KiB the aimem plugin then adds only the limit note naming `aimem handoff compact`. OpenCode 2.0.0 to 2.0.29 ignore `instructions`, and the plugin injects the handoff itself with the same 8 KiB limit and note as `aimem session-start`. |
 | `.claude/skills/join_team/SKILL.md`, `.claude/skills/resume_team/SKILL.md`, `.opencode/commands/join_team.md`, `.opencode/commands/resume_team.md`, `.agents/skills/join-team/SKILL.md`, `.agents/skills/resume-team/SKILL.md` | committed | the `/join_team` and `/resume_team` team entry points, rendered by `aimem teams commands` (managed files; `~/.codex/prompts/join_team.md` and `resume_team.md` too when a Codex home exists) |
 | `.claude/commands/aimem-analyze.md`, `.opencode/command/aimem-analyze.md` | committed | the `/aimem-analyze` command, which builds the shared knowledge base subsystem by subsystem (managed files) |
 | `.aimem.json` | local | project identity, knowledge groups, hub binding |
