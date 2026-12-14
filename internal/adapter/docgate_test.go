@@ -844,3 +844,77 @@ func TestAutoPublishDoesNotRepeatARevisionPastTheThird(t *testing.T) {
 		t.Fatalf("v1, kept as rev 1 behind three of its size: %+v (revisions %d)", res, w.revCount())
 	}
 }
+
+// The repeat marker is true only of the text it was computed for (external
+// review, return 2). A hand push that conflicts on a new text, then a
+// clean hand sync, leaves that new text to the next automatic run, which
+// publishes it.
+func TestRepeatMarkerDoesNotOutliveItsText(t *testing.T) {
+	w := newGateWorld(t)
+	w.seed("p")
+	d := w.clone("co", "p", "", "")
+	w.auto(d, "p") // adopts rev 1, "v1"
+	w.write(d, "docs/DESIGN.md", "a\nm\nb\n")
+	if res := w.auto(d, "p"); len(res) != 1 || res[0].Rev != 2 {
+		t.Fatalf("rev 2: %+v", res)
+	}
+	w.write(d, "docs/DESIGN.md", "v1\n")
+	if res := w.auto(d, "p"); len(res) != 1 || !errors.As(res[0].Err, new(*RepeatError)) {
+		t.Fatalf("the held repeat: %+v", res)
+	}
+	// Another session publishes rev 3.
+	x := w.clone("x", "p", "", "")
+	w.c.DocSyncRecord("p", x, "DESIGN", 2, hashBody([]byte("a\nm\nb\n")))
+	w.write(x, "docs/DESIGN.md", "A\nm\nb\n")
+	if res := w.c.PublishDocs(x, "p", "home", "h/x"); len(res) != 1 || res[0].Rev != 3 {
+		t.Fatalf("rev 3: %+v", res)
+	}
+	// A new text here; the hand push conflicts on its stale base.
+	w.write(d, "docs/DESIGN.md", "A\nm\nB\n")
+	w.c = NewClient(w.c.root)
+	if res := w.c.PublishDocs(d, "p", "home", "h/hand"); len(res) != 1 || !errors.As(res[0].Err, new(*DocConflictError)) {
+		t.Fatalf("the hand push: %+v", res)
+	}
+	// A clean hand sync merges it onto rev 3.
+	w.c = NewClient(w.c.root)
+	w.c.ReconcileDocsByHand(w.hubCfg, "p", d)
+	if got := w.read(d); got != "A\nm\nB\n" {
+		t.Fatalf("the merge: %q", got)
+	}
+	if res := w.auto(d, "p"); len(res) != 1 || res[0].Err != nil || res[0].Rev != 4 {
+		t.Fatalf("the merged new text is not published: %+v (revisions %d)", res, w.revCount())
+	}
+}
+
+// Every writer of the unpublished text clears the marker when the text
+// changes, the own-copy path included; the same text keeps it.
+func TestNoteUnpublishedClearsTheRepeatMarker(t *testing.T) {
+	st := docState{Rev: 2, Seen: "h1", Repeat: 1}
+	st.noteUnpublished("h1")
+	if st.Repeat != 1 {
+		t.Fatalf("the same text lost its marker: %+v", st)
+	}
+	st.noteUnpublished("h2")
+	if st.Repeat != 0 || st.Seen != "h2" {
+		t.Fatalf("a new text kept the marker: %+v", st)
+	}
+
+	// The own-copy path (a checkout's own copy waiting for a person's
+	// choice) with a marker set: no command makes that state today, so the
+	// record is written directly.
+	w := newGateWorld(t)
+	w.seed("p")
+	d := w.clone("co", "p", "", "")
+	w.write(d, "docs/DESIGN.md", "own copy 1\n")
+	if err := w.c.updateRecord("p", d, checkoutHub(w.c.root, d), func(rec *docRecord) bool {
+		rec.Docs["DESIGN"] = docState{Own: true, Seen: hashBody([]byte("own copy 1\n")), Repeat: 1}
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w.write(d, "docs/DESIGN.md", "own copy 2\n")
+	w.auto(d, "p")
+	if st := loadRecord(w.c.root, "p", d, checkoutHub(w.c.root, d)).Docs["DESIGN"]; st.Repeat != 0 || st.Seen != hashBody([]byte("own copy 2\n")) {
+		t.Fatalf("the own-copy path kept the marker: %+v", st)
+	}
+}

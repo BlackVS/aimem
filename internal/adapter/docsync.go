@@ -644,6 +644,7 @@ func (s *docState) noteUnpublished(hash string) {
 	if hash != s.Seen {
 		s.Updates++
 		s.Seen = hash
+		s.Repeat = 0 // the marker is true only of the text it was computed for
 	}
 }
 
