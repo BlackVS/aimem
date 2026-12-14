@@ -218,10 +218,16 @@ file nor update it from the hub, and say so in one line naming the
 document, the branch and the documents branch: a draft on a feature
 branch stays the branch's. Where the documents branch cannot be told (no
 `"docs_branch"` and no `origin/HEAD`), a tracked document is not moved
-automatically either. A file git does not track (the handoff, usually)
-and a checkout outside git move as before, on any branch. The hand
-commands are never held back: `aimem docs push <name>` publishes and
-`aimem docs pull <name>` takes the hub's text on any branch.
+automatically either. The handoff, tracked or not, and any untracked
+bound file move as before, on any branch, and so does every document in
+a checkout outside git. The handoff is the bound document named
+`SESSION-STATE`, however its file is bound: it is session state, which
+sessions on feature branches hand over between them. In a project that
+commits its handoff, the periodic sync therefore writes the hub's text
+into the tracked file on any branch, and git shows the file as modified
+there, as before. The hand commands are never held back: `aimem docs
+push <name>` publishes and `aimem docs pull <name>` takes the hub's text
+on any branch.
 
 An automatic writer also does not publish a text equal to an older
 revision the hub kept (a checkout that went back to an earlier text):

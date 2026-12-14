@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"aimem/internal/ident"
 )
 
 // revHub is a hub that keeps every revision of every document, with the
@@ -728,5 +730,76 @@ func TestNewDocumentOnAFeatureBranchIsSaidOnce(t *testing.T) {
 	w.write(d, "docs/DESIGN.md", "the design, merged\n")
 	if res := w.auto(d, "p"); len(res) != 1 || res[0].Err != nil || w.revCount() != 1 {
 		t.Fatalf("on main: %+v", res)
+	}
+}
+
+// The owner's decision (task comment 868): the handoff, the bound
+// document named SESSION-STATE however its file is bound, moves on any
+// branch whether git tracks it or not. A committed handoff on a feature
+// branch is published by a checkpoint and fast-forwarded by the sync; a
+// handoff declared at another path is the same; "docs_auto": false still
+// holds it.
+func TestHandoffIsExemptFromTheBranchGate(t *testing.T) {
+	for _, tc := range []struct{ name, rel, bind string }{
+		{"the default docs/SESSION-STATE.md", "docs/SESSION-STATE.md", `["docs/DESIGN.md"]`},
+		{"a declared notes/SESSION-STATE.md", "notes/SESSION-STATE.md", `["notes/SESSION-STATE.md"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newGateWorld(t)
+			cfg := func(extra string) string {
+				return `{"project":"p","hub":"home","docs":` + tc.bind + extra + `}`
+			}
+			// The handoff committed on main, and on the hub at rev 1.
+			x := w.clone("x", "p", "", "")
+			w.write(x, ".aimem.json", cfg(""))
+			w.write(x, tc.rel, "handoff 1\n")
+			w.git(x, "add", tc.rel)
+			w.git(x, "commit", "-q", "-m", "handoff")
+			w.git(x, "push", "-q", "origin", "main")
+			if res := w.c.PublishDocs(x, "p", "home", "h/x"); len(res) == 0 || res[len(res)-1].Err != nil {
+				t.Fatalf("seed: %+v", res)
+			}
+			revs := func() int { return len(w.hub.revs[ident.HandoffName]) }
+			// A checkout on a feature branch, where git tracks the handoff.
+			f := w.clone("f", "p", "", "")
+			w.write(f, ".aimem.json", cfg(""))
+			w.git(f, "checkout", "-q", "-b", "feat2")
+			if w.git(f, "ls-files", tc.rel) != tc.rel {
+				t.Fatalf("%s is not tracked on feat2", tc.rel)
+			}
+			w.auto(f, "p") // adopts rev 1
+			w.write(f, tc.rel, "handoff from feat2\n")
+			for _, r := range w.auto(f, "p") {
+				if r.Name == ident.HandoffName && (r.Err != nil || r.Rev != 2) {
+					t.Fatalf("the checkpoint on feat2 did not publish the handoff: %+v", r)
+				}
+			}
+			if revs() != 2 {
+				t.Fatalf("handoff revisions %d, want 2", revs())
+			}
+			// x on main publishes rev 3; the sync fast-forwards f on feat2.
+			w.c.DocSyncRecord("p", x, ident.HandoffName, 2, hashBody([]byte("handoff from feat2\n")))
+			w.write(x, tc.rel, "handoff 3 from main\n")
+			w.auto(x, "p")
+			w.c = NewClient(w.c.root)
+			w.c.ReconcileDocsIn(w.hubCfg, "p", f)
+			if b, _ := os.ReadFile(filepath.Join(f, filepath.FromSlash(tc.rel))); string(b) != "handoff 3 from main\n" {
+				t.Fatalf("the sync did not fast-forward the handoff on feat2: %q", b)
+			}
+			// "docs_auto": false holds it in both directions.
+			w.write(f, ".aimem.json", cfg(`,"docs_auto":false`))
+			w.write(f, tc.rel, "held by docs_auto\n")
+			if res := w.auto(f, "p"); len(res) != 0 || revs() != 3 {
+				t.Fatalf("docs_auto false published the handoff: %+v (revisions %d)", res, revs())
+			}
+			w.c.DocSyncRecord("p", x, ident.HandoffName, 3, hashBody([]byte("handoff 3 from main\n")))
+			w.write(x, tc.rel, "handoff 4 from main\n")
+			w.auto(x, "p")
+			w.c = NewClient(w.c.root)
+			w.c.ReconcileDocsIn(w.hubCfg, "p", f)
+			if b, _ := os.ReadFile(filepath.Join(f, filepath.FromSlash(tc.rel))); string(b) != "held by docs_auto\n" {
+				t.Fatalf("docs_auto false let the sync write the handoff: %q", b)
+			}
+		})
 	}
 }

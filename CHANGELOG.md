@@ -26,8 +26,11 @@ currently 28); a binary refuses a database newer than it understands.
   `origin/HEAD` names. Elsewhere the checkpoint, the periodic sync and
   `aimem docs sync` leave it alone and say so in one line naming the
   document, the branch and the documents branch; `aimem docs push` and
-  `aimem docs pull` move it by hand on any branch. A file git does not
-  track (the handoff, usually) and a checkout outside git are unchanged.
+  `aimem docs pull` move it by hand on any branch. The handoff (the
+  bound document named `SESSION-STATE`), tracked or not, any untracked
+  bound file and a checkout outside git are unchanged: a project that
+  commits its handoff still sees the sync write the hub's text into it
+  on any branch.
   An edited file still gets a conflict preview and is never overwritten.
 - An automatic writer no longer publishes a text equal to an older
   revision the hub kept; it says so once, and `aimem docs push` publishes
@@ -51,9 +54,8 @@ currently 28); a binary refuses a database newer than it understands.
 ### Upgrade notes
 
 - A tracked bound document in a checkout that is not on its documents
-  branch stops publishing after the upgrade. That includes a handoff a
-  project commits to git: `docs/SESSION-STATE.md` publishes from any
-  branch only where git does not track it. Where the documents branch
+  branch stops publishing after the upgrade; the handoff is not one of
+  them. Where the documents branch
   is not the one `origin/HEAD` names, or the clone has no `origin/HEAD`
   (`git remote set-head origin --auto` sets it), set `"docs_branch"` in
   that checkout's `.aimem.json`.

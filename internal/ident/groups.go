@@ -233,6 +233,10 @@ func ProjectGroups(dir string) ([]string, error) {
 // not need declaring.
 const DefaultDocPath = "docs/SESSION-STATE.md"
 
+// HandoffName is the hub name of the project's handoff: the bound document
+// whose file's base name is SESSION-STATE, however it is bound.
+const HandoffName = "SESSION-STATE"
+
 // ProjectDocs returns the project-relative paths of the files bound as
 // shared documents: the default handoff when present, plus any declared in
 // .aimem.json, relative to ProjectDir(dir), not to dir. Paths must stay

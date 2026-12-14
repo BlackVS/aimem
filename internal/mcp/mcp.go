@@ -991,7 +991,7 @@ func (s *srv) docCall(p *toolParams, d *docScope) (string, error) {
 		// The handoff is file-only by decision: it already has a dedicated
 		// flow (edit docs/SESSION-STATE.md; the checkpoint publishes it),
 		// and a second write path would race that flow.
-		if a.Name == "SESSION-STATE" {
+		if a.Name == ident.HandoffName {
 			return "", fmt.Errorf("SESSION-STATE is file-only: edit the checkout's handoff file (docs/SESSION-STATE.md, unless .aimem.json binds another file of that name) - it publishes automatically on the next checkpoint")
 		}
 		// The document policy the hub applies too, before any hub call: a

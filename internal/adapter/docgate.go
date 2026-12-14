@@ -112,9 +112,16 @@ func (g *docGate) couldNotTell(top, rel string, err error) {
 // autoGate says why an automatic writer leaves the bound file rel of the
 // checkout projectDir alone ("git tracks it, and ... not the documents
 // branch ..."), or "" when it may move it. Only a file that git tracks in
-// its own checkout is gated; the hand commands never ask. Where git gives
+// its own checkout, other than the handoff, is gated; the hand commands
+// never ask. Where git gives
 // no answer it can read, the file moves as before, and that is said.
 func (c *Client) autoGate(projectDir, rel string) string {
+	// The handoff is session state, not a document reviewed on a branch: it
+	// moves on any branch, tracked or not (the owner's decision, task
+	// comment 868).
+	if ident.DocName(rel) == ident.HandoffName {
+		return ""
+	}
 	// The commands pass "." for the current checkout: an absolute path,
 	// or the file could not be placed in its git checkout below.
 	abs, err := filepath.Abs(filepath.Join(projectDir, filepath.FromSlash(rel)))
@@ -183,10 +190,6 @@ func (c *Client) autoGate(projectDir, rel string) string {
 	}
 	return ""
 }
-
-// AutoGate is autoGate for the session start's creation of a missing
-// handoff.
-func (c *Client) AutoGate(projectDir, rel string) string { return c.autoGate(projectDir, rel) }
 
 // DocGateError is a bound document an automatic writer did not publish
 // because git tracks it off the documents branch (autoGate).
