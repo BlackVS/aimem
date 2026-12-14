@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -71,10 +72,25 @@ type DocPushResult struct {
 // hub, so an answer of it is never recorded while the binding names
 // another (saveRecord).
 func (c *Client) PublishDocs(projectDir, projectID, hubName, by string) []DocPushResult {
+	return c.publishDocs(projectDir, projectID, hubName, by, false)
+}
+
+// PublishDocsAuto is PublishDocs for an automatic writer (a checkpoint, the
+// periodic sync, `aimem docs sync`). A checkout whose binding sets
+// "docs_auto": false publishes nothing. A bound file that git tracks is
+// published only while its checkout has the documents branch checked out
+// (autoGate), and a text equal to an older revision the hub kept is not
+// published again (RepeatError).
+func (c *Client) PublishDocsAuto(projectDir, projectID, hubName, by string) []DocPushResult {
+	return c.publishDocs(projectDir, projectID, hubName, by, true)
+}
+
+func (c *Client) publishDocs(projectDir, projectID, hubName, by string, auto bool) []DocPushResult {
 	paths := ident.ProjectDocs(projectDir)
-	if len(paths) == 0 {
+	if len(paths) == 0 || (auto && ident.DocsAutoOff(projectDir)) {
 		return nil
 	}
+	c.freshGate()
 	every := func(err error) []DocPushResult {
 		var out []DocPushResult
 		for _, rel := range paths {
@@ -210,7 +226,15 @@ func (c *Client) PublishDocs(projectDir, projectID, hubName, by string) []DocPus
 			continue
 		}
 		if !st.synced() {
-			m, err := c.matchRevision(hub, projectID, docName, body)
+			// A held text already said is withheld without a word or a hub
+			// request; otherwise the hub is read first, since a file equal
+			// to a revision it kept is adopted on any branch.
+			why := c.gateWhy(auto, projectDir, rel)
+			if why != "" && c.toldAlready(projectID, projectDir, docName, "pub", h) {
+				out = append(out, DocPushResult{Name: docName, Err: &DocGateError{Name: docName, Reason: why}, Withheld: true})
+				continue
+			}
+			m, err := c.matchRevision(hub, projectID, docName, body, adoptReads)
 			if err != nil {
 				out = c.docFailed(out, hub, docName, err)
 				continue
@@ -232,6 +256,43 @@ func (c *Client) PublishDocs(projectDir, projectID, hubName, by string) []DocPus
 				continue
 			}
 			// The hub holds no such document: publish it as a new one.
+			if why != "" {
+				told := c.toldOnce(projectID, projectDir, docName, "pub", h)
+				out = append(out, DocPushResult{Name: docName, Err: &DocGateError{Name: docName, Reason: why}, Withheld: told})
+				continue
+			}
+		} else if auto {
+			// A text an automatic writer already said it leaves alone is
+			// withheld without a word or a hub request until it changes.
+			if why := c.autoGate(projectDir, rel); why != "" {
+				told := c.toldOnce(projectID, projectDir, docName, "pub", h)
+				out = append(out, DocPushResult{Name: docName, Err: &DocGateError{Name: docName, Reason: why}, Withheld: told})
+				continue
+			}
+			if st.Repeat > 0 && st.Seen == h {
+				out = append(out, DocPushResult{Name: docName, Err: &RepeatError{Name: docName, Rel: rel, Rev: st.Repeat}, Withheld: true})
+				continue
+			}
+			m, err := c.matchRevision(hub, projectID, docName, body, allReads)
+			if err != nil {
+				out = c.docFailed(out, hub, docName, err)
+				continue
+			}
+			if m.rev > 0 && m.rev == m.newest.Rev {
+				// The hub's newest already holds this text: synced at it.
+				rec.Docs[docName] = docState{Rev: m.rev, Hash: h}
+				changed = true
+				continue
+			}
+			if m.rev > 0 {
+				st.noteUnpublished(h)
+				st.Repeat = m.rev
+				rec.Docs[docName] = st
+				changed = true
+				out = append(out, DocPushResult{Name: docName, Err: &RepeatError{Name: docName, Rel: rel, Rev: m.rev, Newest: m.newest.Rev}})
+				continue
+			}
+			st.Repeat = 0
 		}
 		doc, err := c.PutHubDoc(hub, projectID, docName, string(body), by, st.Rev)
 		if err != nil {
@@ -313,8 +374,12 @@ func (e *OwnCopyWaitingError) Error() string {
 // errNoTime stops a lookup that has no time left for its next request.
 var errNoTime = errors.New("out of time")
 
-// adoptReads bounds the retained revisions one lookup reads in full.
-const adoptReads = 3
+// adoptReads bounds the retained revisions an adoption lookup reads in
+// full. The repeat check (outcome b) reads every one (allReads).
+const (
+	adoptReads = 3
+	allReads   = 0
+)
 
 // revMatch is what the hub's retained revisions say about a local text:
 // the revision it equals (0 for none), the newest revision (without its
@@ -327,10 +392,11 @@ type revMatch struct {
 
 // matchRevision looks body up among the hub's retained revisions of name.
 // The log gives every revision's size, so only revisions of the same size
-// are read, newest first and at most adoptReads of them. The hub measures
+// are read, newest first and at most limit of them (allReads: every one).
+// A lookup that cannot finish is an error, never "no match". The hub measures
 // a body in characters, which for UTF-8 text with other than ASCII is not
 // its length in bytes, so both are accepted as a candidate.
-func (c *Client) matchRevision(hub *HubConfig, projectID, name string, body []byte) (revMatch, error) {
+func (c *Client) matchRevision(hub *HubConfig, projectID, name string, body []byte, limit int) (revMatch, error) {
 	var res struct {
 		Revisions []HubDoc `json:"revisions"`
 	}
@@ -353,7 +419,7 @@ func (c *Client) matchRevision(hub *HubConfig, projectID, name string, body []by
 		if r.Deleted || (r.Size != len(body) && r.Size != chars) {
 			continue
 		}
-		if reads == adoptReads {
+		if limit != allReads && reads == limit {
 			break
 		}
 		if c.left() < hubRequestMin {
@@ -419,11 +485,60 @@ func (c *Client) publishDocsQuiet(p *Payload) {
 		hubName = *p.Hub
 	}
 	host, _ := os.Hostname()
-	for _, r := range c.PublishDocs(p.ProjectDir, p.ProjectID, hubName, host+"/"+p.Event.Client) {
+	for _, r := range c.PublishDocsAuto(p.ProjectDir, p.ProjectID, hubName, Writer(host, p.Event.Client, p.ProjectDir, p.Event.SessionID)) {
 		if r.Err != nil && !r.Withheld {
 			c.note("%s", DocNotPublished(p.ProjectID, r))
 		}
 	}
+	c.NoteGateLines(p.ProjectID, p.Event.SessionID)
+}
+
+// gateWhy is autoGate for an automatic writer, and "" for a hand one.
+func (c *Client) gateWhy(auto bool, projectDir, rel string) string {
+	if !auto {
+		return ""
+	}
+	return c.autoGate(projectDir, rel)
+}
+
+// Writer is the updated_by label of a revision this client writes:
+// "<host>/<client>", the checkout's record key, and the session where
+// there is one, so `aimem docs log` tells two writers of one machine
+// apart. The hub stores it as text and prefixes a named token's name.
+func Writer(host, client, dir, session string) string {
+	w := host + "/" + client
+	if dir != "" {
+		w += " @" + checkoutKey(dir)[:8]
+	}
+	if session != "" {
+		w += " s:" + clipID(session, 8)
+	}
+	return w
+}
+
+// clipID is the first n bytes of an id, or the id when shorter.
+func clipID(id string, n int) string {
+	if len(id) > n {
+		return id[:n]
+	}
+	return id
+}
+
+// RepeatError is a bound document whose text equals an older revision the
+// hub kept: an automatic writer does not publish it again. It is said once
+// for the text; a new text, or `aimem docs push`, publishes.
+type RepeatError struct {
+	Name, Rel   string
+	Rev, Newest int64
+}
+
+func (e *RepeatError) Error() string {
+	newer := "the hub's newest"
+	if e.Newest > 0 {
+		newer = fmt.Sprintf("the hub's rev %d", e.Newest)
+	}
+	return fmt.Sprintf("%s holds the text of rev %d, older than %s, so it is not published again automatically; `aimem docs push %s` publishes it by hand, `aimem docs pull %s` takes the hub's",
+		e.Rel, e.Rev, newer, e.Name, e.Name)
 }
 
 // DocNotPublished is the one line every caller of PublishDocs shows for a
@@ -584,12 +699,25 @@ func (c *Client) bindsHub(dir, hubName string) bool {
 // file untouched. A bound document the checkout has never had is created
 // from the hub's text; one it synced and then lost is not, since that is a
 // local removal. Every action notes to adapter.log. Only unchanged files
-// are overwritten, and only absent ones created.
+// are overwritten, and only absent ones created. A newer hub revision the
+// documents-branch rule holds back is noted once per revision.
 func (c *Client) ReconcileDocsIn(hub *HubConfig, projectID, dir string) {
+	c.reconcileDocsIn(hub, projectID, dir, false)
+}
+
+// ReconcileDocsByHand is ReconcileDocsIn for `aimem docs sync`, run by a
+// person: it returns a line for every newer hub revision held back, on
+// every run, since a hand command reports the full state each time.
+func (c *Client) ReconcileDocsByHand(hub *HubConfig, projectID, dir string) []string {
+	return c.reconcileDocsIn(hub, projectID, dir, true)
+}
+
+func (c *Client) reconcileDocsIn(hub *HubConfig, projectID, dir string, hand bool) (held []string) {
 	paths := ident.ProjectDocs(dir)
-	if len(paths) == 0 {
-		return
+	if len(paths) == 0 || ident.DocsAutoOff(dir) {
+		return // "docs_auto": false: nothing is updated or created automatically
 	}
+	c.freshGate()
 	hubDocs, err := c.ListHubDocs(hub, projectID)
 	if err != nil {
 		return // sync already reports transport trouble
@@ -608,6 +736,23 @@ func (c *Client) ReconcileDocsIn(hub *HubConfig, projectID, dir string) {
 		if !ok || hd.Deleted {
 			continue // nothing hub-side to reconcile with (tombstones stay manual)
 		}
+		// A file git tracks off the documents branch is neither
+		// fast-forwarded, merged nor created: a feature branch's file stays
+		// the branch's. It is said while the hub holds a newer revision.
+		// Each newer hub revision is said once.
+		if why := c.autoGate(dir, rel); why != "" {
+			if hd.Rev > rec.Docs[name].Rev {
+				line := fmt.Sprintf("aimem: project %s: shared doc %s not updated from the hub's rev %d: %s; `aimem docs pull %s` takes it by hand",
+					projectID, name, hd.Rev, why, name)
+				switch {
+				case hand:
+					held = append(held, line)
+				case !c.toldOnce(projectID, dir, name, "recv", strconv.FormatInt(hd.Rev, 10)):
+					c.note("%s", line)
+				}
+			}
+			continue
+		}
 		if c.reconcileDoc(hub, projectID, dir, rel, hd, &rec) {
 			changed = true
 		}
@@ -617,6 +762,7 @@ func (c *Client) ReconcileDocsIn(hub *HubConfig, projectID, dir string) {
 			c.note("aimem: project %s: the shared-document record of %s: %v", projectID, rec.Dir, err)
 		}
 	}
+	return held
 }
 
 // reconcileDoc reconciles one bound document and reports whether the
@@ -668,7 +814,7 @@ func (c *Client) reconcileDoc(hub *HubConfig, projectID, dir, rel string, hd Hub
 	}
 	changed := false
 	if !st.synced() {
-		m, err := c.matchRevision(hub, projectID, name, local)
+		m, err := c.matchRevision(hub, projectID, name, local, adoptReads)
 		if err != nil || m.none {
 			return false
 		}

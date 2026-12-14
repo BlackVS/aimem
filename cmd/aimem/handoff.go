@@ -425,19 +425,19 @@ func handoffUnpublishedLine(file string) string {
 		return ""
 	}
 	bound, _ := docsBindings(dir)
-	rel := bound["SESSION-STATE"]
+	rel := bound[ident.HandoffName]
 	a, err1 := filepath.Abs(file)
 	b, err2 := filepath.Abs(filepath.Join(dir, filepath.FromSlash(rel)))
 	if rel == "" || err1 != nil || err2 != nil || !strings.EqualFold(filepath.Clean(a), filepath.Clean(b)) {
 		return ""
 	}
 	c := adapter.NewClient(stateRoot())
-	st := c.DocSyncOf(id, dir, "SESSION-STATE")
-	line := unpublishedLine(rel, "SESSION-STATE", st)
+	st := c.DocSyncOf(id, dir, ident.HandoffName)
+	line := unpublishedLine(rel, ident.HandoffName, st)
 	if line == "" {
 		return ""
 	}
-	return line + hubRevisionNote(c, dir, id, "SESSION-STATE")
+	return line + hubRevisionNote(c, dir, id, ident.HandoffName)
 }
 
 // hubRevisionNote names the hub's current revision of a document, read in

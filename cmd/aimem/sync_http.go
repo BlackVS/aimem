@@ -385,12 +385,13 @@ func syncOneHTTP(name string, h *adapter.HubConfig, def string) error {
 		}
 		c.DocNoteSyncHub(id, name)
 		for _, dir := range c.ReconcileDocs(h, name, id) {
-			for _, r := range c.PublishDocs(dir, id, name, host+"/sync") {
+			for _, r := range c.PublishDocsAuto(dir, id, name, adapter.Writer(host, "sync", dir, "")) {
 				if r.Err != nil && !r.Withheld {
 					adapter.Note(stateRoot(), "%s", adapter.DocNotPublished(id, r))
 				}
 			}
 		}
+		c.NoteGateLines(id, "")
 	}
 
 	// Group config is best-effort in both directions, like the ssh legs:
