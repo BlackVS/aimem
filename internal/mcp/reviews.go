@@ -210,3 +210,18 @@ func reviewCommand(ctx context.Context, s *srv, name string, args map[string]any
 	}
 	return s.taskTool(ctx, name, raw)
 }
+
+// TriageCommand runs triage_task for the CLI (aimem task size) through the
+// same connection as the review commands: a team conversation's when this
+// process runs in one, else the checkout's hub credential.
+func TriageCommand(ctx context.Context, args map[string]any) (string, error) {
+	raw, err := json.Marshal(args)
+	if err != nil {
+		return "", err
+	}
+	s := reservationCLIServer()
+	if s.team != nil {
+		return s.teamToolCall(ctx, "triage_task", raw)
+	}
+	return s.taskTool(ctx, "triage_task", raw)
+}

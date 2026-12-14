@@ -3,9 +3,9 @@ package store
 // Triage (docs/DESIGN-AIFORGE-PILOT-1.md §4): a partial update that moves a
 // task between BACKLOG and READY and sets its next action, leaving every
 // other field as it is. The pilot's coordinator could not record a READY
-// assessment, and a full update_task cleared fields it did not name. Tasks
-// have no priority or size fields yet (task 01a0c44a-5ce8); triage gains
-// them when they exist.
+// assessment, and a full update_task cleared fields it did not name. It
+// also sets the task's typed size (task_size.go), the one write that does.
+// Tasks have no priority field yet (task 01a0c44a-5ce8).
 
 import (
 	"database/sql"
@@ -17,14 +17,19 @@ import (
 type TaskTriage struct {
 	State      *string `json:"state,omitempty"`
 	NextAction *string `json:"next_action,omitempty"`
+	// Size sets the typed size; "" clears it.
+	Size *string `json:"size,omitempty"`
 }
 
 // triageStates are the states triage moves a task between.
 var triageStates = map[string]bool{"BACKLOG": true, "READY": true}
 
 func (p TaskTriage) validate() error {
-	if p.State == nil && p.NextAction == nil {
-		return errors.New("name at least one of state or next_action")
+	if p.State == nil && p.NextAction == nil && p.Size == nil {
+		return errors.New("name at least one of state, next_action or size")
+	}
+	if p.Size != nil && *p.Size != "" && !ValidTaskSize(*p.Size) {
+		return errTaskSize
 	}
 	if p.State != nil && !triageStates[*p.State] {
 		return fmt.Errorf("triage moves a task between BACKLOG and READY only, not to %q", *p.State)
@@ -56,6 +61,9 @@ func (d *DB) TriageTask(id string, patch TaskTriage, expected int64, actor TaskA
 	}
 	if patch.State != nil {
 		named = append(named, "state")
+	}
+	if patch.Size != nil {
+		named = append(named, "size")
 	}
 	input := struct {
 		Triage   TaskTriage `json:"triage"`
@@ -92,6 +100,12 @@ func (d *DB) TriageTask(id string, patch TaskTriage, expected int64, actor TaskA
 		}
 		if patch.NextAction != nil {
 			content.NextAction = *patch.NextAction
+		}
+		if patch.Size != nil {
+			if t.isFeature() {
+				return Task{}, invalid(errors.New("a feature has no size: a feature is not work"))
+			}
+			t.Size = *patch.Size
 		}
 		if err := content.validate(); err != nil {
 			return Task{}, invalid(err)

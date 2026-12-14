@@ -135,15 +135,17 @@ var taskToolDefs = append([]map[string]any{
 	},
 	{
 		"name": "triage_task",
-		"description": "Triage a task: move it between BACKLOG and READY, set its next_action, or both, changing nothing else " +
-			"(a partial update, unlike update_task). Send the expected_revision you read; a stale revision returns the current task. " +
+		"description": "Triage a task: move it between BACKLOG and READY, set its next_action, set its typed size, or several, " +
+			"changing nothing else (a partial update, unlike update_task). Triage is the only write that sets a size; a size in a " +
+			"title is free text and never read. Send the expected_revision you read; a stale revision returns the current task. " +
 			"In a team conversation only the coordinator may triage, on a project the team is granted, and a task under a reservation " +
-			"is refused with task_held.",
+			"or managed by a team is refused with task_held, so a size is set before a team takes the task.",
 		"inputSchema": objSchema(map[string]any{
 			"id":                prop("string", taskIDArg),
 			"expected_revision": prop("integer", "the revision you read"),
 			"state":             propEnum("BACKLOG or READY (the task must itself be BACKLOG or READY)", "BACKLOG", "READY"),
 			"next_action":       prop("string", "the next concrete step"),
+			"size":              propEnum("the task's typed size, exactly one of XS, S, M, L, XL; an empty string clears it", "XS", "S", "M", "L", "XL", ""),
 			"idempotency_key":   prop("string", "your unique key for this triage (retry-safe)"),
 		}, "id", "expected_revision", "idempotency_key"),
 	},
@@ -441,6 +443,8 @@ type taskArgs struct {
 	Alternative string          `json:"alternative"`
 	Remove      bool            `json:"remove"`
 	Task        string          `json:"task"`
+	// Size is triage_task's typed size; no other tool takes it.
+	Size string `json:"size"`
 }
 
 // epicBody is the epic tools' HTTP body: check only when given.
@@ -562,6 +566,9 @@ func (s *srv) taskTool(ctx context.Context, name string, raw json.RawMessage) (s
 		if a, err = decodeTaskArgs(raw); err != nil {
 			return "", err
 		}
+	}
+	if name != "triage_task" && (a.Size != "" || argPresent(raw, "size")) {
+		return "", errors.New("size is set only by triage_task: an update or a create never carries it, and keeps the task's size")
 	}
 	if name != "create_epic" && name != "update_epic" && (a.Check != nil || argPresent(raw, "check")) {
 		return "", errors.New("check belongs to an epic (create_epic, update_epic): a feature's check is its acceptance_criteria")
@@ -855,6 +862,9 @@ func (s *srv) taskTool(ctx context.Context, name string, raw json.RawMessage) (s
 		}
 		if _, ok := named["next_action"]; ok {
 			body["next_action"] = a.NextAction
+		}
+		if argPresent(raw, "size") { // any spelling of the key the decoder took
+			body["size"] = a.Size
 		}
 		return call("POST", "/v1/tasks/"+id+"/triage", body, k)
 	case "get_task_history":

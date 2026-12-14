@@ -19,6 +19,7 @@ import (
 
 	"aimem/internal/access"
 	"aimem/internal/process"
+	"aimem/internal/reviewgates"
 	"aimem/internal/uuidv7"
 )
 
@@ -164,6 +165,17 @@ type teamReadProject struct {
 	Project    string          `json:"project"`
 	Repository *repositoryView `json:"repository"`
 	Process    *process.Ref    `json:"process"`
+	// ReviewGates is the project's review gates record, always present.
+	ReviewGates teamReadGates `json:"review_gates"`
+}
+
+// teamReadGates is the review gates record as team.read carries it: status
+// set or not_set, and the record's two fields, null when not set. A record
+// that is not set is never answered as none.
+type teamReadGates struct {
+	Status           string  `json:"status"`
+	ExternalReview   *string `json:"external_review"`
+	ExternalReviewer *string `json:"external_reviewer"`
 }
 
 type teamReadView struct {
@@ -247,7 +259,9 @@ func (s *Server) readTeams(w http.ResponseWriter, r *http.Request) {
 	s.ok(w, map[string]any{"teams": teams})
 }
 
-// teamReadProject reads one granted project's repository and process pin.
+// teamReadProject reads one granted project's repository, process pin and
+// review gates. A stored gates record no set could store fails the read,
+// as an unreadable repository record does: never a partial answer.
 func (s *Server) teamReadProject(project string) (teamReadProject, error) {
 	tp := teamReadProject{Project: project}
 	db, err := s.reg.OpenExisting(project)
@@ -263,8 +277,28 @@ func (s *Server) teamReadProject(project string) (teamReadProject, error) {
 		return tp, err
 	}
 	tp.Repository = viewRepository(repo)
-	tp.Process, err = currentProcessRef(db)
-	return tp, err
+	if tp.Process, err = currentProcessRef(db); err != nil {
+		return tp, err
+	}
+	v, err = db.GetMeta(reviewGatesMetaKey)
+	if err != nil {
+		return tp, err
+	}
+	g, err := decodeReviewGates(v)
+	if err != nil {
+		return tp, err
+	}
+	tp.ReviewGates = teamReadGates{Status: reviewgates.StatusNotSet}
+	if g != nil {
+		if err := g.CheckStored(); err != nil {
+			return tp, fmt.Errorf("stored review gates are malformed: %w", err)
+		}
+		tp.ReviewGates.Status, tp.ReviewGates.ExternalReview = reviewgates.StatusSet, &g.ExternalReview
+		if g.ExternalReviewer != "" {
+			tp.ReviewGates.ExternalReviewer = &g.ExternalReviewer
+		}
+	}
+	return tp, nil
 }
 
 // teamReadFailed answers a store that could not give a reliable answer; an

@@ -2,9 +2,10 @@ package server
 
 // Coordinator triage (docs/DESIGN-AIFORGE-PILOT-1.md §4, decision (a)): a
 // partial task update that moves a task between BACKLOG and READY and sets
-// its next action. In team mode it is the coordinator's only task write,
-// with comments; the verified context's role must be coordinator and the
-// profile must hold a live grant on the task's project (locateTask). A task
+// its next action and its typed size (the only write that sets a size). In
+// team mode it is the coordinator's only task write, with comments; the
+// verified context's role must be coordinator and the profile must hold a
+// live grant on the task's project (locateTask). A task
 // under any reservation refuses a triage with task_held. A comment on a
 // held task is accepted from a coordinator of the team whose attempt holds
 // it, and refused with task_held from any other team (§4, "Comments on a
@@ -67,6 +68,7 @@ func (s *Server) triageTask(w http.ResponseWriter, r *http.Request) {
 		ExpectedRevision int64   `json:"expected_revision"`
 		State            *string `json:"state"`
 		NextAction       *string `json:"next_action"`
+		Size             *string `json:"size"`
 	}
 	if !s.decodeTaskBody(w, r, &body) {
 		return
@@ -80,7 +82,7 @@ func (s *Server) triageTask(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	task, err := db.TriageTask(r.PathValue("id"), store.TaskTriage{State: body.State, NextAction: body.NextAction}, body.ExpectedRevision, taskActor(r), key)
+	task, err := db.TriageTask(r.PathValue("id"), store.TaskTriage{State: body.State, NextAction: body.NextAction, Size: body.Size}, body.ExpectedRevision, taskActor(r), key)
 	if err != nil {
 		var conflict *store.TaskConflict
 		switch {
@@ -93,6 +95,6 @@ func (s *Server) triageTask(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	s.log.Info("task triaged", "project", project, "task", task.ID, "revision", task.Revision, "state", task.State, "actor", taskActor(r).Name)
+	s.log.Info("task triaged", "project", project, "task", task.ID, "revision", task.Revision, "state", task.State, "size", task.Size, "actor", taskActor(r).Name)
 	s.ok(w, taskView(project, task))
 }

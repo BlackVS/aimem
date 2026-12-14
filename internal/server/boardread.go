@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	"aimem/internal/access"
+	"aimem/internal/store"
 )
 
 const (
@@ -98,6 +99,9 @@ type boardChangeView struct {
 	// RequiredCapability is the task's at the change's revision; empty
 	// means the project's own (aicrew's control-plane design, D15).
 	RequiredCapability string `json:"required_capability"`
+	// Size is the task's typed size at the change's revision, null when
+	// not set; the key is always present (peerSize).
+	Size *string `json:"size"`
 }
 
 type boardReadView struct {
@@ -168,7 +172,12 @@ func (s *Server) readBoard(w http.ResponseWriter, r *http.Request) {
 		}
 		if room > 0 {
 			for _, c := range changes {
-				out.Changes = append(out.Changes, boardChangeView{project, c.TaskID, c.Revision, c.From, c.To, c.At, c.RequiredCapability})
+				size, err := peerSize(c.Size)
+				if err != nil {
+					s.teamReadFailed(w, err)
+					return
+				}
+				out.Changes = append(out.Changes, boardChangeView{project, c.TaskID, c.Revision, c.From, c.To, c.At, c.RequiredCapability, size})
 				pos = c.Sequence
 			}
 			if pos > 0 {
@@ -208,4 +217,17 @@ func peerGrantedInstances(db *access.Store, service string) (map[string]bool, er
 		}
 	}
 	return granted, nil
+}
+
+// peerSize is a task's typed size as the peer reads carry it: the size, or
+// null when not set. A stored value that is not one of the sizes is never
+// answered as one: the read fails instead.
+func peerSize(v string) (*string, error) {
+	switch {
+	case v == "":
+		return nil, nil
+	case store.ValidTaskSize(v):
+		return &v, nil
+	}
+	return nil, fmt.Errorf("stored task size %q is not a size", v)
 }

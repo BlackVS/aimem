@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -256,7 +257,7 @@ func TestSchema28AddsTaskReviews(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v, _ := db2.GetMeta("schema_version"); v != "28" || currentSchema != 28 {
+	if v, _ := db2.GetMeta("schema_version"); v != fmt.Sprint(currentSchema) {
 		t.Fatalf("schema %s", v)
 	}
 	if _, err := db2.GetTask(task.ID); err != nil {

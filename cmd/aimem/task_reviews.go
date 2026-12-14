@@ -50,7 +50,10 @@ func taskCmd(args []string) error {
 }
 
 func runTask(args []string, out io.Writer) error {
-	usage := errors.New(taskReviewUsage)
+	if len(args) > 0 && args[0] == "size" {
+		return runTaskSize(args[1:], out)
+	}
+	usage := errors.New(taskReviewUsage + "\n\n" + taskSizeUsage)
 	if len(args) < 2 || args[0] != "review" {
 		return usage
 	}
