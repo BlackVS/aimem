@@ -145,7 +145,7 @@ var taskToolDefs = append([]map[string]any{
 			"expected_revision": prop("integer", "the revision you read"),
 			"state":             propEnum("BACKLOG or READY (the task must itself be BACKLOG or READY)", "BACKLOG", "READY"),
 			"next_action":       prop("string", "the next concrete step"),
-			"size":              propEnum("the task's typed size, exactly one of XS, S, M, L, XL; an empty string clears it", "XS", "S", "M", "L", "XL", ""),
+			"size":              propEnum("the task's typed size, exactly one of XS, S, M, L, XL; an empty string clears it; null or absent keeps it", "XS", "S", "M", "L", "XL", ""),
 			"idempotency_key":   prop("string", "your unique key for this triage (retry-safe)"),
 		}, "id", "expected_revision", "idempotency_key"),
 	},
@@ -863,7 +863,7 @@ func (s *srv) taskTool(ctx context.Context, name string, raw json.RawMessage) (s
 		if _, ok := named["next_action"]; ok {
 			body["next_action"] = a.NextAction
 		}
-		if argPresent(raw, "size") { // any spelling of the key the decoder took
+		if argGivenAnyCase(raw, "size") { // null is the same as absent; "" clears
 			body["size"] = a.Size
 		}
 		return call("POST", "/v1/tasks/"+id+"/triage", body, k)
@@ -1052,6 +1052,21 @@ func argPresent(raw json.RawMessage, key string) bool {
 	}
 	for k := range args {
 		if strings.EqualFold(k, key) {
+			return true
+		}
+	}
+	return false
+}
+
+// argGivenAnyCase is argPresent for a value that is not null: a client that
+// fills an unused optional argument with null has not named it.
+func argGivenAnyCase(raw json.RawMessage, key string) bool {
+	var args map[string]json.RawMessage
+	if json.Unmarshal(raw, &args) != nil {
+		return false
+	}
+	for k, v := range args {
+		if strings.EqualFold(k, key) && strings.TrimSpace(string(v)) != "null" {
 			return true
 		}
 	}

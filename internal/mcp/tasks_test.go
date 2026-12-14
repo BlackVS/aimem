@@ -880,6 +880,16 @@ func TestMCPTaskSizeOnlyThroughTriage(t *testing.T) {
 	if text, isErr = call("triage_task", map[string]any{"id": task.ID, "size": "m", "expected_revision": task.Revision, "idempotency_key": "sz-bad"}); !isErr {
 		t.Fatalf("a lowercase size: %s", text)
 	}
+	// null is the same as absent: a triage of the next action that carries
+	// "size": null keeps the size.
+	text, isErr = call("triage_task", map[string]any{"id": task.ID, "size": nil, "next_action": "go", "expected_revision": task.Revision, "idempotency_key": "sz-null"})
+	task.Size = "" // an answer without the key must not read as the old size
+	if isErr || json.Unmarshal([]byte(text), &task) != nil || task.Size != "S" || !strings.Contains(text, `"next_action": "go"`) {
+		t.Fatalf("a null size with a next action kept the size: %v %s", isErr, text)
+	}
+	if text, isErr = call("triage_task", map[string]any{"id": task.ID, "size": nil, "expected_revision": task.Revision, "idempotency_key": "sz-null-only"}); !isErr {
+		t.Fatalf("a triage naming only a null size: %s", text)
+	}
 	text, isErr = call("triage_task", map[string]any{"id": task.ID, "size": "", "expected_revision": task.Revision, "idempotency_key": "sz-clear"})
 	if isErr || strings.Contains(text, `"size"`) {
 		t.Fatalf("clear: %v %s", isErr, text)

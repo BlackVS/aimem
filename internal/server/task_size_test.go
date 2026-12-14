@@ -94,6 +94,12 @@ func TestTriageSizeOverHTTP(t *testing.T) {
 	if cur, _ := g.alpha.GetTask(task.ID); cur.Size != "M" || cur.Revision != rev {
 		t.Fatalf("a refused write changed the task: %+v", cur)
 	}
+	// null is the same as absent (alone it names nothing, refused above):
+	// with a next action it keeps the size.
+	if got := size(g.triage(t, g.alice, nil, task.ID, map[string]any{"expected_revision": rev, "size": nil, "next_action": "go"})); got != "M" || out.NextAction != "go" {
+		t.Fatalf("a null size with a next action: %q %+v", got, out.Task)
+	}
+	rev = out.Revision
 	// A read grant does not triage; no grant is not found.
 	carol, err := g.db.CreateUser("admin", "Carol")
 	if err != nil {

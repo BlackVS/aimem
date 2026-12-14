@@ -1302,6 +1302,7 @@
                   },
                   "size": {
                     "type": "string",
+                    "description": "One of the five sizes, or an empty string to clear it. Absent or null keeps the size.",
                     "enum": [
                       "XS",
                       "S",
