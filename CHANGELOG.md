@@ -9,7 +9,7 @@ upgrading a fleet.
 The format follows [Keep a Changelog](https://keepachangelog.com/1.1.0/);
 this project does not yet promise semantic versioning. The on-disk schema
 version is tracked separately (`currentSchema` in `internal/store/store.go`,
-currently 28); a binary refuses a database newer than it understands.
+currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
@@ -74,7 +74,10 @@ currently 28); a binary refuses a database newer than it understands.
 ### Upgrade notes
 
 - The project stores move to schema 29 (a size column on tasks), one
-  way: after the upgrade an older hub binary refuses them. No task gets a
+  way: after the upgrade an older hub binary still starts, but skips each
+  project store ("database schema v29 is newer than this binary (v28)"),
+  answers its tasks with a storage failure and writes nothing to it, so
+  the way back is the state copy the installer made. No task gets a
   size from the upgrade. An older client keeps working: its updates keep
   a task's size. A newer client against an older hub is refused when it
   sets a size, with nothing written. An older team service ignores the
