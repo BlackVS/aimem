@@ -615,7 +615,7 @@ func (s *Server) setPeerCredentialOperations(w http.ResponseWriter, r *http.Requ
 	case errors.Is(err, access.ErrPeerCredentialLimit):
 		s.fail(w, http.StatusConflict, err)
 		return
-	case errors.Is(err, access.ErrInvalidRequest):
+	case errors.Is(err, access.ErrInvalidRequest), errors.Is(err, access.ErrPeerDisabled):
 		s.fail(w, http.StatusBadRequest, err)
 		return
 	case err != nil:

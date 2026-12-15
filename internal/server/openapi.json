@@ -3137,7 +3137,7 @@
             "description": "{id, operations_before, operations}"
           },
           "400": {
-            "description": "An empty list, an unknown or repeated name"
+            "description": "An empty list, an unknown or repeated name, or a disabled peer"
           },
           "403": {
             "description": "Refusal envelope {code, message, retryable, next_action, correlation_id}; never contains a secret"

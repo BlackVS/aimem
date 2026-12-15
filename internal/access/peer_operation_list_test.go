@@ -161,6 +161,21 @@ func TestPeerCredentialListChangeRefusals(t *testing.T) {
 	if _, _, err := e.s.SetPeerCredentialOperations("admin", "aicrew-example", own.ID, []string{"Team.Read"}); !errors.Is(err, ErrInvalidRequest) {
 		t.Errorf("another letter case: %v", err)
 	}
+	// A disabled peer's active credential: refused as issue refuses, with
+	// nothing changed and no audit line.
+	if err := e.s.SetIdentityPeerDisabled("admin", "aicrew-example", true); err != nil {
+		t.Fatal(err)
+	}
+	audited := len(peerAuditActions(t, e.s))
+	if _, _, err := e.s.SetPeerCredentialOperations("admin", "aicrew-example", own.ID, PeerOperations); !errors.Is(err, ErrPeerDisabled) {
+		t.Errorf("a disabled peer's credential: %v", err)
+	}
+	if _, _, err := e.s.IssuePeerCredential("admin", "aicrew-example", []string{PeerOperationRedeem}, e.now.Add(time.Hour)); !errors.Is(err, ErrPeerDisabled) {
+		t.Errorf("issue for a disabled peer: %v", err)
+	}
+	if n := len(peerAuditActions(t, e.s)); n != audited {
+		t.Errorf("the refusals for a disabled peer wrote %d audit lines", n-audited)
+	}
 	for _, c := range []PeerCredential{own, revoked, expired} {
 		got, err := peerOperationsOf(e.s.db, c.ID)
 		if err != nil || !slices.Equal(got, c.Operations) {

@@ -423,6 +423,10 @@ PRAGMA user_version=12;`); err != nil {
 		// every credential of schema 12 becomes a list of its one operation.
 		// The credential table is rebuilt without the operation column, as
 		// in schema 12, keeping each row's id, digest, times and state.
+		// The lists hang on identity_peer_credentials by ON DELETE CASCADE
+		// with foreign keys on: a later migration that rebuilds that table
+		// by DROP TABLE deletes every list, so it copies the lists out first,
+		// as this step copies the operations.
 		if _, err := tx.Exec(`
 CREATE TEMP TABLE peer_ops_12 AS SELECT id,operation FROM identity_peer_credentials;
 CREATE TABLE identity_peer_credentials_v13(

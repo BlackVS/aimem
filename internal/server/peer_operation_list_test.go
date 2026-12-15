@@ -330,6 +330,17 @@ func TestPeerCredentialIssueAndChangeInputs(t *testing.T) {
 			t.Errorf("change of a revoked or unknown credential: %d %s", r.status, r.body)
 		}
 	}
+	// A disabled peer's active credential: refused as issue refuses, its
+	// list unchanged, so nothing widened takes effect at re-enable.
+	g.disablePeer(t, "aicrew-example")
+	if r := g.call(t, g.tls, "PUT", base+"/"+id+"/operations", g.env, nil, `{"operations":["identity.redeem"]}`, true); r.status != 400 || !strings.Contains(string(r.body), "identity peer is disabled") {
+		t.Errorf("change of a disabled peer's credential: %d %s", r.status, r.body)
+	}
+	for _, c := range g.listCreds(t, "aicrew-example") {
+		if c.ID == id && !slices.Equal(c.Operations, []string{access.PeerOperationTeamRead, access.PeerOperationReviewRead}) {
+			t.Errorf("a disabled peer's list changed: %v", c.Operations)
+		}
+	}
 }
 
 // TestPeerReadBudgetPerOperation: one credential listing two reads gets each

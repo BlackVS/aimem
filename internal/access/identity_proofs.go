@@ -70,6 +70,7 @@ var (
 	ErrPeerEnabled           = errors.New("identity peer is enabled; disable it before retiring it")
 	ErrPeerCredentialLimit   = errors.New("peer already has the maximum number of active credentials")
 	ErrPeerCredentialUnknown = errors.New("unknown peer credential")
+	ErrPeerDisabled          = errors.New("identity peer is disabled")
 	ErrProofInvalid          = errors.New("proof_invalid")
 	ErrCredentialInactive    = errors.New("credential_inactive")
 	ErrIdempotencyConflict   = errors.New("idempotency_conflict")
@@ -350,7 +351,7 @@ func (s *Store) IssuePeerCredential(actor, serviceID string, operations []string
 			return fmt.Errorf("unknown identity peer: %w", err)
 		}
 		if disabled {
-			return fmt.Errorf("identity peer is disabled")
+			return ErrPeerDisabled
 		}
 		if err := peerOperationsHaveRoom(tx, serviceID, "", ops, s.now()); err != nil {
 			return err
@@ -415,6 +416,15 @@ func (s *Store) SetPeerCredentialOperations(actor, serviceID, id string, operati
 	}
 	if n != 1 {
 		return nil, nil, ErrPeerCredentialUnknown
+	}
+	// As issue does: a list widened while the peer is disabled would take
+	// effect unseen when the peer is enabled again.
+	var disabled bool
+	if err := tx.QueryRow("SELECT disabled FROM identity_peers WHERE service_id=?", serviceID).Scan(&disabled); err != nil {
+		return nil, nil, err
+	}
+	if disabled {
+		return nil, nil, ErrPeerDisabled
 	}
 	if before, err = peerOperationsOf(tx, id); err != nil {
 		return nil, nil, err
