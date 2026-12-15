@@ -145,7 +145,7 @@ var taskToolDefs = append([]map[string]any{
 			"expected_revision": prop("integer", "the revision you read"),
 			"state":             propEnum("BACKLOG or READY (the task must itself be BACKLOG or READY)", "BACKLOG", "READY"),
 			"next_action":       prop("string", "the next concrete step"),
-			"size":              propEnum("the task's typed size, exactly one of XS, S, M, L, XL; an empty string clears it; null or absent keeps it", "XS", "S", "M", "L", "XL", ""),
+			"size":              propEnum("the task's typed size, exactly one of XS, S, M, L, XL; an empty string clears it; omit it to keep the size", "XS", "S", "M", "L", "XL", ""),
 			"idempotency_key":   prop("string", "your unique key for this triage (retry-safe)"),
 		}, "id", "expected_revision", "idempotency_key"),
 	},
@@ -860,7 +860,7 @@ func (s *srv) taskTool(ctx context.Context, name string, raw json.RawMessage) (s
 		if _, ok := named["state"]; ok {
 			body["state"] = a.State
 		}
-		if _, ok := named["next_action"]; ok {
+		if argGivenAnyCase(raw, "next_action") { // null is the same as absent, as for the size
 			body["next_action"] = a.NextAction
 		}
 		if argGivenAnyCase(raw, "size") { // null is the same as absent; "" clears

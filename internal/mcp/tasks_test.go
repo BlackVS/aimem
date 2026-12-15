@@ -729,6 +729,33 @@ func TestTaskToolDefsAreValidSchema(t *testing.T) {
 	}
 }
 
+// triage_task's size is string-only, so its text must not promise a null
+// (the handler reads one as absent, but a schema-validating client never
+// sends it).
+func TestTriageTaskSizeIsStringOnly(t *testing.T) {
+	for _, d := range taskToolDefs {
+		if d["name"] != "triage_task" {
+			continue
+		}
+		size, ok := d["inputSchema"].(map[string]any)["properties"].(map[string]any)["size"].(map[string]any)
+		if !ok {
+			t.Fatal("triage_task has no size property")
+		}
+		if size["type"] != "string" || size["nullable"] != nil {
+			t.Fatalf("size type: %v nullable %v", size["type"], size["nullable"])
+		}
+		enum, _ := size["enum"].([]string)
+		if len(enum) == 0 {
+			t.Fatalf("size enum: %T %v", size["enum"], size["enum"])
+		}
+		if d, _ := size["description"].(string); strings.Contains(strings.ToLower(d), "null") {
+			t.Fatalf("size description promises null to a string-only schema: %q", d)
+		}
+		return
+	}
+	t.Fatal("no triage_task tool")
+}
+
 func TestHubTaskTokenRoundTrips(t *testing.T) {
 	root := t.TempDir()
 	hubs := map[string]*adapter.HubConfig{"home": {URL: "https://hub.example", Token: "checkpoint", TaskToken: "aimem_user_abc"}}
@@ -874,6 +901,7 @@ func TestMCPTaskSizeOnlyThroughTriage(t *testing.T) {
 		t.Fatalf("create_task with a size: %s", text)
 	}
 	text, isErr = call("update_task", map[string]any{"id": task.ID, "title": "renamed", "state": "BACKLOG", "expected_revision": task.Revision, "idempotency_key": "sz-u9"})
+	task.Size = "" // an answer without the size must not read as the old one
 	if isErr || json.Unmarshal([]byte(text), &task) != nil || task.Size != "S" {
 		t.Fatalf("update kept the size: %v %s", isErr, text)
 	}
@@ -886,6 +914,13 @@ func TestMCPTaskSizeOnlyThroughTriage(t *testing.T) {
 	task.Size = "" // an answer without the key must not read as the old size
 	if isErr || json.Unmarshal([]byte(text), &task) != nil || task.Size != "S" || !strings.Contains(text, `"next_action": "go"`) {
 		t.Fatalf("a null size with a next action kept the size: %v %s", isErr, text)
+	}
+	// A null next_action is the same as absent too: a size triage that
+	// carries "next_action": null keeps the next action.
+	text, isErr = call("triage_task", map[string]any{"id": task.ID, "size": "M", "next_action": nil, "expected_revision": task.Revision, "idempotency_key": "sz-na-null"})
+	task.Size = ""
+	if isErr || json.Unmarshal([]byte(text), &task) != nil || task.Size != "M" || !strings.Contains(text, `"next_action": "go"`) {
+		t.Fatalf("a null next_action with a size kept the next action: %v %s", isErr, text)
 	}
 	if text, isErr = call("triage_task", map[string]any{"id": task.ID, "size": nil, "expected_revision": task.Revision, "idempotency_key": "sz-null-only"}); !isErr {
 		t.Fatalf("a triage naming only a null size: %s", text)

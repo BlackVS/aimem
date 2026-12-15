@@ -71,6 +71,12 @@ currently 29); a binary refuses a database newer than it understands.
   binds no host. review.read and the reservation read scope are
   unchanged.
 
+### Fixed
+
+- MCP `triage_task` with `"next_action": null` no longer clears the
+  task's next action: a null is the same as an absent argument, as it
+  already was over HTTP and for the size.
+
 ### Upgrade notes
 
 - The project stores move to schema 29 (a size column on tasks), one
