@@ -355,3 +355,44 @@ func TestManagedEditCannotCarryASize(t *testing.T) {
 		t.Fatalf("a plain managed edit: %v", err)
 	}
 }
+
+// The triage request schema's size is string-only, so its text must not
+// promise a null (the handler reads one as absent, but a schema-validating
+// client never sends it).
+func TestOpenAPITriageSizeIsStringOnly(t *testing.T) {
+	var spec map[string]any
+	if err := json.Unmarshal(openAPISpec, &spec); err != nil {
+		t.Fatal(err)
+	}
+	at := func(m any, keys ...string) any {
+		for _, k := range keys {
+			mm, ok := m.(map[string]any)
+			if !ok {
+				t.Fatalf("no %q on the way to the triage size", k)
+			}
+			m = mm[k]
+		}
+		return m
+	}
+	size, ok := at(spec, "paths", "/v1/tasks/{id}/triage", "post", "requestBody", "content", "application/json", "schema", "properties", "size").(map[string]any)
+	if !ok {
+		t.Fatal("the triage request schema has no size property")
+	}
+	assertStringOnlySize(t, size)
+}
+
+func assertStringOnlySize(t *testing.T, size map[string]any) {
+	t.Helper()
+	if size["type"] != "string" || size["nullable"] != nil {
+		t.Fatalf("size type: %v nullable %v", size["type"], size["nullable"])
+	}
+	enum, _ := size["enum"].([]any)
+	for _, v := range enum {
+		if v == nil {
+			t.Fatalf("size enum carries null: %v", enum)
+		}
+	}
+	if d, _ := size["description"].(string); strings.Contains(strings.ToLower(d), "null") {
+		t.Fatalf("size description promises null to a string-only schema: %q", d)
+	}
+}

@@ -729,6 +729,33 @@ func TestTaskToolDefsAreValidSchema(t *testing.T) {
 	}
 }
 
+// triage_task's size is string-only, so its text must not promise a null
+// (the handler reads one as absent, but a schema-validating client never
+// sends it).
+func TestTriageTaskSizeIsStringOnly(t *testing.T) {
+	for _, d := range taskToolDefs {
+		if d["name"] != "triage_task" {
+			continue
+		}
+		size, ok := d["inputSchema"].(map[string]any)["properties"].(map[string]any)["size"].(map[string]any)
+		if !ok {
+			t.Fatal("triage_task has no size property")
+		}
+		if size["type"] != "string" || size["nullable"] != nil {
+			t.Fatalf("size type: %v nullable %v", size["type"], size["nullable"])
+		}
+		enum, _ := size["enum"].([]string)
+		if len(enum) == 0 {
+			t.Fatalf("size enum: %T %v", size["enum"], size["enum"])
+		}
+		if d, _ := size["description"].(string); strings.Contains(strings.ToLower(d), "null") {
+			t.Fatalf("size description promises null to a string-only schema: %q", d)
+		}
+		return
+	}
+	t.Fatal("no triage_task tool")
+}
+
 func TestHubTaskTokenRoundTrips(t *testing.T) {
 	root := t.TempDir()
 	hubs := map[string]*adapter.HubConfig{"home": {URL: "https://hub.example", Token: "checkpoint", TaskToken: "aimem_user_abc"}}
