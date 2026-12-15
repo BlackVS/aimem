@@ -1,6 +1,7 @@
 package access
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -26,14 +27,14 @@ func TestAccessSchema11KeepsCredentialsAndAllowsReviewRead(t *testing.T) {
 	type issued struct{ id, secret, op string }
 	var creds []issued
 	for _, op := range []string{PeerOperationRedeem, PeerOperationReservationRead, PeerOperationTeamRegister, PeerOperationTeamRead, PeerOperationBoardRead, PeerOperationTaskRead} {
-		c, secret, err := s.IssuePeerCredential("admin", "aicrew-example", op, time.Now().Add(time.Hour))
+		c, secret, err := s.IssuePeerCredential("admin", "aicrew-example", []string{op}, time.Now().Add(time.Hour))
 		if err != nil {
 			t.Fatal(err)
 		}
 		creds = append(creds, issued{c.ID, secret, op})
 	}
 	// Back to schema 11: the CHECK without review.read.
-	if _, err := s.db.Exec(`
+	if _, err := s.db.Exec(backToSchema12 + `
 CREATE TABLE c11(
  id TEXT PRIMARY KEY,
  service_id TEXT NOT NULL REFERENCES identity_peers(service_id),
@@ -50,7 +51,7 @@ ALTER TABLE c11 RENAME TO identity_peer_credentials;
 PRAGMA user_version=11;`); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.IssuePeerCredential("admin", "aicrew-example", PeerOperationReviewRead, time.Now().Add(time.Hour)); err == nil {
+	if _, err := s.db.Exec("INSERT INTO identity_peer_credentials(id,service_id,digest,created_at,expires_at,operation) VALUES('x','aicrew-example','d',1,2,?)", PeerOperationReviewRead); err == nil {
 		t.Fatal("the schema-11 table took a review.read credential")
 	}
 	if err := s.Close(); err != nil {
@@ -61,12 +62,12 @@ PRAGMA user_version=11;`); err != nil {
 			t.Fatal(err)
 		}
 		var version int
-		if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 12 || accessSchema != 12 {
+		if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 13 || accessSchema != 13 {
 			t.Fatalf("schema version %d: %v", version, err)
 		}
 		for _, c := range creds {
 			p, err := s.AuthenticatePeer(c.secret)
-			if err != nil || p.CredentialID != c.id || p.Operation != c.op {
+			if err != nil || p.CredentialID != c.id || !slices.Equal(p.Operations, []string{c.op}) {
 				t.Fatalf("a migrated %s credential: %+v %v", c.op, p, err)
 			}
 		}
@@ -78,11 +79,11 @@ PRAGMA user_version=11;`); err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	c, secret, err := s.IssuePeerCredential("admin", "aicrew-example", PeerOperationReviewRead, time.Now().Add(time.Hour))
+	c, secret, err := s.IssuePeerCredential("admin", "aicrew-example", []string{PeerOperationReviewRead}, time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatalf("issue review.read after the migration: %v", err)
 	}
-	if p, err := s.AuthenticatePeer(secret); err != nil || p.CredentialID != c.ID || p.Operation != PeerOperationReviewRead {
+	if p, err := s.AuthenticatePeer(secret); err != nil || p.CredentialID != c.ID || !slices.Equal(p.Operations, []string{PeerOperationReviewRead}) {
 		t.Fatalf("a review.read credential authenticates as %+v: %v", p, err)
 	}
 }

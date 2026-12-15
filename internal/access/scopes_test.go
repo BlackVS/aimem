@@ -135,7 +135,7 @@ func TestScopeMigrationPreservesLegacyTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Reconstruct schema 1 with real issued secrets, digests and metadata.
-	if _, err := s.db.Exec(dropIdentitySchema4 + `DROP TABLE team_profile_grants;
+	if _, err := s.db.Exec(backToSchema12 + dropIdentitySchema4 + `DROP TABLE team_profile_grants;
 DROP TABLE team_access_profiles;
 DROP TABLE hub_identity;
 ALTER TABLE tokens DROP COLUMN scope;

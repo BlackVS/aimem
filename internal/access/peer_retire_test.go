@@ -12,7 +12,7 @@ const retireTeam = "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
 // teamRegistrar authenticates a new team.register credential of service.
 func (e *identityEnv) teamRegistrar(t *testing.T, service string) PeerIdentity {
 	t.Helper()
-	_, secret, err := e.s.IssuePeerCredential("admin", service, PeerOperationTeamRegister, e.now.Add(24*time.Hour))
+	_, secret, err := e.s.IssuePeerCredential("admin", service, []string{PeerOperationTeamRegister}, e.now.Add(24*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}

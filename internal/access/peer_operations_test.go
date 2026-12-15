@@ -3,6 +3,7 @@ package access
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,30 +15,30 @@ import (
 // credential never redeems.
 func TestPeerCredentialOperations(t *testing.T) {
 	e := newIdentityEnv(t)
-	if _, _, err := e.s.IssuePeerCredential("admin", "aicrew-example", "reservation.write", e.now.Add(time.Hour)); !errors.Is(err, ErrInvalidRequest) {
+	if _, _, err := e.s.IssuePeerCredential("admin", "aicrew-example", []string{"reservation.write"}, e.now.Add(time.Hour)); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("an unknown operation: %v", err)
 	}
 	// Redemption already has one active credential from the env; reads
 	// have their own two.
-	read1, readSecret, err := e.s.IssuePeerCredential("admin", "aicrew-example", PeerOperationReservationRead, e.now.Add(time.Hour))
-	if err != nil || read1.Operation != PeerOperationReservationRead {
+	read1, readSecret, err := e.s.IssuePeerCredential("admin", "aicrew-example", []string{PeerOperationReservationRead}, e.now.Add(time.Hour))
+	if err != nil || !slices.Equal(read1.Operations, []string{PeerOperationReservationRead}) {
 		t.Fatalf("a read credential: %+v %v", read1, err)
 	}
 	e.secrets = append(e.secrets, readSecret)
-	if _, _, err := e.s.IssuePeerCredential("admin", "aicrew-example", PeerOperationReservationRead, e.now.Add(time.Hour)); err != nil {
+	if _, _, err := e.s.IssuePeerCredential("admin", "aicrew-example", []string{PeerOperationReservationRead}, e.now.Add(time.Hour)); err != nil {
 		t.Fatalf("a second read credential: %v", err)
 	}
-	if _, _, err := e.s.IssuePeerCredential("admin", "aicrew-example", PeerOperationReservationRead, e.now.Add(time.Hour)); !errors.Is(err, ErrPeerCredentialLimit) {
+	if _, _, err := e.s.IssuePeerCredential("admin", "aicrew-example", []string{PeerOperationReservationRead}, e.now.Add(time.Hour)); !errors.Is(err, ErrPeerCredentialLimit) {
 		t.Fatalf("a third active read credential: %v", err)
 	}
-	if _, _, err := e.s.IssuePeerCredential("admin", "aicrew-example", PeerOperationRedeem, e.now.Add(time.Hour)); err != nil {
+	if _, _, err := e.s.IssuePeerCredential("admin", "aicrew-example", []string{PeerOperationRedeem}, e.now.Add(time.Hour)); err != nil {
 		t.Fatalf("the reads took a redemption slot: %v", err)
 	}
 	p, err := e.s.AuthenticatePeer(readSecret)
-	if err != nil || p.Operation != PeerOperationReservationRead || p.CredentialID != read1.ID {
+	if err != nil || !slices.Equal(p.Operations, []string{PeerOperationReservationRead}) || p.CredentialID != read1.ID {
 		t.Fatalf("a read credential authenticates as %+v: %v", p, err)
 	}
-	if e.peer.Operation != PeerOperationRedeem {
+	if !slices.Equal(e.peer.Operations, []string{PeerOperationRedeem}) {
 		t.Fatalf("the redemption credential authenticates as %+v", e.peer)
 	}
 	// A read credential never redeems, whatever reaches the store.
@@ -49,7 +50,7 @@ func TestPeerCredentialOperations(t *testing.T) {
 	// Nor does a redemption credential's identity with the operation
 	// swapped: the recheck binds the credential to its own operation.
 	forged := e.peer
-	forged.Operation = PeerOperationRedeem
+	forged.Operations = []string{PeerOperationRedeem}
 	forged.CredentialID = read1.ID
 	if _, err := e.s.RedeemProof(context.Background(), forged, RedeemRequest{HubID: e.hub, ChallengeID: "challenge-read",
 		Receipt: receipt.Receipt, RequestKey: "k1_" + strings.Repeat("S", 43)}); !errors.Is(err, ErrPeerUnauthenticated) {
@@ -61,7 +62,9 @@ func TestPeerCredentialOperations(t *testing.T) {
 	}
 	ops := map[string]int{}
 	for _, c := range list {
-		ops[c.Operation]++
+		for _, op := range c.Operations {
+			ops[op]++
+		}
 	}
 	if ops[PeerOperationRedeem] != 2 || ops[PeerOperationReservationRead] != 2 || len(ops) != 2 {
 		t.Fatalf("listed operations: %v", ops)
@@ -107,13 +110,13 @@ func TestAccessSchema5KeepsCredentialsAsRedemption(t *testing.T) {
 		Endpoint: "https://aicrew.example/v1/crew/introspect", TLSMode: "ca_dns", TLSValue: "aicrew.example"}); err != nil {
 		t.Fatal(err)
 	}
-	c, secret, err := s.IssuePeerCredential("admin", "aicrew-example", PeerOperationRedeem, time.Now().Add(time.Hour))
+	c, secret, err := s.IssuePeerCredential("admin", "aicrew-example", []string{PeerOperationRedeem}, time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Back to schema 4: the column did not exist, nor schema 6's team name
 	// or schema 7's enrollment ledger.
-	if _, err := s.db.Exec(`DROP TABLE enrollments; DROP INDEX team_access_profiles_name; ALTER TABLE team_access_profiles DROP COLUMN team_name;
+	if _, err := s.db.Exec(backToSchema12 + `DROP TABLE enrollments; DROP INDEX team_access_profiles_name; ALTER TABLE team_access_profiles DROP COLUMN team_name;
 ALTER TABLE identity_peer_credentials DROP COLUMN operation; DROP TABLE team_role_takings; DROP TABLE team_roles; ALTER TABLE users DROP COLUMN may_take_roles; ALTER TABLE grants DROP COLUMN access; PRAGMA user_version=4;`); err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +132,7 @@ ALTER TABLE identity_peer_credentials DROP COLUMN operation; DROP TABLE team_rol
 			t.Fatalf("schema version %d: %v", version, err)
 		}
 		p, err := s.AuthenticatePeer(secret)
-		if err != nil || p.CredentialID != c.ID || p.Operation != PeerOperationRedeem {
+		if err != nil || p.CredentialID != c.ID || !slices.Equal(p.Operations, []string{PeerOperationRedeem}) {
 			t.Fatalf("a migrated credential: %+v %v", p, err)
 		}
 		if err := s.Close(); err != nil {
@@ -159,7 +162,7 @@ func TestAccessSchema6KeepsCredentialsAndProfiles(t *testing.T) {
 	type issued struct{ id, secret, op string }
 	var creds []issued
 	for _, op := range []string{PeerOperationRedeem, PeerOperationReservationRead} {
-		c, secret, err := s.IssuePeerCredential("admin", "aicrew-example", op, time.Now().Add(time.Hour))
+		c, secret, err := s.IssuePeerCredential("admin", "aicrew-example", []string{op}, time.Now().Add(time.Hour))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -173,7 +176,7 @@ func TestAccessSchema6KeepsCredentialsAndProfiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Back to schema 5: the old CHECK, no team_name, no enrollment ledger.
-	if _, err := s.db.Exec(`
+	if _, err := s.db.Exec(backToSchema12 + `
 DROP TABLE enrollments;
 CREATE TABLE c5(
  id TEXT PRIMARY KEY,
@@ -205,7 +208,7 @@ DROP TABLE team_role_takings; DROP TABLE team_roles; ALTER TABLE users DROP COLU
 		}
 		for _, c := range creds {
 			p, err := s.AuthenticatePeer(c.secret)
-			if err != nil || p.CredentialID != c.id || p.Operation != c.op {
+			if err != nil || p.CredentialID != c.id || !slices.Equal(p.Operations, []string{c.op}) {
 				t.Fatalf("a migrated %s credential: %+v %v", c.op, p, err)
 			}
 		}
@@ -225,11 +228,11 @@ DROP TABLE team_role_takings; DROP TABLE team_roles; ALTER TABLE users DROP COLU
 	}
 	defer s.Close()
 	for _, op := range []string{PeerOperationTeamRegister, PeerOperationTeamRead} {
-		if _, _, err := s.IssuePeerCredential("admin", "aicrew-example", op, time.Now().Add(time.Hour)); err != nil {
+		if _, _, err := s.IssuePeerCredential("admin", "aicrew-example", []string{op}, time.Now().Add(time.Hour)); err != nil {
 			t.Fatalf("issue %s after the migration: %v", op, err)
 		}
 	}
-	if _, _, err := s.IssuePeerCredential("admin", "aicrew-example", "team.write", time.Now().Add(time.Hour)); !errors.Is(err, ErrInvalidRequest) {
+	if _, _, err := s.IssuePeerCredential("admin", "aicrew-example", []string{"team.write"}, time.Now().Add(time.Hour)); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("an unknown operation: %v", err)
 	}
 }
@@ -253,14 +256,14 @@ func TestAccessSchema8KeepsCredentialsAndAllowsBoardRead(t *testing.T) {
 	type issued struct{ id, secret, op string }
 	var creds []issued
 	for _, op := range []string{PeerOperationRedeem, PeerOperationReservationRead, PeerOperationTeamRegister, PeerOperationTeamRead} {
-		c, secret, err := s.IssuePeerCredential("admin", "aicrew-example", op, time.Now().Add(time.Hour))
+		c, secret, err := s.IssuePeerCredential("admin", "aicrew-example", []string{op}, time.Now().Add(time.Hour))
 		if err != nil {
 			t.Fatal(err)
 		}
 		creds = append(creds, issued{c.ID, secret, op})
 	}
 	// Back to schema 7: the CHECK without board.read.
-	if _, err := s.db.Exec(`
+	if _, err := s.db.Exec(backToSchema12 + `
 CREATE TABLE c7(
  id TEXT PRIMARY KEY,
  service_id TEXT NOT NULL REFERENCES identity_peers(service_id),
@@ -277,7 +280,7 @@ ALTER TABLE c7 RENAME TO identity_peer_credentials;
 DROP TABLE team_role_takings; DROP TABLE team_roles; ALTER TABLE users DROP COLUMN may_take_roles; ALTER TABLE grants DROP COLUMN access; PRAGMA user_version=7;`); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.IssuePeerCredential("admin", "aicrew-example", PeerOperationBoardRead, time.Now().Add(time.Hour)); err == nil {
+	if _, err := s.db.Exec("INSERT INTO identity_peer_credentials(id,service_id,digest,created_at,expires_at,operation) VALUES('x','aicrew-example','d',1,2,?)", PeerOperationBoardRead); err == nil {
 		t.Fatal("the schema-7 table took a board.read credential")
 	}
 	if err := s.Close(); err != nil {
@@ -293,7 +296,7 @@ DROP TABLE team_role_takings; DROP TABLE team_roles; ALTER TABLE users DROP COLU
 		}
 		for _, c := range creds {
 			p, err := s.AuthenticatePeer(c.secret)
-			if err != nil || p.CredentialID != c.id || p.Operation != c.op {
+			if err != nil || p.CredentialID != c.id || !slices.Equal(p.Operations, []string{c.op}) {
 				t.Fatalf("a migrated %s credential: %+v %v", c.op, p, err)
 			}
 		}
@@ -305,11 +308,11 @@ DROP TABLE team_role_takings; DROP TABLE team_roles; ALTER TABLE users DROP COLU
 		t.Fatal(err)
 	}
 	defer s.Close()
-	c, secret, err := s.IssuePeerCredential("admin", "aicrew-example", PeerOperationBoardRead, time.Now().Add(time.Hour))
+	c, secret, err := s.IssuePeerCredential("admin", "aicrew-example", []string{PeerOperationBoardRead}, time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatalf("issue board.read after the migration: %v", err)
 	}
-	if p, err := s.AuthenticatePeer(secret); err != nil || p.CredentialID != c.ID || p.Operation != PeerOperationBoardRead {
+	if p, err := s.AuthenticatePeer(secret); err != nil || p.CredentialID != c.ID || !slices.Equal(p.Operations, []string{PeerOperationBoardRead}) {
 		t.Fatalf("a board.read credential authenticates as %+v: %v", p, err)
 	}
 }
@@ -333,14 +336,14 @@ func TestAccessSchema9KeepsCredentialsAndAllowsTaskRead(t *testing.T) {
 	type issued struct{ id, secret, op string }
 	var creds []issued
 	for _, op := range []string{PeerOperationRedeem, PeerOperationReservationRead, PeerOperationTeamRegister, PeerOperationTeamRead, PeerOperationBoardRead} {
-		c, secret, err := s.IssuePeerCredential("admin", "aicrew-example", op, time.Now().Add(time.Hour))
+		c, secret, err := s.IssuePeerCredential("admin", "aicrew-example", []string{op}, time.Now().Add(time.Hour))
 		if err != nil {
 			t.Fatal(err)
 		}
 		creds = append(creds, issued{c.ID, secret, op})
 	}
 	// Back to schema 8: the CHECK without task.read.
-	if _, err := s.db.Exec(`
+	if _, err := s.db.Exec(backToSchema12 + `
 CREATE TABLE c8(
  id TEXT PRIMARY KEY,
  service_id TEXT NOT NULL REFERENCES identity_peers(service_id),
@@ -357,7 +360,7 @@ ALTER TABLE c8 RENAME TO identity_peer_credentials;
 DROP TABLE team_role_takings; DROP TABLE team_roles; ALTER TABLE users DROP COLUMN may_take_roles; ALTER TABLE grants DROP COLUMN access; PRAGMA user_version=8;`); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.IssuePeerCredential("admin", "aicrew-example", PeerOperationTaskRead, time.Now().Add(time.Hour)); err == nil {
+	if _, err := s.db.Exec("INSERT INTO identity_peer_credentials(id,service_id,digest,created_at,expires_at,operation) VALUES('x','aicrew-example','d',1,2,?)", PeerOperationTaskRead); err == nil {
 		t.Fatal("the schema-8 table took a task.read credential")
 	}
 	if err := s.Close(); err != nil {
@@ -368,12 +371,12 @@ DROP TABLE team_role_takings; DROP TABLE team_roles; ALTER TABLE users DROP COLU
 			t.Fatal(err)
 		}
 		var version int
-		if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != accessSchema || accessSchema != 12 {
+		if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != accessSchema || accessSchema != 13 {
 			t.Fatalf("schema version %d: %v", version, err)
 		}
 		for _, c := range creds {
 			p, err := s.AuthenticatePeer(c.secret)
-			if err != nil || p.CredentialID != c.id || p.Operation != c.op {
+			if err != nil || p.CredentialID != c.id || !slices.Equal(p.Operations, []string{c.op}) {
 				t.Fatalf("a migrated %s credential: %+v %v", c.op, p, err)
 			}
 		}
@@ -385,11 +388,11 @@ DROP TABLE team_role_takings; DROP TABLE team_roles; ALTER TABLE users DROP COLU
 		t.Fatal(err)
 	}
 	defer s.Close()
-	c, secret, err := s.IssuePeerCredential("admin", "aicrew-example", PeerOperationTaskRead, time.Now().Add(time.Hour))
+	c, secret, err := s.IssuePeerCredential("admin", "aicrew-example", []string{PeerOperationTaskRead}, time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatalf("issue task.read after the migration: %v", err)
 	}
-	if p, err := s.AuthenticatePeer(secret); err != nil || p.CredentialID != c.ID || p.Operation != PeerOperationTaskRead {
+	if p, err := s.AuthenticatePeer(secret); err != nil || p.CredentialID != c.ID || !slices.Equal(p.Operations, []string{PeerOperationTaskRead}) {
 		t.Fatalf("a task.read credential authenticates as %+v: %v", p, err)
 	}
 }

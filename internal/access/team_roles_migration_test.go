@@ -41,7 +41,7 @@ func TestAccessSchema11AddsRolesAndKeepsRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Back to schema 10: no role tables, no mark.
-	if _, err := s.db.Exec("DROP TABLE team_role_takings; DROP TABLE team_roles; ALTER TABLE users DROP COLUMN may_take_roles; PRAGMA user_version=10;"); err != nil {
+	if _, err := s.db.Exec(backToSchema12 + "DROP TABLE team_role_takings; DROP TABLE team_roles; ALTER TABLE users DROP COLUMN may_take_roles; PRAGMA user_version=10;"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {
@@ -52,7 +52,7 @@ func TestAccessSchema11AddsRolesAndKeepsRows(t *testing.T) {
 			t.Fatal(err)
 		}
 		var version int
-		if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != accessSchema || accessSchema != 12 {
+		if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != accessSchema || accessSchema != 13 {
 			t.Fatalf("schema version %d: %v", version, err)
 		}
 		after, err := s.Snapshot()

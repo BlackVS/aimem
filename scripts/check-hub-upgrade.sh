@@ -181,6 +181,30 @@ echo "ok: task $task, comment $comment, memory $memory, team Pilot ($team) with 
 echo "--- the tree's installer upgrades $FROM to $TO"
 stop_hub
 [ "$(access_schema "$STATE")" = "$FROM_ACCESS" ] || fail "the access store is at schema $(access_schema "$STATE") under $FROM, want $FROM_ACCESS"
+if [ "$FROM_ACCESS" -lt 13 ] && [ "$TO_ACCESS" -ge 13 ]; then
+  # Peer credentials of every kind at access schema 12: active, two active
+  # for one operation, revoked, expired, and a disabled peer's. The peer
+  # admin routes need TLS this hub terminates and the hub here serves plain
+  # HTTP, so the rows are written into $FROM's own table as its cred issue
+  # writes them: a digest of the bearer, the times and the one operation.
+  hub_id=$(sqlite3 -readonly "$STATE/access.db" "SELECT id FROM hub_identity")
+  [ -n "$hub_id" ] || fail "$FROM's access store has no hub identity"
+  now=$(date +%s)
+  dig() { printf '%s' "aimem_peer_upgrade_$1" | sha256sum | cut -d' ' -f1; }
+  sqlite3 "$STATE/access.db" "
+INSERT INTO identity_peers(service_id,hub_id,operation,endpoint,tls_mode,tls_value,disabled) VALUES
+ ('upgrade-peer-old','$hub_id','identity.redeem','https://aicrew.example.test/v1/crew/introspect','ca_dns','aicrew.example.test',1),
+ ('upgrade-peer','$hub_id','identity.redeem','https://aicrew.example.test/v1/crew/introspect','ca_dns','aicrew.example.test',0);
+INSERT INTO identity_peer_credentials(id,service_id,digest,created_at,expires_at,revoked,operation) VALUES
+ ('cred-1-active-redeem','upgrade-peer','$(dig 1)',$now,$((now + 86400)),0,'identity.redeem'),
+ ('cred-2-active-team-read','upgrade-peer','$(dig 2)',$now,$((now + 86400)),0,'team.read'),
+ ('cred-3-second-team-read','upgrade-peer','$(dig 3)',$now,$((now + 86400)),0,'team.read'),
+ ('cred-4-revoked-board-read','upgrade-peer','$(dig 4)',$now,$((now + 86400)),1,'board.read'),
+ ('cred-5-expired-task-read','upgrade-peer','$(dig 5)',$((now - 86400)),$((now - 60)),0,'task.read'),
+ ('cred-6-disabled-peers','upgrade-peer-old','$(dig 6)',$now,$((now + 86400)),0,'review.read');" || fail "cannot write $FROM's peer credentials"
+  creds_before=$(sqlite3 -readonly "$STATE/access.db" "SELECT id,service_id,digest,created_at,expires_at,revoked,operation FROM identity_peer_credentials ORDER BY id")
+  [ "$(echo "$creds_before" | grep -c .)" = 6 ] || fail "$FROM holds $(echo "$creds_before" | grep -c .) peer credentials, want 6"
+fi
 before=$(schemas "$STATE")
 [ -n "$before" ] || fail "$FROM wrote no project journal under $STATE"
 echo "$before" | while read -r id v; do [ "$v" = "$FROM_SCHEMA" ] || fail "project $id is at schema $v under $FROM, want $FROM_SCHEMA"; done
@@ -223,7 +247,9 @@ if [ "$TO_ACCESS" -ge 12 ] && [ "$TO_SCHEMA" -ge 28 ]; then
     [ "$(sqlite3 -readonly "$db" "SELECT count(*) FROM task_reviews")" = 0 ] || fail "$db holds review records after the upgrade"
   done
   api GET "/v1/tasks/$task/reviews" | jq -e '.reviews == []' > /dev/null || fail "$TO's review read of task $task: $(api GET "/v1/tasks/$task/reviews")"
-  sqlite3 -readonly "$STATE/access.db" "SELECT sql FROM sqlite_master WHERE name = 'identity_peer_credentials'" | grep -q "'review.read'" ||
+  # The CHECK on the operation names is on the credential table at access
+  # schema 12 and on its list table from 13.
+  sqlite3 -readonly "$STATE/access.db" "SELECT sql FROM sqlite_master WHERE name IN ('identity_peer_credentials','identity_peer_credential_operations')" | grep -q "'review.read'" ||
     fail "the peer credential table does not allow review.read after the upgrade"
   echo "ok: no review record after the upgrade, the task's records read answers, and review.read credentials are allowed"
 fi
@@ -248,6 +274,17 @@ if [ "$TO_SCHEMA" -ge 29 ]; then
   grep -q 'unknown field' /tmp/upd.out || fail "the update with a size: $(cat /tmp/upd.out)"
   api GET "/v1/tasks/$task/history" | jq -e '[(.changes // .)[] | select(.task.size == "M")] | length >= 1' > /dev/null || fail "the history does not hold the size"
   echo "ok: schema 29 on every journal, no size from the upgrade, triage set M, an update kept it, an update carrying a size was refused"
+fi
+if [ "$FROM_ACCESS" -lt 13 ] && [ "$TO_ACCESS" -ge 13 ]; then
+  # Access schema 13: each credential keeps its id, peer, digest, times and
+  # state and becomes a list of its one operation; the column is gone.
+  creds_after=$(sqlite3 -readonly "$STATE/access.db" "SELECT c.id,c.service_id,c.digest,c.created_at,c.expires_at,c.revoked,group_concat(o.operation)
+FROM identity_peer_credentials c JOIN identity_peer_credential_operations o ON o.credential_id=c.id GROUP BY c.id ORDER BY c.id")
+  [ "$creds_after" = "$creds_before" ] || fail "the peer credentials changed in the upgrade: $creds_after (want $creds_before)"
+  [ "$(sqlite3 -readonly "$STATE/access.db" "SELECT count(*) FROM identity_peer_credential_operations")" = 6 ] || fail "a credential has more than its one operation after the upgrade"
+  [ "$(sqlite3 -readonly "$STATE/access.db" "SELECT count(*) FROM pragma_table_info('identity_peer_credentials') WHERE name='operation'")" = 0 ] ||
+    fail "the credential table still has its operation column"
+  echo "ok: six peer credentials (active, a second active for one operation, revoked, expired, a disabled peer's) kept their id, digest, times and state, each a list of its one operation"
 fi
 after_memory=$(api POST "/v1/projects/$P/memories" '{"text":"Written by the tree after the upgrade.","kind":"fact"}' | jq -r '.id')
 
@@ -291,6 +328,27 @@ if [ "$TO_SCHEMA" -gt "$FROM_SCHEMA" ]; then
   sleep 2
   [ "$(schemas "$STATE")" = "$before_refusal" ] || fail "$FROM's binary changed a project store's schema version"
   echo "ok: $FROM's binary answers health, does not open the schema $TO_SCHEMA store ($(grep -o -m1 'database schema v[0-9]* is newer than this binary (v[0-9]*)' /tmp/from-serve.log)), answers the task with 500 $(tr -d '\n' < /tmp/from-task.out), and left every project store's schema version as it was"
+fi
+if [ "$TO_ACCESS" -gt "$FROM_ACCESS" ]; then
+  # One way: $FROM's own binary does not open the access store at the
+  # tree's access schema, and leaves its version as it was.
+  access_before=$(access_schema "$STATE")
+  serve_line=$(tail -n 1 /tmp/upgrade.log | sed "s#$BIN serve#/tmp/from-aimem serve#")
+  case "$serve_line" in *"/tmp/from-aimem serve"*) ;; *) fail "cannot point the serve line at $FROM's binary: $serve_line" ;; esac
+  eval "$serve_line" > /tmp/from-access-serve.log 2>&1 &
+  from_health=none
+  for _ in $(seq 1 40); do from_health=$(health); [ "$from_health" = 200 ] && break; sleep 0.5; done
+  from_access=$(curl -sS -m 20 -o /tmp/from-access.out -w '%{http_code}' -H @<(echo "Authorization: Bearer $(sed -n 's/^AIMEM_HTTP_TOKEN=//p' "$ENVF")") "$URL/v1/access") || from_access=none
+  for p in /proc/[0-9]*; do tr '\0' ' ' < "$p/cmdline" 2>/dev/null | grep -q '^/tmp/from-aimem serve' && kill "${p#/proc/}" 2>/dev/null || true; done
+  sleep 2
+  echo "observed: $FROM's binary on access schema $TO_ACCESS: health $from_health; GET /v1/access $from_access $(head -c 200 /tmp/from-access.out | tr -d '\n'); log: $(grep -m1 -o 'access schema [0-9]* is newer than supported schema [0-9]*' /tmp/from-access-serve.log)"
+  [ "$(access_schema "$STATE")" = "$access_before" ] || fail "$FROM's binary changed the access store's schema version"
+  grep -q "access schema $TO_ACCESS is newer than supported schema $FROM_ACCESS" /tmp/from-access-serve.log /tmp/from-access.out ||
+    { cat /tmp/from-access-serve.log; fail "$FROM's binary did not refuse the access store as newer"; }
+  [ "$from_health" = 200 ] || { cat /tmp/from-access-serve.log; fail "$FROM's binary did not answer health on the upgraded state"; }
+  [ "$from_access" = 500 ] && grep -q '"access store unavailable"' /tmp/from-access.out ||
+    fail "$FROM's binary answered the access list with $from_access, want 500 and the access store unavailable: $(head -c 300 /tmp/from-access.out)"
+  echo "ok: $FROM's binary does not open the access store at schema $TO_ACCESS and left it at schema $access_before"
 fi
 echo "PASS: hub upgrade $FROM -> $TO (this tree), the data read back, the state copy and the schema"
 EOS

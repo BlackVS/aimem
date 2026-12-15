@@ -972,3 +972,52 @@ func TestIdentityCLIAdminTokenFileRefusesATokenWithoutQuotingIt(t *testing.T) {
 	}
 	g.assertNoSecrets(t)
 }
+
+// --operation takes a comma list: one credential for several operations,
+// listed as its list; cred operations replaces the list of an active
+// credential with the bearer unchanged; cred rotate matches the list as a
+// set; a malformed list never reaches the hub.
+func TestIdentityCLICredentialOperationList(t *testing.T) {
+	g := newIdentityCLIRig(t, nil)
+	g.register(t)
+	before := g.requests.Load()
+	for _, bad := range []string{"", "identity.redeem,", "identity.redeem, team.read", "Team.Read", "team.read,team.read"} {
+		if _, err := g.run(t, "cred", "issue", "aicrew-example", "--expires", "30d", "--output", g.secretPath("bad"), "--operation", bad); err == nil {
+			t.Errorf("issue --operation %q was accepted", bad)
+		}
+		if _, err := g.run(t, "cred", "operations", "--peer", "aicrew-example", "--credential", "01a27602-0000-7000-8000-000000000001", "--operation", bad); err == nil {
+			t.Errorf("operations --operation %q was accepted", bad)
+		}
+	}
+	if _, err := g.run(t, "cred", "operations", "--peer", "aicrew-example", "--credential", "01a27602-0000-7000-8000-000000000001"); err == nil ||
+		!strings.Contains(err.Error(), "needs --operation") {
+		t.Errorf("operations without --operation: %v", err)
+	}
+	if got := g.requests.Load() - before; got != 0 {
+		t.Fatalf("%d requests sent for refused lists", got)
+	}
+	out := g.mustRun(t, "cred", "issue", "aicrew-example", "--expires", "30d", "--output", g.secretPath("one"), "--operation", "team.read,identity.redeem,board.read")
+	if !strings.Contains(out, "(identity.redeem,team.read,board.read)") {
+		t.Fatalf("issue output: %s", out)
+	}
+	id := strings.Fields(strings.SplitN(out, "issued credential ", 2)[1])[0]
+	list := g.mustRun(t, "cred", "list", "aicrew-example")
+	if !strings.Contains(list, id) || !strings.Contains(list, "identity.redeem,team.read,board.read") {
+		t.Fatalf("list: %s", list)
+	}
+	out = g.mustRun(t, "cred", "operations", "--peer", "aicrew-example", "--credential", id, "--operation", "identity.redeem,task.read")
+	if !strings.Contains(out, "operations identity.redeem,team.read,board.read -> identity.redeem,task.read; the bearer is unchanged") {
+		t.Fatalf("operations output: %s", out)
+	}
+	// Rotation finds the credential by its list in any order, and only by
+	// its whole list.
+	if _, err := g.run(t, "cred", "rotate", "aicrew-example", "--expires", "30d", "--output", g.secretPath("partial"), "--operation", "task.read"); err == nil ||
+		!strings.Contains(err.Error(), "no active credential") {
+		t.Fatalf("rotate by a part of the list: %v", err)
+	}
+	out = g.mustRun(t, "cred", "rotate", "aicrew-example", "--expires", "30d", "--output", g.secretPath("two"), "--operation", "task.read,identity.redeem")
+	if !strings.Contains(out, "(identity.redeem,task.read)") || !strings.Contains(out, "--credential "+id) {
+		t.Fatalf("rotate output: %s", out)
+	}
+	g.assertNoSecrets(t)
+}

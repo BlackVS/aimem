@@ -78,7 +78,7 @@ func (s *Server) readScope(w http.ResponseWriter, r *http.Request) (string, bool
 	case !peerRouteAllowed(r, id.Peer), r.PathValue("service_id") != id.Peer.ServiceID:
 		s.identityRefuse(w, "peer_forbidden")
 		return "", false
-	case !s.readLimiter().allow(id.Peer.CredentialID):
+	case !s.readLimiter().allow(peerReadKey(r, id.Peer)):
 		s.identityRefuse(w, "rate_limited")
 		return "", false
 	}

@@ -188,18 +188,31 @@ var gateAuthHook func(*http.Request)
 var identityUnauthenticated = map[string]string{"proof": "invalid_credential", "redeem": "peer_unauthenticated", "read": "peer_unauthenticated",
 	"team_register": "peer_unauthenticated", "team_read": "peer_unauthenticated", "board_read": "peer_unauthenticated", "task_read": "peer_unauthenticated", "review_read": "peer_unauthenticated"}
 
-// peerOperationRoutes is the whole surface of a peer credential, by the one
-// operation it permits: redemption's POST shape, or the read scope's three
-// GET shapes. The handler checks that the path names the credential's own
-// peer.
-var peerOperationRoutes = map[string]string{access.PeerOperationRedeem: "redeem", access.PeerOperationReservationRead: "read",
-	access.PeerOperationTeamRegister: "team_register", access.PeerOperationTeamRead: "team_read",
-	access.PeerOperationBoardRead: "board_read", access.PeerOperationTaskRead: "task_read",
-	access.PeerOperationReviewRead: "review_read"}
+// peerWireOperations is the whole surface of a peer credential: the operation
+// each peer wire route needs. A credential reaches a route only when that
+// operation is on its list; the handler then checks that the path names the
+// credential's own peer.
+var peerWireOperations = map[string]string{"redeem": access.PeerOperationRedeem, "read": access.PeerOperationReservationRead,
+	"team_register": access.PeerOperationTeamRegister, "team_read": access.PeerOperationTeamRead,
+	"board_read": access.PeerOperationBoardRead, "task_read": access.PeerOperationTaskRead,
+	"review_read": access.PeerOperationReviewRead}
+
+// peerRouteOperation names the operation the request's peer route needs, or
+// "" for any other request.
+func peerRouteOperation(r *http.Request) string {
+	return peerWireOperations[identityWireRoute(r)]
+}
 
 func peerRouteAllowed(r *http.Request, p access.PeerIdentity) bool {
-	route := peerOperationRoutes[p.Operation]
-	return route != "" && identityWireRoute(r) == route
+	op := peerRouteOperation(r)
+	return op != "" && p.Permits(op)
+}
+
+// peerReadKey is the read limiter's key: one budget per credential and
+// operation, so one credential listing several reads gets each read the
+// budget a credential of that read alone has.
+func peerReadKey(r *http.Request, p access.PeerIdentity) string {
+	return p.CredentialID + " " + peerRouteOperation(r)
 }
 
 // identityStoreError maps a ledger error to its stable refusal code. A store
@@ -376,8 +389,11 @@ type peerView struct {
 }
 
 type peerCredentialView struct {
-	ID        string    `json:"id"`
-	ServiceID string    `json:"service_id"`
+	ID         string   `json:"id"`
+	ServiceID  string   `json:"service_id"`
+	Operations []string `json:"operations"`
+	// Operation is the list's one name, or "" for a longer list; it stays
+	// for one release, for an older CLI reading this hub.
 	Operation string    `json:"operation"`
 	CreatedAt time.Time `json:"created_at"`
 	ExpiresAt time.Time `json:"expires_at"`
@@ -391,7 +407,11 @@ func toPeerView(p access.IdentityPeer) peerView {
 }
 
 func toCredentialView(c access.PeerCredential) peerCredentialView {
-	return peerCredentialView{ID: c.ID, ServiceID: c.ServiceID, Operation: c.Operation, CreatedAt: c.CreatedAt, ExpiresAt: c.ExpiresAt, Revoked: c.Revoked}
+	v := peerCredentialView{ID: c.ID, ServiceID: c.ServiceID, Operations: c.Operations, CreatedAt: c.CreatedAt, ExpiresAt: c.ExpiresAt, Revoked: c.Revoked}
+	if len(c.Operations) == 1 {
+		v.Operation = c.Operations[0]
+	}
+	return v
 }
 
 // peerAdminStore applies the admin routes' TLS rule and opens the store,
@@ -536,18 +556,26 @@ func (s *Server) issuePeerCredential(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		ExpiresAt time.Time `json:"expires_at"`
-		// Operation is the one operation the credential permits; absent,
-		// identity.redeem as before C6b.
-		Operation string `json:"operation"`
+		// Operations is the credential's list; Operation, the older form, a
+		// list of one. Neither given: identity.redeem as before C6b.
+		Operations []string `json:"operations"`
+		Operation  string   `json:"operation"`
 	}
 	if !decodeIdentity(r, w, &req) {
-		s.fail(w, http.StatusBadRequest, fmt.Errorf("body must be {\"expires_at\": RFC 3339 time, \"operation\": one of %s}", strings.Join(access.PeerOperations, ", ")))
+		s.fail(w, http.StatusBadRequest, fmt.Errorf("body must be {\"expires_at\": RFC 3339 time, \"operations\": a list of %s}", strings.Join(access.PeerOperations, ", ")))
 		return
 	}
-	if req.Operation == "" {
-		req.Operation = access.PeerOperationRedeem
+	ops := req.Operations
+	switch {
+	case req.Operations != nil && req.Operation != "":
+		s.fail(w, http.StatusBadRequest, fmt.Errorf("give operations or operation, not both"))
+		return
+	case req.Operations == nil && req.Operation != "":
+		ops = []string{req.Operation}
+	case req.Operations == nil:
+		ops = []string{access.PeerOperationRedeem}
 	}
-	cred, secret, err := db.IssuePeerCredential(accessActor(r), r.PathValue("service_id"), req.Operation, req.ExpiresAt)
+	cred, secret, err := db.IssuePeerCredential(accessActor(r), r.PathValue("service_id"), ops, req.ExpiresAt)
 	if err != nil {
 		status := http.StatusBadRequest
 		if errors.Is(err, access.ErrPeerCredentialLimit) {
@@ -563,6 +591,38 @@ func (s *Server) issuePeerCredential(w http.ResponseWriter, r *http.Request) {
 		Credential peerCredentialView `json:"credential"`
 		Secret     string             `json:"secret"`
 	}{toCredentialView(cred), secret})
+}
+
+// setPeerCredentialOperations replaces an active credential's list; the
+// secret is unchanged, so nothing changes where the peer keeps it.
+func (s *Server) setPeerCredentialOperations(w http.ResponseWriter, r *http.Request) {
+	db, ok := s.peerAdminStore(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Operations []string `json:"operations"`
+	}
+	if !decodeIdentity(r, w, &req) {
+		s.fail(w, http.StatusBadRequest, fmt.Errorf("body must be {\"operations\": a list of %s}", strings.Join(access.PeerOperations, ", ")))
+		return
+	}
+	before, after, err := db.SetPeerCredentialOperations(accessActor(r), r.PathValue("service_id"), r.PathValue("credential_id"), req.Operations)
+	switch {
+	case errors.Is(err, access.ErrPeerCredentialUnknown):
+		s.fail(w, http.StatusNotFound, err)
+		return
+	case errors.Is(err, access.ErrPeerCredentialLimit):
+		s.fail(w, http.StatusConflict, err)
+		return
+	case errors.Is(err, access.ErrInvalidRequest):
+		s.fail(w, http.StatusBadRequest, err)
+		return
+	case err != nil:
+		s.fail(w, http.StatusInternalServerError, fmt.Errorf("cannot change the peer credential's operations"))
+		return
+	}
+	s.ok(w, map[string]any{"id": r.PathValue("credential_id"), "operations_before": before, "operations": after})
 }
 
 func (s *Server) revokePeerCredential(w http.ResponseWriter, r *http.Request) {

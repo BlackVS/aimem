@@ -239,6 +239,7 @@ func (s *Server) Routes() []Route {
 		{"POST", "/v1/identity/peers/{service_id}/retirement", s.retireIdentityPeer, true},
 		{"GET", "/v1/identity/peers/{service_id}/credentials", s.listPeerCredentials, true},
 		{"POST", "/v1/identity/peers/{service_id}/credentials", s.issuePeerCredential, true},
+		{"PUT", "/v1/identity/peers/{service_id}/credentials/{credential_id}/operations", s.setPeerCredentialOperations, true},
 		{"DELETE", "/v1/identity/peers/{service_id}/credentials/{credential_id}", s.revokePeerCredential, true},
 		{"POST", "/v1/identity/peers/{service_id}/check", s.checkIdentityPeer, true},
 		{"POST", "/v1/identity/enrollments", s.issueEnrollment, true},
@@ -777,9 +778,9 @@ func (s *Server) authWrapper(token string, next http.Handler) http.Handler {
 			s.fail(w, http.StatusForbidden, fmt.Errorf("ordinary token is not authorized for this endpoint"))
 			return
 		}
-		// A peer credential reaches exactly the route shapes of its one
-		// operation: identity.v1 redemption, or the read scope's three reads
-		// (C6b). The handler then requires the path peer to be its own.
+		// A peer credential reaches exactly the route shapes of the
+		// operations on its list. The handler then requires the path peer
+		// to be its own.
 		if id.Role == "peer" && !peerRouteAllowed(r, id.Peer) {
 			switch wire {
 			case "proof":
@@ -791,8 +792,7 @@ func (s *Server) authWrapper(token string, next http.Handler) http.Handler {
 				s.teamOpRefuse(w, r, id.Peer, "peer_forbidden")
 				return
 			case "redeem", "read":
-				// Another operation's route: a peer credential reaches
-				// only the routes of the one operation it was issued for.
+				// A route whose operation is not on the credential's list.
 				s.identityRefuse(w, "peer_forbidden")
 				return
 			}
