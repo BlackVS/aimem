@@ -640,18 +640,33 @@ func (s *Server) pin(w http.ResponseWriter, r *http.Request) {
 // command or configuration changes it.
 var LocalDeadline = 30 * time.Second
 
+// CheckSocketFree reports whether another service answers on root's
+// socket. A socket file that nothing answers on (a killed service's) is
+// free. serve asks it before it opens any store, so a second serve leaves
+// the state root as it found it.
+func CheckSocketFree(root string) error {
+	sock := SocketPath(root)
+	if _, err := os.Stat(sock); err != nil {
+		return nil
+	}
+	c, err := net.DialTimeout("unix", sock, time.Second)
+	if err != nil {
+		return nil
+	}
+	c.Close()
+	return fmt.Errorf("another aimem is already serving on %s", sock)
+}
+
 // ListenAndServe serves on the Unix socket until the listener is closed.
 // It manages the clean-shutdown sentinel: removed while running, written on
 // graceful stop by the caller via WriteSentinel.
 func (s *Server) ListenAndServe(root string) (*http.Server, net.Listener, error) {
 	sock := SocketPath(root)
-	// A leftover socket from a dead process would block binding.
-	if _, err := os.Stat(sock); err == nil {
-		if _, derr := net.DialTimeout("unix", sock, time.Second); derr == nil {
-			return nil, nil, fmt.Errorf("another aimem is already serving on %s", sock)
-		}
-		os.Remove(sock)
+	if err := CheckSocketFree(root); err != nil {
+		return nil, nil, err
 	}
+	// A leftover socket from a dead process would block binding.
+	os.Remove(sock)
 	if _, err := os.Stat(SentinelPath(root)); errors.Is(err, os.ErrNotExist) {
 		s.log.Warn("no clean-shutdown sentinel: previous run may have crashed",
 			"state_root", root)

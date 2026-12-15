@@ -57,17 +57,24 @@ var version = "dev"
 func stateRoot() string { return adapter.StateRoot() }
 
 func main() {
-	if len(os.Args) < 2 {
+	if len(os.Args) < 2 || refusesArgs(os.Args[1], os.Args[2:]) {
 		usage()
 		os.Exit(2)
 	}
 	server.Version = version
 	process.Release = version
+	// Read before loadEnvFile: the opt-in counts only from this command's
+	// own environment, never from the saved environment file.
+	devAllow := os.Getenv(devMigrateEnv)
 	loadEnvFile()
 	// LLM call pacing persists across processes (a curate run inherits
 	// the spacing the previous run earned; health/TUI display it).
 	llmrate.SetStateDir(stateRoot())
 	cmd, args := os.Args[1], os.Args[2:]
+	if err := gateMigrations(cmd, devAllow); err != nil {
+		fmt.Fprintln(os.Stderr, "aimem:", err)
+		os.Exit(1)
+	}
 	var err error
 	switch cmd {
 	case "serve":
@@ -403,6 +410,10 @@ const mainUsage = `usage: aimem <command> [flags]
                              verdicts = review confirm / supersede / forget
 
 env: AIMEM_STATE_DIR overrides the state root
+     AIMEM_DEV_MIGRATE: the state root a build from source (version dev)
+       may migrate; without it such a build refuses to migrate a store.
+       Read only from the command's own environment, never from the
+       environment file
      AIMEM_SECRET_ENV: comma-separated env var names whose values are scrubbed
 `
 
@@ -416,6 +427,15 @@ func serve() error {
 	ring := server.NewLogRing(500)
 	log := slog.New(server.NewRingHandler(slog.NewJSONHandler(os.Stderr, nil), ring))
 	root := stateRoot()
+	// Nothing is opened before it is known that this serve will run: a
+	// second serve beside a running service, or a source build refused a
+	// migration, leaves every store as it found it.
+	if err := server.CheckSocketFree(root); err != nil {
+		return err
+	}
+	if err := refusePendingMigrations(root, store.MigrateGate); err != nil {
+		return err
+	}
 	reg, err := store.NewRegistry(root)
 	if err != nil {
 		return err
