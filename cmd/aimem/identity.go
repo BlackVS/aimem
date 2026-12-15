@@ -44,8 +44,9 @@ const identityUsage = `usage: aimem identity peer list                          
                                  [--replace OLD] [--expires 90d|RFC3339] [hub flags]
        aimem identity cred list SERVICE                            [hub flags]
        aimem identity cred issue|rotate SERVICE --expires 90d|RFC3339 --output FILE|-
-                                 [--operation identity.redeem|reservation.read|team.register|team.read|board.read|task.read]
-                                 [hub flags]
+                                 [--operation OP[,OP...]]  (OP: identity.redeem|reservation.read|team.register|
+                                  team.read|board.read|task.read|review.read)  [hub flags]
+       aimem identity cred operations --peer SERVICE --credential ID --operation OP[,OP...] [hub flags]
        aimem identity cred revoke --peer SERVICE --credential ID   [hub flags]
        aimem identity team list SERVICE                            [hub flags]
        aimem identity team enable|disable|grants --peer SERVICE (--team-name NAME | --team-id TEAM) [hub flags]
@@ -77,6 +78,7 @@ Examples, one per command:
   aimem identity cred list aicrew-example --hub https://hub.example.test:8443 --admin-token-file admin.token
   aimem identity cred issue aicrew-example --operation reservation.read --expires 90d --output reservation-read.secret --hub https://hub.example.test:8443 --admin-token-file admin.token
   aimem identity cred rotate aicrew-example --expires 90d --output redeem-2.secret --hub https://hub.example.test:8443 --admin-token-file admin.token
+  aimem identity cred operations --peer aicrew-example --credential 01a0e1f2-0000-7000-8000-000000000004 --operation identity.redeem,reservation.read --hub https://hub.example.test:8443 --admin-token-file admin.token
   aimem identity cred revoke --peer aicrew-example --credential 01a0e1f2-0000-7000-8000-000000000004 --hub https://hub.example.test:8443 --admin-token-file admin.token
   aimem identity team list aicrew-example --hub https://hub.example.test:8443 --admin-token-file admin.token
   aimem identity team create --peer aicrew-example --team-id 0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b --hub https://hub.example.test:8443 --admin-token-file admin.token
@@ -131,23 +133,39 @@ to aicrew's protected storage, then delete it.
 cred rotate issues the second credential only; after aicrew has switched to
 it, revoke the old one explicitly with cred revoke.
 
-A credential permits exactly one --operation: identity.redeem (the default),
-which redeems identity proofs; reservation.read, aicrew's read-only
-reservation scope; team.register, with which aicrewd names its own teams;
-team.read, with which aicrewd reads its own teams' grants, repositories and
-process pins; board.read, with which aicrewd reads the task state changes
-of its teams' granted projects; or task.read, with which aicrewd reads one
-task's text in those projects. At most two are active per peer and
-operation, and cred rotate counts only credentials of the named operation.`
+A credential permits the operations of its --operation list, one name or
+several separated by commas, each exactly as written here: identity.redeem
+(the default), which redeems identity proofs; reservation.read, aicrew's
+read-only reservation scope; team.register, with which aicrewd names its own
+teams; team.read, with which aicrewd reads its own teams' grants,
+repositories and process pins; board.read, with which aicrewd reads the task
+state changes of its teams' granted projects; task.read, with which aicrewd
+reads one task's text in those projects; or review.read, with which it reads
+the review records of one team. One credential may list all of them. At
+most two active credentials of a peer list any one operation. cred rotate
+replaces the one active credential whose list is the given list. cred
+operations replaces the list of an active credential and leaves its bearer
+as it is, so aicrew changes nothing.`
 
 type identityCred struct {
-	ID        string    `json:"id"`
-	ServiceID string    `json:"service_id"`
-	Operation string    `json:"operation"`
-	CreatedAt time.Time `json:"created_at"`
-	ExpiresAt time.Time `json:"expires_at"`
-	Revoked   bool      `json:"revoked"`
+	ID         string    `json:"id"`
+	ServiceID  string    `json:"service_id"`
+	Operations []string  `json:"operations"`
+	Operation  string    `json:"operation"` // an older hub's one operation
+	CreatedAt  time.Time `json:"created_at"`
+	ExpiresAt  time.Time `json:"expires_at"`
+	Revoked    bool      `json:"revoked"`
 }
+
+// ops is the credential's list; an older hub sends only its one operation.
+func (c identityCred) ops() []string {
+	if len(c.Operations) == 0 && c.Operation != "" {
+		return []string{c.Operation}
+	}
+	return c.Operations
+}
+
+func (c identityCred) opsText() string { return strings.Join(c.ops(), ",") }
 
 func (c identityCred) state(now time.Time) string {
 	switch {
@@ -243,7 +261,8 @@ func identityCmd(args []string) error {
 var identitySlots = map[string][]string{
 	"peer list": nil, "peer register": {"peer"}, "peer enable": {"peer"}, "peer disable": {"peer"}, "peer check": {"peer"}, "peer retire": {"peer"}, "peer provision": {"peer"},
 	"cred list": {"peer"}, "cred issue": {"peer"}, "cred rotate": {"peer"}, "cred revoke": {"peer", "credential"},
-	"team list": {"peer"}, "team create": {"peer", "team-id"}, "team enable": {"peer", "team-id"}, "team disable": {"peer", "team-id"},
+	"cred operations": {"peer", "credential"},
+	"team list":       {"peer"}, "team create": {"peer", "team-id"}, "team enable": {"peer", "team-id"}, "team disable": {"peer", "team-id"},
 	"team grants": {"peer", "team-id"}, "team grant": {"peer", "team-id", "project"}, "team revoke": {"peer", "team-id", "project"},
 	"team roles": {"peer", "team-id"}, "team role-set": {"peer", "team-id"}, "team role-clear": {"peer", "team-id"},
 }
@@ -336,6 +355,7 @@ func runIdentity(args []string, out io.Writer) error {
 	// Validate the command's own arguments before touching the network, the
 	// token file or the secret file.
 	var expiry time.Time
+	var ops []string
 	switch cmd {
 	case "peer register":
 		if *endpoint == "" || *trustDNS == (*trustPin != "") {
@@ -380,11 +400,21 @@ func runIdentity(args []string, out io.Writer) error {
 		if *output == "" && *secretFile == "" || *expires == "" {
 			return fmt.Errorf("%s needs --expires and --output", cmd)
 		}
-		if !slices.Contains(identityOperations, *operation) {
-			return fmt.Errorf("--operation must be one of %s", strings.Join(identityOperations, ", "))
+		var err error
+		if ops, err = parseOperationList(*operation); err != nil {
+			return err
+		}
+		if expiry, err = parseIdentityExpiry(*expires, time.Now()); err != nil {
+			return err
+		}
+	case "cred operations":
+		given := false
+		fs.Visit(func(f *flag.Flag) { given = given || f.Name == "operation" })
+		if !given {
+			return fmt.Errorf("cred operations needs --operation, the whole new list")
 		}
 		var err error
-		if expiry, err = parseIdentityExpiry(*expires, time.Now()); err != nil {
+		if ops, err = parseOperationList(*operation); err != nil {
 			return err
 		}
 	}
@@ -447,7 +477,9 @@ func runIdentity(args []string, out io.Writer) error {
 		if sink.toStdout() {
 			out = noticeOut
 		}
-		return c.credIssue(peer, *operation, expiry, sink, verb == "rotate", out)
+		return c.credIssue(peer, ops, expiry, sink, verb == "rotate", out)
+	case "cred operations":
+		return c.credOperations(peer, ent["credential"], ops, out)
 	case "cred revoke":
 		if err := c.credRevoke(peer, ent["credential"]); err != nil {
 			return err
@@ -499,6 +531,32 @@ var identityHubFlags = map[string]bool{"hub": true, "admin-token-file": true, "h
 
 // identityOperations are the operations a peer credential can be issued for.
 var identityOperations = []string{"identity.redeem", "reservation.read", "team.register", "team.read", "board.read", "task.read", "review.read"}
+
+// parseOperationList reads --operation: one name or a comma list, each name
+// exactly as the hub spells it, none twice. It returns the list in the
+// order of identityOperations, as the hub keeps it; a name it does not
+// know is refused without being repeated.
+func parseOperationList(value string) ([]string, error) {
+	names := strings.Split(value, ",")
+	seen := map[string]bool{}
+	for i, n := range names {
+		if !slices.Contains(identityOperations, n) {
+			return nil, fmt.Errorf("--operation must be one of %s, or a comma list of them written exactly so; entry %d of %d is not; nothing changed",
+				strings.Join(identityOperations, ", "), i+1, len(names))
+		}
+		if seen[n] {
+			return nil, fmt.Errorf("--operation: %s is listed twice; nothing changed", n)
+		}
+		seen[n] = true
+	}
+	var out []string
+	for _, op := range identityOperations {
+		if seen[op] {
+			out = append(out, op)
+		}
+	}
+	return out, nil
+}
 
 type identityTeam struct {
 	ProfileID string `json:"profile_id"`
@@ -989,7 +1047,7 @@ func (c *identityClient) creds(service string) ([]identityCred, error) {
 func printCreds(out io.Writer, creds []identityCred, now time.Time) {
 	for _, cr := range creds {
 		fmt.Fprintf(out, "  %s  %-7s  created %s  expires %s  %s\n", cr.ID, cr.state(now),
-			cr.CreatedAt.Format(time.RFC3339), cr.ExpiresAt.Format(time.RFC3339), cr.Operation)
+			cr.CreatedAt.Format(time.RFC3339), cr.ExpiresAt.Format(time.RFC3339), cr.opsText())
 	}
 }
 
@@ -1007,6 +1065,34 @@ func (c *identityClient) credList(service string, out io.Writer) error {
 	return nil
 }
 
+// credOperations replaces one active credential's list. The bearer does not
+// change, so nothing changes where the peer keeps it.
+func (c *identityClient) credOperations(service, id string, ops []string, out io.Writer) error {
+	var resp struct {
+		Before []string `json:"operations_before"`
+		After  []string `json:"operations"`
+	}
+	status, data, err := c.do("PUT", peerPath(service)+"/credentials/"+url.PathEscape(id)+"/operations", map[string]any{"operations": ops})
+	unknown := func(cause error) error {
+		return fmt.Errorf("%v; whether the list changed is unknown: read it with %s", cause, c.command("cred", "list", service))
+	}
+	switch {
+	case err != nil:
+		return unknown(err)
+	case status >= 500:
+		// A gateway's answer, or the hub's own: neither says the
+		// transaction did not commit.
+		return unknown(c.hubRefusal(status, data))
+	case status != http.StatusOK:
+		return fmt.Errorf("%v; the list was not changed", c.hubRefusal(status, data))
+	}
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return fmt.Errorf("the hub answered that it changed the list, but its answer is unreadable (%v): read the list with %s", err, c.command("cred", "list", service))
+	}
+	fmt.Fprintf(out, "credential %s of %s: operations %s -> %s; the bearer is unchanged\n", id, service, strings.Join(resp.Before, ","), strings.Join(resp.After, ","))
+	return nil
+}
+
 func (c *identityClient) credRevoke(service, id string) error {
 	return c.call("DELETE", peerPath(service)+"/credentials/"+url.PathEscape(id), nil, http.StatusOK, nil)
 }
@@ -1014,7 +1100,8 @@ func (c *identityClient) credRevoke(service, id string) error {
 // credIssue issues one credential for one operation and delivers its bearer
 // only to the reserved --output destination. With rotate it first requires
 // exactly one active credential of that operation and never revokes anything.
-func (c *identityClient) credIssue(service, operation string, expiry time.Time, sink *secretOutput, rotate bool, out io.Writer) error {
+func (c *identityClient) credIssue(service string, ops []string, expiry time.Time, sink *secretOutput, rotate bool, out io.Writer) error {
+	operation := strings.Join(ops, ",")
 	delivered := false
 	defer func() {
 		if !delivered {
@@ -1033,7 +1120,7 @@ func (c *identityClient) credIssue(service, operation string, expiry time.Time, 
 	now := time.Now()
 	for _, cr := range before {
 		known[cr.ID] = true
-		if cr.state(now) == "active" && cr.Operation == operation {
+		if cr.state(now) == "active" && slices.Equal(cr.ops(), ops) {
 			old = append(old, cr)
 		}
 	}
@@ -1047,12 +1134,12 @@ func (c *identityClient) credIssue(service, operation string, expiry time.Time, 
 				service, operation, c.command("cred", "revoke", "--peer", service, "--credential", old[0].ID))
 		}
 	}
-	cred, err := c.issueOne(service, operation, expiry, sink, known, out)
+	cred, err := c.issueOne(service, ops, expiry, sink, known, out)
 	if err != nil {
 		return err
 	}
 	delivered = true
-	fmt.Fprintf(out, "issued credential %s (%s) for %s, expiring %s\n", cred.ID, cred.Operation, service, cred.ExpiresAt.Format(time.RFC3339))
+	fmt.Fprintf(out, "issued credential %s (%s) for %s, expiring %s\n", cred.ID, cred.opsText(), service, cred.ExpiresAt.Format(time.RFC3339))
 	if sink.toStdout() {
 		fmt.Fprintln(out, "the bearer was written once to standard output")
 	} else {
@@ -1067,8 +1154,13 @@ func (c *identityClient) credIssue(service, operation string, expiry time.Time, 
 // issueOne requests one credential and writes its bearer to sink. known
 // holds the credential IDs that existed before the request, for the report
 // of an unknown outcome; a bearer that cannot be written is revoked.
-func (c *identityClient) issueOne(service, operation string, expiry time.Time, sink *secretOutput, known map[string]bool, out io.Writer) (identityCred, error) {
-	status, data, err := c.do("POST", peerPath(service)+"/credentials", map[string]any{"expires_at": expiry.UTC().Format(time.RFC3339), "operation": operation})
+func (c *identityClient) issueOne(service string, ops []string, expiry time.Time, sink *secretOutput, known map[string]bool, out io.Writer) (identityCred, error) {
+	body := map[string]any{"expires_at": expiry.UTC().Format(time.RFC3339), "operations": ops}
+	if len(ops) == 1 {
+		// The older form, which every hub takes.
+		body = map[string]any{"expires_at": expiry.UTC().Format(time.RFC3339), "operation": ops[0]}
+	}
+	status, data, err := c.do("POST", peerPath(service)+"/credentials", body)
 	switch {
 	case err != nil || status >= 500:
 		cause := err
@@ -1133,7 +1225,7 @@ func (c *identityClient) unknownOutcome(service string, known map[string]bool, c
 	}
 	fmt.Fprintf(out, "unrevoked credentials of %s that did not exist before the request:\n", service)
 	for _, cr := range candidates {
-		fmt.Fprintf(out, "  %s  created %s  expires %s (hub time)  %s\n", cr.ID, cr.CreatedAt.Format(time.RFC3339), cr.ExpiresAt.Format(time.RFC3339), cr.Operation)
+		fmt.Fprintf(out, "  %s  created %s  expires %s (hub time)  %s\n", cr.ID, cr.CreatedAt.Format(time.RFC3339), cr.ExpiresAt.Format(time.RFC3339), cr.opsText())
 	}
 	fmt.Fprintln(out, "if no other operator issued a credential in this window, these bearers were never delivered: revoke each with")
 	for _, cr := range candidates {

@@ -29,7 +29,7 @@ func TestSchema3MigrationPreservesStandaloneAccess(t *testing.T) {
 	}
 	// Reconstruct a populated schema 2 database; its users, grants and token
 	// must survive the additive migration.
-	if _, err := s.db.Exec(dropIdentitySchema4 + `DROP TABLE team_profile_grants;
+	if _, err := s.db.Exec(backToSchema12 + dropIdentitySchema4 + `DROP TABLE team_profile_grants;
 DROP TABLE team_access_profiles;
 DROP TABLE hub_identity;
 DROP TABLE team_role_takings; DROP TABLE team_roles; ALTER TABLE users DROP COLUMN may_take_roles; ALTER TABLE grants DROP COLUMN access; PRAGMA user_version=2;`); err != nil {

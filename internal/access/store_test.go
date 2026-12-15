@@ -191,3 +191,24 @@ func TestReopenAndFailClosed(t *testing.T) {
 		t.Fatal("corrupt access store replaced")
 	}
 }
+
+// backToSchema12 puts the peer credential tables back in their schema-12
+// shape, one operation column per credential, so that a test can take a
+// store further back and migrate it forward through schema 13.
+const backToSchema12 = `
+CREATE TABLE c12(
+ id TEXT PRIMARY KEY,
+ service_id TEXT NOT NULL REFERENCES identity_peers(service_id),
+ digest TEXT NOT NULL UNIQUE,
+ created_at INTEGER NOT NULL,
+ expires_at INTEGER NOT NULL,
+ revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1)),
+ operation TEXT NOT NULL DEFAULT 'identity.redeem'
+  CHECK(operation IN ('identity.redeem','reservation.read','team.register','team.read','board.read','task.read','review.read'))
+);
+INSERT INTO c12 SELECT c.id,c.service_id,c.digest,c.created_at,c.expires_at,c.revoked,
+ (SELECT min(o.operation) FROM identity_peer_credential_operations o WHERE o.credential_id=c.id) FROM identity_peer_credentials c;
+DROP TABLE identity_peer_credential_operations;
+DROP TABLE identity_peer_credentials;
+ALTER TABLE c12 RENAME TO identity_peer_credentials;
+`

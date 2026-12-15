@@ -44,7 +44,7 @@ func (s *Server) teamPeer(w http.ResponseWriter, r *http.Request) (access.PeerId
 		code = "unsupported_version"
 	case !peerRouteAllowed(r, id.Peer), r.PathValue("service_id") != id.Peer.ServiceID:
 		code = "peer_forbidden"
-	case !s.readLimiter().allow(id.Peer.CredentialID):
+	case !s.readLimiter().allow(peerReadKey(r, id.Peer)):
 		code = "rate_limited"
 	}
 	if code != "" {

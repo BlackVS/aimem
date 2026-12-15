@@ -307,7 +307,7 @@ func (s *Store) RegisterTeam(actor string, peer PeerIdentity, teamID, name strin
 	}
 	defer tx.Rollback()
 	err = func() error {
-		if err := peerStillValid(tx, peer, s.now()); err != nil {
+		if err := peerStillValid(tx, peer, PeerOperationTeamRegister, s.now()); err != nil {
 			return err
 		}
 		var others int

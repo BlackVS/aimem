@@ -13,6 +13,29 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Changed
+
+- A peer credential carries a list of operations instead of one, so the
+  team service can work with one credential per hub instead of seven. It
+  reaches only the routes of the operations on its list, as before; an
+  existing credential is a list of its one operation and keeps working
+  unchanged. `aimem identity cred issue|rotate --operation` takes a comma
+  list, and the new `aimem identity cred operations` replaces the list of
+  an active credential without changing its bearer, so an operation added
+  later needs no new file on the team service's host. Each operation of a
+  credential keeps its own read budget of 60 a minute. The list shows in
+  `cred list` and in the API's `operations`; the API's `operation` stays
+  for one release, empty for a longer list. `aimem identity peer
+  provision` still writes one file per operation.
+
+### Upgrade notes
+
+- **The access schema moves from 12 to 13, one way.** Each peer
+  credential's operation moves into its list; its ID, bearer, times and
+  state are kept. After the upgrade an older hub binary refuses to open
+  the access store, so the way back is the state copy the installer
+  makes.
+
 ## [0.23.0] — 2026-12-15
 
 A typed task size and the team service's gate inputs, a document-sync
@@ -20,7 +43,8 @@ fix, and an SQLite update. A task gets a typed size (XS to XL, or not
 set) that only triage sets; the team service's peer reads carry it and
 each granted project's review gates record. A tracked shared document
 now moves automatically only in a checkout that has the documents branch
-checked out. **The project stores move from schema 28 to 29, one way**:
+checked out; the handoff still moves on any branch, and the documents
+move as before when git gives no answer about the branch. **The project stores move from schema 28 to 29, one way**:
 after the upgrade an older hub binary starts but does not open them
 (below), so the way back is the state copy the installer makes. The
 access schema stays at 12 and `messages.db` at 8. Upgrade the hubs
@@ -95,8 +119,9 @@ upgrading a hub.
 ### Changed
 
 - The SQLite driver `modernc.org/sqlite` moves from 1.62.0 to 1.64.0
-  (#450). The stores it writes keep their schemas; a store written by
-  v0.22.0 was opened, read and written by the new build unchanged.
+  (#450). The driver update alone changes no schema (the release moves
+  the project stores to schema 29 for the size, above); a store written
+  by v0.22.0 was opened, read and written by the new build unchanged.
 
 ### Upgrade notes
 

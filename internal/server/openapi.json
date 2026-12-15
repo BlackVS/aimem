@@ -2948,7 +2948,7 @@
         ],
         "responses": {
           "200": {
-            "description": "{credentials: [{id, service_id, operation, created_at, expires_at, revoked}]}"
+            "description": "{credentials: [{id, service_id, operations, operation, created_at, expires_at, revoked}]}; operations is the credential's list in a fixed order; operation is its one name, or empty for a longer list (kept for one release)"
           },
           "403": {
             "description": "Refusal envelope {code, message, retryable, next_action, correlation_id}; never contains a secret"
@@ -2957,7 +2957,7 @@
       },
       "post": {
         "summary": "Issue a peer credential; the bearer is shown once",
-        "description": "aimem_peer_ plus 256 random bits for one operation (identity.redeem by default, or reservation.read for aicrew's read scope), stored as a digest, at most 366 days, at most two active per peer and operation, audited. The response is no-store and is never shown again. Requires TLS terminated by this hub: plain HTTP, a TLS-terminating proxy and the unix socket are refused with tls_required, and forwarded headers never count. Not exposed as an MCP tool.",
+        "description": "aimem_peer_ plus 256 random bits for a list of operations (identity.redeem when none is given), stored as a digest, at most 366 days, at most two active credentials of the peer listing any one operation, audited as identity_peer.credential.issue.<the names joined by +>. The response is no-store and is never shown again. Requires TLS terminated by this hub: plain HTTP, a TLS-terminating proxy and the unix socket are refused with tls_required, and forwarded headers never count. Not exposed as an MCP tool.",
         "x-role": "admin",
         "x-requires-tls": true,
         "parameters": [
@@ -2985,6 +2985,24 @@
                     "type": "string",
                     "format": "date-time"
                   },
+                  "operations": {
+                    "type": "array",
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "identity.redeem",
+                        "reservation.read",
+                        "team.register",
+                        "team.read",
+                        "board.read",
+                        "task.read",
+                        "review.read"
+                      ]
+                    },
+                    "description": "The operations the credential permits; it reaches only the routes of these. Names are matched exactly; an empty list, an unknown or repeated name is refused with 400. Not given together with a non-empty operation; null is as absent."
+                  },
                   "operation": {
                     "type": "string",
                     "enum": [
@@ -2996,8 +3014,7 @@
                       "task.read",
                       "review.read"
                     ],
-                    "default": "identity.redeem",
-                    "description": "The one operation the credential permits: identity.v1 redemption, aicrew's read scope, team.register, team.read, board.read (the board feed), task.read (one task's text) or review.read (the review records of one team). A credential never permits two."
+                    "description": "The older form: a list of one. An empty string is as absent. Given with a value together with a list in operations, 400; with neither, identity.redeem."
                   }
                 }
               }
@@ -3009,13 +3026,13 @@
             "description": "{credential, secret}"
           },
           "400": {
-            "description": "Invalid expiry or peer"
+            "description": "Invalid expiry, peer or list of operations, or both operations and operation given"
           },
           "403": {
             "description": "Refusal envelope {code, message, retryable, next_action, correlation_id}; never contains a secret"
           },
           "409": {
-            "description": "The peer already has two active credentials"
+            "description": "An operation on the list already has two active credentials of this peer"
           }
         }
       }
@@ -3053,6 +3070,83 @@
           },
           "404": {
             "description": "No such credential for this peer"
+          }
+        }
+      }
+    },
+    "/v1/identity/peers/{service_id}/credentials/{credential_id}/operations": {
+      "put": {
+        "summary": "Replace a peer credential's list of operations",
+        "description": "Replaces the list of one active credential of this peer in one transaction; the secret is unchanged. A credential that is revoked, expired or of another peer is not found. Audited as identity_peer.credential.operations with the list before and after. Requires TLS terminated by this hub: plain HTTP, a TLS-terminating proxy and the unix socket are refused with tls_required, and forwarded headers never count. Not exposed as an MCP tool.",
+        "x-role": "admin",
+        "x-requires-tls": true,
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "credential_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "operations"
+                ],
+                "properties": {
+                  "operations": {
+                    "type": "array",
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "identity.redeem",
+                        "reservation.read",
+                        "team.register",
+                        "team.read",
+                        "board.read",
+                        "task.read",
+                        "review.read"
+                      ]
+                    },
+                    "description": "The new list; names are matched exactly."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{id, operations_before, operations}"
+          },
+          "400": {
+            "description": "An empty list, an unknown or repeated name, or a disabled peer"
+          },
+          "403": {
+            "description": "Refusal envelope {code, message, retryable, next_action, correlation_id}; never contains a secret"
+          },
+          "404": {
+            "description": "No such active credential for this peer"
+          },
+          "409": {
+            "description": "An operation on the list already has two other active credentials of this peer"
           }
         }
       }

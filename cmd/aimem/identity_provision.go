@@ -230,7 +230,7 @@ func (c *identityClient) peerProvision(req provisionRequest, out io.Writer) erro
 		known[cr.ID] = true
 	}
 	for i, p := range todo {
-		cred, err := c.issueOne(req.service, p.operation, req.expiry, p.sink, known, out)
+		cred, err := c.issueOne(req.service, []string{p.operation}, req.expiry, p.sink, known, out)
 		if err != nil {
 			for _, rest := range todo[i:] {
 				rest.sink.abandon()
@@ -238,7 +238,7 @@ func (c *identityClient) peerProvision(req provisionRequest, out io.Writer) erro
 			return fmt.Errorf("%s: %v; the files written so far are kept, and running the same command again issues only what is missing", p.path, err)
 		}
 		known[cred.ID] = true
-		fmt.Fprintf(out, "issued %s credential %s into %s, expiring %s\n", cred.Operation, cred.ID, p.path, cred.ExpiresAt.Format(time.RFC3339))
+		fmt.Fprintf(out, "issued %s credential %s into %s, expiring %s\n", cred.opsText(), cred.ID, p.path, cred.ExpiresAt.Format(time.RFC3339))
 	}
 	// A kept file is not read; the hub's list says whether a credential of
 	// its operation is still active.
@@ -246,8 +246,10 @@ func (c *identityClient) peerProvision(req provisionRequest, out io.Writer) erro
 	creds, credsErr := c.creds(req.service)
 	now := time.Now()
 	for _, cr := range creds {
-		if cr.state(now) == "active" {
-			active[cr.Operation] = true
+		// A file holds a credential of its one operation; a credential with
+		// a longer list does not stand in for it.
+		if ops := cr.ops(); cr.state(now) == "active" && len(ops) == 1 {
+			active[ops[0]] = true
 		}
 	}
 	if credsErr != nil && len(kept) > 0 {

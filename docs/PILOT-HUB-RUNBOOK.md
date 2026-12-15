@@ -222,7 +222,21 @@ credentials of aicrew-example:
   01a0…-…  active   created …  expires …  team.read
 ```
 
-**Rotation:** `aimem identity cred rotate ... --operation ...` issues the second credential of that operation. After aicrew has switched to it, revoke the old one with `aimem identity cred revoke --peer aicrew-example --credential CREDENTIAL_ID $HUB`. `--output -` writes a bearer to standard output for a pipe into aicrew's own command instead of a file; it is refused when standard output is a terminal.
+**One credential for several operations:** a credential can instead list several operations, separated by commas, so that aicrew keeps one file instead of seven:
+
+```sh
+aimem identity cred issue aicrew-example --operation identity.redeem,reservation.read,team.register,team.read,board.read,task.read,review.read --expires 90d --output aicrew-peer.token $HUB
+```
+
+An operation added later is a change of the list, not a new credential. The bearer stays the same, so nothing changes on aicrew's side. Give the whole new list:
+
+```sh
+aimem identity cred operations --peer aicrew-example --credential CREDENTIAL_ID --operation identity.redeem,reservation.read $HUB
+```
+
+`aimem identity peer provision` still writes one file per operation in this release.
+
+**Rotation:** `aimem identity cred rotate ... --operation ...` issues the second credential with that operation or list. After aicrew has switched to it, revoke the old one with `aimem identity cred revoke --peer aicrew-example --credential CREDENTIAL_ID $HUB`. `--output -` writes a bearer to standard output for a pipe into aicrew's own command instead of a file; it is refused when standard output is a terminal.
 
 ## 5. The team's access profile and its grant
 

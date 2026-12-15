@@ -28,7 +28,8 @@ import (
 // its creator and stored only as a SHA-256 digest; audit subjects carry IDs,
 // never secrets.
 
-// The operations a peer credential permits: exactly one each (D6-3a).
+// The operations a peer credential can permit. A credential carries a list
+// of them; it reaches only the routes of the operations on its list.
 const (
 	PeerOperationRedeem          = "identity.redeem"
 	PeerOperationReservationRead = "reservation.read"
@@ -61,20 +62,22 @@ const (
 )
 
 var (
-	ErrInvalidRequest       = errors.New("invalid_request")
-	ErrCredentialScope      = errors.New("credential_scope_forbidden")
-	ErrPeerUnknown          = errors.New("peer_unknown")
-	ErrPeerUnauthenticated  = errors.New("peer_unauthenticated")
-	ErrPeerForbidden        = errors.New("peer_forbidden")
-	ErrPeerEnabled          = errors.New("identity peer is enabled; disable it before retiring it")
-	ErrPeerCredentialLimit  = errors.New("peer already has the maximum number of active credentials")
-	ErrProofInvalid         = errors.New("proof_invalid")
-	ErrCredentialInactive   = errors.New("credential_inactive")
-	ErrIdempotencyConflict  = errors.New("idempotency_conflict")
-	ErrRateLimited          = errors.New("rate_limited")
-	identityIDPattern       = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
-	identityRequestKeyShape = regexp.MustCompile(`^k1_[A-Za-z0-9_-]{43}$`)
-	identityReceiptShape    = regexp.MustCompile(`^amr1_[A-Za-z0-9_-]{43}$`)
+	ErrInvalidRequest        = errors.New("invalid_request")
+	ErrCredentialScope       = errors.New("credential_scope_forbidden")
+	ErrPeerUnknown           = errors.New("peer_unknown")
+	ErrPeerUnauthenticated   = errors.New("peer_unauthenticated")
+	ErrPeerForbidden         = errors.New("peer_forbidden")
+	ErrPeerEnabled           = errors.New("identity peer is enabled; disable it before retiring it")
+	ErrPeerCredentialLimit   = errors.New("peer already has the maximum number of active credentials")
+	ErrPeerCredentialUnknown = errors.New("unknown peer credential")
+	ErrPeerDisabled          = errors.New("identity peer is disabled")
+	ErrProofInvalid          = errors.New("proof_invalid")
+	ErrCredentialInactive    = errors.New("credential_inactive")
+	ErrIdempotencyConflict   = errors.New("idempotency_conflict")
+	ErrRateLimited           = errors.New("rate_limited")
+	identityIDPattern        = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+	identityRequestKeyShape  = regexp.MustCompile(`^k1_[A-Za-z0-9_-]{43}$`)
+	identityReceiptShape     = regexp.MustCompile(`^amr1_[A-Za-z0-9_-]{43}$`)
 )
 
 type IdentityPeer struct {
@@ -87,20 +90,53 @@ type IdentityPeer struct {
 }
 
 type PeerCredential struct {
-	ID        string
-	ServiceID string
-	Operation string
-	CreatedAt time.Time
-	ExpiresAt time.Time
-	Revoked   bool
+	ID         string
+	ServiceID  string
+	Operations []string // in PeerOperations order, never empty
+	CreatedAt  time.Time
+	ExpiresAt  time.Time
+	Revoked    bool
 }
 
 // PeerIdentity is what an authenticated peer bearer proves: one registered
-// service, through one credential, for the one operation it permits.
+// service, through one credential, for the operations on its list as they
+// stood when it was authenticated.
 type PeerIdentity struct {
 	ServiceID    string
 	CredentialID string
-	Operation    string
+	Operations   []string
+}
+
+// Permits reports whether the credential's list holds the operation.
+func (p PeerIdentity) Permits(operation string) bool {
+	return slices.Contains(p.Operations, operation)
+}
+
+// PeerOperationList checks an operator's list of operation names and returns
+// it in PeerOperations order. A name is matched exactly; an empty list, an
+// unknown or repeated name is refused, and the refusal never repeats a name
+// it did not recognise.
+func PeerOperationList(names []string) ([]string, error) {
+	if len(names) == 0 {
+		return nil, fmt.Errorf("%w: the list of operations is empty; give one or more of %s", ErrInvalidRequest, strings.Join(PeerOperations, ", "))
+	}
+	seen := map[string]bool{}
+	for i, n := range names {
+		if !slices.Contains(PeerOperations, n) {
+			return nil, fmt.Errorf("%w: operation %d of %d is not one of %s (names are matched exactly)", ErrInvalidRequest, i+1, len(names), strings.Join(PeerOperations, ", "))
+		}
+		if seen[n] {
+			return nil, fmt.Errorf("%w: operation %s is listed twice", ErrInvalidRequest, n)
+		}
+		seen[n] = true
+	}
+	var out []string
+	for _, op := range PeerOperations {
+		if seen[op] {
+			out = append(out, op)
+		}
+	}
+	return out, nil
 }
 
 type ProofRequest struct {
@@ -289,14 +325,15 @@ func (s *Store) RetireIdentityPeer(actor, serviceID string) (PeerRetirement, err
 	return r, nil
 }
 
-// IssuePeerCredential mints one peer bearer for one operation, shown only in
-// this return value. A lost response is recovered by revoking the
+// IssuePeerCredential mints one peer bearer for a list of operations, shown
+// only in this return value. A lost response is recovered by revoking the
 // unconfirmed credential (its metadata is listed) and issuing another; the
 // secret is never shown again.
-func (s *Store) IssuePeerCredential(actor, serviceID, operation string, expires time.Time) (PeerCredential, string, error) {
+func (s *Store) IssuePeerCredential(actor, serviceID string, operations []string, expires time.Time) (PeerCredential, string, error) {
 	now := s.now()
-	if !slices.Contains(PeerOperations, operation) {
-		return PeerCredential{}, "", fmt.Errorf("%w: operation must be one of %s", ErrInvalidRequest, strings.Join(PeerOperations, ", "))
+	ops, err := PeerOperationList(operations)
+	if err != nil {
+		return PeerCredential{}, "", err
 	}
 	if !expires.After(now) || expires.After(now.Add(peerCredentialMaxLife)) {
 		return PeerCredential{}, "", fmt.Errorf("%w: expiry must be in the future and within 366 days", ErrInvalidRequest)
@@ -306,32 +343,145 @@ func (s *Store) IssuePeerCredential(actor, serviceID, operation string, expires 
 		return PeerCredential{}, "", err
 	}
 	secret := peerCredentialPrefix + hex.EncodeToString(random[:])
-	c := PeerCredential{ID: uuidv7.New(), ServiceID: serviceID, Operation: operation,
+	c := PeerCredential{ID: uuidv7.New(), ServiceID: serviceID, Operations: ops,
 		CreatedAt: now.UTC().Truncate(time.Second), ExpiresAt: expires.UTC().Truncate(time.Second)}
-	err := s.change(actor, "identity_peer.credential.issue."+operation, c.ID, func(tx *sql.Tx) error {
+	err = s.change(actor, "identity_peer.credential.issue."+strings.Join(ops, "+"), c.ID, func(tx *sql.Tx) error {
 		var disabled bool
 		if err := tx.QueryRow("SELECT disabled FROM identity_peers WHERE service_id=?", serviceID).Scan(&disabled); err != nil {
 			return fmt.Errorf("unknown identity peer: %w", err)
 		}
 		if disabled {
-			return fmt.Errorf("identity peer is disabled")
+			return ErrPeerDisabled
 		}
-		var active int
-		if err := tx.QueryRow("SELECT count(*) FROM identity_peer_credentials WHERE service_id=? AND operation=? AND revoked=0 AND expires_at>?",
-			serviceID, operation, s.now().Unix()).Scan(&active); err != nil {
+		if err := peerOperationsHaveRoom(tx, serviceID, "", ops, s.now()); err != nil {
 			return err
 		}
-		if active >= peerCredentialMaxActive {
-			return ErrPeerCredentialLimit
+		if _, err := tx.Exec("INSERT INTO identity_peer_credentials(id,service_id,digest,created_at,expires_at) VALUES(?,?,?,?,?)",
+			c.ID, serviceID, digestHex(secret), c.CreatedAt.Unix(), c.ExpiresAt.Unix()); err != nil {
+			return err
 		}
-		_, err := tx.Exec("INSERT INTO identity_peer_credentials(id,service_id,operation,digest,created_at,expires_at) VALUES(?,?,?,?,?,?)",
-			c.ID, serviceID, operation, digestHex(secret), c.CreatedAt.Unix(), c.ExpiresAt.Unix())
-		return err
+		return insertPeerOperations(tx, c.ID, ops)
 	})
 	if err != nil {
 		return PeerCredential{}, "", err
 	}
 	return c, secret, nil
+}
+
+// peerOperationsHaveRoom refuses a list that would give an operation a third
+// active credential of the service; except names the credential whose list
+// is being replaced.
+func peerOperationsHaveRoom(tx *sql.Tx, serviceID, except string, ops []string, now time.Time) error {
+	for _, op := range ops {
+		var active int
+		if err := tx.QueryRow(`SELECT count(*) FROM identity_peer_credentials c JOIN identity_peer_credential_operations o ON o.credential_id=c.id
+WHERE c.service_id=? AND o.operation=? AND c.id<>? AND c.revoked=0 AND c.expires_at>?`, serviceID, op, except, now.Unix()).Scan(&active); err != nil {
+			return err
+		}
+		if active >= peerCredentialMaxActive {
+			return fmt.Errorf("%w: %s already has %d active credentials", ErrPeerCredentialLimit, op, active)
+		}
+	}
+	return nil
+}
+
+func insertPeerOperations(tx *sql.Tx, credentialID string, ops []string) error {
+	for _, op := range ops {
+		if _, err := tx.Exec("INSERT INTO identity_peer_credential_operations(credential_id,operation) VALUES(?,?)", credentialID, op); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetPeerCredentialOperations replaces an active credential's list in one
+// transaction; the secret is unchanged. It returns the list before and
+// after. A credential of another peer, or one revoked or expired, is
+// unknown here.
+func (s *Store) SetPeerCredentialOperations(actor, serviceID, id string, operations []string) (before, after []string, err error) {
+	ops, err := PeerOperationList(operations)
+	if err != nil {
+		return nil, nil, err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+	now := s.now()
+	var n int
+	if err := tx.QueryRow("SELECT count(*) FROM identity_peer_credentials WHERE id=? AND service_id=? AND revoked=0 AND expires_at>?",
+		id, serviceID, now.Unix()).Scan(&n); err != nil {
+		return nil, nil, err
+	}
+	if n != 1 {
+		return nil, nil, ErrPeerCredentialUnknown
+	}
+	// As issue does: a list widened while the peer is disabled would take
+	// effect unseen when the peer is enabled again.
+	var disabled bool
+	if err := tx.QueryRow("SELECT disabled FROM identity_peers WHERE service_id=?", serviceID).Scan(&disabled); err != nil {
+		return nil, nil, err
+	}
+	if disabled {
+		return nil, nil, ErrPeerDisabled
+	}
+	if before, err = peerOperationsOf(tx, id); err != nil {
+		return nil, nil, err
+	}
+	if err := peerOperationsHaveRoom(tx, serviceID, id, ops, now); err != nil {
+		return nil, nil, err
+	}
+	if _, err := tx.Exec("DELETE FROM identity_peer_credential_operations WHERE credential_id=?", id); err != nil {
+		return nil, nil, err
+	}
+	if err := insertPeerOperations(tx, id, ops); err != nil {
+		return nil, nil, err
+	}
+	subject := fmt.Sprintf("%s from=%s to=%s", id, strings.Join(before, "+"), strings.Join(ops, "+"))
+	if err := audit(tx, actor, "identity_peer.credential.operations", subject); err != nil {
+		return nil, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	return before, ops, nil
+}
+
+type rowQuerier interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+}
+
+// peerOperationsOf reads one credential's list in PeerOperations order.
+func peerOperationsOf(q rowQuerier, id string) ([]string, error) {
+	rows, err := q.Query("SELECT operation FROM identity_peer_credential_operations WHERE credential_id=?", id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var op string
+		if err := rows.Scan(&op); err != nil {
+			return nil, err
+		}
+		names = append(names, op)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return canonicalOperations(names), nil
+}
+
+// canonicalOperations orders stored names as PeerOperations lists them.
+func canonicalOperations(names []string) []string {
+	var out []string
+	for _, op := range PeerOperations {
+		if slices.Contains(names, op) {
+			out = append(out, op)
+		}
+	}
+	return out
 }
 
 // RevokePeerCredential affects only that credential of that peer and is
@@ -343,7 +493,7 @@ func (s *Store) RevokePeerCredential(actor, serviceID, id string) error {
 			return err
 		}
 		if n != 1 {
-			return fmt.Errorf("unknown peer credential")
+			return ErrPeerCredentialUnknown
 		}
 		_, err := tx.Exec("UPDATE identity_peer_credentials SET revoked=1 WHERE id=?", id)
 		return err
@@ -378,7 +528,9 @@ func (s *Store) ListIdentityPeers() ([]IdentityPeer, error) {
 // ListPeerCredentials returns metadata only, for lost-response recovery and
 // rotation; no digest or secret is exposed.
 func (s *Store) ListPeerCredentials(serviceID string) ([]PeerCredential, error) {
-	rows, err := s.db.Query("SELECT id,service_id,operation,created_at,expires_at,revoked FROM identity_peer_credentials WHERE service_id=? ORDER BY id", serviceID)
+	rows, err := s.db.Query(`SELECT c.id,c.service_id,group_concat(o.operation),c.created_at,c.expires_at,c.revoked
+FROM identity_peer_credentials c JOIN identity_peer_credential_operations o ON o.credential_id=c.id
+WHERE c.service_id=? GROUP BY c.id ORDER BY c.id`, serviceID)
 	if err != nil {
 		return nil, err
 	}
@@ -387,9 +539,11 @@ func (s *Store) ListPeerCredentials(serviceID string) ([]PeerCredential, error) 
 	for rows.Next() {
 		var c PeerCredential
 		var created, expires int64
-		if err := rows.Scan(&c.ID, &c.ServiceID, &c.Operation, &created, &expires, &c.Revoked); err != nil {
+		var ops string
+		if err := rows.Scan(&c.ID, &c.ServiceID, &ops, &created, &expires, &c.Revoked); err != nil {
 			return nil, err
 		}
+		c.Operations = canonicalOperations(strings.Split(ops, ","))
 		c.CreatedAt, c.ExpiresAt = time.Unix(created, 0).UTC(), time.Unix(expires, 0).UTC()
 		out = append(out, c)
 	}
@@ -401,15 +555,23 @@ func (s *Store) lookupPeer(ctx context.Context, secret string) (PeerIdentity, er
 		return PeerIdentity{}, ErrPeerUnauthenticated
 	}
 	var id PeerIdentity
-	err := s.db.QueryRowContext(ctx, `SELECT p.service_id,c.id,c.operation FROM identity_peer_credentials c
+	var ops string
+	// A credential without a row in its list matches nothing here.
+	err := s.db.QueryRowContext(ctx, `SELECT p.service_id,c.id,group_concat(o.operation) FROM identity_peer_credentials c
+JOIN identity_peer_credential_operations o ON o.credential_id=c.id
 JOIN identity_peers p ON p.service_id=c.service_id
 JOIN hub_identity h ON h.id=p.hub_id
-WHERE c.digest=? AND c.revoked=0 AND c.expires_at>? AND p.disabled=0 AND p.operation=?`,
-		digestHex(secret), s.now().Unix(), PeerOperationRedeem).Scan(&id.ServiceID, &id.CredentialID, &id.Operation)
+WHERE c.digest=? AND c.revoked=0 AND c.expires_at>? AND p.disabled=0 AND p.operation=?
+GROUP BY c.id`,
+		digestHex(secret), s.now().Unix(), PeerOperationRedeem).Scan(&id.ServiceID, &id.CredentialID, &ops)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PeerIdentity{}, ErrPeerUnauthenticated
 	}
-	return id, err
+	if err != nil {
+		return PeerIdentity{}, err
+	}
+	id.Operations = canonicalOperations(strings.Split(ops, ","))
+	return id, nil
 }
 
 // AuthenticatePeer checks a presented peer bearer. Expired, revoked and
@@ -424,13 +586,17 @@ func (s *Store) AuthenticatePeerContext(ctx context.Context, secret string) (Pee
 	return s.lookupPeer(ctx, secret)
 }
 
-func peerStillValid(tx *sql.Tx, p PeerIdentity, now time.Time) error {
+// peerStillValid re-checks, inside a write's transaction, that the
+// credential is still active and still lists the operation the write uses:
+// a list changed after authentication is seen here.
+func peerStillValid(tx *sql.Tx, p PeerIdentity, operation string, now time.Time) error {
 	var n int
 	err := tx.QueryRow(`SELECT count(*) FROM identity_peer_credentials c
+JOIN identity_peer_credential_operations o ON o.credential_id=c.id AND o.operation=?
 JOIN identity_peers p ON p.service_id=c.service_id
 JOIN hub_identity h ON h.id=p.hub_id
-WHERE c.id=? AND c.service_id=? AND c.operation=? AND c.revoked=0 AND c.expires_at>? AND p.disabled=0 AND p.operation=?`,
-		p.CredentialID, p.ServiceID, p.Operation, now.Unix(), PeerOperationRedeem).Scan(&n)
+WHERE c.id=? AND c.service_id=? AND c.revoked=0 AND c.expires_at>? AND p.disabled=0 AND p.operation=?`,
+		operation, p.CredentialID, p.ServiceID, now.Unix(), PeerOperationRedeem).Scan(&n)
 	if err != nil {
 		return err
 	}
@@ -547,8 +713,8 @@ VALUES(?,?,?,?,?,?,?,?,?,'live')`, r.ID, digestHex(r.Receipt), r.PeerServiceID, 
 // As in IssueProof, ctx bounds the wait for the store; an identical retry
 // that cannot start in time returns ctx.Err() and changes nothing.
 func (s *Store) RedeemProof(ctx context.Context, peer PeerIdentity, req RedeemRequest) (Redemption, error) {
-	if peer.Operation != PeerOperationRedeem {
-		// A reservation.read credential never redeems (D6-3a).
+	if !peer.Permits(PeerOperationRedeem) {
+		// A credential without identity.redeem on its list never redeems.
 		return Redemption{}, ErrPeerForbidden
 	}
 	if !identityRequestKeyShape.MatchString(req.RequestKey) || !identityReceiptShape.MatchString(req.Receipt) ||
@@ -576,7 +742,7 @@ func (s *Store) RedeemProof(ctx context.Context, peer PeerIdentity, req RedeemRe
 		}
 		return Redemption{}, cause
 	}
-	if err := peerStillValid(tx, peer, now); err != nil {
+	if err := peerStillValid(tx, peer, PeerOperationRedeem, now); err != nil {
 		return Redemption{}, err
 	}
 	if err := pruneIdentityLedger(tx, now); err != nil {

@@ -121,7 +121,7 @@ func (e *identityEnv) registerPeer(t *testing.T, service string) {
 
 func (e *identityEnv) issueCredential(t *testing.T, service string) (PeerCredential, string) {
 	t.Helper()
-	c, secret, err := e.s.IssuePeerCredential("admin", service, PeerOperationRedeem, e.now.Add(30*24*time.Hour))
+	c, secret, err := e.s.IssuePeerCredential("admin", service, []string{PeerOperationRedeem}, e.now.Add(30*24*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestSchema4MigrationPreservesSchema3(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Rebuild a populated schema 3 database; everything in it must survive.
-	if _, err := s.db.Exec(dropIdentitySchema4 + "DROP TABLE team_role_takings; DROP TABLE team_roles; ALTER TABLE users DROP COLUMN may_take_roles; ALTER TABLE grants DROP COLUMN access; PRAGMA user_version=3;"); err != nil {
+	if _, err := s.db.Exec(backToSchema12 + dropIdentitySchema4 + "DROP TABLE team_role_takings; DROP TABLE team_roles; ALTER TABLE users DROP COLUMN may_take_roles; ALTER TABLE grants DROP COLUMN access; PRAGMA user_version=3;"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {
@@ -266,15 +266,15 @@ func TestPeerCredentialLifecycle(t *testing.T) {
 	if !regexp.MustCompile(`^aimem_peer_[0-9a-f]{64}$`).MatchString(e.peerCred) {
 		t.Fatalf("peer credential format %q", e.peerCred[:len(peerCredentialPrefix)])
 	}
-	if _, _, err := e.s.IssuePeerCredential("admin", "aicrew-example", PeerOperationRedeem, e.now.Add(367*24*time.Hour)); err == nil {
+	if _, _, err := e.s.IssuePeerCredential("admin", "aicrew-example", []string{PeerOperationRedeem}, e.now.Add(367*24*time.Hour)); err == nil {
 		t.Error("credential beyond 366 days accepted")
 	}
-	if _, _, err := e.s.IssuePeerCredential("admin", "aicrew-example", PeerOperationRedeem, e.now); err == nil {
+	if _, _, err := e.s.IssuePeerCredential("admin", "aicrew-example", []string{PeerOperationRedeem}, e.now); err == nil {
 		t.Error("already-expired credential accepted")
 	}
 	// Rotation: a second active credential overlaps; a third is refused.
 	second, secondSecret := e.issueCredential(t, "aicrew-example")
-	if _, _, err := e.s.IssuePeerCredential("admin", "aicrew-example", PeerOperationRedeem, e.now.Add(time.Hour)); !errors.Is(err, ErrPeerCredentialLimit) {
+	if _, _, err := e.s.IssuePeerCredential("admin", "aicrew-example", []string{PeerOperationRedeem}, e.now.Add(time.Hour)); !errors.Is(err, ErrPeerCredentialLimit) {
 		t.Fatalf("third active credential: %v", err)
 	}
 	if p, err := e.s.AuthenticatePeer(secondSecret); err != nil || p.ServiceID != "aicrew-example" || p.CredentialID != second.ID {
@@ -691,7 +691,7 @@ func TestExpiryIsJudgedWhenTheTransactionStarts(t *testing.T) {
 
 	// Peer credential: a one-hour credential replaces the default one.
 	e = newIdentityEnv(t)
-	short, secret, err := e.s.IssuePeerCredential("admin", "aicrew-example", PeerOperationRedeem, e.clock().Add(time.Hour))
+	short, secret, err := e.s.IssuePeerCredential("admin", "aicrew-example", []string{PeerOperationRedeem}, e.clock().Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}

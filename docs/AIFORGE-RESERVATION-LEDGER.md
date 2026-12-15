@@ -159,7 +159,8 @@ C6b (task 01a0e8c7-e212) serves aicrew's read-only reservation scope from the [c
 - **Credential (D6-3a).** Access schema 5 adds an `operation` to peer credentials: `identity.redeem` or `reservation.read`. Credentials that already exist keep `identity.redeem`. The admin issue route and `aimem identity cred issue|rotate --operation` choose the operation.
   - At most two credentials are active per peer and operation.
   - Issuing is audited as `identity_peer.credential.issue.<operation>`.
-  - A `reservation.read` credential never redeems: the gate refuses it on the redemption route with `peer_forbidden`, and so does the store if it gets that far. A redemption credential cannot read.
+  - Access schema 13 turns the one operation into a list. Each credential of an earlier schema becomes a list of its one operation. At most two active credentials of a peer list any one operation. Issuing a list is audited with its names joined by `+`, so a list of one keeps the action above, and a change of a list as `identity_peer.credential.operations`.
+  - A credential without `identity.redeem` on its list never redeems: the gate refuses it on the redemption route with `peer_forbidden`, and so does the store if it gets that far. A credential without `reservation.read` on its list cannot read.
 - **Recording (D6-4).** Schema 23 adds four columns to every receipt:
   - `reservation_id`: the reservation the transition acted on (for a claim, the new one);
   - `committed_at`;

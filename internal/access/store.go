@@ -115,7 +115,7 @@ func OpenExisting(root string) (*Store, error) {
 }
 
 // accessSchema is the access database version this binary writes.
-const accessSchema = 12
+const accessSchema = 13
 
 func (s *Store) migrate() error {
 	var current int
@@ -413,6 +413,43 @@ INSERT INTO identity_peer_credentials_v12(id,service_id,digest,created_at,expire
 DROP TABLE identity_peer_credentials;
 ALTER TABLE identity_peer_credentials_v12 RENAME TO identity_peer_credentials;
 PRAGMA user_version=12;`); err != nil {
+			return err
+		}
+		version = 12
+	}
+	if version == 12 {
+		// A credential carries a list of operations: the list moves to its
+		// own table, one row per operation with the CHECK on each name, and
+		// every credential of schema 12 becomes a list of its one operation.
+		// The credential table is rebuilt without the operation column, as
+		// in schema 12, keeping each row's id, digest, times and state.
+		// The lists hang on identity_peer_credentials by ON DELETE CASCADE
+		// with foreign keys on: a later migration that rebuilds that table
+		// by DROP TABLE deletes every list, so it copies the lists out first,
+		// as this step copies the operations.
+		if _, err := tx.Exec(`
+CREATE TEMP TABLE peer_ops_12 AS SELECT id,operation FROM identity_peer_credentials;
+CREATE TABLE identity_peer_credentials_v13(
+ id TEXT PRIMARY KEY,
+ service_id TEXT NOT NULL REFERENCES identity_peers(service_id),
+ digest TEXT NOT NULL UNIQUE,
+ created_at INTEGER NOT NULL,
+ expires_at INTEGER NOT NULL,
+ revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1))
+);
+INSERT INTO identity_peer_credentials_v13(id,service_id,digest,created_at,expires_at,revoked)
+ SELECT id,service_id,digest,created_at,expires_at,revoked FROM identity_peer_credentials;
+DROP TABLE identity_peer_credentials;
+ALTER TABLE identity_peer_credentials_v13 RENAME TO identity_peer_credentials;
+CREATE TABLE identity_peer_credential_operations(
+ credential_id TEXT NOT NULL REFERENCES identity_peer_credentials(id) ON DELETE CASCADE,
+ operation TEXT NOT NULL
+  CHECK(operation IN ('identity.redeem','reservation.read','team.register','team.read','board.read','task.read','review.read')),
+ PRIMARY KEY(credential_id,operation)
+) WITHOUT ROWID;
+INSERT INTO identity_peer_credential_operations(credential_id,operation) SELECT id,operation FROM peer_ops_12;
+DROP TABLE peer_ops_12;
+PRAGMA user_version=13;`); err != nil {
 			return err
 		}
 	}
