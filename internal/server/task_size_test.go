@@ -71,6 +71,7 @@ func TestTriageSizeOverHTTP(t *testing.T) {
 	rev := out.Revision
 	upd := `{"expected_revision":` + itoa(rev) + `,"title":"triage me","state":"BACKLOG"}`
 	r := g.call(t, g.tls, "PUT", "/v1/tasks/"+task.ID, g.alice, map[string]string{"Idempotency-Key": "upd-keep"}, upd, true)
+	out = taskResponse{} // an answer without the size must not read as the old one
 	if r.status != 200 || json.Unmarshal(r.body, &out) != nil || out.Size != "M" {
 		t.Fatalf("update dropped the size: %d %s", r.status, r.body)
 	}

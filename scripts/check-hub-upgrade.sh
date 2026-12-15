@@ -153,6 +153,7 @@ cat /tmp/install.log
 curl -fsSL -o /tmp/SHA256SUMS "$dl/SHA256SUMS"
 [ "$(sha256sum < "$BIN" | cut -d' ' -f1)" = "$(awk '$2 == "aimem-linux-amd64" { print $1 }' /tmp/SHA256SUMS)" ] ||
   fail "the installed binary is not $FROM's published aimem-linux-amd64"
+cp "$BIN" /tmp/from-aimem # kept for the one-way step: the upgrade replaces $BIN
 serve /tmp/install.log
 echo "ok: $FROM's published hub answers"
 
@@ -271,22 +272,25 @@ if [ "$TO_ACCESS" -gt "$FROM_ACCESS" ]; then
   echo "access migration: schema $FROM_ACCESS -> $TO_ACCESS"
 fi
 if [ "$TO_SCHEMA" -gt "$FROM_SCHEMA" ]; then
-  # One way: $FROM's own binary does not open a project store at the
-  # tree's schema. It starts, skips each such store as newer than itself,
-  # cannot read the task, and changes nothing.
-  curl -fsSL -o /tmp/from-aimem "$dl/aimem-linux-amd64"
-  chmod 755 /tmp/from-aimem
+  # One way: $FROM's own binary (the one verified above) does not open a
+  # project store at the tree's schema. It starts and answers health, skips
+  # each such store as newer than itself, answers the task with a storage
+  # failure, and leaves every store's schema version as it was.
   before_refusal=$(schemas "$STATE")
   serve_line=$(tail -n 1 /tmp/upgrade.log | sed "s#$BIN serve#/tmp/from-aimem serve#")
   case "$serve_line" in *"/tmp/from-aimem serve"*) ;; *) fail "cannot point the serve line at $FROM's binary: $serve_line" ;; esac
   eval "$serve_line" > /tmp/from-serve.log 2>&1 &
-  for _ in $(seq 1 60); do [ "$(health)" = 200 ] && break; sleep 0.5; done
+  from_healthy=
+  for _ in $(seq 1 60); do [ "$(health)" = 200 ] && { from_healthy=1; break; }; sleep 0.5; done
+  [ -n "$from_healthy" ] || { cat /tmp/from-serve.log; fail "$FROM's binary did not become healthy on the upgraded state"; }
   grep -q "database schema v$TO_SCHEMA is newer than this binary (v$FROM_SCHEMA)" /tmp/from-serve.log || { cat /tmp/from-serve.log; fail "$FROM's binary did not say the store is newer"; }
-  if api GET "/v1/tasks/$task" > /tmp/from-task.out 2>&1; then fail "$FROM's binary read the task from a schema $TO_SCHEMA store: $(cat /tmp/from-task.out)"; fi
+  from_status=$(curl -sS -m 20 -o /tmp/from-task.out -w '%{http_code}' -H @<(echo "Authorization: Bearer $(sed -n 's/^AIMEM_HTTP_TOKEN=//p' "$ENVF")") "$URL/v1/tasks/$task") || from_status=none
+  [ "$from_status" = 500 ] && grep -q '"task storage failure"' /tmp/from-task.out ||
+    fail "$FROM's binary answered the task with $from_status, want 500 and the storage failure: $(head -c 300 /tmp/from-task.out)"
   for p in /proc/[0-9]*; do tr '\0' ' ' < "$p/cmdline" 2>/dev/null | grep -q '^/tmp/from-aimem serve' && kill "${p#/proc/}" 2>/dev/null || true; done
   sleep 2
-  [ "$(schemas "$STATE")" = "$before_refusal" ] || fail "$FROM's binary changed the upgraded state"
-  echo "ok: $FROM's binary does not open the schema $TO_SCHEMA store ($(grep -o -m1 'database schema v[0-9]* is newer than this binary (v[0-9]*)' /tmp/from-serve.log)), cannot read the task ($(head -c 160 /tmp/from-task.out)), and changed nothing"
+  [ "$(schemas "$STATE")" = "$before_refusal" ] || fail "$FROM's binary changed a project store's schema version"
+  echo "ok: $FROM's binary answers health, does not open the schema $TO_SCHEMA store ($(grep -o -m1 'database schema v[0-9]* is newer than this binary (v[0-9]*)' /tmp/from-serve.log)), answers the task with 500 $(tr -d '\n' < /tmp/from-task.out), and left every project store's schema version as it was"
 fi
 echo "PASS: hub upgrade $FROM -> $TO (this tree), the data read back, the state copy and the schema"
 EOS
