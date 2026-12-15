@@ -3018,6 +3018,21 @@
                     ],
                     "description": "The older form: a list of one. An empty string is as absent. When both forms carry a value (a non-empty operation and a list in operations, an empty list included), 400; with neither, identity.redeem."
                   }
+                },
+                "not": {
+                  "description": "Both forms carrying a value: a non-empty operation together with a list in operations (null is not a list).",
+                  "required": [
+                    "operation",
+                    "operations"
+                  ],
+                  "properties": {
+                    "operation": {
+                      "minLength": 1
+                    },
+                    "operations": {
+                      "type": "array"
+                    }
+                  }
                 }
               }
             }

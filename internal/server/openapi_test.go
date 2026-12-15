@@ -191,8 +191,13 @@ func TestOpenAPIPeerOperationEnumsMatchTheStore(t *testing.T) {
 					}
 				}
 			}
-			for _, x := range v {
-				walk(x)
+			// A not clause names properties only to exclude a combination
+			// (TestPeerCredentialIssueSpellingsMatchTheSchema judges it); it
+			// lists no operations.
+			for k, x := range v {
+				if k != "not" {
+					walk(x)
+				}
 			}
 		case []any:
 			for _, x := range v {

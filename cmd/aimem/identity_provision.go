@@ -164,7 +164,7 @@ func (c *identityClient) peerProvision(req provisionRequest, out io.Writer) erro
 	// reserved before anything is issued. A new peer starts with none.
 	path := filepath.Join(req.dir, provisionFile)
 	var sink *secretOutput
-	fi, err := os.Lstat(path)
+	fi, err := provisionLstat(path)
 	switch {
 	case err == nil && !fi.Mode().IsRegular():
 		return fmt.Errorf("%s is not a regular file; nothing changed", path)
@@ -194,9 +194,18 @@ func (c *identityClient) peerProvision(req provisionRequest, out io.Writer) erro
 	// The per-operation files of an earlier release are never read: they
 	// are named, and a peer registered by this run (a new one, or one that
 	// --replace brings in) does not take a directory that holds them.
+	// A name that is there but is not a regular file counts as present, and
+	// one that cannot be inspected refuses: only a missing name is absent.
 	var legacy []string
 	for _, f := range legacyProvisionFiles {
-		if fi, err := os.Lstat(filepath.Join(req.dir, f.name)); err == nil && fi.Mode().IsRegular() && fi.Size() > 0 {
+		lp := filepath.Join(req.dir, f.name)
+		fi, err := provisionLstat(lp)
+		switch {
+		case os.IsNotExist(err):
+		case err != nil:
+			abandon()
+			return fmt.Errorf("%s cannot be inspected (%v); nothing changed", lp, err)
+		case !fi.Mode().IsRegular() || fi.Size() > 0:
 			legacy = append(legacy, f.name)
 		}
 	}
@@ -306,7 +315,7 @@ func (c *identityClient) peerProvision(req provisionRequest, out io.Writer) erro
 		}
 	}
 	if len(single) > 0 {
-		fmt.Fprintf(out, "%s still has %d active single-operation credentials from an earlier provisioning; nothing revoked them. Once the team service uses %s, revoke each, or let it expire on its date:\n", req.service, len(single), provisionFile)
+		fmt.Fprintf(out, "%s still has %d active single-operation credentials; nothing revoked them. An earlier provisioning issued them, or another use still holds one: once the team service uses %s, revoke each one nothing uses any more, or let it expire on its date:\n", req.service, len(single), provisionFile)
 		for _, cr := range single {
 			fmt.Fprintf(out, "  %s  %s  expires %s\n    %s\n", cr.ID, cr.opsText(), cr.ExpiresAt.Format(time.RFC3339), c.command("cred", "revoke", "--peer", req.service, "--credential", cr.ID))
 		}
@@ -337,7 +346,11 @@ func (c *identityClient) peerProvision(req provisionRequest, out io.Writer) erro
 	if issued == "" {
 		fmt.Fprintf(out, "identity peer %s was already provisioned; nothing was issued\n", req.service)
 	}
-	fmt.Fprintf(out, "next: bind the team service to %s (aicrew hub add --cred-dir); it needs a release that reads %s, and an older one refuses this directory for the missing per-operation files\n", req.dir, provisionFile)
+	if len(legacy) > 0 {
+		fmt.Fprintf(out, "next: bind the team service to %s (aicrew hub add --cred-dir) with a release that reads %s; an older one keeps using the per-operation files\n", req.dir, provisionFile)
+	} else {
+		fmt.Fprintf(out, "next: bind the team service to %s (aicrew hub add --cred-dir); it needs a release that reads %s, and an older one refuses this directory for the missing per-operation files\n", req.dir, provisionFile)
+	}
 	return nil
 }
 
@@ -378,11 +391,15 @@ func (c *identityClient) revokeHint(service string, creds []identityCred, full [
 	return b.String()
 }
 
+// provisionLstat is os.Lstat for every file peer provision inspects; a test
+// replaces it to make one inspection fail.
+var provisionLstat = os.Lstat
+
 // readHubIDFile reads the hub ID file: present reports whether it exists,
 // and held is its trimmed content, so an empty or whitespace-only file
 // holds nothing. The check and the write share this one definition.
 func readHubIDFile(path string) (held string, present bool, err error) {
-	fi, err := os.Lstat(path)
+	fi, err := provisionLstat(path)
 	switch {
 	case os.IsNotExist(err):
 		return "", false, nil

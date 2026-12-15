@@ -389,22 +389,16 @@ func TestPeerReadBudgetPerOperation(t *testing.T) {
 	}
 }
 
-// TestPeerCredentialIssueSpellingsMatchTheSchema: the three spellings the
-// issue body's schema describes are answered as it says. An empty
-// operation and a null operations list are in the schema and are taken as
-// absent; both forms with a value are refused with 400, and the refusal
-// says so.
+// TestPeerCredentialIssueSpellingsMatchTheSchema: the spellings the issue
+// body's schema describes are judged by the schema itself as the handler
+// judges them. An empty operation and a null operations list are valid and
+// taken as absent; both forms with a value are invalid and refused with 400.
 func TestPeerCredentialIssueSpellingsMatchTheSchema(t *testing.T) {
 	var spec struct {
 		Paths map[string]map[string]struct {
 			RequestBody struct {
 				Content map[string]struct {
-					Schema struct {
-						Properties map[string]struct {
-							Nullable bool     `json:"nullable"`
-							Enum     []string `json:"enum"`
-						} `json:"properties"`
-					} `json:"schema"`
+					Schema map[string]any `json:"schema"`
 				} `json:"content"`
 			} `json:"requestBody"`
 		} `json:"paths"`
@@ -412,14 +406,29 @@ func TestPeerCredentialIssueSpellingsMatchTheSchema(t *testing.T) {
 	if err := json.Unmarshal(openAPISpec, &spec); err != nil {
 		t.Fatal(err)
 	}
-	props := spec.Paths["/v1/identity/peers/{service_id}/credentials"]["post"].RequestBody.Content["application/json"].Schema.Properties
-	if !slices.Contains(props["operation"].Enum, "") || !props["operations"].Nullable {
-		t.Fatalf("the issue schema does not take an empty operation and a null list: operation enum %q, operations nullable %v",
-			props["operation"].Enum, props["operations"].Nullable)
+	schema := spec.Paths["/v1/identity/peers/{service_id}/credentials"]["post"].RequestBody.Content["application/json"].Schema
+	exp := `"expires_at":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `"`
+	refused := []string{
+		`{` + exp + `,"operations":["task.read"],"operation":"review.read"}`,
+		`{` + exp + `,"operations":["review.read"],"operation":"review.read"}`,
+		`{` + exp + `,"operations":[],"operation":"review.read"}`,
+	}
+	for _, body := range refused {
+		if schemaValid(t, schema, body) {
+			t.Errorf("the schema takes a body the handler refuses: %s", body)
+		}
+	}
+	accepted := []string{
+		`{` + exp + `,"operation":"","operations":["board.read"]}`,
+		`{` + exp + `,"operations":null,"operation":"task.read"}`,
+	}
+	for _, body := range accepted {
+		if !schemaValid(t, schema, body) {
+			t.Errorf("the schema refuses a body the handler takes: %s", body)
+		}
 	}
 	g := newIdentityRig(t)
 	g.registerPeer(t, "aicrew-example")
-	exp := `"expires_at":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `"`
 	base := "/v1/identity/peers/aicrew-example/credentials"
 	for _, c := range []struct {
 		name, body string
@@ -438,13 +447,114 @@ func TestPeerCredentialIssueSpellingsMatchTheSchema(t *testing.T) {
 		}
 		g.secrets = append(g.secrets, out.Secret)
 	}
-	for _, list := range []string{`["task.read"]`, `[]`} {
-		r := g.call(t, g.tls, "POST", base, g.env, nil, `{`+exp+`,"operations":`+list+`,"operation":"review.read"}`, true)
+	for _, body := range refused {
+		r := g.call(t, g.tls, "POST", base, g.env, nil, body, true)
 		if r.status != 400 || !strings.Contains(string(r.body), "operations and operation both carry a value") {
-			t.Errorf("both forms with a value (%s): %d %s", list, r.status, r.body)
+			t.Errorf("both forms with a value (%s): %d %s", body, r.status, r.body)
 		}
 	}
 	if n := len(g.listCreds(t, "aicrew-example")); n != 2 {
 		t.Errorf("%d credentials after the refused bodies, want 2", n)
 	}
+}
+
+// schemaValid judges body against an OpenAPI 3.0 schema object, with the
+// keywords the issue body uses: type (with nullable), required,
+// additionalProperties false, properties, enum, minItems, uniqueItems,
+// items, minLength and not. A keyword it does not know fails the test, so a
+// later schema change cannot pass unjudged.
+func schemaValid(t *testing.T, schema map[string]any, body string) bool {
+	t.Helper()
+	var v any
+	if err := json.Unmarshal([]byte(body), &v); err != nil {
+		t.Fatalf("%s: %v", body, err)
+	}
+	return schemaMatch(t, schema, v)
+}
+
+func schemaMatch(t *testing.T, s map[string]any, v any) bool {
+	t.Helper()
+	if v == nil {
+		if _, typed := s["type"]; typed {
+			return s["nullable"] == true
+		}
+	}
+	for k, kw := range s {
+		ok := true
+		switch k {
+		case "description", "format", "nullable":
+		case "type":
+			switch kw {
+			case "object":
+				_, ok = v.(map[string]any)
+			case "array":
+				_, ok = v.([]any)
+			case "string":
+				_, ok = v.(string)
+			default:
+				t.Fatalf("schemaMatch: type %v", kw)
+			}
+		case "required":
+			m, isObj := v.(map[string]any)
+			for _, name := range kw.([]any) {
+				if _, has := m[name.(string)]; isObj && !has {
+					ok = false
+				}
+			}
+		case "additionalProperties":
+			if kw != false {
+				t.Fatalf("schemaMatch: additionalProperties %v", kw)
+			}
+			if m, isObj := v.(map[string]any); isObj {
+				props, _ := s["properties"].(map[string]any)
+				for name := range m {
+					if _, known := props[name]; !known {
+						ok = false
+					}
+				}
+			}
+		case "properties":
+			if m, isObj := v.(map[string]any); isObj {
+				for name, sub := range kw.(map[string]any) {
+					if pv, has := m[name]; has && !schemaMatch(t, sub.(map[string]any), pv) {
+						ok = false
+					}
+				}
+			}
+		case "enum":
+			ok = slices.Contains(kw.([]any), v)
+		case "minItems":
+			if a, isArr := v.([]any); isArr {
+				ok = len(a) >= int(kw.(float64))
+			}
+		case "uniqueItems":
+			if a, isArr := v.([]any); isArr && kw == true {
+				for i := range a {
+					if slices.Contains(a[:i], a[i]) {
+						ok = false
+					}
+				}
+			}
+		case "items":
+			if a, isArr := v.([]any); isArr {
+				for _, e := range a {
+					if !schemaMatch(t, kw.(map[string]any), e) {
+						ok = false
+					}
+				}
+			}
+		case "minLength":
+			if str, isStr := v.(string); isStr {
+				ok = len(str) >= int(kw.(float64))
+			}
+		case "not":
+			ok = !schemaMatch(t, kw.(map[string]any), v)
+		default:
+			t.Fatalf("schemaMatch: keyword %q is not judged", k)
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
 }

@@ -29,12 +29,14 @@ currently 29); a binary refuses a database newer than it understands.
 - `aimem identity peer provision` issues one credential that lists every
   operation the team service uses, into `aimem-peer.token` beside
   `aimem-hub-id`, instead of seven credentials in seven files. It never
-  revokes anything. On a peer provisioned by an earlier release it names
-  the per-operation files and the single-operation credentials that are
-  still active, each with its revoke command, for after the team service
-  uses the new file. A rerun after a run cut short names a credential
-  that nobody holds, and a third active credential of an operation is
-  refused before anything changes, with the credentials to choose from.
+  revokes a credential it did not issue in that run (one whose bearer it
+  could not write is revoked, as `cred issue` does). On a peer
+  provisioned by an earlier release it names the per-operation files and
+  the single-operation credentials that are still active, each with its
+  revoke command, for after the team service uses the new file. A rerun
+  after a run cut short names a credential that nobody holds, and a
+  third active credential of an operation is refused before anything
+  changes, with the credentials to choose from.
 - The published schema of the credential issue body takes an empty
   `operation` and a null `operations` as absent, as the hub always did,
   and the 400 for both forms says that both carried a value.
@@ -59,13 +61,14 @@ currently 29); a binary refuses a database newer than it understands.
 
 ### Upgrade notes
 
-- **The team service first, then `peer provision`.** A directory that
+- **The team service first, then `peer provision`.** A new directory that
   `aimem identity peer provision` writes now holds `aimem-peer.token`
   and none of the per-operation files, and an aicrew release that reads
-  only those files refuses it. Upgrade the hub (a hub of an earlier
-  release refuses a credential with a list, and provision then issues
-  nothing) and aicrew to the release that reads `aimem-peer.token`, then
-  run the same `peer provision` command again.
+  only those files refuses it; a directory of an earlier release keeps
+  its files, which such a release goes on using. Upgrade the hub (a hub
+  of an earlier release refuses a credential with a list, and provision
+  then issues nothing) and aicrew to the release that reads
+  `aimem-peer.token`, then run the same `peer provision` command again.
   An existing binding keeps working on its old files and credentials
   until they expire. Afterwards revoke the old credentials with the
   printed commands, or let them expire, and delete the old files. Until
