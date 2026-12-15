@@ -3001,7 +3001,7 @@
                         "review.read"
                       ]
                     },
-                    "description": "The operations the credential permits; it reaches only the routes of these. Names are matched exactly; an empty list, an unknown or repeated name is refused with 400. Not given together with operation."
+                    "description": "The operations the credential permits; it reaches only the routes of these. Names are matched exactly; an empty list, an unknown or repeated name is refused with 400. Not given together with a non-empty operation; null is as absent."
                   },
                   "operation": {
                     "type": "string",
@@ -3014,7 +3014,7 @@
                       "task.read",
                       "review.read"
                     ],
-                    "description": "The older form: a list of one. Not given together with operations; with neither, identity.redeem."
+                    "description": "The older form: a list of one. An empty string is as absent. Given with a value together with a list in operations, 400; with neither, identity.redeem."
                   }
                 }
               }

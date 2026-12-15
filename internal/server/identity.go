@@ -557,7 +557,9 @@ func (s *Server) issuePeerCredential(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ExpiresAt time.Time `json:"expires_at"`
 		// Operations is the credential's list; Operation, the older form, a
-		// list of one. Neither given: identity.redeem as before C6b.
+		// list of one. An empty Operation is as absent, as it was before
+		// this change, so both given means both with a value. Neither
+		// given: identity.redeem as before C6b.
 		Operations []string `json:"operations"`
 		Operation  string   `json:"operation"`
 	}

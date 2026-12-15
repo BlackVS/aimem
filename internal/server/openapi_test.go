@@ -140,19 +140,33 @@ func TestOpenAPIDescribesTypedReferences(t *testing.T) {
 	}
 }
 
-// Every operation enum of a peer credential in the spec lists exactly the
-// operations the access store issues, so a schema-conforming client can
+// Every operation enum of a peer credential in the spec, the older single
+// operation and both operations lists, lists exactly the operations the
+// access store issues, so a schema-conforming client can
 // request each of them.
 func TestOpenAPIPeerOperationEnumsMatchTheStore(t *testing.T) {
 	var spec any
 	if err := json.Unmarshal(openAPISpec, &spec); err != nil {
 		t.Fatal(err)
 	}
-	found := 0
+	found, lists := 0, 0
 	var walk func(any)
 	walk = func(v any) {
 		switch v := v.(type) {
 		case map[string]any:
+			if ops, ok := v["operations"].(map[string]any); ok {
+				items, _ := ops["items"].(map[string]any)
+				raw, _ := items["enum"].([]any)
+				var enum []string
+				for _, e := range raw {
+					s, _ := e.(string)
+					enum = append(enum, s)
+				}
+				lists++
+				if !slices.Equal(enum, access.PeerOperations) {
+					t.Errorf("operations item enum %v, the store issues %v", enum, access.PeerOperations)
+				}
+			}
 			if op, ok := v["operation"].(map[string]any); ok {
 				if raw, ok := op["enum"].([]any); ok {
 					var enum []string
@@ -180,5 +194,9 @@ func TestOpenAPIPeerOperationEnumsMatchTheStore(t *testing.T) {
 	walk(spec)
 	if found == 0 {
 		t.Fatal("no peer credential operation enum in the spec")
+	}
+	// The issue body and the list change each carry an operations list.
+	if lists != 2 {
+		t.Fatalf("%d peer credential operations lists in the spec, want 2 (issue and change)", lists)
 	}
 }

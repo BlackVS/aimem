@@ -1021,3 +1021,61 @@ func TestIdentityCLICredentialOperationList(t *testing.T) {
 	}
 	g.assertNoSecrets(t)
 }
+
+// cred operations says the list was not changed only on an answer of the
+// hub that refuses the change; a lost answer, or a 5xx one, leaves the
+// outcome unknown, and the operator is sent to cred list.
+func TestIdentityCLICredentialOperationsUnknownOutcome(t *testing.T) {
+	var mode atomic.Value
+	mode.Store("")
+	g := newIdentityCLIRig(t, func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "PUT" || !strings.HasSuffix(r.URL.Path, "/operations") {
+				h.ServeHTTP(w, r)
+				return
+			}
+			switch mode.Load() {
+			case "lost":
+				// The hub commits the change; its answer never arrives.
+				h.ServeHTTP(httptest.NewRecorder(), r)
+				conn, _, err := w.(http.Hijacker).Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				conn.Close()
+			case "gateway":
+				http.Error(w, "bad gateway", http.StatusBadGateway)
+			default:
+				h.ServeHTTP(w, r)
+			}
+		})
+	})
+	g.register(t)
+	out := g.mustRun(t, "cred", "issue", "aicrew-example", "--expires", "30d", "--output", g.secretPath("one"), "--operation", "team.read")
+	id := strings.Fields(strings.SplitN(out, "issued credential ", 2)[1])[0]
+
+	mode.Store("lost")
+	_, err := g.run(t, "cred", "operations", "--peer", "aicrew-example", "--credential", id, "--operation", "team.read,task.read")
+	if err == nil || !strings.Contains(err.Error(), "whether the list changed is unknown") || !strings.Contains(err.Error(), "cred list aicrew-example") ||
+		strings.Contains(err.Error(), "was not changed") {
+		t.Fatalf("a lost answer: %v", err)
+	}
+	mode.Store("")
+	if list := g.mustRun(t, "cred", "list", "aicrew-example"); !strings.Contains(list, "team.read,task.read") {
+		t.Fatalf("the change the hub committed is not listed: %s", list)
+	}
+
+	mode.Store("gateway")
+	if _, err := g.run(t, "cred", "operations", "--peer", "aicrew-example", "--credential", id, "--operation", "team.read"); err == nil ||
+		!strings.Contains(err.Error(), "whether the list changed is unknown") || strings.Contains(err.Error(), "was not changed") {
+		t.Fatalf("a gateway's 502: %v", err)
+	}
+
+	mode.Store("")
+	if _, err := g.run(t, "cred", "operations", "--peer", "aicrew-example", "--credential", "01a27602-0000-7000-8000-00000000dead", "--operation", "team.read"); err == nil ||
+		!strings.Contains(err.Error(), "the list was not changed") {
+		t.Fatalf("the hub's refusal of an unknown credential: %v", err)
+	}
+	g.assertNoSecrets(t)
+}

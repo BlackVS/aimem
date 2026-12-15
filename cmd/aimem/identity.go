@@ -1072,8 +1072,22 @@ func (c *identityClient) credOperations(service, id string, ops []string, out io
 		Before []string `json:"operations_before"`
 		After  []string `json:"operations"`
 	}
-	if err := c.call("PUT", peerPath(service)+"/credentials/"+url.PathEscape(id)+"/operations", map[string]any{"operations": ops}, http.StatusOK, &resp); err != nil {
-		return fmt.Errorf("%v; the list was not changed", err)
+	status, data, err := c.do("PUT", peerPath(service)+"/credentials/"+url.PathEscape(id)+"/operations", map[string]any{"operations": ops})
+	unknown := func(cause error) error {
+		return fmt.Errorf("%v; whether the list changed is unknown: read it with %s", cause, c.command("cred", "list", service))
+	}
+	switch {
+	case err != nil:
+		return unknown(err)
+	case status >= 500:
+		// A gateway's answer, or the hub's own: neither says the
+		// transaction did not commit.
+		return unknown(c.hubRefusal(status, data))
+	case status != http.StatusOK:
+		return fmt.Errorf("%v; the list was not changed", c.hubRefusal(status, data))
+	}
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return fmt.Errorf("the hub answered that it changed the list, but its answer is unreadable (%v): read the list with %s", err, c.command("cred", "list", service))
 	}
 	fmt.Fprintf(out, "credential %s of %s: operations %s -> %s; the bearer is unchanged\n", id, service, strings.Join(resp.Before, ","), strings.Join(resp.After, ","))
 	return nil

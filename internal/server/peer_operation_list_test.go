@@ -300,12 +300,36 @@ func TestPeerCredentialIssueAndChangeInputs(t *testing.T) {
 			}
 		}
 	}
+	// Both forms given with a value: 400, nothing issued. An empty operation
+	// is as absent, as before this change: with a list it is that list,
+	// and with a null or absent list it is the default, identity.redeem.
 	if r := g.call(t, g.tls, "POST", base, g.env, nil, `{`+exp+`,"operations":["task.read"],"operation":"task.read"}`, true); r.status != 400 {
 		t.Errorf("both operations and operation: %d %s", r.status, r.body)
 	}
 	creds := g.listCreds(t, "aicrew-example")
 	if len(creds) != 1 || !slices.Equal(creds[0].Operations, []string{access.PeerOperationTeamRead}) || creds[0].Operation != access.PeerOperationTeamRead {
 		t.Fatalf("after the refused inputs: %+v", creds)
+	}
+	for _, c := range []struct {
+		name, body string
+		want       []string
+	}{
+		{"empty operation with a list", `{` + exp + `,"operation":"","operations":["board.read"]}`, []string{access.PeerOperationBoardRead}},
+		{"empty operation with a null list", `{` + exp + `,"operation":"","operations":null}`, []string{access.PeerOperationRedeem}},
+		{"empty operation and no list", `{` + exp + `,"operation":""}`, []string{access.PeerOperationRedeem}},
+	} {
+		r := g.call(t, g.tls, "POST", base, g.env, nil, c.body, false)
+		var out struct {
+			Credential peerCredentialView `json:"credential"`
+			Secret     string             `json:"secret"`
+		}
+		if r.status != 201 || json.Unmarshal(r.body, &out) != nil || !slices.Equal(out.Credential.Operations, c.want) {
+			t.Fatalf("%s: %d, issued %v, want %v", c.name, r.status, out.Credential.Operations, c.want)
+		}
+		g.secrets = append(g.secrets, out.Secret)
+		if r := g.call(t, g.tls, "DELETE", base+"/"+out.Credential.ID, g.env, nil, "", true); r.status != 200 {
+			t.Fatalf("revoke after %s: %d", c.name, r.status)
+		}
 	}
 	// Two active credentials list team.read: a third list holding it is
 	// refused, and so is a change that adds it to another credential; a
