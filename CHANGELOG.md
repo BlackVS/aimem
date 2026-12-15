@@ -68,7 +68,11 @@ currently 29); a binary refuses a database newer than it understands.
   run the same `peer provision` command again.
   An existing binding keeps working on its old files and credentials
   until they expire. Afterwards revoke the old credentials with the
-  printed commands, or let them expire, and delete the old files.
+  printed commands, or let them expire, and delete the old files. Until
+  then each operation holds two active credentials, the most the hub
+  allows, so a second new credential for that peer (another directory,
+  a renewal) is refused: `peer provision` names the credentials to
+  revoke, and `cred issue` and `cred rotate` get the hub's limit.
 - **A build from source no longer migrates an existing store unless told
   to.** A binary whose version is not a release (`aimem version` prints
   `dev`, or anything other than exactly vX.Y.Z) refuses to move an

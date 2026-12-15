@@ -144,7 +144,7 @@ aicrew-creds/aimem-hub-id already holds this hub ID
 next: bind the team service to aicrew-creds (aicrew hub add --cred-dir); it needs a release that reads aimem-peer.token, and an older one refuses this directory for the missing per-operation files
 ```
 
-Once aicrew uses the new file, revoke the seven old credentials with the printed commands, or let them expire, and delete the old files. An operation added by a later release is a change of the credential's list with `aimem identity cred operations` (section 4), not a new file. A different endpoint or trust is refused before anything changes, so take them from `aimem identity peer list $HUB`.
+Once aicrew uses the new file, revoke the seven old credentials with the printed commands, or let them expire, and delete the old files. Until then each operation holds two active credentials, the most the hub allows, so a second new credential for that peer (another directory, a renewal) is refused: `peer provision` names the credentials to revoke, and `cred issue` and `cred rotate` get the hub's limit. An operation added by a later release is a change of the credential's list with `aimem identity cred operations` (section 4), not a new file. A different endpoint or trust is refused before anything changes, so take them from `aimem identity peer list $HUB`.
 
 **Replacing the peer.** The hub allows one enabled peer. To move aicrew to another service ID, name the old peer with `--replace`: it is disabled in the same step (and enabled again if the new registration fails). Then retire the old peer, so the new one can take its teams; `team.register` refuses a team UUID that another peer's profile holds, even a disabled one:
 
