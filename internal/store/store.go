@@ -669,6 +669,11 @@ func (d *DB) migrate() error {
 	if v > currentSchema {
 		return fmt.Errorf("database schema v%d is newer than this binary (v%d)", v, currentSchema)
 	}
+	if v > 0 && v < currentSchema && MigrateGate != nil {
+		if err := MigrateGate(d.path, v, currentSchema); err != nil {
+			return err
+		}
+	}
 	// INVARIANT for both FTS pairs below (events_fts here, memories_fts in
 	// v2): external-content FTS5 synced by INSERT/DELETE triggers only.
 	// Nothing may UPDATE an indexed column (events.user_request/

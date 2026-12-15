@@ -28,8 +28,41 @@ currently 29); a binary refuses a database newer than it understands.
   for one release, empty for a longer list. `aimem identity peer
   provision` still writes one file per operation.
 
+### Fixed
+
+- `aimem serve` checks that no other service answers on its socket before
+  it opens any store. A second `serve` beside a running service used to
+  open and migrate every project store first, and only then stop with
+  "another aimem is already serving". A newer build run that way moved an
+  installed client's stores past its schema, and every hook of every
+  session then failed until the client was upgraded. A socket file that
+  nothing answers on still lets `serve` start, as before.
+- The commands that take no flags (`serve`, `tui`, `import-group-config`,
+  `health`, `projects`, `state-root`, `version`, `append`, `submit`,
+  `submit-claude`, `submit-codex`, `failure-recall`, `import-events`,
+  `import-memories`, `spool-flush`) refuse any argument, `-h` and
+  `--help` included: they print usage and exit 2 before they read stdin,
+  ask the service or touch the state root. They used to ignore it, so
+  `aimem serve -h` ran a real service. No hook or service line written by
+  any release passes an argument to them.
+
 ### Upgrade notes
 
+- **A build from source no longer migrates an existing store unless told
+  to.** A binary whose version is not a release (`aimem version` prints
+  `dev`, or anything other than exactly vX.Y.Z) refuses to move an
+  existing project store or access database to its newer schema. `serve`
+  stops before it listens, and the commands that open stores in their own
+  process (`tui`, `import-group-config`, `meta`, `group`, `fts-rebuild`,
+  `doc`, `dedup`, `budget`, `export-events`, `export-memories`,
+  `export-group-config`, `curate`, `embed`, `sync`) exit 1. The message
+  names the store and the state root. To migrate that root on purpose,
+  set `AIMEM_DEV_MIGRATE` to the state root: the value must name the same
+  directory, compared after both are made absolute (and case-blind on
+  Windows), so a value left set never opens another root. A store has no
+  record of which build last wrote it, so the refusal also covers a root
+  that an earlier source build migrated. A new store, a store already at
+  the build's schema and every release build behave as before.
 - **The access schema moves from 12 to 13, one way.** Each peer
   credential's operation moves into its list; its ID, bearer, times and
   state are kept. After the upgrade an older hub binary refuses to open
