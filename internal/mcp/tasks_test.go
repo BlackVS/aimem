@@ -841,6 +841,61 @@ func TestMCPTriageTaskIsPartial(t *testing.T) {
 	}
 }
 
+// The typed size is set by triage_task alone: update_task and create_task
+// refuse a size argument in any letter case, and an update that does not
+// name it keeps it.
+func TestMCPTaskSizeOnlyThroughTriage(t *testing.T) {
+	f := newHub(t)
+	call := func(name string, args map[string]any) (string, bool) {
+		return toolText(f.rpc(t, f.alice, "tools/call", map[string]any{"name": name, "arguments": args}))
+	}
+	text, isErr := call("create_task", map[string]any{"project": "alpha", "title": "sized", "state": "BACKLOG", "idempotency_key": "sz-create"})
+	if isErr {
+		t.Fatalf("create_task: %s", text)
+	}
+	var task struct {
+		ID       string `json:"id"`
+		Revision int64  `json:"revision"`
+		Size     string `json:"size"`
+	}
+	json.Unmarshal([]byte(text), &task)
+	text, isErr = call("triage_task", map[string]any{"id": task.ID, "size": "S", "expected_revision": task.Revision, "idempotency_key": "sz-1"})
+	if isErr || json.Unmarshal([]byte(text), &task) != nil || task.Size != "S" {
+		t.Fatalf("triage size: %v %s", isErr, text)
+	}
+	for i, k := range []string{"size", "Size"} {
+		text, isErr = call("update_task", map[string]any{"id": task.ID, "title": "sized", "state": "BACKLOG", k: "XS",
+			"expected_revision": task.Revision, "idempotency_key": "sz-u" + strconv.Itoa(i)})
+		if !isErr || !strings.Contains(text, "only by triage_task") {
+			t.Fatalf("update_task with %s: %v %s", k, isErr, text)
+		}
+	}
+	if text, isErr = call("create_task", map[string]any{"project": "alpha", "title": "x", "size": "XS", "idempotency_key": "sz-c2"}); !isErr {
+		t.Fatalf("create_task with a size: %s", text)
+	}
+	text, isErr = call("update_task", map[string]any{"id": task.ID, "title": "renamed", "state": "BACKLOG", "expected_revision": task.Revision, "idempotency_key": "sz-u9"})
+	if isErr || json.Unmarshal([]byte(text), &task) != nil || task.Size != "S" {
+		t.Fatalf("update kept the size: %v %s", isErr, text)
+	}
+	if text, isErr = call("triage_task", map[string]any{"id": task.ID, "size": "m", "expected_revision": task.Revision, "idempotency_key": "sz-bad"}); !isErr {
+		t.Fatalf("a lowercase size: %s", text)
+	}
+	// null is the same as absent: a triage of the next action that carries
+	// "size": null keeps the size.
+	text, isErr = call("triage_task", map[string]any{"id": task.ID, "size": nil, "next_action": "go", "expected_revision": task.Revision, "idempotency_key": "sz-null"})
+	task.Size = "" // an answer without the key must not read as the old size
+	if isErr || json.Unmarshal([]byte(text), &task) != nil || task.Size != "S" || !strings.Contains(text, `"next_action": "go"`) {
+		t.Fatalf("a null size with a next action kept the size: %v %s", isErr, text)
+	}
+	if text, isErr = call("triage_task", map[string]any{"id": task.ID, "size": nil, "expected_revision": task.Revision, "idempotency_key": "sz-null-only"}); !isErr {
+		t.Fatalf("a triage naming only a null size: %s", text)
+	}
+	text, isErr = call("triage_task", map[string]any{"id": task.ID, "size": "", "expected_revision": task.Revision, "idempotency_key": "sz-clear"})
+	if isErr || strings.Contains(text, `"size"`) {
+		t.Fatalf("clear: %v %s", isErr, text)
+	}
+}
+
 // project_repository reads the project's repository under the caller's own
 // grant: the granted user reads it, and a user without a grant is refused
 // with the hub's answer.

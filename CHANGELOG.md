@@ -9,7 +9,7 @@ upgrading a fleet.
 The format follows [Keep a Changelog](https://keepachangelog.com/1.1.0/);
 this project does not yet promise semantic versioning. The on-disk schema
 version is tracked separately (`currentSchema` in `internal/store/store.go`,
-currently 28); a binary refuses a database newer than it understands.
+currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
@@ -52,8 +52,37 @@ currently 28); a binary refuses a database newer than it understands.
   checkout (`@` and its record key) and the session (`s:`) as well as
   `host/client`, so two checkouts of one machine are told apart. The hub
   stores the label as text; nothing reads it but people.
+- A task has a typed size: XS, S, M, L or XL, or not set. Triage sets
+  it (`size` on `POST /v1/tasks/{id}/triage` and the MCP tool
+  `triage_task`, and `aimem task size --task ID --size M --revision N`),
+  with triage's right: in a team conversation the coordinator only, and
+  never while a team manages or reserves the task, so a size is set
+  before the task is taken and cannot be changed, raised included, while
+  it is held. Update and create refuse a size and keep the task's; each
+  change is a revision in the task's history. A size written in a title
+  stays free text and is never read. The task reads carry `size` when it
+  is set.
+- The team service's peer reads carry both facts its gate check needs.
+  task.read and every board.read entry carry `size` (null when not set,
+  at the entry's revision on the board), and each project of team.read
+  carries `review_gates`: `status` set or not_set, `external_review`
+  and `external_reviewer`, both null when not set, which is never none.
+  The record names one forge login for the project's own repository and
+  binds no host. review.read and the reservation read scope are
+  unchanged.
 
 ### Upgrade notes
+
+- The project stores move to schema 29 (a size column on tasks), one
+  way: after the upgrade an older hub binary still starts, but skips each
+  project store ("database schema v29 is newer than this binary (v28)"),
+  answers its tasks with a storage failure and writes nothing to it, so
+  the way back is the state copy the installer made. No task gets a
+  size from the upgrade. An older client keeps working: its updates keep
+  a task's size. A newer client against an older hub is refused when it
+  sets a size, with nothing written. An older team service ignores the
+  new keys; a newer one against an older hub finds them absent and reads
+  both facts as unknown.
 
 - A tracked bound document in a checkout that is not on its documents
   branch stops publishing after the upgrade; the handoff is not one of
@@ -68,8 +97,8 @@ currently 28); a binary refuses a database newer than it understands.
   checkpoint and once a day from the periodic sync.
 - An older client ignores `"docs_branch"` and `"docs_auto"` and keeps
   publishing as before; upgrade every machine whose checkouts share a
-  tracked document. No schema or API change: the hub and the clients can
-  be upgraded in either order.
+  tracked document. The documents change needs no hub change: for it,
+  the hub and the clients can be upgraded in either order.
 
 ## [0.22.0] — 2026-12-13
 

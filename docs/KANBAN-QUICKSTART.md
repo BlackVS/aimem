@@ -487,6 +487,31 @@ Continue the work on a new task.
 A hub older than review records answers "the hub does not support review
 records: upgrade the hub to a release with review records".
 
+## Task sizes
+
+A task can carry a typed size: `XS`, `S`, `M`, `L` or `XL`, or not set. It
+is the only size the hub knows. A size written in a title, such as
+`[P1/M]`, stays free text and is never read. A task without a typed size
+reads as not set, and the upgrade gives no task one.
+
+Triage sets the size, with triage's right. In a personal session that is
+a write grant on the project, or the hub administrator's token. In a team
+conversation only the coordinator may set it. Triage is refused while a
+team manages or reserves the task, so the size is set before a team takes
+the task. While the task is held nobody can change the size, a person
+included, and that covers raising it too.
+
+```sh
+aimem task size --task TASK_ID --size M --revision 3
+```
+
+`--revision` is the revision you read (`get_task` shows it). `--size
+clear` takes the size away. The MCP tool is `triage_task` with `size`.
+`update_task` and `create_task` refuse a size, and an update keeps the
+task's size. Each change is a revision in the task's history, with who made
+it and when. A hub older than typed sizes refuses the field, and the
+command then says that the hub predates typed task sizes.
+
 ## Disable, revoke, and troubleshoot
 
 Run these on the hub as the service user when needed:

@@ -176,6 +176,7 @@ team=$(api GET "/v1/projects/$P/teams" | jq -r '.teams[] | select(.name == "Pilo
 enrolled "$team" "$worker" || fail "$FROM's team Pilot does not enroll upgrade-worker as a worker"
 echo "ok: task $task, comment $comment, memory $memory, team Pilot ($team) with upgrade-worker ($worker)"
 
+
 echo "--- the tree's installer upgrades $FROM to $TO"
 stop_hub
 [ "$(access_schema "$STATE")" = "$FROM_ACCESS" ] || fail "the access store is at schema $(access_schema "$STATE") under $FROM, want $FROM_ACCESS"
@@ -225,6 +226,28 @@ if [ "$TO_ACCESS" -ge 12 ] && [ "$TO_SCHEMA" -ge 28 ]; then
     fail "the peer credential table does not allow review.read after the upgrade"
   echo "ok: no review record after the upgrade, the task's records read answers, and review.read credentials are allowed"
 fi
+if [ "$TO_SCHEMA" -ge 29 ]; then
+  # Typed task sizes (project schema 29): every journal has the column, no
+  # task has a size, the documented command sets one, an update that does
+  # not name it (what an older client sends) keeps it, and an update that
+  # names it is refused.
+  for db in "$STATE"/projects/*/journal.db; do
+    [ "$(sqlite3 -readonly "$db" "SELECT count(*) FROM pragma_table_info('tasks') WHERE name='size'")" = 1 ] || fail "$db has no size column after the upgrade"
+    [ "$(sqlite3 -readonly "$db" "SELECT count(*) FROM tasks WHERE size <> ''")" = 0 ] || fail "$db has a task with a size after the upgrade"
+  done
+  api GET "/v1/tasks/$task" | jq -e '(.task // .) | has("size") | not' > /dev/null || fail "$FROM's task has a size after the upgrade"
+  rev=$(api GET "/v1/tasks/$task" | jq -r '(.task // .).revision')
+  api POST "/v1/tasks/$task/triage" "{\"expected_revision\":$rev,\"size\":\"M\"}" | jq -e '(.task // .).size == "M"' > /dev/null || fail "triage did not set the size"
+  [ "$(api GET "/v1/tasks/$task" | jq -r '(.task // .).size')" = M ] || fail "the size did not land"
+  rev=$((rev + 1))
+  api PUT "/v1/tasks/$task" "{\"expected_revision\":$rev,\"title\":\"Written by the previous release\",\"objective\":\"Read back after the upgrade.\",\"state\":\"BACKLOG\"}" | jq -e '(.task // .).size == "M"' > /dev/null ||
+    fail "an update that does not name the size dropped it"
+  rev=$((rev + 1))
+  if api PUT "/v1/tasks/$task" "{\"expected_revision\":$rev,\"title\":\"x\",\"state\":\"BACKLOG\",\"size\":\"XS\"}" > /tmp/upd.out 2>&1; then fail "an update carried a size: $(cat /tmp/upd.out)"; fi
+  grep -q 'unknown field' /tmp/upd.out || fail "the update with a size: $(cat /tmp/upd.out)"
+  api GET "/v1/tasks/$task/history" | jq -e '[(.changes // .)[] | select(.task.size == "M")] | length >= 1' > /dev/null || fail "the history does not hold the size"
+  echo "ok: schema 29 on every journal, no size from the upgrade, triage set M, an update kept it, an update carrying a size was refused"
+fi
 after_memory=$(api POST "/v1/projects/$P/memories" '{"text":"Written by the tree after the upgrade.","kind":"fact"}' | jq -r '.id')
 
 echo "--- the state copy and the schema"
@@ -246,6 +269,24 @@ else
 fi
 if [ "$TO_ACCESS" -gt "$FROM_ACCESS" ]; then
   echo "access migration: schema $FROM_ACCESS -> $TO_ACCESS"
+fi
+if [ "$TO_SCHEMA" -gt "$FROM_SCHEMA" ]; then
+  # One way: $FROM's own binary does not open a project store at the
+  # tree's schema. It starts, skips each such store as newer than itself,
+  # cannot read the task, and changes nothing.
+  curl -fsSL -o /tmp/from-aimem "$dl/aimem-linux-amd64"
+  chmod 755 /tmp/from-aimem
+  before_refusal=$(schemas "$STATE")
+  serve_line=$(tail -n 1 /tmp/upgrade.log | sed "s#$BIN serve#/tmp/from-aimem serve#")
+  case "$serve_line" in *"/tmp/from-aimem serve"*) ;; *) fail "cannot point the serve line at $FROM's binary: $serve_line" ;; esac
+  eval "$serve_line" > /tmp/from-serve.log 2>&1 &
+  for _ in $(seq 1 60); do [ "$(health)" = 200 ] && break; sleep 0.5; done
+  grep -q "database schema v$TO_SCHEMA is newer than this binary (v$FROM_SCHEMA)" /tmp/from-serve.log || { cat /tmp/from-serve.log; fail "$FROM's binary did not say the store is newer"; }
+  if api GET "/v1/tasks/$task" > /tmp/from-task.out 2>&1; then fail "$FROM's binary read the task from a schema $TO_SCHEMA store: $(cat /tmp/from-task.out)"; fi
+  for p in /proc/[0-9]*; do tr '\0' ' ' < "$p/cmdline" 2>/dev/null | grep -q '^/tmp/from-aimem serve' && kill "${p#/proc/}" 2>/dev/null || true; done
+  sleep 2
+  [ "$(schemas "$STATE")" = "$before_refusal" ] || fail "$FROM's binary changed the upgraded state"
+  echo "ok: $FROM's binary does not open the schema $TO_SCHEMA store ($(grep -o -m1 'database schema v[0-9]* is newer than this binary (v[0-9]*)' /tmp/from-serve.log)), cannot read the task ($(head -c 160 /tmp/from-task.out)), and changed nothing"
 fi
 echo "PASS: hub upgrade $FROM -> $TO (this tree), the data read back, the state copy and the schema"
 EOS

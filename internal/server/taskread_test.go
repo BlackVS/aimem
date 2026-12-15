@@ -5,6 +5,7 @@ package server
 
 import (
 	"encoding/json"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -52,8 +53,8 @@ func TestTaskRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := taskTextView{"beta", task.ID, 1, "READY", "freeze me", "the objective", "the criteria", "the non-goals"}
-	if v := g.text(t, "beta", task.ID); v != want {
+	want := taskTextView{"beta", task.ID, 1, "READY", "freeze me", "the objective", "the criteria", "the non-goals", nil}
+	if v := g.text(t, "beta", task.ID); !reflect.DeepEqual(v, want) {
 		t.Fatalf("answer %+v, want %+v", v, want)
 	}
 	r := g.readTask(t, g.taskRead, "beta", task.ID)

@@ -27,6 +27,8 @@ type taskTextView struct {
 	Objective          string `json:"objective"`
 	AcceptanceCriteria string `json:"acceptance_criteria"`
 	NonGoals           string `json:"non_goals"`
+	// Size is the task's typed size, null when not set; always present.
+	Size *string `json:"size"`
 }
 
 // readTaskText is GET /v1/identity/peers/{service_id}/task-reads/{project}/{task_id}.
@@ -89,10 +91,15 @@ func (s *Server) readTaskText(w http.ResponseWriter, r *http.Request) {
 		s.teamReadFailed(w, err)
 		return
 	}
+	size, err := peerSize(t.Size)
+	if err != nil {
+		s.teamReadFailed(w, err)
+		return
+	}
 	if err := db.RecordTeamRequest("peer:"+peer.ServiceID, "task.read", fmt.Sprintf("service=%s project=%s task=%s revision=%d", peer.ServiceID, project, t.ID, t.Revision)); err != nil {
 		s.teamReadFailed(w, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	s.ok(w, taskTextView{project, t.ID, t.Revision, t.State, t.Title, t.Objective, t.AcceptanceCriteria, t.NonGoals})
+	s.ok(w, taskTextView{project, t.ID, t.Revision, t.State, t.Title, t.Objective, t.AcceptanceCriteria, t.NonGoals, size})
 }

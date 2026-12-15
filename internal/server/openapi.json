@@ -1254,7 +1254,7 @@
     "/v1/tasks/{id}/triage": {
       "post": {
         "summary": "Triage a task: move it between BACKLOG and READY and set its next action (partial update)",
-        "description": "A partial update for triage (docs/DESIGN-AIFORGE-PILOT-1.md §4): only the named fields change, and every other field is kept. Body: expected_revision (the revision you read) and at least one of state (BACKLOG or READY; the task must itself be BACKLOG or READY) and next_action. Requires Idempotency-Key. A stale revision is 409 with the current task; a managed task or a task under an active reservation is 409. Ordinary user tokens may call this route under the ordinary task-write check. In team mode only a session whose verified role is coordinator may call it, on a project its profile is granted: another role is refused with role_forbidden, an ungranted project with grant_denied, and a task under a reservation with task_held (409, not retryable while the hold stands); the actor is the member's user. Tasks have no priority or size fields yet; triage gains them when they exist.",
+        "description": "A partial update for triage (docs/DESIGN-AIFORGE-PILOT-1.md §4): only the named fields change, and every other field is kept. Body: expected_revision (the revision you read) and at least one of state (BACKLOG or READY; the task must itself be BACKLOG or READY), next_action and size (the task's typed size: exactly XS, S, M, L or XL, or \"\" to clear it; refused on a feature). Triage is the only write that sets a size: update and create refuse a size field, and keep the task's size. Requires Idempotency-Key. A stale revision is 409 with the current task; a managed task or a task under an active reservation is 409. Ordinary user tokens may call this route under the ordinary task-write check. In team mode only a session whose verified role is coordinator may call it, on a project its profile is granted: another role is refused with role_forbidden, an ungranted project with grant_denied, and a task under a reservation with task_held (409, not retryable while the hold stands); the actor is the member's user. A size is therefore set before a team takes the task: it cannot be changed while the task is reserved or managed. Each change is a revision in the task's history. Tasks have no priority field yet.",
         "x-role": "writer",
         "x-team-mode": "Team mode (DESIGN-AIFORGE-PILOT-1 §4): served only to a verified session whose role is coordinator, under the linked team access profile's live grant on the task's project, over TLS terminated by the hub; the actor is the member's user. Refusals use the envelope with active_mode team: role_forbidden (another role), grant_denied, task_held (409, a task under a reservation), context_unavailable (503, retryable), context_stale, identity_mismatch.",
         "parameters": [
@@ -1299,6 +1299,18 @@
                   },
                   "next_action": {
                     "type": "string"
+                  },
+                  "size": {
+                    "type": "string",
+                    "description": "One of the five sizes, or an empty string to clear it. Absent or null keeps the size.",
+                    "enum": [
+                      "XS",
+                      "S",
+                      "M",
+                      "L",
+                      "XL",
+                      ""
+                    ]
                   }
                 }
               }
@@ -2064,7 +2076,7 @@
     "/v1/identity/peers/{service_id}/board-changes": {
       "get": {
         "summary": "identity.v1 board.read: the task state changes of the calling peer's teams' granted projects",
-        "description": "identity.v1 board.read (aicrew's control-plane design, A0): only an aimem_peer_ credential issued for board.read, for the path's service, may call this; every other credential is refused with peer_forbidden. Returns {changes, cursor, more}: each change is {project, task_id, revision, from, to, at, required_capability}, the state a revision set and the state before it (\"\" for a creation) and the task's required capability at that revision (\"\" for the project's own), across every project granted to the calling peer's enabled team profiles. No task content. A to of FEATURE (and nothing after it) means the record became a feature and is no longer work: a consumer drops it. A from of FEATURE means it was turned back into a task and is work again from that revision. The cursor is opaque and bound to the peer; the same cursor reads the same page while nothing new is written, and reading on from the returned cursor never skips or repeats a change. A malformed or foreign cursor is invalid_cursor; a cursor past a project's last change is cursor_ahead. limit is 1 to 500 (default 100). Audited as board.read. Requires TLS terminated by this hub (plain HTTP, a TLS-terminating proxy and the unix socket are refused with tls_required) and X-Aimem-Identity-Version: 1. Bounded with the read scope at 60 calls per minute per credential (rate_limited). Not exposed as an MCP tool.",
+        "description": "identity.v1 board.read (aicrew's control-plane design, A0): only an aimem_peer_ credential issued for board.read, for the path's service, may call this; every other credential is refused with peer_forbidden. Returns {changes, cursor, more}: each change is {project, task_id, revision, from, to, at, required_capability, size}, the state a revision set and the state before it (\"\" for a creation), the task's required capability at that revision (\"\" for the project's own) and its typed size at that revision (XS, S, M, L or XL, or null when not set; the key is always present; a change of the size alone writes no entry), across every project granted to the calling peer's enabled team profiles. No task content. A to of FEATURE (and nothing after it) means the record became a feature and is no longer work: a consumer drops it. A from of FEATURE means it was turned back into a task and is work again from that revision. The cursor is opaque and bound to the peer; the same cursor reads the same page while nothing new is written, and reading on from the returned cursor never skips or repeats a change. A malformed or foreign cursor is invalid_cursor; a cursor past a project's last change is cursor_ahead. limit is 1 to 500 (default 100). Audited as board.read. Requires TLS terminated by this hub (plain HTTP, a TLS-terminating proxy and the unix socket are refused with tls_required) and X-Aimem-Identity-Version: 1. Bounded with the read scope at 60 calls per minute per credential (rate_limited). Not exposed as an MCP tool.",
         "x-role": "writer",
         "x-identity-auth": "peer",
         "x-requires-tls": true,
@@ -2176,7 +2188,7 @@
         ],
         "responses": {
           "200": {
-            "description": "{project, task_id, revision, state, title, objective, acceptance_criteria, non_goals}"
+            "description": "{project, task_id, revision, state, title, objective, acceptance_criteria, non_goals, size}: size is the task's typed size (XS, S, M, L or XL), or null when not set; the key is always present"
           },
           "400": {
             "description": "unsupported_version"
@@ -2199,7 +2211,7 @@
     "/v1/identity/peers/{service_id}/team-reads": {
       "get": {
         "summary": "identity.v1 team.read: the calling peer's own teams, grants, repositories and process pins",
-        "description": "identity.v1 team.read (docs/DESIGN-AIFORGE-PILOT-1.md §3): only an aimem_peer_ credential issued for team.read, for the path's service, may call this; every other credential is refused with peer_forbidden. Answers the calling peer's own teams only: each team's ID, name and enabled state and its granted projects, each with its repository (kind, url, host, access, or null) and its process pin (or null). A disabled profile is answered with enabled false and no projects; a grant whose project is gone is left out. No tasks, members or knowledge. Audited as team.read. Requires TLS terminated by this hub (plain HTTP, a TLS-terminating proxy and the unix socket are refused with tls_required) and X-Aimem-Identity-Version: 1. Bounded with the read scope at 60 calls per minute per credential (rate_limited). Not exposed as an MCP tool.",
+        "description": "identity.v1 team.read (docs/DESIGN-AIFORGE-PILOT-1.md §3): only an aimem_peer_ credential issued for team.read, for the path's service, may call this; every other credential is refused with peer_forbidden. Answers the calling peer's own teams only: each team's ID, name and enabled state and its granted projects, each with its repository (kind, url, host, access, or null), its process pin (or null) and its review gates record, always present: {status, external_review, external_reviewer}, status set or not_set; external_review (required or none) and external_reviewer (the forge account the external review is posted from, set exactly when required) are null when not_set, which is never none. The record names one login for the project's repository and binds no host: required with a null repository reads as host unknown. A stored record no set could store fails the read. A disabled profile is answered with enabled false and no projects; a grant whose project is gone is left out. No tasks, members or knowledge. Audited as team.read. Requires TLS terminated by this hub (plain HTTP, a TLS-terminating proxy and the unix socket are refused with tls_required) and X-Aimem-Identity-Version: 1. Bounded with the read scope at 60 calls per minute per credential (rate_limited). Not exposed as an MCP tool.",
         "x-role": "writer",
         "x-identity-auth": "peer",
         "x-requires-tls": true,
@@ -2243,7 +2255,7 @@
     "/v1/identity/peers/{service_id}/team-reads/{team_id}": {
       "get": {
         "summary": "identity.v1 team.read for one of the calling peer's teams",
-        "description": "identity.v1 team.read (docs/DESIGN-AIFORGE-PILOT-1.md §3): only an aimem_peer_ credential issued for team.read, for the path's service, may call this; every other credential is refused with peer_forbidden. Answers the calling peer's own teams only: each team's ID, name and enabled state and its granted projects, each with its repository (kind, url, host, access, or null) and its process pin (or null). A disabled profile is answered with enabled false and no projects; a grant whose project is gone is left out. No tasks, members or knowledge. Audited as team.read. Requires TLS terminated by this hub (plain HTTP, a TLS-terminating proxy and the unix socket are refused with tls_required) and X-Aimem-Identity-Version: 1. Bounded with the read scope at 60 calls per minute per credential (rate_limited). Not exposed as an MCP tool. An unknown team ID, or another peer's team, is answered not_found.",
+        "description": "identity.v1 team.read (docs/DESIGN-AIFORGE-PILOT-1.md §3): only an aimem_peer_ credential issued for team.read, for the path's service, may call this; every other credential is refused with peer_forbidden. Answers the calling peer's own teams only: each team's ID, name and enabled state and its granted projects, each with its repository (kind, url, host, access, or null), its process pin (or null) and its review gates record, always present: {status, external_review, external_reviewer}, status set or not_set; external_review (required or none) and external_reviewer (the forge account the external review is posted from, set exactly when required) are null when not_set, which is never none. The record names one login for the project's repository and binds no host: required with a null repository reads as host unknown. A stored record no set could store fails the read. A disabled profile is answered with enabled false and no projects; a grant whose project is gone is left out. No tasks, members or knowledge. Audited as team.read. Requires TLS terminated by this hub (plain HTTP, a TLS-terminating proxy and the unix socket are refused with tls_required) and X-Aimem-Identity-Version: 1. Bounded with the read scope at 60 calls per minute per credential (rate_limited). Not exposed as an MCP tool. An unknown team ID, or another peer's team, is answered not_found.",
         "x-role": "writer",
         "x-identity-auth": "peer",
         "x-requires-tls": true,
