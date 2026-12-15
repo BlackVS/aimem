@@ -13,6 +13,21 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+## [0.23.0] — 2026-12-15
+
+A typed task size and the team service's gate inputs, a document-sync
+fix, and an SQLite update. A task gets a typed size (XS to XL, or not
+set) that only triage sets; the team service's peer reads carry it and
+each granted project's review gates record. A tracked shared document
+now moves automatically only in a checkout that has the documents branch
+checked out. **The project stores move from schema 28 to 29, one way**:
+after the upgrade an older hub binary starts but does not open them
+(below), so the way back is the state copy the installer makes. The
+access schema stays at 12 and `messages.db` at 8. Upgrade the hubs
+first: an older hub serves the new clients except for setting a size,
+which it refuses with nothing written. Read the upgrade notes before
+upgrading a hub.
+
 ### Data integrity
 
 - A shared document that git tracks was published by a checkpoint in
@@ -76,6 +91,12 @@ currently 29); a binary refuses a database newer than it understands.
 - MCP `triage_task` with `"next_action": null` no longer clears the
   task's next action: a null is the same as an absent argument, as it
   already was over HTTP and for the size.
+
+### Changed
+
+- The SQLite driver `modernc.org/sqlite` moves from 1.62.0 to 1.64.0
+  (#450). The stores it writes keep their schemas; a store written by
+  v0.22.0 was opened, read and written by the new build unchanged.
 
 ### Upgrade notes
 
