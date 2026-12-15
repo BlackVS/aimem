@@ -63,12 +63,15 @@ func main() {
 	}
 	server.Version = version
 	process.Release = version
+	// Read before loadEnvFile: the opt-in counts only from this command's
+	// own environment, never from the saved environment file.
+	devAllow := os.Getenv(devMigrateEnv)
 	loadEnvFile()
 	// LLM call pacing persists across processes (a curate run inherits
 	// the spacing the previous run earned; health/TUI display it).
 	llmrate.SetStateDir(stateRoot())
 	cmd, args := os.Args[1], os.Args[2:]
-	if err := gateMigrations(cmd); err != nil {
+	if err := gateMigrations(cmd, devAllow); err != nil {
 		fmt.Fprintln(os.Stderr, "aimem:", err)
 		os.Exit(1)
 	}
@@ -408,7 +411,9 @@ const mainUsage = `usage: aimem <command> [flags]
 
 env: AIMEM_STATE_DIR overrides the state root
      AIMEM_DEV_MIGRATE: the state root a build from source (version dev)
-       may migrate; without it such a build refuses to migrate a store
+       may migrate; without it such a build refuses to migrate a store.
+       Read only from the command's own environment, never from the
+       environment file
      AIMEM_SECRET_ENV: comma-separated env var names whose values are scrubbed
 `
 

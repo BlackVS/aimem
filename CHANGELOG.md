@@ -53,13 +53,17 @@ currently 29); a binary refuses a database newer than it understands.
   `dev`, or anything other than exactly vX.Y.Z) refuses to move an
   existing project store, access database or messages database to its
   newer schema. `serve` stops before it listens, and the commands that
-  open stores in their own process (`tui`, `import-group-config`, `meta`, `group`, `fts-rebuild`,
-  `doc`, `dedup`, `budget`, `export-events`, `export-memories`,
-  `export-group-config`, `curate`, `embed`, `sync`) exit 1. The message
-  names the store and the state root. To migrate that root on purpose,
-  set `AIMEM_DEV_MIGRATE` to the state root: the value must name the same
-  directory, compared after both are made absolute (and case-blind on
-  Windows), so a value left set never opens another root. A store has no
+  open stores in their own process (`tui`, `import-group-config`, `meta`,
+  `group`, `fts-rebuild`, `doc`, `dedup`, `budget`, `export-events`,
+  `export-memories`, `export-group-config`, `curate`, `embed`, `sync`)
+  exit 1. The message names the store and the state root. To migrate that
+  root on purpose, set `AIMEM_DEV_MIGRATE` to the state root in the
+  command's own environment; a value in the environment file
+  (`~/.config/aimem/env`) is never read for it, and an empty value
+  refuses. The value must name the same directory, compared after both
+  are made absolute (and case-blind on Windows). Give an absolute path: a
+  relative value resolves against each command's working directory, so a
+  relative value left set can match another root. A store has no
   record of which build last wrote it, so the refusal also covers a root
   that an earlier source build migrated. A new store, a store already at
   the build's schema and every release build behave as before.

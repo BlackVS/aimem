@@ -35,7 +35,13 @@ type aimemRun struct {
 // and a home of the test's own, then extra.
 func childEnv(t *testing.T, root, sock, ver string, extra ...string) []string {
 	t.Helper()
-	home := t.TempDir()
+	return childEnvHome(t, t.TempDir(), root, sock, ver, extra...)
+}
+
+// childEnvHome is childEnv with the child's home given, so a test can put
+// an environment file there.
+func childEnvHome(t *testing.T, home, root, sock, ver string, extra ...string) []string {
+	t.Helper()
 	var env []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
@@ -209,7 +215,14 @@ func TestNoArgCommandsRefuseArguments(t *testing.T) {
 		args []string
 	}
 	var cases []tc
-	for _, c := range noArgCommands {
+	// The expected list, pinned here against the PR's table rather than read
+	// from noArgCommands, so a command dropped from the guard fails here.
+	for _, c := range []string{
+		"serve", "tui", "import-group-config",
+		"health", "projects", "state-root", "version", "--version", "-v",
+		"append", "submit", "submit-claude", "submit-codex", "failure-recall",
+		"import-events", "import-memories", "spool-flush",
+	} {
 		cases = append(cases, tc{c, []string{"-h"}})
 	}
 	cases = append(cases, tc{"serve", []string{"--help"}}, tc{"serve", []string{"bogus"}}, tc{"submit-claude", []string{"x", "y"}})
@@ -350,18 +363,37 @@ func TestDevBuildRefusesMigration(t *testing.T) {
 	if _, err := os.Stat(sock); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a refused serve listened: %v", err)
 	}
-	for _, c := range localStoreCommands {
+	// Pinned against the PR's table, not read from localStoreCommands.
+	for _, c := range []string{
+		"tui", "import-group-config", "meta", "group", "fts-rebuild", "doc",
+		"dedup", "budget", "export-events", "export-memories",
+		"export-group-config", "curate", "embed", "sync",
+	} {
 		refused(c, runChild(t, dev, c))
 	}
 	refused("meta", runChild(t, dev, "meta", "-p", oldProject, "schema_version"))
 	refused("wrong root", runChild(t, childEnv(t, root, sock, "dev", "AIMEM_DEV_MIGRATE="+filepath.Dir(root)), "meta", "-p", oldProject, "schema_version"))
 	refused("empty value", runChild(t, childEnv(t, root, sock, "dev", "AIMEM_DEV_MIGRATE="), "meta", "-p", oldProject, "schema_version"))
+	// A value saved in the environment file never opens a migration: with
+	// the matching root saved there, an explicit empty value and an unset
+	// one both refuse.
+	saved := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(saved, ".config", "aimem"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(saved, ".config", "aimem", "env"), []byte("AIMEM_DEV_MIGRATE="+root+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refused("saved, explicit empty", runChild(t, childEnvHome(t, saved, root, sock, "dev", "AIMEM_DEV_MIGRATE="), "meta", "-p", oldProject, "schema_version"))
+	refused("saved, unset", runChild(t, childEnvHome(t, saved, root, sock, "dev"), "meta", "-p", oldProject, "schema_version"))
+	refused("saved, serve", runChild(t, childEnvHome(t, saved, root, sock, "dev"), "serve"))
 	sameRootSnapshot(t, "state root", before, rootSnapshot(t, root))
 	if v := storeSchema(t, store1); v != "28" {
 		t.Fatalf("schema %s after refusals, want 28", v)
 	}
 
-	allowed := childEnv(t, root, sock, "dev", "AIMEM_DEV_MIGRATE="+root+string(filepath.Separator))
+	// An explicit matching value migrates, with the same value saved too.
+	allowed := childEnvHome(t, saved, root, sock, "dev", "AIMEM_DEV_MIGRATE="+root+string(filepath.Separator))
 	if r := runChild(t, allowed, "meta", "-p", oldProject, "schema_version"); r.code != 0 || strings.TrimSpace(r.stdout) != "29" {
 		t.Fatalf("allowed: exit %d, stdout %q, stderr %q", r.code, r.stdout, r.stderr)
 	}

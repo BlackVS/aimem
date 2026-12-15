@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"maps"
-	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -99,9 +98,12 @@ var localStoreCommands = []string{
 
 // gateMigrations installs this build's migration gate, and refuses a
 // command of localStoreCommands when the gate refuses a store under the root.
-func gateMigrations(cmd string) error {
+// allow is AIMEM_DEV_MIGRATE as the command's own environment gave it, read
+// before the environment file was loaded: a saved value never opens a
+// migration, and an explicit empty value refuses.
+func gateMigrations(cmd, allow string) error {
 	root := stateRoot()
-	gate := installMigrateGate(version, root, os.Getenv(devMigrateEnv))
+	gate := installMigrateGate(version, root, allow)
 	if !slices.Contains(localStoreCommands, cmd) {
 		return nil
 	}
