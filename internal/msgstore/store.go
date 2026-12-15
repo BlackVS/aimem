@@ -95,6 +95,10 @@ func Open(root string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	if err := askMigrateGate(db, path); err != nil {
+		db.Close()
+		return nil, err
+	}
 	s := &Store{db: db, unbounded: liftBounds.Load()}
 	if c := testClock.Load(); c != nil {
 		s.clock = *c
@@ -104,6 +108,53 @@ func Open(root string) (*Store, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// MigrateGate, when set, is asked before an existing messages database is
+// moved from an older schema to this binary's; a non-nil answer is returned
+// instead of the migration. The binary sets it for a build that is not a
+// release, with the same function it gives the project stores.
+var MigrateGate func(path string, from, to int) error
+
+// Schema is the messages database schema this binary writes.
+const Schema = schemaVersion
+
+// PendingMigration reports the schema of root's messages database when it
+// is older than this binary's, and 0 when it is absent, current or newer.
+// The database is not in WAL mode, so the read-only open writes nothing
+// beside it.
+func PendingMigration(root string) (int, error) {
+	path := filepath.Join(Dir(root), "messages.db")
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	var v int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
+		return 0, err
+	}
+	if v > 0 && v < schemaVersion {
+		return v, nil
+	}
+	return 0, nil
+}
+
+func askMigrateGate(db *sql.DB, path string) error {
+	if MigrateGate == nil {
+		return nil
+	}
+	var v int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
+		return err
+	}
+	if v > 0 && v < schemaVersion {
+		return MigrateGate(path, v, schemaVersion)
+	}
+	return nil
 }
 
 // Close closes the database.

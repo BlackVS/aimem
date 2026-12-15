@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"aimem/internal/access"
+	"aimem/internal/msgstore"
 	"aimem/internal/store"
 )
 
@@ -411,5 +412,138 @@ func TestDevBuildRefusesAccessMigration(t *testing.T) {
 	defer func() { access.MigrateGate = nil }()
 	if _, err := access.Open(root); !errors.Is(err, store.ErrMigrateRefused) {
 		t.Errorf("access.Open: %v", err)
+	}
+}
+
+// olderMessagesRoot is a state root holding a messages database one schema
+// behind this binary's: step 8 undone, as the msgstore tests do.
+func olderMessagesRoot(t *testing.T) (string, string) {
+	t.Helper()
+	if msgstore.Schema != 8 {
+		t.Fatalf("the fixture undoes step 8; update it for schema %d", msgstore.Schema)
+	}
+	root := t.TempDir()
+	m, err := msgstore.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	path := filepath.Join(msgstore.Dir(root), "messages.db")
+	setUserVersion(t, path, `DROP TABLE hold_refused; ALTER TABLE wakes DROP COLUMN reason; PRAGMA user_version = 7`)
+	return root, path
+}
+
+func setUserVersion(t *testing.T, path, stmts string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(stmts); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func userVersion(t *testing.T, path string) int {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var v int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+// startServe starts `aimem serve` in a child with env and waits until it
+// answers on sock; the cleanup stops that child.
+func startServe(t *testing.T, env []string, sock string) {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperMain$")
+	cmd.Env = append(env, "AIMEM_TEST_ARGS=serve")
+	var errb bytes.Buffer
+	cmd.Stderr = &errb
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	t.Cleanup(func() {
+		cmd.Process.Kill()
+		<-done
+	})
+	deadline := time.Now().Add(time.Minute)
+	for {
+		if c, err := net.DialTimeout("unix", sock, time.Second); err == nil {
+			c.Close()
+			return
+		}
+		select {
+		case err := <-done:
+			done <- err
+			t.Fatalf("serve ended: %v, stderr %q", err, errb.String())
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("serve did not answer; stderr %q", errb.String())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// The gate covers the messages database, the third database with its own
+// migration: a source build's serve refuses an older one before it listens,
+// and migrates it when AIMEM_DEV_MIGRATE names the root; a release build
+// migrates it as before.
+func TestDevBuildRefusesMessagesMigration(t *testing.T) {
+	root, path := olderMessagesRoot(t)
+	sock := shortSocket(t)
+	before := rootSnapshot(t, root)
+	r := runChild(t, childEnv(t, root, sock, "dev"), "serve")
+	if r.code != 1 || !strings.Contains(r.stderr, "migration refused") || !strings.Contains(r.stderr, path) ||
+		!strings.Contains(r.stderr, "state root "+root) {
+		t.Fatalf("exit %d, stderr %q", r.code, r.stderr)
+	}
+	if _, err := os.Stat(sock); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a refused serve listened: %v", err)
+	}
+	sameRootSnapshot(t, "state root", before, rootSnapshot(t, root))
+	if v := userVersion(t, path); v != 7 {
+		t.Fatalf("user_version %d after the refusal, want 7", v)
+	}
+
+	// The open itself refuses as well, for a path that skipped the check.
+	msgstore.MigrateGate = devMigrateGate("dev", root, "")
+	_, err := msgstore.Open(root)
+	msgstore.MigrateGate = nil
+	if !errors.Is(err, store.ErrMigrateRefused) || userVersion(t, path) != 7 {
+		t.Fatalf("msgstore.Open: %v, user_version %d", err, userVersion(t, path))
+	}
+
+	for _, c := range []struct {
+		what, ver string
+		allow     bool
+	}{
+		{"AIMEM_DEV_MIGRATE", "dev", true},
+		{"release", "v9.9.9", false},
+	} {
+		root, path := olderMessagesRoot(t)
+		sock := shortSocket(t)
+		var extra []string
+		if c.allow {
+			extra = append(extra, "AIMEM_DEV_MIGRATE="+root)
+		}
+		env := childEnv(t, root, sock, c.ver, extra...)
+		startServe(t, env, sock)
+		if r := runChild(t, env, "conversations", "list"); r.code != 0 {
+			t.Fatalf("%s: conversations list: exit %d, stderr %q", c.what, r.code, r.stderr)
+		}
+		if v := userVersion(t, path); v != msgstore.Schema {
+			t.Errorf("%s: user_version %d, want %d", c.what, v, msgstore.Schema)
+		}
 	}
 }

@@ -51,9 +51,9 @@ currently 29); a binary refuses a database newer than it understands.
 - **A build from source no longer migrates an existing store unless told
   to.** A binary whose version is not a release (`aimem version` prints
   `dev`, or anything other than exactly vX.Y.Z) refuses to move an
-  existing project store or access database to its newer schema. `serve`
-  stops before it listens, and the commands that open stores in their own
-  process (`tui`, `import-group-config`, `meta`, `group`, `fts-rebuild`,
+  existing project store, access database or messages database to its
+  newer schema. `serve` stops before it listens, and the commands that
+  open stores in their own process (`tui`, `import-group-config`, `meta`, `group`, `fts-rebuild`,
   `doc`, `dedup`, `budget`, `export-events`, `export-memories`,
   `export-group-config`, `curate`, `embed`, `sync`) exit 1. The message
   names the store and the state root. To migrate that root on purpose,

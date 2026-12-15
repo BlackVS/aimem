@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"aimem/internal/access"
+	"aimem/internal/msgstore"
 	"aimem/internal/store"
 )
 
@@ -74,20 +75,22 @@ func sameRoot(a, b string) bool {
 	return aa == bb
 }
 
-// installMigrateGate gives the project stores and the access database the
-// gate for this build and root.
+// installMigrateGate gives the gate for this build and root to each
+// database that migrates on its own: the project stores, the access
+// database and the messages database.
 func installMigrateGate(version, root, allow string) func(path string, from, to int) error {
 	g := devMigrateGate(version, root, allow)
 	store.MigrateGate = g
 	access.MigrateGate = g
+	msgstore.MigrateGate = g
 	return g
 }
 
 // localStoreCommands open project stores in this process. A build refused a
 // migration stops them before they open anything, so none of them skips a
 // refused store and exits 0. serve does the same itself, after its socket
-// check; drop-project opens a store only when no service answers, and then
-// returns the refusal as its error.
+// check. drop-project (and project drop) never migrate: with no service
+// answering, they read the file without opening the store and delete it.
 var localStoreCommands = []string{
 	"tui", "import-group-config", "meta", "group", "fts-rebuild", "doc",
 	"dedup", "budget", "export-events", "export-memories",
@@ -105,8 +108,9 @@ func gateMigrations(cmd string) error {
 	return refusePendingMigrations(root, gate)
 }
 
-// refusePendingMigrations asks gate about every store under root that this
-// binary would migrate, and returns the first refusal. serve calls it before
+// refusePendingMigrations asks gate about every database under root that
+// this binary would migrate (the project stores, access.db and
+// messages/messages.db), and returns the first refusal. serve calls it before
 // it opens anything, so a refused build stops whole instead of running with
 // some stores skipped.
 func refusePendingMigrations(root string, gate func(path string, from, to int) error) error {
@@ -127,7 +131,16 @@ func refusePendingMigrations(root string, gate func(path string, from, to int) e
 		return err
 	}
 	if v > 0 {
-		return gate(filepath.Join(root, "access.db"), v, access.Schema)
+		if err := gate(filepath.Join(root, "access.db"), v, access.Schema); err != nil {
+			return err
+		}
+	}
+	v, err = msgstore.PendingMigration(root)
+	if err != nil {
+		return err
+	}
+	if v > 0 {
+		return gate(filepath.Join(msgstore.Dir(root), "messages.db"), v, msgstore.Schema)
 	}
 	return nil
 }
