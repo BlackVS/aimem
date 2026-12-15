@@ -388,3 +388,63 @@ func TestPeerReadBudgetPerOperation(t *testing.T) {
 		t.Fatalf("team.read shared reservation.read's budget: %d %s", r.status, r.body)
 	}
 }
+
+// TestPeerCredentialIssueSpellingsMatchTheSchema: the three spellings the
+// issue body's schema describes are answered as it says. An empty
+// operation and a null operations list are in the schema and are taken as
+// absent; both forms with a value are refused with 400, and the refusal
+// says so.
+func TestPeerCredentialIssueSpellingsMatchTheSchema(t *testing.T) {
+	var spec struct {
+		Paths map[string]map[string]struct {
+			RequestBody struct {
+				Content map[string]struct {
+					Schema struct {
+						Properties map[string]struct {
+							Nullable bool     `json:"nullable"`
+							Enum     []string `json:"enum"`
+						} `json:"properties"`
+					} `json:"schema"`
+				} `json:"content"`
+			} `json:"requestBody"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(openAPISpec, &spec); err != nil {
+		t.Fatal(err)
+	}
+	props := spec.Paths["/v1/identity/peers/{service_id}/credentials"]["post"].RequestBody.Content["application/json"].Schema.Properties
+	if !slices.Contains(props["operation"].Enum, "") || !props["operations"].Nullable {
+		t.Fatalf("the issue schema does not take an empty operation and a null list: operation enum %q, operations nullable %v",
+			props["operation"].Enum, props["operations"].Nullable)
+	}
+	g := newIdentityRig(t)
+	g.registerPeer(t, "aicrew-example")
+	exp := `"expires_at":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `"`
+	base := "/v1/identity/peers/aicrew-example/credentials"
+	for _, c := range []struct {
+		name, body string
+		want       []string
+	}{
+		{"empty operation", `{` + exp + `,"operation":"","operations":["board.read"]}`, []string{access.PeerOperationBoardRead}},
+		{"null operations", `{` + exp + `,"operations":null,"operation":"task.read"}`, []string{access.PeerOperationTaskRead}},
+	} {
+		r := g.call(t, g.tls, "POST", base, g.env, nil, c.body, false)
+		var out struct {
+			Credential peerCredentialView `json:"credential"`
+			Secret     string             `json:"secret"`
+		}
+		if r.status != 201 || json.Unmarshal(r.body, &out) != nil || !slices.Equal(out.Credential.Operations, c.want) {
+			t.Fatalf("%s: %d, issued %v, want %v", c.name, r.status, out.Credential.Operations, c.want)
+		}
+		g.secrets = append(g.secrets, out.Secret)
+	}
+	for _, list := range []string{`["task.read"]`, `[]`} {
+		r := g.call(t, g.tls, "POST", base, g.env, nil, `{`+exp+`,"operations":`+list+`,"operation":"review.read"}`, true)
+		if r.status != 400 || !strings.Contains(string(r.body), "operations and operation both carry a value") {
+			t.Errorf("both forms with a value (%s): %d %s", list, r.status, r.body)
+		}
+	}
+	if n := len(g.listCreds(t, "aicrew-example")); n != 2 {
+		t.Errorf("%d credentials after the refused bodies, want 2", n)
+	}
+}

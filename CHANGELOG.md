@@ -25,8 +25,19 @@ currently 29); a binary refuses a database newer than it understands.
   later needs no new file on the team service's host. Each operation of a
   credential keeps its own read budget of 60 a minute. The list shows in
   `cred list` and in the API's `operations`; the API's `operation` stays
-  for one release, empty for a longer list. `aimem identity peer
-  provision` still writes one file per operation.
+  for one release, empty for a longer list.
+- `aimem identity peer provision` issues one credential that lists every
+  operation the team service uses, into `aimem-peer.token` beside
+  `aimem-hub-id`, instead of seven credentials in seven files. It never
+  revokes anything. On a peer provisioned by an earlier release it names
+  the per-operation files and the single-operation credentials that are
+  still active, each with its revoke command, for after the team service
+  uses the new file. A rerun after a run cut short names a credential
+  that nobody holds, and a third active credential of an operation is
+  refused before anything changes, with the credentials to choose from.
+- The published schema of the credential issue body takes an empty
+  `operation` and a null `operations` as absent, as the hub always did,
+  and the 400 for both forms says that both carried a value.
 
 ### Fixed
 
@@ -48,6 +59,16 @@ currently 29); a binary refuses a database newer than it understands.
 
 ### Upgrade notes
 
+- **The team service first, then `peer provision`.** A directory that
+  `aimem identity peer provision` writes now holds `aimem-peer.token`
+  and none of the per-operation files, and an aicrew release that reads
+  only those files refuses it. Upgrade the hub (a hub of an earlier
+  release refuses a credential with a list, and provision then issues
+  nothing) and aicrew to the release that reads `aimem-peer.token`, then
+  run the same `peer provision` command again.
+  An existing binding keeps working on its old files and credentials
+  until they expire. Afterwards revoke the old credentials with the
+  printed commands, or let them expire, and delete the old files.
 - **A build from source no longer migrates an existing store unless told
   to.** A binary whose version is not a release (`aimem version` prints
   `dev`, or anything other than exactly vX.Y.Z) refuses to move an

@@ -143,13 +143,15 @@ func TestOpenAPIDescribesTypedReferences(t *testing.T) {
 // Every operation enum of a peer credential in the spec, the older single
 // operation and both operations lists, lists exactly the operations the
 // access store issues, so a schema-conforming client can
-// request each of them.
+// request each of them. The empty value, which the issue body takes as
+// absent, is kept apart from the seven names: it is in the issue body's
+// operation enum only, and only the issue body's list may be null.
 func TestOpenAPIPeerOperationEnumsMatchTheStore(t *testing.T) {
 	var spec any
 	if err := json.Unmarshal(openAPISpec, &spec); err != nil {
 		t.Fatal(err)
 	}
-	found, lists := 0, 0
+	found, lists, emptyOps, nullLists := 0, 0, 0, 0
 	var walk func(any)
 	walk = func(v any) {
 		switch v := v.(type) {
@@ -163,6 +165,9 @@ func TestOpenAPIPeerOperationEnumsMatchTheStore(t *testing.T) {
 					enum = append(enum, s)
 				}
 				lists++
+				if ops["nullable"] == true {
+					nullLists++
+				}
 				if !slices.Equal(enum, access.PeerOperations) {
 					t.Errorf("operations item enum %v, the store issues %v", enum, access.PeerOperations)
 				}
@@ -176,6 +181,10 @@ func TestOpenAPIPeerOperationEnumsMatchTheStore(t *testing.T) {
 					}
 					if slices.Contains(enum, access.PeerOperationRedeem) {
 						found++
+						if len(enum) > 0 && enum[0] == "" {
+							emptyOps++
+							enum = enum[1:]
+						}
 						if !slices.Equal(enum, access.PeerOperations) {
 							t.Errorf("operation enum %v, the store issues %v", enum, access.PeerOperations)
 						}
@@ -198,5 +207,10 @@ func TestOpenAPIPeerOperationEnumsMatchTheStore(t *testing.T) {
 	// The issue body and the list change each carry an operations list.
 	if lists != 2 {
 		t.Fatalf("%d peer credential operations lists in the spec, want 2 (issue and change)", lists)
+	}
+	// The issue body takes an empty operation and a null list as absent;
+	// the change body takes neither.
+	if emptyOps != 1 || nullLists != 1 {
+		t.Fatalf("%d operation enums with the empty value and %d nullable operations lists, want 1 and 1 (the issue body)", emptyOps, nullLists)
 	}
 }

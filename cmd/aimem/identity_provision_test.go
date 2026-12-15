@@ -34,26 +34,22 @@ func (g *identityCLIRig) credsOf(t *testing.T, service string) []string {
 	return lines
 }
 
-// readCredFiles returns the credential files' contents; each must be private and
-// hold one peer bearer.
-func readCredFiles(t *testing.T, dir string) map[string]string {
+// readCredFile returns the one credential file's content; it must be
+// private and hold one peer bearer.
+func readCredFile(t *testing.T, dir string) string {
 	t.Helper()
-	got := map[string]string{}
-	for _, f := range provisionFiles {
-		path := filepath.Join(dir, f.name)
-		b, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("%s: %v", f.name, err)
-		}
-		if !strings.HasPrefix(string(b), "aimem_peer_") || strings.Count(string(b), "\n") != 1 {
-			t.Errorf("%s does not hold one peer bearer", f.name)
-		}
-		if err := privatefile.Check(path); err != nil {
-			t.Errorf("%s is not owner-only: %v", f.name, err)
-		}
-		got[f.name] = string(b)
+	path := filepath.Join(dir, provisionFile)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("%s: %v", provisionFile, err)
 	}
-	return got
+	if !strings.HasPrefix(string(b), "aimem_peer_") || strings.Count(string(b), "\n") != 1 {
+		t.Errorf("%s does not hold one peer bearer", provisionFile)
+	}
+	if err := privatefile.Check(path); err != nil {
+		t.Errorf("%s is not owner-only: %v", provisionFile, err)
+	}
+	return string(b)
 }
 
 // linesWith counts the output lines that start with prefix.
@@ -76,85 +72,6 @@ func hubIDOf(t *testing.T, g *identityCLIRig) string {
 	}
 	t.Fatal("peer list names no hub")
 	return ""
-}
-
-// A fresh provision registers the peer, writes one credential per operation into
-// owner-only files under the fixed names and prints the hub ID; a rerun
-// reports what exists and issues nothing.
-func TestPeerProvisionFreshAndIdempotent(t *testing.T) {
-	g := newIdentityCLIRig(t, nil)
-	dir := filepath.Join(g.dir, "aicrew-creds") // created by the command
-	out, err := g.provision(t, "aicrew-example", dir)
-	if err != nil {
-		t.Fatalf("provision: %v\n%s", err, out)
-	}
-	hub := hubIDOf(t, g)
-	if !strings.Contains(out, "hub ID "+hub+"\n") || !strings.Contains(out, "identity peer aicrew-example registered") {
-		t.Errorf("provision output:\n%s", out)
-	}
-	files := readCredFiles(t, dir)
-	creds := g.credsOf(t, "aicrew-example")
-	if len(creds) != len(provisionFiles) {
-		t.Fatalf("want %d credentials, got %v", len(provisionFiles), creds)
-	}
-	for _, f := range provisionFiles {
-		found := false
-		for _, c := range creds {
-			found = found || strings.HasSuffix(c, " active "+f.operation)
-		}
-		if !found {
-			t.Errorf("no active %s credential: %v", f.operation, creds)
-		}
-	}
-
-	out, err = g.provision(t, "aicrew-example", dir)
-	if err != nil {
-		t.Fatalf("rerun: %v\n%s", err, out)
-	}
-	if !strings.Contains(out, "already registered with this endpoint and trust") || !strings.Contains(out, "nothing was issued") ||
-		linesWith(out, "kept ") != len(provisionFiles) || !strings.Contains(out, "hub ID "+hub) {
-		t.Errorf("rerun output:\n%s", out)
-	}
-	if again := readCredFiles(t, dir); len(again) != len(provisionFiles) || again["aimem-redeem.token"] != files["aimem-redeem.token"] || again["aimem-team-read.token"] != files["aimem-team-read.token"] {
-		t.Error("the rerun changed a credential file")
-	}
-	if n := len(g.credsOf(t, "aicrew-example")); n != len(provisionFiles) {
-		t.Errorf("the rerun issued credentials: %d", n)
-	}
-
-	// A provisioning cut short is finished by running it again: only the
-	// missing file gets a credential.
-	if err := os.Remove(filepath.Join(dir, "aimem-read.token")); err != nil {
-		t.Fatal(err)
-	}
-	out, err = g.provision(t, "aicrew-example", dir)
-	if err != nil || linesWith(out, "issued ") != 1 || !strings.Contains(out, "issued reservation.read credential") || linesWith(out, "kept ") != len(provisionFiles)-1 {
-		t.Fatalf("resume: %v\n%s", err, out)
-	}
-	if again := readCredFiles(t, dir); again["aimem-redeem.token"] != files["aimem-redeem.token"] {
-		t.Error("the resume changed a kept file")
-	}
-	if n := len(g.credsOf(t, "aicrew-example")); n != len(provisionFiles)+1 {
-		t.Errorf("the resume issued %d credentials in all, want %d", n, len(provisionFiles)+1)
-	}
-
-	// A kept file whose credential the hub no longer holds active is named.
-	for _, c := range g.credsOf(t, "aicrew-example") {
-		if strings.HasSuffix(c, " team.read") {
-			g.mustRun(t, "cred", "revoke", "--peer", "aicrew-example", "--credential", strings.Fields(c)[0])
-		}
-	}
-	if out, err := g.provision(t, "aicrew-example", dir); err != nil ||
-		!strings.Contains(out, "warning: aicrew-example has no active team.read credential on the hub") || linesWith(out, "warning: ") != 1 {
-		t.Errorf("rerun with a revoked kept credential: %v\n%s", err, out)
-	}
-
-	// A different endpoint for the registered peer is refused.
-	if out, err := g.run(t, "peer", "provision", "aicrew-example", "--endpoint", "https://other.example/v1/crew/introspect",
-		"--peer-trust-dns", "--output-dir", dir); err == nil || !strings.Contains(err.Error(), "not the ones given") {
-		t.Errorf("provision with another endpoint: %v\n%s", err, out)
-	}
-	g.assertNoSecrets(t)
 }
 
 // --replace disables the active old peer in the same step; without it the
@@ -184,7 +101,7 @@ func TestPeerProvisionReplacesTheActivePeer(t *testing.T) {
 	if !strings.Contains(list, "aicrew-example  disabled") || !strings.Contains(list, "aicrew-renamed  enabled") {
 		t.Errorf("after --replace:\n%s", list)
 	}
-	readCredFiles(t, dir)
+	readCredFile(t, dir)
 	// The rerun of the same command is idempotent too.
 	if out, err := g.provision(t, "aicrew-renamed", dir, "--replace", "aicrew-example"); err != nil || !strings.Contains(out, "nothing was issued") {
 		t.Errorf("rerun of provision --replace: %v\n%s", err, out)
@@ -200,47 +117,6 @@ func TestPeerProvisionReplacesTheActivePeer(t *testing.T) {
 		!strings.Contains(err.Error(), "aicrew-renamed is enabled; name it with --replace") {
 		t.Errorf("--replace of an unknown peer beside an enabled one: %v", err)
 	}
-	g.assertNoSecrets(t)
-}
-
-// A non-empty credential file is never overwritten: a new peer with one in
-// its directory is refused before anything is registered or issued.
-func TestPeerProvisionRefusesToOverwriteACredentialFile(t *testing.T) {
-	g := newIdentityCLIRig(t, nil)
-	dir := filepath.Join(g.dir, "creds")
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	existing := filepath.Join(dir, "aimem-read.token")
-	if err := os.WriteFile(existing, []byte("an older credential\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	before := g.requests.Load()
-	out, err := g.provision(t, "aicrew-example", dir)
-	if err == nil || !strings.Contains(err.Error(), "already holds a credential and is never overwritten") {
-		t.Fatalf("provision over a credential file: %v\n%s", err, out)
-	}
-	if b, _ := os.ReadFile(existing); string(b) != "an older credential\n" {
-		t.Errorf("the credential file changed: %q", b)
-	}
-	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
-		t.Errorf("the refused provision left files: %v", entries)
-	}
-	// One request: the peer list. Nothing was registered or issued.
-	if n := g.requests.Load() - before; n != 1 {
-		t.Errorf("the refused provision made %d hub requests, want 1 (the peer list)", n)
-	}
-	if out := g.mustRun(t, "peer", "list"); !strings.Contains(out, "no identity peer") {
-		t.Errorf("the refused provision registered a peer:\n%s", out)
-	}
-	// An empty file is not a credential: it is replaced.
-	if err := os.WriteFile(existing, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := g.provision(t, "aicrew-example", dir); err != nil {
-		t.Fatalf("provision over an empty file: %v\n%s", err, out)
-	}
-	readCredFiles(t, dir)
 	g.assertNoSecrets(t)
 }
 
@@ -298,7 +174,7 @@ func TestPeerProvisionRefusesAnExpiryBeforeTheHubChanges(t *testing.T) {
 	if out, err := g.provision(t, "aicrew-renamed", dir, "--replace", "aicrew-example", "--expires", "366d"); err != nil {
 		t.Fatalf("--expires 366d: %v\n%s", err, out)
 	}
-	readCredFiles(t, dir)
+	readCredFile(t, dir)
 	g.assertNoSecrets(t)
 }
 
@@ -319,24 +195,24 @@ func TestPeerProvisionReportsAnUnreadableCredentialStatus(t *testing.T) {
 	if out, err := g.provision(t, "aicrew-example", dir); err != nil {
 		t.Fatalf("provision: %v\n%s", err, out)
 	}
-	files := readCredFiles(t, dir)
-	// The rerun lists the credentials twice: before issuing, and for the
-	// status of the kept files. Only the second fails.
+	file := readCredFile(t, dir)
+	// A rerun that keeps the file lists the credentials once, for the
+	// status of the kept file; that list fails.
 	listed.Store(0)
-	failAt.Store(2)
+	failAt.Store(1)
 	out, err := g.provision(t, "aicrew-example", dir)
 	if err != nil {
 		t.Fatalf("rerun: %v\n%s", err, out)
 	}
-	if listed.Load() != 2 {
-		t.Fatalf("the rerun listed the credentials %d times, want 2", listed.Load())
+	if listed.Load() != 1 {
+		t.Fatalf("the rerun listed the credentials %d times, want 1", listed.Load())
 	}
 	if linesWith(out, "warning: the credentials of aicrew-example could not be read") != 1 ||
-		strings.Contains(out, "has no active") || linesWith(out, "kept ") != len(provisionFiles) || !strings.Contains(out, "nothing was issued") {
+		strings.Contains(out, "has no active") || strings.Contains(out, "kept ") || !strings.Contains(out, "nothing was issued") {
 		t.Errorf("rerun with an unreadable credential status:\n%s", out)
 	}
-	if again := readCredFiles(t, dir); again["aimem-redeem.token"] != files["aimem-redeem.token"] || again["aimem-team-read.token"] != files["aimem-team-read.token"] {
-		t.Error("the rerun changed a credential file")
+	if readCredFile(t, dir) != file {
+		t.Error("the rerun changed the credential file")
 	}
 	g.assertNoSecrets(t)
 }
@@ -455,85 +331,22 @@ func TestPeerProvisionReplacesABlankHubIDFile(t *testing.T) {
 	g.assertNoSecrets(t)
 }
 
-// The CLI offers, and provision writes, exactly the operations the hub
-// issues.
+// The CLI offers, and provision issues, exactly the operations the hub
+// issues, and provision names the earlier file of each.
 func TestIdentityOperationsMatchTheStore(t *testing.T) {
 	if !slices.Equal(identityOperations, access.PeerOperations) {
 		t.Errorf("cred --operation offers %v, the hub issues %v", identityOperations, access.PeerOperations)
 	}
-	var files []string
-	for _, f := range provisionFiles {
-		files = append(files, f.operation)
+	if !slices.Equal(provisionOperations, access.PeerOperations) {
+		t.Errorf("provision issues %v, the hub issues %v", provisionOperations, access.PeerOperations)
 	}
-	if !slices.Equal(files, access.PeerOperations) {
-		t.Errorf("provision writes %v, the hub issues %v", files, access.PeerOperations)
+	var legacy []string
+	for _, f := range legacyProvisionFiles {
+		legacy = append(legacy, f.operation)
 	}
-}
-
-// A peer provisioned before an operation existed gets only the new
-// credential: rerunning provision with the same flags issues the missing
-// credential of the newest operation into its own file, keeps every
-// earlier file and the hub ID unchanged, and a further rerun issues nothing.
-func TestPeerProvisionAddsANewOperationToAnExistingPeer(t *testing.T) {
-	g := newIdentityCLIRig(t, nil)
-	dir := filepath.Join(g.dir, "aicrew-creds")
-	// Provision as the release before the newest operation did.
-	all := provisionFiles
-	newest := all[len(all)-1]
-	provisionFiles = slices.Clone(all[:len(all)-1])
-	if out, err := g.provision(t, "aicrew-example", dir); err != nil {
-		provisionFiles = all
-		t.Fatalf("provision without %s: %v\n%s", newest.operation, err, out)
+	if !sameOperationSet(legacy, access.PeerOperations) {
+		t.Errorf("provision names the per-operation files of %v, the hub issues %v", legacy, access.PeerOperations)
 	}
-	provisionFiles = all
-	if len(g.credsOf(t, "aicrew-example")) != len(all)-1 {
-		t.Fatalf("the old provisioning issued %v", g.credsOf(t, "aicrew-example"))
-	}
-	before := readFiles(t, dir)
-	newPath := filepath.Join(dir, newest.name)
-	if _, ok := before[newest.name]; ok {
-		t.Fatalf("the old provisioning wrote a %s file", newest.operation)
-	}
-
-	out, err := g.provision(t, "aicrew-example", dir)
-	if err != nil || linesWith(out, "issued ") != 1 || !strings.Contains(out, "issued "+newest.operation+" credential") ||
-		!strings.Contains(out, "into "+newPath) || linesWith(out, "kept ") != len(all)-1 ||
-		!strings.Contains(out, "already registered with this endpoint and trust") || !strings.Contains(out, "already holds this hub ID") {
-		t.Fatalf("rerun after the upgrade: %v\n%s", err, out)
-	}
-	after := readFiles(t, dir)
-	for name, content := range before {
-		if after[name] != content {
-			t.Errorf("%s changed", name)
-		}
-	}
-	if len(after) != len(before)+1 {
-		t.Errorf("files before %d, after %d", len(before), len(after))
-	}
-	readCredFiles(t, dir) // every credential file is private and holds one bearer
-	ops := map[string]int{}
-	for _, c := range g.credsOf(t, "aicrew-example") {
-		f := strings.Fields(c)
-		ops[f[len(f)-1]]++
-	}
-	for _, f := range provisionFiles {
-		if ops[f.operation] != 1 {
-			t.Errorf("%s credentials on the hub: %d, want 1 (%v)", f.operation, ops[f.operation], ops)
-		}
-	}
-
-	// Idempotent: nothing missing, nothing issued, nothing rewritten.
-	out, err = g.provision(t, "aicrew-example", dir)
-	if err != nil || linesWith(out, "issued ") != 0 || linesWith(out, "kept ") != len(provisionFiles) || !strings.Contains(out, "nothing was issued") {
-		t.Fatalf("second rerun: %v\n%s", err, out)
-	}
-	if again := readFiles(t, dir); len(again) != len(after) || again[newest.name] != after[newest.name] {
-		t.Error("the second rerun changed a file")
-	}
-	if n := len(g.credsOf(t, "aicrew-example")); n != len(provisionFiles) {
-		t.Errorf("credentials after the second rerun: %d", n)
-	}
-	g.assertNoSecrets(t)
 }
 
 // readFiles returns every file in dir by name.

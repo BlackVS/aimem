@@ -570,7 +570,7 @@ func (s *Server) issuePeerCredential(w http.ResponseWriter, r *http.Request) {
 	ops := req.Operations
 	switch {
 	case req.Operations != nil && req.Operation != "":
-		s.fail(w, http.StatusBadRequest, fmt.Errorf("give operations or operation, not both"))
+		s.fail(w, http.StatusBadRequest, fmt.Errorf("operations and operation both carry a value; give one of them (an empty operation or a null operations is as absent)"))
 		return
 	case req.Operations == nil && req.Operation != "":
 		ops = []string{req.Operation}
