@@ -81,16 +81,11 @@ func Open(root string) (*Store, error) {
 	if err := os.Chmod(path, 0600); err != nil {
 		return nil, err
 	}
-	abs, err := filepath.Abs(path)
+	uri, err := fileURI(path)
 	if err != nil {
 		return nil, err
 	}
-	uriPath := filepath.ToSlash(abs)
-	if !strings.HasPrefix(uriPath, "/") {
-		uriPath = "/" + uriPath
-	}
-	u := url.URL{Scheme: "file", Path: uriPath}
-	db, err := sql.Open("sqlite", u.String()+"?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)")
+	db, err := sql.Open("sqlite", uri+"?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)")
 	if err != nil {
 		return nil, err
 	}
@@ -139,8 +134,13 @@ func PendingMigration(root string) (int, error) {
 		return 0, nil
 	}
 	// The access database is not in WAL mode, so a read-only open writes
-	// nothing beside it.
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?mode=ro&_pragma=busy_timeout(5000)")
+	// nothing beside it. The URI is Open's, so the check reads the file Open
+	// would migrate.
+	uri, err := fileURI(path)
+	if err != nil {
+		return 0, err
+	}
+	db, err := sql.Open("sqlite", uri+"?mode=ro&_pragma=busy_timeout(5000)")
 	if err != nil {
 		return 0, err
 	}
@@ -153,6 +153,21 @@ func PendingMigration(root string) (int, error) {
 		return v, nil
 	}
 	return 0, nil
+}
+
+// fileURI is the database file's URI: absolute, with its path escaped, so a
+// name holding a space, %, ? or # names that file and nothing else (SQLite
+// decodes escapes in a file: URI).
+func fileURI(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	p := filepath.ToSlash(abs)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return (&url.URL{Scheme: "file", Path: p}).String(), nil
 }
 
 func askMigrateGate(db *sql.DB, path string) error {

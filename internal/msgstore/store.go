@@ -81,16 +81,11 @@ func Open(root string) (*Store, error) {
 	if err := os.Chmod(path, 0o600); err != nil {
 		return nil, err
 	}
-	abs, err := filepath.Abs(path)
+	uri, err := fileURI(path)
 	if err != nil {
 		return nil, err
 	}
-	p := filepath.ToSlash(abs)
-	if !strings.HasPrefix(p, "/") {
-		p = "/" + p
-	}
-	u := url.URL{Scheme: "file", Path: p}
-	db, err := sql.Open("sqlite", u.String()+"?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)")
+	db, err := sql.Open("sqlite", uri+"?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)")
 	if err != nil {
 		return nil, err
 	}
@@ -122,13 +117,18 @@ const Schema = schemaVersion
 // PendingMigration reports the schema of root's messages database when it
 // is older than this binary's, and 0 when it is absent, current or newer.
 // The database is not in WAL mode, so the read-only open writes nothing
-// beside it.
+// beside it. The URI is Open's, so the check reads the file Open would
+// migrate.
 func PendingMigration(root string) (int, error) {
 	path := filepath.Join(Dir(root), "messages.db")
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 		return 0, nil
 	}
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?mode=ro&_pragma=busy_timeout(5000)")
+	uri, err := fileURI(path)
+	if err != nil {
+		return 0, err
+	}
+	db, err := sql.Open("sqlite", uri+"?mode=ro&_pragma=busy_timeout(5000)")
 	if err != nil {
 		return 0, err
 	}
@@ -141,6 +141,21 @@ func PendingMigration(root string) (int, error) {
 		return v, nil
 	}
 	return 0, nil
+}
+
+// fileURI is the database file's URI: absolute, with its path escaped, so a
+// name holding a space, %, ? or # names that file and nothing else (SQLite
+// decodes escapes in a file: URI).
+func fileURI(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	p := filepath.ToSlash(abs)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return (&url.URL{Scheme: "file", Path: p}).String(), nil
 }
 
 func askMigrateGate(db *sql.DB, path string) error {

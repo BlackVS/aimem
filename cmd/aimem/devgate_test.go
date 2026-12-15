@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io/fs"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -126,13 +127,23 @@ func oldStoreRoot(t *testing.T) string {
 	return root
 }
 
+// testURI is a database file's escaped file: URI, as the stores build it:
+// SQLite decodes escapes, so a raw path holding % would name another file.
+func testURI(path string) string {
+	p := filepath.ToSlash(path)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return (&url.URL{Scheme: "file", Path: p}).String()
+}
+
 func journalPath(root, id string) string {
 	return filepath.Join(root, "projects", id, "journal.db")
 }
 
 func setStore(t *testing.T, path, stmts string) {
 	t.Helper()
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
+	db, err := sql.Open("sqlite", testURI(path))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +158,7 @@ func setStore(t *testing.T, path, stmts string) {
 
 func storeSchema(t *testing.T, path string) string {
 	t.Helper()
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?mode=ro")
+	db, err := sql.Open("sqlite", testURI(path)+"?mode=ro")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -421,7 +432,7 @@ func TestDevBuildRefusesAccessMigration(t *testing.T) {
 	}
 	a.Close()
 	path := filepath.Join(root, "access.db")
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
+	db, err := sql.Open("sqlite", testURI(path))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -467,7 +478,7 @@ func olderMessagesRoot(t *testing.T) (string, string) {
 
 func setUserVersion(t *testing.T, path, stmts string) {
 	t.Helper()
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
+	db, err := sql.Open("sqlite", testURI(path))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -479,7 +490,7 @@ func setUserVersion(t *testing.T, path, stmts string) {
 
 func userVersion(t *testing.T, path string) int {
 	t.Helper()
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?mode=ro")
+	db, err := sql.Open("sqlite", testURI(path)+"?mode=ro")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -577,5 +588,57 @@ func TestDevBuildRefusesMessagesMigration(t *testing.T) {
 		if v := userVersion(t, path); v != msgstore.Schema {
 			t.Errorf("%s: user_version %d, want %d", c.what, v, msgstore.Schema)
 		}
+	}
+}
+
+// A root whose name holds a percent escape, beside a sibling with the
+// decoded name: the preflight reads the root's own file, as the real open
+// does, so a source build's serve refuses the root's older database and
+// never listens. The sibling's databases are current, which a check that
+// decoded the escape would have read instead.
+func TestDevBuildPreflightReadsTheEscapedRoot(t *testing.T) {
+	for _, db := range []string{"access", "messages"} {
+		t.Run(db, func(t *testing.T) {
+			base := t.TempDir()
+			root := filepath.Join(base, "team%20one")
+			sibling := filepath.Join(base, "team one")
+			var path string
+			for _, r := range []string{root, sibling} {
+				switch db {
+				case "access":
+					a, err := access.Open(r)
+					if err != nil {
+						t.Fatal(err)
+					}
+					a.Close()
+					path = filepath.Join(r, "access.db")
+				case "messages":
+					m, err := msgstore.Open(r)
+					if err != nil {
+						t.Fatal(err)
+					}
+					m.Close()
+					path = filepath.Join(msgstore.Dir(r), "messages.db")
+				}
+			}
+			// Only the escaped root's database goes one version back.
+			path = strings.Replace(path, sibling, root, 1)
+			if db == "access" {
+				setUserVersion(t, path, `PRAGMA user_version = 12`)
+			} else {
+				setUserVersion(t, path, `DROP TABLE hold_refused; ALTER TABLE wakes DROP COLUMN reason; PRAGMA user_version = 7`)
+			}
+			sock := shortSocket(t)
+			beforeRoot, beforeSibling := rootSnapshot(t, root), rootSnapshot(t, sibling)
+			r := runChild(t, childEnv(t, root, sock, "dev"), "serve")
+			if r.code != 1 || !strings.Contains(r.stderr, "migration refused") || !strings.Contains(r.stderr, path) {
+				t.Fatalf("exit %d, stderr %q", r.code, r.stderr)
+			}
+			if _, err := os.Stat(sock); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("a refused serve listened: %v", err)
+			}
+			sameRootSnapshot(t, "root", beforeRoot, rootSnapshot(t, root))
+			sameRootSnapshot(t, "sibling", beforeSibling, rootSnapshot(t, sibling))
+		})
 	}
 }
