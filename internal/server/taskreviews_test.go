@@ -500,6 +500,17 @@ func TestReviewPeerReads(t *testing.T) {
 	if r.status != 200 || json.Unmarshal(r.body, &one) != nil || len(one.Reviews) != 3 {
 		t.Fatalf("task read: %d %s", r.status, r.body)
 	}
+	// Released aicrewd decodes this answer strictly: it gains no key
+	// (task 01a27321 added the typed size elsewhere, never here).
+	if got, want := jsonPaths(t, r.body), []string{".project", ".reviews", ".reviews[].at", ".reviews[].changed", ".reviews[].context",
+		".reviews[].context.mode", ".reviews[].context.role", ".reviews[].id", ".reviews[].project", ".reviews[].record",
+		".reviews[].record.body", ".reviews[].record.level", ".reviews[].record.owner_risk", ".reviews[].record.pull_request",
+		".reviews[].record.subject", ".reviews[].record.subject.kind", ".reviews[].record.subject.value", ".reviews[].record.verdict",
+		".reviews[].sequence", ".reviews[].task_id", ".reviews[].task_sequence", ".reviews[].team", ".reviews[].team.service_id",
+		".reviews[].team.team_id", ".reviews[].writer", ".reviews[].writer.kind", ".reviews[].writer.name", ".reviews[].writer.token_id",
+		".reviews[].writer.user_id", ".reviews[].writer_roles", ".service_id", ".task_id", ".team_id"}; !slices.Equal(got, want) {
+		t.Fatalf("review.read task answer shape %q", got)
+	}
 	for i, e := range one.Reviews {
 		if e.TaskSequence != int64(i+1) {
 			t.Fatalf("task read order: %+v", one.Reviews)

@@ -34,8 +34,8 @@ func TestTaskStateChangesRecordsStateChangesOnly(t *testing.T) {
 	}
 	got := feedOf(t, db)
 	want := []TaskStateChange{
-		{got[0].Sequence, task.ID, 1, "", "BACKLOG", task.UpdatedAt, ""},
-		{got[0].Sequence + 1, task.ID, 3, "BACKLOG", "READY", ready.UpdatedAt, ""},
+		{got[0].Sequence, task.ID, 1, "", "BACKLOG", task.UpdatedAt, "", ""},
+		{got[0].Sequence + 1, task.ID, 3, "BACKLOG", "READY", ready.UpdatedAt, "", ""},
 	}
 	if len(got) != 2 || !reflect.DeepEqual(got, want) {
 		t.Fatalf("feed:\n got %+v\nwant %+v", got, want)

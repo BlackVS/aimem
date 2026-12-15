@@ -153,6 +153,10 @@ type Task struct {
 	// them. Both are omitted for a task.
 	Kind    string       `json:"kind,omitempty"`
 	Feature *FeatureLink `json:"feature,omitempty"`
+	// Size is the task's typed size (task_size.go), beside the content
+	// for the same reason: only triage sets it, so an update that does not
+	// name it keeps it. Empty is not set, and is omitted.
+	Size string `json:"size,omitempty"`
 	TaskContent
 	CreatedAt string `json:"created_at"`
 	UpdatedAt string `json:"updated_at"`
@@ -621,11 +625,11 @@ func writeTask(tx *sql.Tx, t Task, actor TaskActor, create bool) error {
 		return err
 	}
 	if create {
-		_, err = tx.Exec(`INSERT INTO tasks(id, state, archived, assignee, epic, kind, body) VALUES(?,?,?,?,?,?,?)`,
-			t.ID, t.State, boolInt(t.Archived), t.Assignee.column(), t.Epic, kind, string(body))
+		_, err = tx.Exec(`INSERT INTO tasks(id, state, archived, assignee, epic, kind, size, body) VALUES(?,?,?,?,?,?,?,?)`,
+			t.ID, t.State, boolInt(t.Archived), t.Assignee.column(), t.Epic, kind, t.Size, string(body))
 	} else {
-		_, err = tx.Exec(`UPDATE tasks SET state=?, archived=?, assignee=?, epic=?, kind=?, body=? WHERE id=?`,
-			t.State, boolInt(t.Archived), t.Assignee.column(), t.Epic, kind, string(body), t.ID)
+		_, err = tx.Exec(`UPDATE tasks SET state=?, archived=?, assignee=?, epic=?, kind=?, size=?, body=? WHERE id=?`,
+			t.State, boolInt(t.Archived), t.Assignee.column(), t.Epic, kind, t.Size, string(body), t.ID)
 	}
 	if err != nil {
 		return err
@@ -1021,6 +1025,7 @@ type TaskSummary struct {
 	Coordination *TaskCoordination `json:"coordination,omitempty"`
 	ID           string            `json:"id"`
 	Kind         string            `json:"kind,omitempty"` // feature, or omitted for a task
+	Size         string            `json:"size,omitempty"` // the typed size, omitted when not set
 	Title        string            `json:"title"`
 	State        string            `json:"state"`
 	Assignee     *TaskAssignee     `json:"assignee,omitempty"`
@@ -1175,7 +1180,7 @@ func (d *DB) ListTasks(f TaskFilter) (TaskPage, error) {
 		if err != nil {
 			return out, err
 		}
-		out.Tasks = append(out.Tasks, TaskSummary{ID: t.ID, Kind: t.Kind, Title: t.Title, State: t.State, Assignee: t.Assignee, Epic: t.Epic,
+		out.Tasks = append(out.Tasks, TaskSummary{ID: t.ID, Kind: t.Kind, Size: t.Size, Title: t.Title, State: t.State, Assignee: t.Assignee, Epic: t.Epic,
 			Archived: t.Archived, Revision: t.Revision, UpdatedAt: t.UpdatedAt, Coordination: t.Coordination, Matched: kind,
 			Snippet: strings.Join(strings.Fields(snip), " ")}) // one line: the indexed fields are joined by newlines
 		last = score

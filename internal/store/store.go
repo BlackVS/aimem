@@ -535,7 +535,7 @@ func (r *Registry) Close() {
 	r.dbs = map[string]*DB{}
 }
 
-const currentSchema = 28
+const currentSchema = 29
 
 // SetMeta / GetMeta store small key-value project metadata (e.g. the
 // project's declared knowledge groups, stamped from event pushes so the
@@ -1249,6 +1249,24 @@ UPDATE meta SET value='27' WHERE key='schema_version';`); err != nil {
   record TEXT NOT NULL,
   UNIQUE(task_id, task_sequence));
 UPDATE meta SET value='28' WHERE key='schema_version';`); err != nil {
+			return err
+		}
+	}
+	if v < 29 {
+		// A task's typed size (task_size.go): a column beside the snapshot,
+		// set only by triage, kept by every other write. No backfill: a
+		// task without one reads as not set. The column is added only when
+		// missing, so the step is safe to run again over a schema version
+		// that was set back. One-way: an older binary refuses a newer store.
+		var has bool
+		if err := d.sql.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('tasks') WHERE name='size')`).Scan(&has); err != nil {
+			return err
+		}
+		add := ""
+		if !has {
+			add = "ALTER TABLE tasks ADD COLUMN size TEXT NOT NULL DEFAULT '' CHECK(size IN ('','XS','S','M','L','XL'));\n"
+		}
+		if err := d.step(add + `UPDATE meta SET value='29' WHERE key='schema_version';`); err != nil {
 			return err
 		}
 	}

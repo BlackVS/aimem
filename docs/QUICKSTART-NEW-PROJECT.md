@@ -237,7 +237,8 @@ aimem project gates set --project my-project --external none
 ```
 
 A session reads the record with `aimem project gates show` in its
-checkout, or with the `project_review_gates` MCP tool. Until it is set,
+checkout, or with the `project_review_gates` MCP tool, and an aicrew team
+service reads it for the projects granted to its teams. Until it is set,
 the answer is "not set": unknown, and the session asks you; it is never
 read as "no external review". The record does not name whose other
 reviews count and holds no count: a pull request still needs a review
