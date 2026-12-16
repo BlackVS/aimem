@@ -13,6 +13,18 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+## [0.24.0] — 2026-12-16
+
+One peer credential with a list of operations, one credential file from
+`peer provision`, and no store migrated before a command is known to
+run. The team service can now work with one credential per hub instead
+of seven. **The access schema moves from 12 to 13, one way**: after the
+upgrade a v0.23.0 hub answers the identity commands with 503, so the way
+back is the state copy the installer makes. The project stores stay at
+29 and `messages.db` at 8. On a hub that serves aicrew, upgrade the hub,
+then aicrew, then run `peer provision` again; the upgrade notes say what
+each step prints.
+
 ### Changed
 
 - A peer credential carries a list of operations instead of one, so the
@@ -61,45 +73,41 @@ currently 29); a binary refuses a database newer than it understands.
 
 ### Upgrade notes
 
-- **The team service first, then `peer provision`.** A new directory that
-  `aimem identity peer provision` writes now holds `aimem-peer.token`
-  and none of the per-operation files, and an aicrew release that reads
-  only those files refuses it; a directory of an earlier release keeps
-  its files, which such a release goes on using. Upgrade the hub (a hub
-  of an earlier release refuses a credential with a list, and provision
-  then issues nothing) and aicrew to the release that reads
-  `aimem-peer.token`, then run the same `peer provision` command again.
-  An existing binding keeps working on its old files and credentials
-  until they expire. Afterwards revoke the old credentials with the
-  printed commands, or let them expire, and delete the old files. Until
-  then each operation holds two active credentials, the most the hub
-  allows, so a second new credential for that peer (another directory,
-  a renewal) is refused: `peer provision` names the credentials to
-  revoke, and `cred issue` and `cred rotate` get the hub's limit.
-- **A build from source no longer migrates an existing store unless told
-  to.** A binary whose version is not a release (`aimem version` prints
-  `dev`, or anything other than exactly vX.Y.Z) refuses to move an
-  existing project store, access database or messages database to its
-  newer schema. `serve` stops before it listens, and the commands that
-  open stores in their own process (`tui`, `import-group-config`, `meta`,
-  `group`, `fts-rebuild`, `doc`, `dedup`, `budget`, `export-events`,
-  `export-memories`, `export-group-config`, `curate`, `embed`, `sync`)
-  exit 1. The message names the store and the state root. To migrate that
-  root on purpose, set `AIMEM_DEV_MIGRATE` to the state root in the
-  command's own environment; a value in the environment file
-  (`~/.config/aimem/env`) is never read for it, and an empty value
-  refuses. The value must name the same directory, compared after both
-  are made absolute (and case-blind on Windows). Give an absolute path: a
-  relative value resolves against each command's working directory, so a
-  relative value left set can match another root. A store has no
-  record of which build last wrote it, so the refusal also covers a root
-  that an earlier source build migrated. A new store, a store already at
-  the build's schema and every release build behave as before.
 - **The access schema moves from 12 to 13, one way.** Each peer
-  credential's operation moves into its list; its ID, bearer, times and
-  state are kept. After the upgrade an older hub binary refuses to open
-  the access store, so the way back is the state copy the installer
-  makes.
+  credential's operation becomes a list of that one operation; its ID,
+  bearer, times and state are kept. After the upgrade a v0.23.0 hub
+  starts, but answers the identity commands (`aimem identity peer list`
+  among them) with 503 "access store unavailable". The way back is the
+  state copy the installer makes: v0.23.0 serves from it again.
+- **A hub that serves aicrew: the hub, then aicrew, then `peer
+  provision` again.**
+  1. Upgrade the hub. Before that, `peer provision` of this release
+     issues nothing against it: the hub answers 400 to the list of
+     operations, and the command says that nothing was issued.
+  2. Upgrade aicrew to its release that reads `aimem-peer.token`.
+  3. Run the same `aimem identity peer provision` command again, with
+     the same service, `--endpoint`, trust flag and `--output-dir`. It
+     writes `aimem-peer.token` beside the old per-operation files,
+     leaves those files and their credentials as they are, and lists
+     the old credentials with their revoke commands.
+  4. Once aicrew uses the new file, revoke the old credentials with the
+     printed commands, or let them expire, and delete the old files.
+
+  Until then each operation has two active credentials, the most the
+  hub allows, so a second new credential for the peer is refused:
+  `peer provision` lists the credentials to revoke, and `cred issue` and
+  `cred rotate` answer 409. After one old credential of an operation is
+  revoked, a new credential for that operation is issued.
+- **A build from source does not migrate an existing store unless told
+  to.** A binary whose version is not a release (`aimem version` prints
+  `dev`) refuses to move an existing project store, access database or
+  messages database to its newer schema: `serve` exits 1 before it
+  listens, and the message names the store, both schemas and the
+  setting that allows it. To migrate that root on purpose, set
+  `AIMEM_DEV_MIGRATE` to the state root in the command's own
+  environment; a value in the environment file (`~/.config/aimem/env`)
+  is not read for it. docs/DEVELOPMENT.md (rule 4) has the details. A
+  release build behaves as before.
 
 ## [0.23.0] — 2026-12-15
 
