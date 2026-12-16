@@ -111,6 +111,9 @@ func (s *Store) HubSend(from, session, handle string, by HubActor, req SendReque
 	if err := s.hubOnly(); err != nil {
 		return Message{}, err
 	}
+	if err := s.reg.ValidName(from); err != nil {
+		return Message{}, err
+	}
 	return s.send(from, holder{session: session, handle: handle, by: &by}, req)
 }
 
@@ -118,6 +121,9 @@ func (s *Store) HubSend(from, session, handle string, by HubActor, req SendReque
 // claim's handle.
 func (s *Store) HubFind(name, session, handle string, by HubActor, req FindRequest) (Thread, error) {
 	if err := s.hubOnly(); err != nil {
+		return Thread{}, err
+	}
+	if err := s.reg.ValidName(name); err != nil {
 		return Thread{}, err
 	}
 	return s.find(name, holder{session: session, handle: handle, by: &by}, req)
@@ -138,6 +144,9 @@ var (
 // deadline and mark are refused.
 func (s *Store) HubDeliver(name, session, handle string, by HubActor, req DeliverRequest, key string) (Delivery, error) {
 	if err := s.hubOnly(); err != nil {
+		return Delivery{}, err
+	}
+	if err := s.reg.ValidName(name); err != nil {
 		return Delivery{}, err
 	}
 	if req.Deadline != "" {
@@ -194,8 +203,10 @@ func keepFetch(tx *sql.Tx, name, key, point string, items []fetchItem) error {
 
 // hubRepeat answers a kept fetch again: each item the name may still read,
 // by the admission rule at this time, in its form and its place, rendered
-// anew from the store. No status, cursor or mark changes. A fetch that put
-// nothing in answers nothing again.
+// anew from the store. A message brought back at the end of a turn is left
+// out once its status is no longer read (it was answered since), as
+// dueAtEnd decides. No status, cursor or mark changes. A fetch that put
+// nothing in, or whose items are all left out, answers nothing.
 func (s *Store) hubRepeat(tx *sql.Tx, name string, req DeliverRequest, items []fetchItem) (Delivery, error) {
 	var out Delivery
 	var parts []string
@@ -224,6 +235,9 @@ func (s *Store) hubRepeat(tx *sql.Tx, name string, req DeliverRequest, items []f
 			parts = append(parts, noticeLine(waiting{m: m}))
 			out.Noticed = append(out.Noticed, m.Address)
 		case "repeated":
+			if !answerDue(m, name) {
+				continue
+			}
 			parts = append(parts, repeatText(m))
 			out.Repeated = append(out.Repeated, m.Address)
 		default:
@@ -240,4 +254,15 @@ func (s *Store) hubRepeat(tx *sql.Tx, name string, req DeliverRequest, items []f
 	out.Text = deliveryHead(s.reg, name, req) + "\n\n" + strings.Join(parts, "\n\n")
 	out.Refuse = req.Point == PointStop
 	return out, nil
+}
+
+// answerDue reports whether name's status of m is still read: a message
+// brought back at the end of a turn waits for name's reply until then.
+func answerDue(m Message, name string) bool {
+	for _, r := range m.Recipients {
+		if r.Name == name {
+			return r.Status == "read"
+		}
+	}
+	return false
 }

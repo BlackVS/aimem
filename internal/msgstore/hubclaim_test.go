@@ -172,6 +172,33 @@ func TestHubHandleProvesTheClaim(t *testing.T) {
 			}
 		}
 	})
+	t.Run("the acting name is checked before anything, and never repeated whole", func(t *testing.T) {
+		s, _, h := hubPair(t)
+		for label, name := range map[string]string{
+			"100000 characters":  strings.Repeat("x", 100000),
+			"a line break":       "x\ny",
+			"text after a break": "b\r\nb",
+			"capitals":           "B",
+			"an address":         "hub:b",
+			"a conversation":     "c12",
+			"empty":              "",
+		} {
+			_, e1 := s.HubSend(name, "hs-b", h["b"], hubOwner, SendRequest{Conversation: "hub:c1", To: []string{"a"}, Subject: "s", Text: "t", IdempotencyKey: "n"})
+			_, e2 := s.HubDeliver(name, "hs-b", h["b"], hubOwner, DeliverRequest{Point: PointPrompt}, "k")
+			_, e3 := s.HubFind(name, "hs-b", h["b"], hubOwner, FindRequest{Message: "hub:c1#1"})
+			for i, err := range []error{e1, e2, e3} {
+				if refusalKind(err) != "invalid" || len(err.Error()) > 300 || strings.ContainsAny(err.Error(), "\r\n") {
+					t.Fatalf("%s, call %d: %.200q", label, i, fmt.Sprint(err))
+				}
+			}
+		}
+		if _, err := s.HubDeliver("b", "hs-b", h["b"], hubOwner, DeliverRequest{Point: PointPrompt}, "after"); err != nil {
+			t.Fatal(err)
+		}
+		if recipientStatus(t, s, 1, 1, "b") != "read" {
+			t.Fatal("the refused names changed what waits")
+		}
+	})
 	t.Run("a local call on the hub store, and a hub call on the local store", func(t *testing.T) {
 		s, _, _ := hubPair(t)
 		_, e1 := s.Send("b", "hs-b", SendRequest{Conversation: "hub:c1", To: []string{"a"}, Subject: "s", Text: "t", IdempotencyKey: "local"})
@@ -513,6 +540,25 @@ func TestHubFetchKey(t *testing.T) {
 		}
 		if d := mustFetch(PointStop, "t2"); withoutStatuses(d.Text) != withoutStatuses(first.Text) || !d.Refuse || fmt.Sprint(d.Repeated) != fmt.Sprint(first.Repeated) {
 			t.Fatalf("the repeat at the end of the turn:\n%s", d.Text)
+		}
+	})
+
+	t.Run("the end of a turn: a message answered since is not brought back", func(t *testing.T) {
+		again(t)
+		m := send(SendRequest{Conversation: "hub:c1", To: []string{"b"}, Subject: "answer me too", Text: "t", ReplyRequired: true})
+		mustFetch(PointPrompt, "u1")
+		first := mustFetch(PointStop, "u2")
+		if len(first.Repeated) != 1 || first.Repeated[0] != m.Address || !first.Refuse {
+			t.Fatalf("the end of the turn: %+v", first)
+		}
+		if _, err := s.HubSend("b", "hs-b", h["b"], hubOwner, SendRequest{Conversation: "hub:c1", ReplyTo: m.Seq, Subject: "re: answer me too", Text: "done", IdempotencyKey: "reply-u"}); err != nil {
+			t.Fatal(err)
+		}
+		if st := recipientStatus(t, s, 1, m.Seq, "b"); st != "replied" {
+			t.Fatalf("after the reply the status is %s", st)
+		}
+		if d := mustFetch(PointStop, "u2"); d.Text != "" || d.Refuse || len(d.Repeated) != 0 {
+			t.Fatalf("the repeat brought back a message answered since: %+v", d)
 		}
 	})
 
