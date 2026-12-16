@@ -138,7 +138,7 @@ VALUES(?,?,?,?,'','',?,'active','',0,?,?)`, name, RegistryHub, owner, client, ro
 // and the role. The hub checks them before it opens or creates its store,
 // so a register refused for them creates nothing.
 func CheckHubRegister(name, client, role string) error {
-	if err := ValidName(name); err != nil {
+	if err := HubReg.ValidName(name); err != nil {
 		return err
 	}
 	known := false

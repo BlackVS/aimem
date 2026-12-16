@@ -11,7 +11,6 @@ package msgstore
 
 import (
 	"database/sql"
-	"strings"
 )
 
 // migrate5 adds version 5: the messages due for the repeat at the end of
@@ -79,6 +78,16 @@ SELECT ?, ?, name, generation, ?, ? FROM claims WHERE name = ?`, convNum(m), m.S
 	return err
 }
 
+// replyDue is the condition under which a message read by recipient r is
+// still waiting for r's reply at the end of a turn: r has not replied (its
+// status is still read), the conversation is not held, and the sender is a
+// participant with an active name. It reads r (recipients), m (messages)
+// and n (the sender's names row); dueAtEnd and a hub fetch asked again
+// (hubRepeat) both use it.
+const replyDue = `r.status = 'read' AND n.state = 'active'
+ AND NOT EXISTS (SELECT 1 FROM holds h WHERE h.conv = m.conv AND h.released_at = '')
+ AND (SELECT s.action FROM admissions s WHERE s.conv = m.conv AND s.name = m.sender ORDER BY s.id DESC LIMIT 1) = 'added'`
+
 // dueAtEnd ends the turn's marks: it gives the messages to bring back,
 // oldest first, and deletes every mark of the name. A message is brought
 // back only while this recipient has not replied (its status is still
@@ -90,7 +99,6 @@ SELECT ?, ?, name, generation, ?, ? FROM claims WHERE name = ?`, convNum(m), m.S
 // changes the holder advances it, so a session that took the name over,
 // or took it back, did not have the turn in which the marks were written.
 func dueAtEnd(tx *sql.Tx, reg Reg, name string) ([]Message, error) {
-	const added = `(SELECT action FROM admissions a WHERE a.conv = d.conv AND a.name = %s ORDER BY a.id DESC LIMIT 1) = 'added'`
 	rows, err := tx.Query(`SELECT d.conv, d.seq, m.sender, m.subject, m.reply_to, m.important, m.reply_required, m.reply_by, m.at
 FROM due_replies d
 JOIN recipients r ON r.conv = d.conv AND r.seq = d.seq AND r.name = d.name
@@ -99,10 +107,8 @@ JOIN names n ON n.name = m.sender AND n.registry = ?
 JOIN admissions a ON a.conv = d.conv AND a.name = d.name
  AND a.id = (SELECT MAX(id) FROM admissions b WHERE b.conv = a.conv AND b.name = a.name)
 WHERE d.name = ? AND d.generation = (SELECT generation FROM claims c WHERE c.name = d.name)
- AND r.status = 'read' AND n.state = 'active'
  AND a.action = 'added' AND m.seq >= a.from_seq
- AND NOT EXISTS (SELECT 1 FROM holds h WHERE h.conv = d.conv AND h.released_at = '')
- AND `+strings.Replace(added, "%s", "m.sender", 1)+`
+ AND `+replyDue+`
 ORDER BY m.at, d.conv, d.seq`, string(reg), name)
 	if err != nil {
 		return nil, err

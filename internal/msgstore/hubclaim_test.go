@@ -350,8 +350,9 @@ func keptKey(t *testing.T, s *Store, name string) string {
 // nothing; anything else is a new fetch, or refused with a fixed text.
 func TestHubFetchKey(t *testing.T) {
 	s, _, h := hubPair(t)
+	sess := "hs-b" // the session that holds b; a take-over row moves it
 	fetch := func(point, key string) (Delivery, error) {
-		return s.HubDeliver("b", "hs-b", h["b"], hubOwner, DeliverRequest{Point: point}, key)
+		return s.HubDeliver("b", sess, h["b"], hubOwner, DeliverRequest{Point: point}, key)
 	}
 	mustFetch := func(point, key string) Delivery {
 		t.Helper()
@@ -562,6 +563,129 @@ func TestHubFetchKey(t *testing.T) {
 		}
 	})
 
+	// The disposition of the first external return of pull request 499:
+	// a reminder repeated at the end of a turn is left out once no reply
+	// can be given, by dueAtEnd's own condition, for each change between
+	// the lost answer and the repeat.
+	for label, change := range map[string]struct{ do, undo func(conv string) }{
+		"the sender disabled": {
+			do: func(string) {
+				if _, err := s.HubSetState("a", "disabled", hubAdmin); err != nil {
+					t.Fatal(err)
+				}
+			},
+			undo: func(string) {
+				if _, err := s.HubSetState("a", "active", hubAdmin); err != nil {
+					t.Fatal(err)
+				}
+				n, err := s.HubClaim("a", hubKey, "hs-a", false, hubOwner)
+				if err != nil {
+					t.Fatal(err)
+				}
+				h["a"] = n.Handle
+			},
+		},
+		"the sender removed": {
+			do: func(conv string) {
+				if _, err := s.Remove(conv, "a"); err != nil {
+					t.Fatal(err)
+				}
+			},
+			undo: func(conv string) {
+				if _, err := s.Admit(conv, "a", true); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		"the conversation held": {
+			do: func(conv string) {
+				s.unbounded = false
+				for i := 0; i < 7; i++ {
+					s.HubSend("a", "hs-a", h["a"], hubOwner, SendRequest{Conversation: conv, To: []string{"b"}, Subject: fmt.Sprintf("burst %d", i), Text: "t", IdempotencyKey: fmt.Sprintf("burst-%s-%d", conv, i)})
+				}
+				s.unbounded = true
+				if held, err := s.Held(); err != nil || len(held) != 1 {
+					t.Fatalf("no hold: %+v, %v", held, err)
+				}
+			},
+			undo: func(conv string) {
+				if _, err := s.Release(conv, "operator"); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run("the end of a turn: "+label+" since, the reminder is not brought back", func(t *testing.T) {
+			again(t)
+			m := send(SendRequest{To: []string{"b"}, Subject: "remind " + label, Text: "t", ReplyRequired: true})
+			mustFetch(PointPrompt, "v1 "+label)
+			first := mustFetch(PointStop, "v2 "+label)
+			if len(first.Repeated) != 1 || first.Repeated[0] != m.Address || !first.Refuse {
+				t.Fatalf("the end of the turn: %+v", first)
+			}
+			change.do(m.Conversation)
+			defer change.undo(m.Conversation)
+			d := mustFetch(PointStop, "v2 "+label)
+			if strings.Contains(d.Text, "remind "+label) || len(d.Repeated) != 0 {
+				t.Fatalf("the repeat brought back a reminder that cannot be answered: %+v", d)
+			}
+			if d.Text != "" || d.Refuse {
+				t.Fatalf("a repeat with nothing left: %+v", d)
+			}
+			if st := recipientStatus(t, s, convOf(t, m), m.Seq, "b"); st != "read" {
+				t.Fatalf("the repeat changed the status to %s", st)
+			}
+		})
+	}
+
+	t.Run("counted messages: the same key gives the same addresses in their order, and drops a conversation the name left", func(t *testing.T) {
+		again(t)
+		subject := strings.Repeat("s", 110)
+		var conv2 string
+		for i := 0; i < 70; i++ {
+			req := SendRequest{To: []string{"b"}, Subject: fmt.Sprintf("%s %02d", subject, i), Text: "t"}
+			if i%2 == 0 {
+				req.Conversation = "hub:c1"
+			} else if conv2 != "" {
+				req.Conversation = conv2
+			}
+			m := send(req)
+			if i == 1 {
+				conv2 = m.Conversation
+			}
+		}
+		first := mustFetch(PointPrompt, "n1")
+		if len(first.Counted) < 4 {
+			t.Fatalf("the fetch counted %d messages; the row needs a full fetch", len(first.Counted))
+		}
+		second := mustFetch(PointPrompt, "n1")
+		if fmt.Sprint(second.Counted) != fmt.Sprint(first.Counted) || fmt.Sprint(second.Noticed) != fmt.Sprint(first.Noticed) || fmt.Sprint(second.Read) != fmt.Sprint(first.Read) {
+			t.Fatalf("the repeat changed what it gives:\n%v\n%v", first.Counted, second.Counted)
+		}
+		if want := fmt.Sprintf("%d more messages wait for hub:b", len(first.Counted)); !strings.Contains(second.Text, want) {
+			t.Fatalf("the repeat's count line: no %q", want)
+		}
+		if _, err := s.Remove(conv2, "b"); err != nil {
+			t.Fatal(err)
+		}
+		third := mustFetch(PointPrompt, "n1")
+		var kept []string
+		for _, a := range first.Counted {
+			if !strings.HasPrefix(a, conv2+"#") {
+				kept = append(kept, a)
+			}
+		}
+		if len(kept) == len(first.Counted) || fmt.Sprint(third.Counted) != fmt.Sprint(kept) {
+			t.Fatalf("after the removal the repeat counted %v, want %v", third.Counted, kept)
+		}
+		if want := fmt.Sprintf("%d more messages wait for hub:b", len(kept)); !strings.Contains(third.Text, want) || strings.Contains(third.Text, conv2+"#") {
+			t.Fatalf("after the removal the repeat's text:\n%s", third.Text)
+		}
+		if _, err := s.Admit(conv2, "b", false); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 	t.Run("every new claim forgets the kept fetch", func(t *testing.T) {
 		for label, claim := range map[string]func() string{
 			"made again": func() string {
@@ -572,10 +696,11 @@ func TestHubFetchKey(t *testing.T) {
 				return n.Handle
 			},
 			"taken over": func() string {
-				n, err := s.HubClaim("b", hubKey, "hs-b", true, hubOwner)
-				if err != nil {
-					t.Fatal(err)
+				n, err := s.HubClaim("b", hubKey, "hs-b3", true, hubOwner)
+				if err != nil || !n.HolderChanged {
+					t.Fatalf("take-over: %+v, %v", n, err)
 				}
+				sess = "hs-b3"
 				return n.Handle
 			},
 			"released and taken back": func() string {
@@ -611,6 +736,13 @@ func TestHubFetchKey(t *testing.T) {
 			if d := mustFetch(PointPrompt, "g1"); d.Text != "" {
 				t.Fatalf("%s: the old key answered under the new claim:\n%s", label, d.Text)
 			}
+			if sess != "hs-b" { // the next row claims as hs-b again
+				n, err := s.HubClaim("b", hubKey, "hs-b", true, hubOwner)
+				if err != nil {
+					t.Fatal(err)
+				}
+				h["b"], sess = n.Handle, "hs-b"
+			}
 		}
 	})
 
@@ -637,4 +769,14 @@ func withoutStatuses(text string) string {
 		}
 	}
 	return strings.Join(keep, "\n")
+}
+
+// convOf is the number of a message's conversation.
+func convOf(t *testing.T, m Message) int64 {
+	t.Helper()
+	n, err := HubReg.ParseConv(m.Conversation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
 }

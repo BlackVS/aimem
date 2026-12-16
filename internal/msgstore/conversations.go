@@ -221,8 +221,21 @@ func (m Message) Undeliverable() []Recipient {
 	return out
 }
 
-// wideAll is the reason a wider "all" is refused here.
+// wideAll is the reason a wider "all" is refused locally; Reg.wideAll
+// gives the registry's own.
 const wideAll = "\"all\" of the registered agents of a project, a team or an owner needs a hub's rights; in a local conversation \"all\" means its participants, so it needs a conversation"
+
+// hubWideAll is the same reason on the hub, where those rights come in a
+// later part.
+const hubWideAll = "\"all\" of the registered agents of a project, a team or an owner is not offered through the hub yet; in a hub conversation \"all\" means its participants, so it needs a conversation"
+
+// wideAll is the reason a wider "all" is refused in the registry.
+func (r Reg) wideAll() string {
+	if r == HubReg {
+		return hubWideAll
+	}
+	return wideAll
+}
 
 func validText(field, v string, max int, oneLine, required bool) error {
 	if required && strings.TrimSpace(v) == "" {
@@ -241,7 +254,7 @@ func validText(field, v string, max int, oneLine, required bool) error {
 }
 
 // validate checks a request's own fields, before anything is read.
-func (r *SendRequest) validate() error {
+func (r *SendRequest) validate(reg Reg) error {
 	if err := validLine("idempotency_key", r.IdempotencyKey, 128, true); err != nil {
 		return err
 	}
@@ -288,12 +301,12 @@ func (r *SendRequest) validate() error {
 				return refuse("invalid", "\"all\" stands alone in to")
 			}
 			if r.Conversation == "" {
-				return refuse("invalid", "%s", wideAll)
+				return refuse("invalid", "%s", reg.wideAll())
 			}
 			continue
 		}
 		if strings.HasPrefix(t, "all:") || strings.HasPrefix(t, "all@") {
-			return refuse("invalid", "%s", wideAll)
+			return refuse("invalid", "%s", reg.wideAll())
 		}
 	}
 	return nil
@@ -410,7 +423,7 @@ func (s *Store) Send(from, session string, req SendRequest) (Message, error) {
 }
 
 func (s *Store) send(from string, h holder, req SendRequest) (Message, error) {
-	if err := req.validate(); err != nil {
+	if err := req.validate(s.reg); err != nil {
 		return Message{}, err
 	}
 	digest := req.digest()

@@ -204,8 +204,9 @@ func keepFetch(tx *sql.Tx, name, key, point string, items []fetchItem) error {
 // hubRepeat answers a kept fetch again: each item the name may still read,
 // by the admission rule at this time, in its form and its place, rendered
 // anew from the store. A message brought back at the end of a turn is left
-// out once its status is no longer read (it was answered since), as
-// dueAtEnd decides. No status, cursor or mark changes. A fetch that put
+// out once a reply is no longer due (replyDue, dueAtEnd's condition): it
+// was answered, its conversation was held, or its sender was disabled or
+// removed since. No status, cursor or mark changes. A fetch that put
 // nothing in, or whose items are all left out, answers nothing.
 func (s *Store) hubRepeat(tx *sql.Tx, name string, req DeliverRequest, items []fetchItem) (Delivery, error) {
 	var out Delivery
@@ -235,7 +236,11 @@ func (s *Store) hubRepeat(tx *sql.Tx, name string, req DeliverRequest, items []f
 			parts = append(parts, noticeLine(waiting{m: m}))
 			out.Noticed = append(out.Noticed, m.Address)
 		case "repeated":
-			if !answerDue(m, name) {
+			due, err := answerDue(tx, s.reg, it.Conv, it.Seq, name)
+			if err != nil {
+				return Delivery{}, err
+			}
+			if !due {
 				continue
 			}
 			parts = append(parts, repeatText(m))
@@ -256,13 +261,16 @@ func (s *Store) hubRepeat(tx *sql.Tx, name string, req DeliverRequest, items []f
 	return out, nil
 }
 
-// answerDue reports whether name's status of m is still read: a message
-// brought back at the end of a turn waits for name's reply until then.
-func answerDue(m Message, name string) bool {
-	for _, r := range m.Recipients {
-		if r.Name == name {
-			return r.Status == "read"
-		}
+// answerDue reports whether the message conv#seq still waits for name's
+// reply, by dueAtEnd's own condition (replyDue).
+func answerDue(tx *sql.Tx, reg Reg, conv, seq int64, name string) (bool, error) {
+	var one int
+	err := tx.QueryRow(`SELECT 1 FROM recipients r
+JOIN messages m ON m.conv = r.conv AND m.seq = r.seq
+JOIN names n ON n.name = m.sender AND n.registry = ?
+WHERE r.conv = ? AND r.seq = ? AND r.name = ? AND `+replyDue, string(reg), conv, seq, name).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
 	}
-	return false
+	return err == nil, err
 }

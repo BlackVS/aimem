@@ -668,3 +668,26 @@ func TestHubClaimAnswersItsHandleOnce(t *testing.T) {
 	}
 	g.assertNoSecretLeak(t)
 }
+
+// TestHubNameSpelledLikeAConversation: a hub name spelled like a
+// conversation is refused in the hub's spelling by register and by claim,
+// the claim also on a root without hub.db (unknownHubName), and creates
+// nothing.
+func TestHubNameSpelledLikeAConversation(t *testing.T) {
+	g := newHubRig(t)
+	check := func(label string, r identityResp) {
+		t.Helper()
+		if r.status != 400 || !strings.Contains(string(r.body), "(hub:c12)") || strings.Contains(string(r.body), "local") {
+			t.Fatalf("%s: %d %s", label, r.status, r.body)
+		}
+	}
+	claim := `{"key":"` + hubNameKey + `","session":"s1"}`
+	check("claim without hub.db", g.do(t, "POST", "/v1/hub/names/c12/claim", g.alice, claim))
+	check("register without hub.db", g.do(t, "POST", "/v1/hub/names", g.env, `{"name":"c12","owner":"Alice","client":"codex","role":"r"}`))
+	if _, err := os.Stat(msgstore.HubPath(g.s.reg.Root())); err == nil {
+		t.Fatal("a refused name created hub.db")
+	}
+	g.mustDo(t, "POST", "/v1/hub/names", g.env, `{"name":"w1","owner":"Alice","client":"codex","role":"r"}`, 201)
+	check("register with hub.db", g.do(t, "POST", "/v1/hub/names", g.env, `{"name":"c12","owner":"Alice","client":"codex","role":"r"}`))
+	check("claim with hub.db", g.do(t, "POST", "/v1/hub/names/c12/claim", g.alice, claim))
+}

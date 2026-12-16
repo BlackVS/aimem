@@ -105,11 +105,41 @@ func TestHubTextsSpeakForTheHub(t *testing.T) {
 	if g, w := distinct(gotShort), distinct(wantShort); g != w {
 		t.Fatalf("the hub's deliveries gave lines or counts to\n%s\nthe local ones to\n%s", g, w)
 	}
-	scan := got
+	// The hub's calls that the local scenario has no step for (the
+	// disposition of the first external return of pull request 499): a
+	// name spelled like a conversation, registered and claimed, and a send
+	// to "all" or "all:team" without a conversation.
+	var extra []string
+	note := func(err error) {
+		if err == nil {
+			t.Fatal("a hub call that must be refused was not")
+		}
+		extra = append(extra, err.Error())
+	}
+	note(CheckHubRegister("c12", "codex", "r"))
+	_, err = s.HubRegister("c12", "codex", "r", hubOwner.UserID, hubAdmin)
+	note(err)
+	_, err = s.HubClaim("c12", hubKey, "hs-x", false, hubOwner)
+	note(err)
+	for _, to := range []string{"all", "all:team", "all@owner"} {
+		_, err = s.HubSend("a", "hs-a", handles["a"], hubOwner, SendRequest{To: []string{to}, Subject: "s", Text: "t", IdempotencyKey: "wide-" + to})
+		note(err)
+	}
+	for _, e := range extra[:3] {
+		if !strings.Contains(e, "(hub:c12)") {
+			t.Fatalf("a name spelled like a conversation: %q", e)
+		}
+	}
+	for _, e := range extra[3:] {
+		if e != hubWideAll {
+			t.Fatalf("a wide all on the hub: %q", e)
+		}
+	}
+	scan := got + "\n" + strings.Join(extra, "\n")
 	for _, sent := range []string{`"local:c1#1"`, `"local:c1"`, `"local:a"`, `"local:b"`, `registry "local"`} {
 		scan = strings.ReplaceAll(scan, sent, "")
 	}
-	for _, bad := range []string{"local:", "local service", "this machine", "on this machine", "aimem conversations add", "aimem conversations release", "aimem names claim", "aimem names enable", "aimem names reissue-key", "the operator"} {
+	for _, bad := range []string{"local", "local:", "local service", "this machine", "on this machine", "aimem conversations add", "aimem conversations release", "aimem names claim", "aimem names enable", "aimem names reissue-key", "the operator"} {
 		if i := strings.Index(scan, bad); i >= 0 {
 			t.Fatalf("a hub text holds %q: %q", bad, scan[max(0, i-80):min(len(scan), i+80)])
 		}
@@ -191,5 +221,22 @@ func TestFullSizeCountsTheRegistry(t *testing.T) {
 	m.Address = "hub:c1#1"
 	if hub := fullSize(m); local-hub != 2*(len("local")-len("hub")) {
 		t.Fatalf("local %d, hub %d", local, hub)
+	}
+}
+
+// TestWideAllFollowsTheRegistry: the local refusal of a wider "all" stays
+// byte for byte, and the hub's names the hub.
+func TestWideAllFollowsTheRegistry(t *testing.T) {
+	for _, to := range []string{"all", "all:team", "all@owner"} {
+		r := SendRequest{To: []string{to}, Subject: "s", Text: "t", IdempotencyKey: "k"}
+		if err := r.validate(LocalReg); err == nil || err.Error() != wideAll {
+			t.Fatalf("local %s: %v", to, err)
+		}
+		if err := r.validate(HubReg); err == nil || err.Error() != hubWideAll {
+			t.Fatalf("hub %s: %v", to, err)
+		}
+	}
+	if !strings.Contains(wideAll, "in a local conversation") || strings.Contains(hubWideAll, "local") {
+		t.Fatal("the texts changed places")
 	}
 }
