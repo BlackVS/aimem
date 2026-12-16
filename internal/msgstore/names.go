@@ -176,7 +176,7 @@ func (s *Store) Register(n NewName, owner, host string) (Name, error) {
 		}
 		now := s.now()
 		if _, err := tx.Exec(`INSERT INTO names(name, registry, owner, client, host, checkout, role, state, key_digest, key_generation, created_at, updated_at)
-VALUES(?,?,?,?,?,?,?,'active',?,1,?,?)`, n.Name, Registry, owner, n.Client, host, n.Checkout, n.Role, n.KeyDigest, now, now); err != nil {
+VALUES(?,?,?,?,?,?,?,'active',?,1,?,?)`, n.Name, s.registry, owner, n.Client, host, n.Checkout, n.Role, n.KeyDigest, now, now); err != nil {
 			return err
 		}
 		if err := s.step("register"); err != nil {
@@ -189,7 +189,7 @@ VALUES(?,?,?,?,?,?,?,'active',?,1,?,?)`, n.Name, Registry, owner, n.Client, host
 			return err
 		}
 		var err error
-		out, err = get(tx, n.Name)
+		out, err = s.get(tx, n.Name)
 		return err
 	})
 	if err != nil {
@@ -230,7 +230,7 @@ func scanName(r scanner) (Name, error) {
 		&n.KeyGeneration, &n.Holder, &n.Claim, &n.ClaimedAt, &pid, &exe, &n.ReleasedBy, &n.ReleasedAt, &n.CreatedAt, &n.UpdatedAt); err != nil {
 		return Name{}, err
 	}
-	n.Address = Address(n.Name)
+	n.Address = n.Registry + ":" + n.Name
 	if n.Holder == "" {
 		n.ClaimedAt = ""
 	} else if pid > 0 {
@@ -243,10 +243,12 @@ func scanName(r scanner) (Name, error) {
 }
 
 // Get reads one name.
-func (s *Store) Get(name string) (Name, error) { return get(s.db, name) }
+func (s *Store) Get(name string) (Name, error) { return s.get(s.db, name) }
 
-func get(q querier, name string) (Name, error) {
-	n, err := scanName(q.QueryRow(`SELECT `+nameColumns+` FROM names n JOIN claims c USING(name) WHERE n.name = ?`, name))
+// get reads one name of the store's own registry: a row of the other
+// registry is not there.
+func (s *Store) get(q querier, name string) (Name, error) {
+	n, err := scanName(q.QueryRow(`SELECT `+nameColumns+` FROM names n JOIN claims c USING(name) WHERE n.name = ? AND n.registry = ?`, name, s.registry))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Name{}, refuse("not_found", "no name %s is registered", name)
 	}
@@ -255,7 +257,7 @@ func get(q querier, name string) (Name, error) {
 
 // List is the directory: every name, in name order.
 func (s *Store) List() ([]Name, error) {
-	rows, err := s.db.Query(`SELECT ` + nameColumns + ` FROM names n JOIN claims c USING(name) ORDER BY n.name`)
+	rows, err := s.db.Query(`SELECT `+nameColumns+` FROM names n JOIN claims c USING(name) WHERE n.registry = ? ORDER BY n.name`, s.registry)
 	if err != nil {
 		return nil, err
 	}
@@ -319,7 +321,7 @@ func (s *Store) EndClaim(name, key, session string) (Name, error) {
 	var out Name
 	err := s.write(func(tx *sql.Tx) error {
 		var digest, holder string
-		err := tx.QueryRow(`SELECT n.key_digest, c.holder FROM names n JOIN claims c USING(name) WHERE n.name = ?`, name).Scan(&digest, &holder)
+		err := tx.QueryRow(`SELECT n.key_digest, c.holder FROM names n JOIN claims c USING(name) WHERE n.name = ? AND n.registry = ?`, name, s.registry).Scan(&digest, &holder)
 		if errors.Is(err, sql.ErrNoRows) {
 			return refuse("not_found", "no name %s is registered", name)
 		} else if err != nil {
@@ -341,7 +343,7 @@ func (s *Store) EndClaim(name, key, session string) (Name, error) {
 		if err := s.event(tx, name, name, "released", "session "+session+" ended"); err != nil {
 			return err
 		}
-		out, err = get(tx, name)
+		out, err = s.get(tx, name)
 		return err
 	})
 	if err != nil {
@@ -360,17 +362,17 @@ func (s *Store) SetState(name, state string) (Name, error) {
 	var out Name
 	err := s.write(func(tx *sql.Tx) error {
 		var cur string
-		if err := tx.QueryRow(`SELECT state FROM names WHERE name = ?`, name).Scan(&cur); errors.Is(err, sql.ErrNoRows) {
+		if err := tx.QueryRow(`SELECT state FROM names WHERE name = ? AND registry = ?`, name, s.registry).Scan(&cur); errors.Is(err, sql.ErrNoRows) {
 			return refuse("not_found", "no name %s is registered", name)
 		} else if err != nil {
 			return err
 		}
 		if cur == state {
 			var err error
-			out, err = get(tx, name)
+			out, err = s.get(tx, name)
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE names SET state = ?, updated_at = ? WHERE name = ?`, state, s.now(), name); err != nil {
+		if _, err := tx.Exec(`UPDATE names SET state = ?, updated_at = ? WHERE name = ? AND registry = ?`, state, s.now(), name, s.registry); err != nil {
 			return err
 		}
 		if err := s.step("state"); err != nil {
@@ -387,7 +389,7 @@ func (s *Store) SetState(name, state string) (Name, error) {
 			return err
 		}
 		var err error
-		out, err = get(tx, name)
+		out, err = s.get(tx, name)
 		return err
 	})
 	if err != nil {
@@ -421,14 +423,14 @@ func (s *Store) ReissueKey(name, digest string, replaces *string) (Name, error) 
 	err := s.write(func(tx *sql.Tx) error {
 		if replaces != nil && *replaces != "" {
 			var other string
-			err := tx.QueryRow(`SELECT name FROM names WHERE key_digest = ? AND name <> ? LIMIT 1`, *replaces, name).Scan(&other)
+			err := tx.QueryRow(`SELECT name FROM names WHERE key_digest = ? AND name <> ? AND registry = ? LIMIT 1`, *replaces, name, s.registry).Scan(&other)
 			if err == nil {
 				return refuse("other_key", "the key file holds the current key of %s; it is left as it is: give %s a key file of its own with --key-file", Address(other), Address(name))
 			} else if !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
 		}
-		res, err := tx.Exec(`UPDATE names SET key_digest = ?, key_generation = key_generation + 1, updated_at = ? WHERE name = ?`, digest, s.now(), name)
+		res, err := tx.Exec(`UPDATE names SET key_digest = ?, key_generation = key_generation + 1, updated_at = ? WHERE name = ? AND registry = ?`, digest, s.now(), name, s.registry)
 		if err != nil {
 			return err
 		}
@@ -450,7 +452,7 @@ func (s *Store) ReissueKey(name, digest string, replaces *string) (Name, error) 
 		if err := s.event(tx, name, Operator, action, ""); err != nil {
 			return err
 		}
-		out, err = get(tx, name)
+		out, err = s.get(tx, name)
 		return err
 	})
 	if err != nil {
@@ -487,7 +489,7 @@ func (s *Store) ClaimAs(name, key, session string, takeOver bool, proc procid.Pr
 		// reason that echoes nothing of what was sent.
 		if werr := s.write(func(tx *sql.Tx) error {
 			var one int
-			if err := tx.QueryRow(`SELECT 1 FROM names WHERE name = ?`, name).Scan(&one); errors.Is(err, sql.ErrNoRows) {
+			if err := tx.QueryRow(`SELECT 1 FROM names WHERE name = ? AND registry = ?`, name, s.registry).Scan(&one); errors.Is(err, sql.ErrNoRows) {
 				return nil
 			} else if err != nil {
 				return err
@@ -504,7 +506,7 @@ func (s *Store) ClaimAs(name, key, session string, takeOver bool, proc procid.Pr
 		var state, digest, holder, releasedBy string
 		var gen int64
 		var rec procid.Process
-		err := tx.QueryRow(`SELECT n.state, n.key_digest, c.holder, c.generation, c.released_by, c.holder_pid, c.holder_start, c.holder_exe FROM names n JOIN claims c USING(name) WHERE n.name = ?`, name).
+		err := tx.QueryRow(`SELECT n.state, n.key_digest, c.holder, c.generation, c.released_by, c.holder_pid, c.holder_start, c.holder_exe FROM names n JOIN claims c USING(name) WHERE n.name = ? AND n.registry = ?`, name, s.registry).
 			Scan(&state, &digest, &holder, &gen, &releasedBy, &rec.PID, &rec.Start, &rec.Exe)
 		if errors.Is(err, sql.ErrNoRows) {
 			return refuse("not_found", "no name %s is registered", name)
@@ -526,7 +528,7 @@ func (s *Store) ClaimAs(name, key, session string, takeOver bool, proc procid.Pr
 			if _, err := tx.Exec(`UPDATE claims SET holder_pid = ?, holder_start = ?, holder_exe = ? WHERE name = ?`, proc.PID, proc.Start, proc.Exe, name); err != nil {
 				return err
 			}
-			out, err = get(tx, name)
+			out, err = s.get(tx, name)
 			return err
 		case holder != "" && !takeOver && s.holderState(rec) != procid.Gone:
 			refusal = refuse("held", "the name %s is held by another session; claim it with --take-over to take it over", name)
@@ -559,7 +561,7 @@ func (s *Store) ClaimAs(name, key, session string, takeOver bool, proc procid.Pr
 		if err := s.event(tx, name, name, action, detail); err != nil {
 			return err
 		}
-		out, err = get(tx, name)
+		out, err = s.get(tx, name)
 		out.HolderChanged = true
 		return err
 	})
@@ -575,12 +577,14 @@ func (s *Store) ClaimAs(name, key, session string, takeOver bool, proc procid.Pr
 // Holds says whether session is the live holder of name, and when it is not,
 // why. This is the session link: a session acts under a name only while its
 // own session id is the one the claim recorded.
-func (s *Store) Holds(name, session string) (bool, string, error) { return holds(s.db, name, session) }
+func (s *Store) Holds(name, session string) (bool, string, error) {
+	return s.holds(s.db, name, session)
+}
 
 // holds is Holds read through q, so a write checks the holder inside its
 // own transaction.
-func holds(q querier, name, session string) (bool, string, error) {
-	n, err := get(q, name)
+func (s *Store) holds(q querier, name, session string) (bool, string, error) {
+	n, err := s.get(q, name)
 	if err != nil {
 		var r *Refusal
 		if errors.As(err, &r) {

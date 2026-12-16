@@ -1,0 +1,479 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"aimem/internal/access"
+	"aimem/internal/msgstore"
+)
+
+// hubKey and hubKey2 are name keys the tests send; no answer, log line,
+// record or file byte may hold either.
+const (
+	hubNameKey  = "aimem-name-key-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	hubNameKey2 = "aimem-name-key-fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+)
+
+// hubRig is the identity rig with the credentials the hub names table
+// names: the administrator (env), the owner Alice's user token, another
+// user Bob's, Alice's read-only and project-scoped tokens, a revoked token
+// of Alice, a legacy writer token and a peer credential.
+type hubRig struct {
+	*identityRig
+	bob, readOnly, revoked, writer, peer string
+}
+
+func newHubRig(t *testing.T) *hubRig {
+	t.Helper()
+	g := &hubRig{identityRig: newIdentityRig(t)}
+	db, err := g.s.openAccess(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := db.CreateUser("admin", "Bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, g.bob, err = db.IssueScoped("admin", bob.ID, "bob", access.ScopeUser, "", time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, g.readOnly, err = db.IssueScoped("admin", g.aliceID, "ro", access.ScopeReadOnly, "", time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	tok, secret, err := db.IssueScoped("admin", g.aliceID, "gone", access.ScopeUser, "", time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Revoke("admin", tok.ID); err != nil {
+		t.Fatal(err)
+	}
+	g.revoked = secret
+	g.writer = strings.Repeat("ab", 32)
+	if err := SaveTokens(g.s.reg.Root(), []TokenEntry{{Name: "ci", Role: "writer", SHA256: HashToken(g.writer)}}); err != nil {
+		t.Fatal(err)
+	}
+	g.registerPeer(t, "aicrew-example")
+	g.peer, _ = g.issueCredential(t, "aicrew-example", time.Now().Add(time.Hour))
+	g.secrets = append(g.secrets, g.bob, g.readOnly, g.revoked, g.writer, g.peer, hubNameKey, hubNameKey2, msgstore.Digest(hubNameKey), msgstore.Digest(hubNameKey2))
+	return g
+}
+
+func (g *hubRig) do(t *testing.T, method, path, bearer, body string) identityResp {
+	t.Helper()
+	return g.call(t, g.tls, method, path, bearer, nil, body, true)
+}
+
+func (g *hubRig) mustDo(t *testing.T, method, path, bearer, body string, want int) []byte {
+	t.Helper()
+	r := g.do(t, method, path, bearer, body)
+	if r.status != want {
+		t.Fatalf("%s %s: %d %s, want %d", method, path, r.status, r.body, want)
+	}
+	return r.body
+}
+
+// registered registers w1 for Alice and sets hubNameKey as its key.
+func (g *hubRig) registered(t *testing.T) {
+	t.Helper()
+	g.mustDo(t, "POST", "/v1/hub/names", g.env, `{"name":"w1","owner":"Alice","client":"codex","role":"the worker"}`, 201)
+	g.mustDo(t, "PUT", "/v1/hub/names/w1/key", g.alice, `{"key_digest":"`+msgstore.Digest(hubNameKey)+`"}`, 200)
+}
+
+// hubRoutes is every hub names route with a body that the route accepts
+// from its rightful credential.
+func hubRoutes() [][3]string {
+	return [][3]string{
+		{"GET", "/v1/hub/names", ""},
+		{"POST", "/v1/hub/names", `{"name":"w2","owner":"Alice","client":"codex","role":"r"}`},
+		{"GET", "/v1/hub/names/w1", ""},
+		{"GET", "/v1/hub/names/w1/events", ""},
+		{"PUT", "/v1/hub/names/w1/state", `{"state":"disabled"}`},
+		{"PUT", "/v1/hub/names/w1/key", `{"key_digest":"` + msgstore.Digest(hubNameKey2) + `"}`},
+		{"DELETE", "/v1/hub/names/w1/key", ""},
+		{"POST", "/v1/hub/names/w1/claim", `{"key":"` + hubNameKey + `","session":"s1"}`},
+		{"POST", "/v1/hub/names/w1/release", `{"key":"` + hubNameKey + `","session":"s1"}`},
+	}
+}
+
+// TestHubNamesRequireTLS sends every route over the plain listener, with
+// the administrator's and the owner's credentials, and over the unix
+// socket's handler: each is refused with tls_required, and no hub.db
+// appears.
+func TestHubNamesRequireTLS(t *testing.T) {
+	g := newHubRig(t)
+	local := g.s.LocalHandler()
+	for _, rt := range hubRoutes() {
+		for _, bearer := range []string{g.env, g.alice} {
+			r := g.call(t, g.plain, rt[0], rt[1], bearer, nil, rt[2], true)
+			if r.status != 403 || r.code() != "tls_required" {
+				t.Errorf("%s %s over plain HTTP: %d %s", rt[0], rt[1], r.status, r.body)
+			}
+		}
+		w := httptest.NewRecorder()
+		local.ServeHTTP(w, httptest.NewRequest(rt[0], rt[1], strings.NewReader(rt[2])))
+		if w.Code != 403 || !strings.Contains(w.Body.String(), `"tls_required"`) {
+			t.Errorf("%s %s over the socket: %d %s", rt[0], rt[1], w.Code, w.Body)
+		}
+	}
+	if _, err := os.Lstat(msgstore.HubPath(g.s.reg.Root())); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("hub.db exists after refused requests: %v", err)
+	}
+	g.assertNoSecretLeak(t)
+}
+
+// TestHubNamesReadsCreateNothing: on a root that never had a hub name, a
+// list is empty and every other route but register answers the unknown
+// name, and hub.db is not created.
+func TestHubNamesReadsCreateNothing(t *testing.T) {
+	g := newHubRig(t)
+	for _, rt := range hubRoutes() {
+		if rt[0] == "POST" && rt[1] == "/v1/hub/names" {
+			continue
+		}
+		bearer := g.alice
+		if strings.HasSuffix(rt[1], "/state") {
+			bearer = g.env
+		}
+		r := g.do(t, rt[0], rt[1], bearer, rt[2])
+		want := 404
+		if rt[1] == "/v1/hub/names" {
+			want = 200
+			if !strings.Contains(string(r.body), `"names":[]`) {
+				t.Errorf("list on a fresh root: %s", r.body)
+			}
+		}
+		if r.status != want {
+			t.Errorf("%s %s on a fresh root: %d %s, want %d", rt[0], rt[1], r.status, r.body, want)
+		}
+	}
+	if _, err := os.Lstat(msgstore.HubPath(g.s.reg.Root())); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a read created hub.db: %v", err)
+	}
+	g.mustDo(t, "POST", "/v1/hub/names", g.env, `{"name":"w1","owner":"Alice","client":"codex","role":"r"}`, 201)
+	if _, err := os.Lstat(msgstore.HubPath(g.s.reg.Root())); err != nil {
+		t.Fatalf("register did not create hub.db: %v", err)
+	}
+}
+
+// TestHubNamesCredentialsByAction is the credential-by-action table over
+// TLS: each route with each credential kind. The answers the store gives
+// to an allowed credential are its own table (msgstore's hub tests); here
+// a credential is allowed (2xx) or refused, with the refusal's code.
+func TestHubNamesCredentialsByAction(t *testing.T) {
+	type cred struct{ label, bearer string }
+	allow := map[string]map[string]bool{ // route -> credential labels that succeed
+		"GET /v1/hub/names":             {"admin": true, "owner": true, "other": true},
+		"POST /v1/hub/names":            {"admin": true},
+		"GET /v1/hub/names/w1":          {"admin": true, "owner": true},
+		"GET /v1/hub/names/w1/events":   {"admin": true, "owner": true},
+		"PUT /v1/hub/names/w1/state":    {"admin": true},
+		"PUT /v1/hub/names/w1/key":      {"owner": true},
+		"DELETE /v1/hub/names/w1/key":   {"admin": true, "owner": true},
+		"POST /v1/hub/names/w1/claim":   {"owner": true},
+		"POST /v1/hub/names/w1/release": {"owner": true},
+	}
+	for _, rt := range hubRoutes() {
+		key := rt[0] + " " + rt[1]
+		g := newHubRig(t)
+		creds := []cred{{"admin", g.env}, {"owner", g.alice}, {"other", g.bob}, {"read-only", g.readOnly},
+			{"project", g.project}, {"peer", g.peer}, {"writer", g.writer}, {"revoked", g.revoked}, {"none", ""}}
+		for _, c := range creds {
+			t.Run(key+"/"+c.label, func(t *testing.T) {
+				g.registered(t)
+				defer func() {
+					// A fresh store for the next credential: close, remove,
+					// and let the next request open it again.
+					g.s.closeHubNames()
+					os.Remove(msgstore.HubPath(g.s.reg.Root()))
+					g.s.hubMu.Lock()
+					g.s.hubDB, g.s.hubClosed = nil, false
+					g.s.hubMu.Unlock()
+				}()
+				if strings.HasSuffix(rt[1], "/release") {
+					g.mustDo(t, "POST", "/v1/hub/names/w1/claim", g.alice, `{"key":"`+hubNameKey+`","session":"s1"}`, 200)
+				}
+				r := g.do(t, rt[0], rt[1], c.bearer, rt[2])
+				if allow[key][c.label] {
+					if r.status < 200 || r.status > 299 {
+						t.Fatalf("refused: %d %s", r.status, r.body)
+					}
+					if c.label == "other" && rt[1] == "/v1/hub/names" && !strings.Contains(string(r.body), `"names":[]`) {
+						t.Fatalf("another user listed a name: %s", r.body)
+					}
+					return
+				}
+				switch c.label {
+				case "none", "revoked":
+					if r.status != 401 {
+						t.Fatalf("got %d %s, want 401", r.status, r.body)
+					}
+				case "read-only", "project", "writer":
+					if r.status != 403 || r.code() != "credential_refused" {
+						t.Fatalf("got %d %s, want 403 credential_refused", r.status, r.body)
+					}
+				case "peer":
+					// The bearer gate refuses a peer credential off its
+					// operations' routes before any handler runs.
+					if r.status != 401 && r.status != 403 {
+						t.Fatalf("got %d %s, want a refusal", r.status, r.body)
+					}
+				case "admin":
+					if r.status != 403 || r.code() != "owner_only" {
+						t.Fatalf("got %d %s, want 403 owner_only", r.status, r.body)
+					}
+				case "owner", "other":
+					switch {
+					case rt[0] == "POST" && rt[1] == "/v1/hub/names", strings.HasSuffix(rt[1], "/state"):
+						if r.status != 403 || r.code() != "admin_only" {
+							t.Fatalf("got %d %s, want 403 admin_only", r.status, r.body)
+						}
+					default:
+						// Another user's token: the unknown name's answer,
+						// the same text as for a name nobody registered.
+						if r.status != 404 || !strings.Contains(string(r.body), "no hub name w1 is registered for you") {
+							t.Fatalf("got %d %s, want the unknown name's 404", r.status, r.body)
+						}
+						u := g.do(t, rt[0], strings.Replace(rt[1], "/w1", "/w9", 1), c.bearer, rt[2])
+						if u.status != 404 || strings.ReplaceAll(string(u.body), "w9", "w1") != string(r.body) {
+							t.Fatalf("an unregistered name answers %d %s, another's %d %s", u.status, u.body, r.status, r.body)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestHubNamesRegisterOwner: the owner is an active hub user, by ID or by
+// name; an unknown or disabled user is refused, and the stored owner is
+// the user's ID.
+func TestHubNamesRegisterOwner(t *testing.T) {
+	g := newHubRig(t)
+	var n msgstore.Name
+	json.Unmarshal(g.mustDo(t, "POST", "/v1/hub/names", g.env, `{"name":"w1","owner":"`+g.aliceID+`","client":"codex","role":"r"}`, 201), &n)
+	if n.Owner != g.aliceID || n.Registry != "hub" || n.Address != "hub:w1" || n.HasKey {
+		t.Fatalf("by ID: %+v", n)
+	}
+	json.Unmarshal(g.mustDo(t, "POST", "/v1/hub/names", g.env, `{"name":"w2","owner":"Alice","client":"codex","role":"r"}`, 201), &n)
+	if n.Owner != g.aliceID {
+		t.Fatalf("by name: %+v", n)
+	}
+	for _, owner := range []string{"", "Nobody", "alice", " Alice"} {
+		r := g.do(t, "POST", "/v1/hub/names", g.env, `{"name":"w3","owner":"`+owner+`","client":"codex","role":"r"}`)
+		if r.status != 400 {
+			t.Fatalf("owner %q: %d %s", owner, r.status, r.body)
+		}
+	}
+	db, _ := g.s.openAccess(false)
+	bobID := ""
+	snap, _ := db.Snapshot()
+	for _, u := range snap.Users {
+		if u.Name == "Bob" {
+			bobID = u.ID
+		}
+	}
+	if err := db.SetUser("admin", bobID, "Bob", true); err != nil {
+		t.Fatal(err)
+	}
+	if r := g.do(t, "POST", "/v1/hub/names", g.env, `{"name":"w3","owner":"Bob","client":"codex","role":"r"}`); r.status != 400 || !strings.Contains(string(r.body), "disabled") {
+		t.Fatalf("a disabled owner: %d %s", r.status, r.body)
+	}
+	g.mustDo(t, "POST", "/v1/hub/names", g.env, `{"name":"w1","owner":"Alice","client":"codex","role":"r"}`, 409)
+}
+
+// TestHubNamesClaimOverTLS runs a name's life over the wire: key, claim,
+// a second session refused and then taking over, the old holder refused,
+// release, and the five events that end a claim each seen once.
+func TestHubNamesClaimOverTLS(t *testing.T) {
+	g := newHubRig(t)
+	g.registered(t)
+	claim := func(key, session string, takeOver bool) identityResp {
+		b, _ := json.Marshal(map[string]any{"key": key, "session": session, "take_over": takeOver})
+		return g.do(t, "POST", "/v1/hub/names/w1/claim", g.alice, string(b))
+	}
+	var n msgstore.Name
+	r := claim(hubNameKey, "s1", false)
+	json.Unmarshal(r.body, &n)
+	if r.status != 200 || n.Holder != "s1" || n.Claim != 1 {
+		t.Fatalf("claim: %d %s", r.status, r.body)
+	}
+	if r := claim(hubNameKey, "s2", false); r.status != 409 {
+		t.Fatalf("a second session: %d %s", r.status, r.body)
+	}
+	r = claim(hubNameKey, "s2", true)
+	json.Unmarshal(r.body, &n)
+	if r.status != 200 || n.Holder != "s2" || n.Claim != 2 {
+		t.Fatalf("take-over: %d %s", r.status, r.body)
+	}
+	if r := g.do(t, "POST", "/v1/hub/names/w1/release", g.alice, `{"key":"`+hubNameKey+`","session":"s1"}`); r.status != 403 {
+		t.Fatalf("the old holder's release: %d %s", r.status, r.body)
+	}
+	for _, k := range []string{hubNameKey2, "", strings.ToUpper(hubNameKey)} {
+		if r := claim(k, "s3", true); r.status != 403 || !strings.Contains(string(r.body), "the key does not match the hub name w1") {
+			t.Fatalf("key %q: %d %s", k, r.status, r.body)
+		}
+	}
+	g.mustDo(t, "POST", "/v1/hub/names/w1/release", g.alice, `{"key":"`+hubNameKey+`","session":"s2"}`, 200)
+	if r := claim(hubNameKey, "s2", false); r.status != 200 || !strings.Contains(string(r.body), `"claim_generation":2`) {
+		t.Fatalf("the releasing session's take-back: %d %s", r.status, r.body)
+	}
+	// A key set again ends the claim, and the old key no longer claims.
+	g.mustDo(t, "PUT", "/v1/hub/names/w1/key", g.alice, `{"key_digest":"`+msgstore.Digest(hubNameKey2)+`"}`, 200)
+	if r := claim(hubNameKey, "s2", false); r.status != 403 {
+		t.Fatalf("the old key after a set: %d %s", r.status, r.body)
+	}
+	g.mustDo(t, "POST", "/v1/hub/names/w1/claim", g.alice, `{"key":"`+hubNameKey2+`","session":"s2"}`, 200)
+	// A disable ends it; an enable does not restore it.
+	g.mustDo(t, "PUT", "/v1/hub/names/w1/state", g.env, `{"state":"disabled"}`, 200)
+	if r := g.do(t, "POST", "/v1/hub/names/w1/claim", g.alice, `{"key":"`+hubNameKey2+`","session":"s2"}`); r.status != 403 || !strings.Contains(string(r.body), "disabled") {
+		t.Fatalf("a claim while disabled: %d %s", r.status, r.body)
+	}
+	if r := g.do(t, "PUT", "/v1/hub/names/w1/key", g.alice, `{"key_digest":"`+msgstore.Digest(hubNameKey)+`"}`); r.status != 403 {
+		t.Fatalf("a key set while disabled: %d %s", r.status, r.body)
+	}
+	g.mustDo(t, "PUT", "/v1/hub/names/w1/state", g.env, `{"state":"active"}`, 200)
+	json.Unmarshal(g.mustDo(t, "GET", "/v1/hub/names/w1", g.alice, "", 200), &n)
+	if n.Holder != "" {
+		t.Fatalf("enable restored the claim: %+v", n)
+	}
+	// The administrator's revoke ends it, and nothing claims until a key
+	// is set again.
+	g.mustDo(t, "POST", "/v1/hub/names/w1/claim", g.alice, `{"key":"`+hubNameKey2+`","session":"s2"}`, 200)
+	g.mustDo(t, "DELETE", "/v1/hub/names/w1/key", g.env, "", 200)
+	if r := g.do(t, "POST", "/v1/hub/names/w1/claim", g.alice, `{"key":"`+hubNameKey2+`","session":"s2"}`); r.status != 403 || !strings.Contains(string(r.body), "has no key") {
+		t.Fatalf("a claim after a revoke: %d %s", r.status, r.body)
+	}
+	// A restart keeps nothing but the store: the claim is the store's.
+	g.mustDo(t, "PUT", "/v1/hub/names/w1/key", g.alice, `{"key_digest":"`+msgstore.Digest(hubNameKey)+`"}`, 200)
+	g.mustDo(t, "POST", "/v1/hub/names/w1/claim", g.alice, `{"key":"`+hubNameKey+`","session":"s4"}`, 200)
+	if err := g.s.closeHubNames(); err != nil {
+		t.Fatal(err)
+	}
+	g.s.hubMu.Lock()
+	g.s.hubDB, g.s.hubClosed = nil, false
+	g.s.hubMu.Unlock()
+	json.Unmarshal(g.mustDo(t, "GET", "/v1/hub/names/w1", g.alice, "", 200), &n)
+	if n.Holder != "s4" {
+		t.Fatalf("the claim did not survive the store's reopening: %+v", n)
+	}
+	var ev struct {
+		Events []msgstore.Event `json:"events"`
+	}
+	json.Unmarshal(g.mustDo(t, "GET", "/v1/hub/names/w1/events", g.env, "", 200), &ev)
+	actions := []string{}
+	for _, e := range ev.Events {
+		actions = append(actions, e.Action)
+		if e.Action == "registered" && e.Actor != "admin env" {
+			t.Fatalf("the register's actor is %q", e.Actor)
+		}
+	}
+	for _, want := range []string{"registered", "key_reissued", "claimed", "claim_refused", "taken_over", "released", "disabled", "enabled", "key_revoked"} {
+		if !strings.Contains(strings.Join(actions, ","), want) {
+			t.Fatalf("history %v lacks %s", actions, want)
+		}
+	}
+	g.assertNoSecretLeak(t)
+}
+
+// TestHubNamesBodiesNeverEchoAKey sends bodies that hold a key where the
+// decoder fails on it: the answer is one fixed sentence.
+func TestHubNamesBodiesNeverEchoAKey(t *testing.T) {
+	g := newHubRig(t)
+	g.registered(t)
+	for _, body := range []string{
+		`{"key":` + hubNameKey + `,"session":"s1"}`,
+		`{"key":"` + hubNameKey + `","session":"s1","extra":"` + hubNameKey + `"}`,
+		`{"key":"` + hubNameKey + `","session":1}`,
+		`{"key":"` + hubNameKey + `","session":"s1"}{"key":"` + hubNameKey + `"}`,
+		`{"` + hubNameKey + `":1}`,
+		`["` + hubNameKey + `"]`,
+		hubNameKey,
+		`{"key":"` + hubNameKey + strings.Repeat("x", 20000) + `","session":"s1"}`,
+	} {
+		r := g.do(t, "POST", "/v1/hub/names/w1/claim", g.alice, body)
+		if r.status != 400 || !strings.Contains(string(r.body), "the request body is not a JSON object of this route's fields") {
+			t.Fatalf("body %.40q: %d %s", body, r.status, r.body)
+		}
+	}
+	if r := g.do(t, "POST", "/v1/hub/names/w1/claim", g.alice, `{"key":"`+hubNameKey+`","session":"`+hubNameKey+`!"}`); r.status != 400 || strings.Contains(string(r.body), "aimem-name-key") {
+		t.Fatalf("a key as the session: %d %s", r.status, r.body)
+	}
+	g.assertNoSecretLeak(t)
+}
+
+// TestHubNamesKeyNotInFileOrPanicTrace claims with a known key, forces a
+// panic inside the claim's write, and scans the server's error log, the
+// service log and hub.db's bytes for the key.
+func TestHubNamesKeyNotInFileOrPanicTrace(t *testing.T) {
+	g := newHubRig(t)
+	var errLog bytes.Buffer
+	srv := httptest.NewUnstartedServer(g.s.TCPHandler(g.env, nil))
+	srv.Config.ErrorLog = log.New(&errLog, "", 0)
+	srv.StartTLS()
+	defer srv.Close()
+	g.tls = srv
+	g.registered(t)
+	g.mustDo(t, "POST", "/v1/hub/names/w1/claim", g.alice, `{"key":"`+hubNameKey+`","session":"s1"}`, 200)
+	db, _ := g.s.hubNameStore(httptest.NewRecorder(), false)
+	db.FaultForTests(func(at string) error {
+		if at == "claim" {
+			panic("forced in the claim")
+		}
+		return nil
+	})
+	req, _ := http.NewRequest("POST", srv.URL+"/v1/hub/names/w1/claim", strings.NewReader(`{"key":"`+hubNameKey+`","session":"s2","take_over":true}`))
+	req.Header.Set("Authorization", "Bearer "+g.alice)
+	if resp, err := srv.Client().Do(req); err == nil {
+		resp.Body.Close()
+	}
+	db.FaultForTests(nil)
+	trace := errLog.String()
+	if !strings.Contains(trace, "forced in the claim") || !strings.Contains(trace, "HubClaim") {
+		t.Fatalf("no panic trace was logged: %q", trace)
+	}
+	for _, text := range []string{trace, g.logs.String()} {
+		if strings.Contains(text, hubNameKey) {
+			t.Fatal("a log holds the key")
+		}
+	}
+	g.s.closeHubNames()
+	raw, err := os.ReadFile(msgstore.HubPath(g.s.reg.Root()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte(hubNameKey)) {
+		t.Fatal("hub.db holds the key")
+	}
+}
+
+// TestServerCloseClosesHubNames: Close shuts the store of hub names beside
+// the messages store. A request after it is refused, and both files can be
+// removed, which Windows allows only once no handle holds them.
+func TestServerCloseClosesHubNames(t *testing.T) {
+	g := newHubRig(t)
+	g.registered(t)
+	w := httptest.NewRecorder()
+	if _, ok := g.s.messages(w); !ok {
+		t.Fatalf("messages store: %s", w.Body)
+	}
+	if err := g.s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if r := g.do(t, "GET", "/v1/hub/names", g.env, ""); r.status != 503 {
+		t.Fatalf("a request after Close: %d %s", r.status, r.body)
+	}
+	for _, path := range []string{msgstore.HubPath(g.s.reg.Root()), msgstore.Dir(g.s.reg.Root()) + string(os.PathSeparator) + "messages.db"} {
+		if err := os.Remove(path); err != nil {
+			t.Fatalf("%s is still held after Close: %v", path, err)
+		}
+	}
+}

@@ -44,7 +44,14 @@ from_access=$(git show "$FROM:internal/access/store.go" | access_schema_of)
 to_access=$(access_schema_of < internal/access/store.go)
 [ -n "$from_access" ] && [ -n "$to_access" ] || fail "cannot read the access schema version of $FROM or of the tree"
 [ "$to_access" -ge "$from_access" ] || fail "the tree's access schema $to_access is older than $FROM's $from_access"
-echo "hub upgrade: $FROM (the previous release, schema $from_schema, access schema $from_access) -> $TO (this tree, $(git rev-parse --short HEAD), schema $to_schema, access schema $to_access)"
+msg_schema_of() { # source of internal/msgstore/store.go: its schemaVersion
+  sed -n 's/^const schemaVersion = \([0-9][0-9]*\)$/\1/p'
+}
+from_msg=$(git show "$FROM:internal/msgstore/store.go" | msg_schema_of)
+to_msg=$(msg_schema_of < internal/msgstore/store.go)
+[ -n "$from_msg" ] && [ -n "$to_msg" ] || fail "cannot read the messages schema version of $FROM or of the tree"
+[ "$to_msg" -ge "$from_msg" ] || fail "the tree's messages schema $to_msg is older than $FROM's $from_msg"
+echo "hub upgrade: $FROM (the previous release, schema $from_schema, access schema $from_access, messages schema $from_msg) -> $TO (this tree, $(git rev-parse --short HEAD), schema $to_schema, access schema $to_access, messages schema $to_msg)"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -135,6 +142,8 @@ schemas() {
 }
 # access_schema ROOT: the access store's schema under ROOT.
 access_schema() { sqlite3 -readonly "$1/access.db" "PRAGMA user_version"; }
+# msg_schema ROOT: the hub's own messages store's schema under ROOT.
+msg_schema() { sqlite3 -readonly "$1/messages/messages.db" "PRAGMA user_version"; }
 # has ROOT TABLE ID: the row ID is in TABLE of some project journal under ROOT.
 has() {
   local db
@@ -176,11 +185,17 @@ team=$(api GET "/v1/projects/$P/teams" | jq -r '.teams[] | select(.name == "Pilo
 [ -n "$team" ] || fail "$FROM lists no team Pilot"
 enrolled "$team" "$worker" || fail "$FROM's team Pilot does not enroll upgrade-worker as a worker"
 echo "ok: task $task, comment $comment, memory $memory, team Pilot ($team) with upgrade-worker ($worker)"
+# A name in the hub's own local registry (its socket's messages store).
+cli names register upgrade-name --client codex --role "written by the previous release" > /dev/null
+cli names list | grep -q '^local:upgrade-name' || fail "$FROM does not list the local name upgrade-name"
+echo "ok: the local name upgrade-name in the hub's messages store"
 
 
 echo "--- the tree's installer upgrades $FROM to $TO"
 stop_hub
 [ "$(access_schema "$STATE")" = "$FROM_ACCESS" ] || fail "the access store is at schema $(access_schema "$STATE") under $FROM, want $FROM_ACCESS"
+[ "$(msg_schema "$STATE")" = "$FROM_MSG" ] || fail "the messages store is at schema $(msg_schema "$STATE") under $FROM, want $FROM_MSG"
+[ ! -e "$STATE/messages/hub.db" ] || fail "$FROM left a messages/hub.db"
 if [ "$FROM_ACCESS" -lt 13 ] && [ "$TO_ACCESS" -ge 13 ]; then
   # Peer credentials of every kind at access schema 12: active, two active
   # for one operation, revoked, expired, and a disabled peer's. The peer
@@ -286,6 +301,25 @@ FROM identity_peer_credentials c JOIN identity_peer_credential_operations o ON o
     fail "the credential table still has its operation column"
   echo "ok: six peer credentials (active, a second active for one operation, revoked, expired, a disabled peer's) kept their id, digest, times and state, each a list of its one operation"
 fi
+# The hub's registry of hub names: no hub.db after the upgrade; its routes
+# answer over TLS only, so this plain listener refuses them with
+# tls_required and creates nothing. The local name reads back, and the
+# hub's own messages store is at the tree's schema with its rows.
+[ ! -e "$STATE/messages/hub.db" ] || fail "the upgrade created messages/hub.db"
+plain_names=$(curl -sS -m 20 -o /tmp/hub-names.out -w '%{http_code}' -H @<(echo "Authorization: Bearer $(sed -n 's/^AIMEM_HTTP_TOKEN=//p' "$ENVF")") "$URL/v1/hub/names") || plain_names=none
+if [ "$TO_MSG" -ge 9 ]; then
+  [ "$plain_names" = 403 ] && grep -q '"tls_required"' /tmp/hub-names.out || fail "$TO answered the hub names over plain HTTP with $plain_names: $(head -c 300 /tmp/hub-names.out)"
+fi
+[ ! -e "$STATE/messages/hub.db" ] || fail "a refused hub names request created messages/hub.db"
+cli names list | grep -q '^local:upgrade-name' || fail "$TO does not list $FROM's local name upgrade-name"
+[ "$(msg_schema "$STATE")" = "$TO_MSG" ] || fail "the messages store is at schema $(msg_schema "$STATE") after the upgrade, want $TO_MSG"
+if [ "$TO_MSG" -ge 9 ]; then
+  sqlite3 -readonly "$STATE/messages/messages.db" "SELECT sql FROM sqlite_master WHERE name='names'" | grep -q "registry IN ('local','hub')" || fail "the names table does not admit a hub row after the upgrade"
+  [ "$(sqlite3 -readonly "$STATE/messages/messages.db" "SELECT registry||' '||(SELECT count(*) FROM claims WHERE claims.name=names.name) FROM names WHERE name='upgrade-name'")" = "local 1" ] ||
+    fail "upgrade-name lost its registry or its claim row in the upgrade"
+  [ "$(sqlite3 -readonly "$STATE/messages/messages.db" "PRAGMA foreign_key_check" | grep -c .)" = 0 ] || fail "the messages store breaks a reference after the upgrade"
+fi
+echo "ok: no hub.db, the hub names answer $plain_names over plain HTTP, and upgrade-name reads back from messages schema $TO_MSG"
 after_memory=$(api POST "/v1/projects/$P/memories" '{"text":"Written by the tree after the upgrade.","kind":"fact"}' | jq -r '.id')
 
 echo "--- the state copy and the schema"
@@ -297,6 +331,7 @@ has "$copies" tasks "$task" || fail "the state copy does not hold $FROM's task"
 has "$copies" memories "$memory" || fail "the state copy does not hold $FROM's memory"
 ! has "$copies" memories "$after_memory" || fail "the state copy holds a memory written after the upgrade"
 [ "$(access_schema "$copies")" = "$FROM_ACCESS" ] || fail "the state copy's access store is at schema $(access_schema "$copies"), want $FROM_ACCESS"
+[ "$(msg_schema "$copies")" = "$FROM_MSG" ] || fail "the state copy's messages store is at schema $(msg_schema "$copies"), want $FROM_MSG"
 echo "ok: $copies is $FROM's state, at schema $FROM_SCHEMA and access schema $FROM_ACCESS"
 [ "$(access_schema "$STATE")" = "$TO_ACCESS" ] || fail "the access store is at schema $(access_schema "$STATE") after the upgrade, want $TO_ACCESS"
 schemas "$STATE" | while read -r id v; do [ "$v" = "$TO_SCHEMA" ] || fail "project $id is at schema $v after the upgrade, want $TO_SCHEMA"; done
@@ -350,9 +385,30 @@ if [ "$TO_ACCESS" -gt "$FROM_ACCESS" ]; then
     fail "$FROM's binary answered the access list with $from_access, want 500 and the access store unavailable: $(head -c 300 /tmp/from-access.out)"
   echo "ok: $FROM's binary does not open the access store at schema $TO_ACCESS and left it at schema $access_before"
 fi
+if [ "$TO_MSG" -gt "$FROM_MSG" ]; then
+  # One way: $FROM's own binary does not open the messages store at the
+  # tree's schema, and leaves its version as it was.
+  msg_before=$(msg_schema "$STATE")
+  serve_line=$(tail -n 1 /tmp/upgrade.log | sed "s#$BIN serve#/tmp/from-aimem serve#")
+  case "$serve_line" in *"/tmp/from-aimem serve"*) ;; *) fail "cannot point the serve line at $FROM's binary: $serve_line" ;; esac
+  eval "$serve_line" > /tmp/from-msg-serve.log 2>&1 &
+  for _ in $(seq 1 40); do [ "$(health)" = 200 ] && break; sleep 0.5; done
+  if runuser -u sessiond -- env -u XDG_RUNTIME_DIR HOME=$H /tmp/from-aimem names list > /tmp/from-names.out 2>&1; then
+    from_names=0
+  else
+    from_names=$?
+  fi
+  for p in /proc/[0-9]*; do tr '\0' ' ' < "$p/cmdline" 2>/dev/null | grep -q '^/tmp/from-aimem serve' && kill "${p#/proc/}" 2>/dev/null || true; done
+  sleep 2
+  echo "observed: $FROM's names list on messages schema $TO_MSG: exit $from_names: $(head -c 200 /tmp/from-names.out | tr -d '\n'); log: $(grep -m1 -o 'messages database has schema [0-9]*, newer than this binary.s [0-9]*' /tmp/from-msg-serve.log)"
+  [ "$from_names" != 0 ] || fail "$FROM's binary listed the names of a messages store at schema $TO_MSG"
+  grep -q "newer than this binary" /tmp/from-names.out /tmp/from-msg-serve.log || fail "$FROM's binary did not say the messages store is newer"
+  [ "$(msg_schema "$STATE")" = "$msg_before" ] || fail "$FROM's binary changed the messages store's schema version"
+  echo "ok: $FROM's binary does not open the messages store at schema $TO_MSG and left it at schema $msg_before"
+fi
 echo "PASS: hub upgrade $FROM -> $TO (this tree), the data read back, the state copy and the schema"
 EOS
 
 docker run --rm -e FROM="$FROM" -e TO="$TO" -e FROM_SCHEMA="$from_schema" -e TO_SCHEMA="$to_schema" \
-  -e FROM_ACCESS="$from_access" -e TO_ACCESS="$to_access" \
+  -e FROM_ACCESS="$from_access" -e TO_ACCESS="$to_access" -e FROM_MSG="$from_msg" -e TO_MSG="$to_msg" \
   -v "$tmp:/rel:ro" "$IMAGE" timeout 600 bash /rel/run.sh

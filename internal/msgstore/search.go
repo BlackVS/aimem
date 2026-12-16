@@ -222,7 +222,7 @@ func (s *Store) search(name, session string, req FindRequest) (Thread, error) {
 	}
 	var out Thread
 	err = s.read(func(tx *sql.Tx) error {
-		if err := actAs(tx, name, session); err != nil {
+		if err := s.actAs(tx, name, session); err != nil {
 			return err
 		}
 		if req.Conversation != "" {

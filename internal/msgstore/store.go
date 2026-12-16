@@ -9,11 +9,17 @@
 // the local service and reached only through its socket. It is not part of
 // any project's journal and is never synchronized: a name belongs to this
 // machine's registry, not to a project.
+//
+// A hub keeps a second store of the same schema, messages/hub.db, for its
+// registry of hub names (OpenHub). Each store holds the rows of its own
+// registry only, and reads and writes no row of the other.
 package msgstore
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -34,15 +40,32 @@ import (
 const timeLayout = "2006-01-02T15:04:05.000000Z"
 
 // schemaVersion is the version of messages.db this binary writes.
-const schemaVersion = 8
+const schemaVersion = 9
 
 // Dir is the directory of the store under the state root.
 func Dir(root string) string { return filepath.Join(root, "messages") }
 
+// The two registries. A store holds the rows of one of them.
+const (
+	// RegistryLocal is the machine's local service: messages/messages.db.
+	RegistryLocal = "local"
+	// RegistryHub is a hub's registry of hub names: messages/hub.db.
+	RegistryHub = "hub"
+)
+
+// File names of the two stores under Dir.
+const (
+	localFile = "messages.db"
+	hubFile   = "hub.db"
+)
+
 // Store is the open messages database.
 type Store struct {
-	db    *sql.DB
-	clock func() time.Time
+	db *sql.DB
+	// registry is the registry whose rows this store holds: RegistryLocal
+	// or RegistryHub. A row of the other registry is never read as a name.
+	registry string
+	clock    func() time.Time
 	// fault, set only by this package's tests, fails a write at a named
 	// step inside its transaction, to prove that the write leaves the last
 	// complete state.
@@ -55,9 +78,19 @@ type Store struct {
 	checkProcess func(procid.Process) procid.State
 }
 
-// Open opens (creating and migrating when needed) the store under root:
-// the directory owner-only, the database file owner-only.
-func Open(root string) (*Store, error) {
+// Open opens (creating and migrating when needed) the local store under
+// root: the directory owner-only, the database file owner-only.
+func Open(root string) (*Store, error) { return openStore(root, localFile, RegistryLocal) }
+
+// OpenHub opens (creating and migrating when needed) a hub's store of hub
+// names under root, messages/hub.db, with the same schema and permissions
+// as the local store.
+func OpenHub(root string) (*Store, error) { return openStore(root, hubFile, RegistryHub) }
+
+// HubPath is the file OpenHub opens.
+func HubPath(root string) string { return filepath.Join(Dir(root), hubFile) }
+
+func openStore(root, file, registry string) (*Store, error) {
 	dir := Dir(root)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -65,7 +98,7 @@ func Open(root string) (*Store, error) {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return nil, err
 	}
-	path := filepath.Join(dir, "messages.db")
+	path := filepath.Join(dir, file)
 	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 		return nil, fmt.Errorf("the messages database %s is a symlink", path)
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -94,7 +127,7 @@ func Open(root string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	s := &Store{db: db, unbounded: liftBounds.Load()}
+	s := &Store{db: db, registry: registry, unbounded: liftBounds.Load()}
 	if c := testClock.Load(); c != nil {
 		s.clock = *c
 	}
@@ -120,7 +153,15 @@ const Schema = schemaVersion
 // beside it. The URI is Open's, so the check reads the file Open would
 // migrate.
 func PendingMigration(root string) (int, error) {
-	path := filepath.Join(Dir(root), "messages.db")
+	return pendingMigration(filepath.Join(Dir(root), localFile))
+}
+
+// PendingMigrationHub is PendingMigration for the hub's store of hub names,
+// the file OpenHub opens. A root that never had a hub name has no such file,
+// and nothing is pending.
+func PendingMigrationHub(root string) (int, error) { return pendingMigration(HubPath(root)) }
+
+func pendingMigration(path string) (int, error) {
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 		return 0, nil
 	}
@@ -198,13 +239,80 @@ func (s *Store) step(name string) error {
 	return nil
 }
 
-func (s *Store) migrate() error {
-	tx, err := s.db.Begin()
+func (s *Store) migrate() (err error) {
+	// Version 9 rebuilds the names table, which other tables refer to.
+	// SQLite's way for that (its documentation, "Making Other Kinds Of
+	// Table Schema Changes") turns the foreign keys off outside the
+	// transaction and checks them before the commit: one connection is
+	// pinned for the whole migration, so the setting and the transaction
+	// are on the same one, and the keys are on again after it.
+	ctx := context.Background()
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	var v int
+	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
+		return err
+	}
+	if v > schemaVersion {
+		return fmt.Errorf("the messages database has schema %d, newer than this binary's %d", v, schemaVersion)
+	}
+	if v == schemaVersion {
+		return nil
+	}
+	if err := setForeignKeys(ctx, conn, false); err != nil {
+		return err
+	}
+	// Every exit, a refusal, an error and a panic included, gives the
+	// connection back with the keys on, or throws the connection away.
+	defer func() {
+		if ferr := setForeignKeys(ctx, conn, true); ferr != nil {
+			conn.Raw(func(any) error { return driver.ErrBadConn })
+			if err == nil {
+				err = ferr
+			}
+		}
+	}()
+	return s.migrateTx(ctx, conn)
+}
+
+// setForeignKeys switches the connection's foreign keys and reads the
+// setting back: inside a transaction the switch is silently ignored.
+func setForeignKeys(ctx context.Context, conn *sql.Conn, on bool) error {
+	want := 0
+	if on {
+		want = 1
+	}
+	if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA foreign_keys = %d", want)); err != nil {
+		return err
+	}
+	var got int
+	if err := conn.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&got); err != nil {
+		return err
+	}
+	if got != want {
+		return fmt.Errorf("the messages database's foreign keys did not switch to %d (they read %d)", want, got)
+	}
+	return nil
+}
+
+// beforeMigrateCommit, set only by tests, runs after every step of a
+// migration and before its commit; an error stops the migration there.
+var beforeMigrateCommit func() error
+
+// migrateTx moves the database to this binary's schema in one
+// transaction, which takes the write lock first: a second process that
+// opened the same file at once reads the version again under that lock
+// and finds nothing left to do.
+func (s *Store) migrateTx(ctx context.Context, conn *sql.Conn) error {
+	var v int
+	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	var v int
 	if err := tx.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
 		return err
 	}
@@ -251,6 +359,19 @@ func (s *Store) migrate() error {
 	}
 	if v < 8 {
 		if err := migrate8(tx); err != nil {
+			return err
+		}
+	}
+	if v < 9 {
+		if err := migrate9(tx); err != nil {
+			return err
+		}
+	}
+	if err := foreignKeysHold(tx, v); err != nil {
+		return err
+	}
+	if beforeMigrateCommit != nil {
+		if err := beforeMigrateCommit(); err != nil {
 			return err
 		}
 	}

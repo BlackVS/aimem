@@ -71,6 +71,9 @@ read the key file (docs/MESSAGES.md).
                           (default 20; an operator's command)
   wakes [NAME]            the waking settings and the record of wakes,
                           newest first, without any message text
+  hub <command>           a hub's registry of hub names over TLS: the
+                          administrator registers, the owner sets the key
+                          (aimem names hub help)
 `
 
 // namesEnv is what the names commands read from their surroundings, so a
@@ -125,6 +128,8 @@ func runNames(args []string, env namesEnv) error {
 		return namesWake(rest, env)
 	case "wakes":
 		return namesWakes(rest, env)
+	case "hub":
+		return namesHub(rest, env)
 	}
 	return fmt.Errorf("unknown names command %q (aimem names help)", cmd)
 }

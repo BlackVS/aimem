@@ -111,8 +111,9 @@ func gateMigrations(cmd, allow string) error {
 }
 
 // refusePendingMigrations asks gate about every database under root that
-// this binary would migrate (the project stores, access.db and
-// messages/messages.db), and returns the first refusal. serve calls it before
+// this binary would migrate (the project stores, access.db,
+// messages/messages.db and a hub's messages/hub.db), and returns the first
+// refusal. serve calls it before
 // it opens anything, so a refused build stops whole instead of running with
 // some stores skipped.
 func refusePendingMigrations(root string, gate func(path string, from, to int) error) error {
@@ -142,7 +143,16 @@ func refusePendingMigrations(root string, gate func(path string, from, to int) e
 		return err
 	}
 	if v > 0 {
-		return gate(filepath.Join(msgstore.Dir(root), "messages.db"), v, msgstore.Schema)
+		if err := gate(filepath.Join(msgstore.Dir(root), "messages.db"), v, msgstore.Schema); err != nil {
+			return err
+		}
+	}
+	v, err = msgstore.PendingMigrationHub(root)
+	if err != nil {
+		return err
+	}
+	if v > 0 {
+		return gate(msgstore.HubPath(root), v, msgstore.Schema)
 	}
 	return nil
 }

@@ -148,7 +148,7 @@ func (s *Store) putWake(name, by string, edit func(*WakeSetting)) (WakeSetting, 
 			return err
 		}
 		var n int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM names WHERE name = ?`, name).Scan(&n); err != nil {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM names WHERE name = ? AND registry = ?`, name, s.registry).Scan(&n); err != nil {
 			return err
 		}
 		if n == 0 {
@@ -179,7 +179,7 @@ ON CONFLICT(name) DO UPDATE SET enabled = excluded.enabled, per_hour = excluded.
 func (s *Store) WakeSettings(name string) ([]WakeSetting, error) {
 	var out []WakeSetting
 	err := s.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT name FROM names WHERE ? = '' OR name = ? ORDER BY name`, name, name)
+		rows, err := tx.Query(`SELECT name FROM names WHERE registry = ? AND (? = '' OR name = ?) ORDER BY name`, s.registry, name, name)
 		if err != nil {
 			return err
 		}
@@ -244,7 +244,7 @@ func (s *Store) Wakes(name string) ([]WakeRecord, error) {
 func (s *Store) Wake(name, session string, inTurn func() bool) (WakeAnswer, error) {
 	var out WakeAnswer
 	err := s.write(func(tx *sql.Tx) error {
-		if err := actAs(tx, name, session); err != nil {
+		if err := s.actAs(tx, name, session); err != nil {
 			return err
 		}
 		ws, err := wakeSetting(tx, name)

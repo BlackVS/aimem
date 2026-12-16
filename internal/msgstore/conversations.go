@@ -340,8 +340,8 @@ func (r SendRequest) digest() string {
 
 // actAs checks inside tx that session holds name: no call acts without a
 // live claim.
-func actAs(tx *sql.Tx, name, session string) error {
-	ok, reason, err := holds(tx, name, session)
+func (s *Store) actAs(tx *sql.Tx, name, session string) error {
+	ok, reason, err := s.holds(tx, name, session)
 	if err != nil {
 		return err
 	}
@@ -433,7 +433,7 @@ func (s *Store) Send(from, session string, req SendRequest) (Message, error) {
 	// commits: the hold, its notice and the count of refused sends.
 	var pending error
 	err := s.write(func(tx *sql.Tx) error {
-		if err := actAs(tx, from, session); err != nil {
+		if err := s.actAs(tx, from, session); err != nil {
 			return err
 		}
 		var conv, seq int64
@@ -540,7 +540,7 @@ func (s *Store) Send(from, session string, req SendRequest) (Message, error) {
 		reached := 0
 		for _, n := range names {
 			r := rcpt{name: n, status: "accepted"}
-			nm, err := get(tx, n)
+			nm, err := s.get(tx, n)
 			var ref *Refusal
 			switch {
 			case errors.As(err, &ref):
@@ -738,7 +738,7 @@ func (s *Store) Find(name, session string, req FindRequest) (Thread, error) {
 	}
 	var out Thread
 	err := s.write(func(tx *sql.Tx) error {
-		if err := actAs(tx, name, session); err != nil {
+		if err := s.actAs(tx, name, session); err != nil {
 			return err
 		}
 		num, a, err := openConversation(tx, addr, name)
@@ -1082,7 +1082,7 @@ func (s *Store) Admit(addr, name string, history bool) (Conversation, error) {
 		if err != nil {
 			return err
 		}
-		if _, err := get(tx, name); err != nil {
+		if _, err := s.get(tx, name); err != nil {
 			return err
 		}
 		a, err := admissionOf(tx, num, name)

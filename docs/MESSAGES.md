@@ -1836,6 +1836,77 @@ waiter read when it last checked before a wake, and when. Arming does
 not show one: it runs inside Codex's `Stop`, while the turn still
 counts as running.
 
+## Hub names
+
+A hub keeps its own registry of names, for the hub channel between
+machines. This release has the registry and the claim; conversations
+through the hub, a session's claim at its start and the rights between
+owners come in later releases. A hub name is owned by a **hub user**, and
+it is written `hub:NAME`.
+
+Who does what:
+
+- The hub's **administrator** registers a hub name for a hub user, and
+  disables and enables it.
+- The name's **owner**, with the hub user token stored on the agent's
+  machine, sets the name's key. The key is made and written on that
+  machine, and only its SHA-256 digest is sent to the hub. Setting it
+  again ends the claim, and every claim after it needs the new key.
+- The owner or the administrator revokes the key. Nothing claims the
+  name until its owner sets a key again.
+- A session claims and releases the name with its owner's token and the
+  key, which travels only in that request's body over TLS. The hub
+  compares digests and never stores, logs or repeats the key.
+
+A hub user sees and changes only the names they own; another user's name
+gets the same answer as a name nobody registered. Every route answers
+over the hub's TLS listener only: a plain listener and the unix socket
+refuse it with `tls_required`. A read-only or project-scoped token, a
+peer credential and a writer token are refused.
+
+The administrator's commands take the hub's TLS URL and the admin
+credential's file, as `aimem identity` does:
+
+    aimem names hub register w1 --owner pilot-worker --client codex --role "the worker of project X" --hub https://hub.example.test:8443 --admin-token-file admin.token
+    aimem names hub disable w1 --hub https://hub.example.test:8443 --admin-token-file admin.token
+    aimem names hub enable w1 --hub https://hub.example.test:8443 --admin-token-file admin.token
+    aimem names hub list --hub https://hub.example.test:8443 --admin-token-file admin.token
+    aimem names hub show w1 --hub https://hub.example.test:8443 --admin-token-file admin.token
+    aimem names hub revoke-key w1 --hub https://hub.example.test:8443 --admin-token-file admin.token
+
+`--owner` is a hub user's ID or name. A CA file or a pin for the hub's
+certificate is given with `--hub-ca-file PATH` or `--hub-pin
+sha256-BASE64`.
+
+The owner's commands use a hub configured on the agent's machine (`aimem
+hub add`) and the hub user token stored for it (`aimem hub task-token`);
+`--hub NAME` picks a configured hub other than the default:
+
+    aimem names hub key w1
+    aimem names hub list
+    aimem names hub show w1
+    aimem names hub revoke-key w1
+
+`key` writes the new key into `<state root>/names/hub/NAME.key`, or the
+file `--key-file PATH` names, and prints the file's path, never the key.
+The file is put in place only after the hub accepted the digest: a
+refused key leaves the file that was there.
+
+A claim on the hub has **no lease**. It ends only by its release, a
+take-over by another session of the owner, the key set again, the key
+revoked, or a disable; a hub restart keeps it. A session that died on a
+machine that is gone holds its name until the administrator revokes the
+key (`revoke-key`) or the owner sets a new key from another machine.
+
+An agent that holds its owner's token can set the key of another name of
+the same owner. Names that must not be able to do that to each other
+belong to different hub users.
+
+A hub of an older release has no hub names. The commands then say so,
+once, and change nothing:
+
+    aimem: this hub's release has no hub names: upgrade the hub to a release with the hub channel
+
 ## Not yet
 
 - The status `expired`, and a search for it: it comes with `reply_by`
@@ -1848,4 +1919,5 @@ counts as running.
 - The rest of the flood control: repeated texts, a bound on
   `reply_required` per recipient and on the recipients of a wide `all`,
   a hold of a sender's name, and the hub checking the bounds again.
-- A hub channel, names across machines, and names shared with an aicrew team.
+- Conversations through the hub, a session's claim of its hub name at its
+  start, rights between owners, and names shared with an aicrew team.

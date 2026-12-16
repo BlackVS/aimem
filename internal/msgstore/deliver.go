@@ -163,7 +163,7 @@ func (s *Store) Deliver(name, session string, req DeliverRequest) (Delivery, err
 	}
 	var out Delivery
 	err := s.write(func(tx *sql.Tx) error {
-		if err := actAs(tx, name, session); err != nil {
+		if err := s.actAs(tx, name, session); err != nil {
 			return err
 		}
 		if err := turnBegins(tx, name, req); err != nil {
@@ -172,7 +172,7 @@ func (s *Store) Deliver(name, session string, req DeliverRequest) (Delivery, err
 		var repeats []Message
 		if req.Point == PointStop {
 			var err error
-			if repeats, err = dueAtEnd(tx, name); err != nil {
+			if repeats, err = dueAtEnd(tx, s.registry, name); err != nil {
 				return err
 			}
 		}
@@ -181,7 +181,7 @@ func (s *Store) Deliver(name, session string, req DeliverRequest) (Delivery, err
 			return err
 		}
 		var client string
-		if err := tx.QueryRow(`SELECT client FROM names WHERE name = ?`, name).Scan(&client); err != nil {
+		if err := tx.QueryRow(`SELECT client FROM names WHERE name = ? AND registry = ?`, name, s.registry).Scan(&client); err != nil {
 			return err
 		}
 		if out, err = s.compose(tx, name, req, client, repeats, ws); err != nil {
