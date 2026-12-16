@@ -395,7 +395,7 @@ func (c *hubNamesClient) setKey(env namesEnv, name, keyFile, hubFlag string) err
 		again += " --hub " + hubFlag
 	}
 	if keyFile != "" {
-		again += fmt.Sprintf(" --key-file %q", path)
+		again += ` --key-file "` + path + `"`
 	}
 	var n msgstore.Name
 	if err := withNewKey(path, "run `"+again+"` again", func(digest string) error {

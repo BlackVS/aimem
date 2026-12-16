@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -440,7 +439,7 @@ func TestNamesHubKeyRenameFails(t *testing.T) {
 			want = "run `aimem names hub key w1 --hub h1` again"
 		case len(given) > 0:
 			path = given[1]
-			want = fmt.Sprintf("run `aimem names hub key w1 --key-file %q` again", path)
+			want = "run `aimem names hub key w1 --key-file \"" + path + "\"` again"
 		}
 		os.Remove(path)
 		// A directory put at the path after the hub's accept makes the
