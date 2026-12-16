@@ -11679,6 +11679,179 @@
           }
         }
       }
+    },
+    "/v1/hub/names": {
+      "get": {
+        "summary": "The hub names the caller may read",
+        "description": "The hub's administrator reads every hub name; a hub user's token reads the names that user owns. A hub that never registered a hub name answers an empty list and creates nothing. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "x-role": "writer",
+        "responses": {
+          "200": {
+            "description": "{names:[{name, address (hub:NAME), registry: hub, owner (hub user ID), client, role, state, has_key, key_generation, holder, claim_generation, claimed_at?, released_by?, released_at?, created_at, updated_at}]}"
+          },
+          "403": {
+            "description": "tls_required, or a credential that is refused"
+          }
+        }
+      },
+      "post": {
+        "summary": "Register a hub name",
+        "description": "The hub's administrator only. Body {name, owner, client, role}: owner is an active hub user's ID or name, client is claude-code, codex or opencode, role is one line. The name has no key until its owner sets one; the first register creates messages/hub.db. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "x-role": "writer",
+        "responses": {
+          "201": {
+            "description": "{name, address (hub:NAME), registry: hub, owner (hub user ID), client, role, state, has_key, key_generation, holder, claim_generation, claimed_at?, released_by?, released_at?, created_at, updated_at}"
+          },
+          "400": {
+            "description": "an invalid field, or no active hub user of that ID or name"
+          },
+          "403": {
+            "description": "tls_required, a refused credential, or admin_only"
+          },
+          "409": {
+            "description": "the name is registered"
+          }
+        }
+      }
+    },
+    "/v1/hub/names/{name}": {
+      "get": {
+        "summary": "One hub name",
+        "description": "The administrator reads any name, the owner's token their own. A name the caller may not see gets the same 404 as an unregistered one. No answer holds a key or a key digest. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "x-role": "writer",
+        "responses": {
+          "200": {
+            "description": "{name, address (hub:NAME), registry: hub, owner (hub user ID), client, role, state, has_key, key_generation, holder, claim_generation, claimed_at?, released_by?, released_at?, created_at, updated_at}"
+          },
+          "403": {
+            "description": "tls_required, or a refused credential"
+          },
+          "404": {
+            "description": "no such name for this caller"
+          }
+        }
+      }
+    },
+    "/v1/hub/names/{name}/events": {
+      "get": {
+        "summary": "A hub name's history",
+        "description": "Every change of the name, oldest first: when, the actor (the administrator's credential name, or the user's and token's IDs), the action and a detail that never holds a key. Read as the name itself is read. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "x-role": "writer",
+        "responses": {
+          "200": {
+            "description": "{name, events:[{at, actor, action, detail}]}"
+          },
+          "403": {
+            "description": "tls_required, or a refused credential"
+          },
+          "404": {
+            "description": "no such name for this caller"
+          }
+        }
+      }
+    },
+    "/v1/hub/names/{name}/state": {
+      "put": {
+        "summary": "Disable or enable a hub name",
+        "description": "The hub's administrator only. Body {state: active|disabled}. A disable ends the live claim; an enable does not restore it. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "x-role": "writer",
+        "responses": {
+          "200": {
+            "description": "{name, address (hub:NAME), registry: hub, owner (hub user ID), client, role, state, has_key, key_generation, holder, claim_generation, claimed_at?, released_by?, released_at?, created_at, updated_at}"
+          },
+          "400": {
+            "description": "an invalid state"
+          },
+          "403": {
+            "description": "tls_required, a refused credential, or admin_only"
+          },
+          "404": {
+            "description": "no such name"
+          }
+        }
+      }
+    },
+    "/v1/hub/names/{name}/key": {
+      "put": {
+        "summary": "Set a hub name's key",
+        "description": "The name's owner only, while the name is active. Body {key_digest}: the lowercase hex SHA-256 of a key made and kept on the agent's machine; the key itself is never sent here. A set ends the live claim, and every claim after it needs the new key. The administrator is refused with owner_only. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "x-role": "writer",
+        "responses": {
+          "200": {
+            "description": "{name, address (hub:NAME), registry: hub, owner (hub user ID), client, role, state, has_key, key_generation, holder, claim_generation, claimed_at?, released_by?, released_at?, created_at, updated_at}"
+          },
+          "400": {
+            "description": "the digest is not 64 lowercase hex digits"
+          },
+          "403": {
+            "description": "tls_required, a refused credential, owner_only, or the name is disabled"
+          },
+          "404": {
+            "description": "no such name for this caller"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Revoke a hub name's key",
+        "description": "The name's owner or the hub's administrator. The live claim ends, and no claim succeeds until the owner sets a key again. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "x-role": "writer",
+        "responses": {
+          "200": {
+            "description": "{name, address (hub:NAME), registry: hub, owner (hub user ID), client, role, state, has_key, key_generation, holder, claim_generation, claimed_at?, released_by?, released_at?, created_at, updated_at}"
+          },
+          "403": {
+            "description": "tls_required, or a refused credential"
+          },
+          "404": {
+            "description": "no such name for this caller"
+          }
+        }
+      }
+    },
+    "/v1/hub/names/{name}/claim": {
+      "post": {
+        "summary": "Claim a hub name for a session",
+        "description": "The name's owner's token only. Body {key, session, take_over?}: the key travels only in this body over TLS; the hub compares its digest and never stores it. The holding session's claim changes nothing; the session that released the claim takes it back with its generation; a claim while another session holds the name is refused (409) unless take_over, which moves it with a new generation. There is no lease: a claim ends only by its release, a take-over, a key set or revoke, or a disable. A wrong, old or missing key gets one answer. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "x-role": "writer",
+        "responses": {
+          "200": {
+            "description": "{name, address (hub:NAME), registry: hub, owner (hub user ID), client, role, state, has_key, key_generation, holder, claim_generation, claimed_at?, released_by?, released_at?, created_at, updated_at}"
+          },
+          "400": {
+            "description": "an invalid name, session or body"
+          },
+          "403": {
+            "description": "tls_required, a refused credential, owner_only, the key does not match, the name has no key, or the name is disabled"
+          },
+          "404": {
+            "description": "no such name for this caller"
+          },
+          "409": {
+            "description": "held by another session"
+          }
+        }
+      }
+    },
+    "/v1/hub/names/{name}/release": {
+      "post": {
+        "summary": "Release a hub name's claim",
+        "description": "The name's owner's token only. Body {key, session}: only the holding session releases, with the key. The generation stays, and the same session claiming again with no claim between takes it back unchanged. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "x-role": "writer",
+        "responses": {
+          "200": {
+            "description": "{name, address (hub:NAME), registry: hub, owner (hub user ID), client, role, state, has_key, key_generation, holder, claim_generation, claimed_at?, released_by?, released_at?, created_at, updated_at}"
+          },
+          "400": {
+            "description": "an invalid name, session or body"
+          },
+          "403": {
+            "description": "tls_required, a refused credential, owner_only, the key does not match, or this session does not hold the name"
+          },
+          "404": {
+            "description": "no such name for this caller"
+          }
+        }
+      }
     }
   }
 }

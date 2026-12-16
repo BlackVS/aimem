@@ -1,0 +1,524 @@
+package main
+
+// aimem names hub: the commands for a hub's registry of hub names
+// (docs/DESIGN-agent-messaging.md, sections 4 and 6). The hub's
+// administrator registers, disables and enables a name, with the admin
+// credential in a file (--admin-token-file) and the hub's TLS URL (--hub).
+// The name's owner sets its key from the agent's machine with the hub user
+// token stored for a configured hub (`aimem hub task-token`): the key is
+// made and written here, and only its digest is sent. No command prints a
+// key, and no command sends one: a claim is the session's (part H3).
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"text/tabwriter"
+
+	"aimem/internal/adapter"
+	"aimem/internal/ident"
+	"aimem/internal/msgstore"
+	"aimem/internal/privatefile"
+)
+
+const namesHubUsage = `usage: aimem names hub <command>
+
+A hub's registry of hub names. A hub name is owned by a hub user. The hub's
+administrator registers, disables and enables it; its owner sets its key on
+the agent's machine, so the key never leaves that machine except in a
+session's claim over TLS. Every command speaks to the hub over TLS only.
+
+The administrator's commands take the hub's TLS URL and the admin
+credential's file:
+  --hub https://HOST:PORT --admin-token-file PATH [--hub-ca-file PATH | --hub-pin sha256-BASE64]
+
+  register NAME --owner USER --client claude-code|codex|opencode --role "one line"
+                          register a hub name for the hub user USER (an ID
+                          or a name); it has no key until its owner sets one
+  disable NAME            refuse the name; its claim ends
+  enable NAME             accept the name again; a session claims it anew
+
+The owner's commands use a hub configured on this machine (` + "`aimem hub add`" + `)
+and its stored hub user token (` + "`aimem hub task-token`" + `):
+  [--hub NAME]            the configured hub (default: the default hub)
+
+  key NAME [--key-file PATH]
+                          make a new key, write it into PATH (default:
+                          <state root>/names/hub/HUB-ID/NAME.key, HUB being
+                          the configured hub's name and ID a short digest
+                          of its address) and send the hub its
+                          digest; the claim ends, and every claim after it
+                          needs this key. The file's first line says whose
+                          key it holds; an existing file is replaced only
+                          when it is this name's on this hub. Prints the
+                          path, never the key
+
+Either credential:
+  list                    the hub names you may read: every one for the
+                          administrator, your own for a hub user
+  show NAME               one hub name and its history
+  revoke-key NAME         remove the key; nothing claims the name until its
+                          owner sets a key again
+`
+
+// errNoHubChannel is a hub of a release without the hub names routes.
+var errNoHubChannel = errors.New("this hub's release has no hub names: upgrade the hub to a release with the hub channel")
+
+// hubNamesClient is the client of one names hub command: the identity
+// client's transport, with the administrator's or the owner's credential.
+type hubNamesClient struct {
+	*identityClient
+	admin bool
+	// hub is the configured hub's name, for the owner's credential.
+	hub string
+}
+
+func namesHub(args []string, env namesEnv) error {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+		fmt.Fprint(env.out, namesHubUsage)
+		if len(args) == 0 {
+			return errors.New("aimem names hub needs a command")
+		}
+		return nil
+	}
+	cmd, rest := args[0], args[1:]
+	fs := flag.NewFlagSet("names hub "+cmd, flag.ContinueOnError)
+	hub := fs.String("hub", "", "")
+	tokenFile := fs.String("admin-token-file", "", "")
+	caFile := fs.String("hub-ca-file", "", "")
+	pin := fs.String("hub-pin", "", "")
+	owner := fs.String("owner", "", "")
+	client := fs.String("client", "", "")
+	role := fs.String("role", "", "")
+	keyFile := fs.String("key-file", "", "")
+	pos, err := parseNames(fs, rest)
+	if err != nil {
+		return err
+	}
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	allowed := map[string][]string{
+		"register":   {"owner", "client", "role"},
+		"disable":    nil,
+		"enable":     nil,
+		"key":        {"key-file"},
+		"list":       nil,
+		"show":       nil,
+		"revoke-key": nil,
+	}
+	extra, known := allowed[cmd]
+	if !known {
+		return fmt.Errorf("unknown names hub command %q (aimem names hub help)", cmd)
+	}
+	for _, f := range []string{"owner", "client", "role", "key-file"} {
+		if set[f] && !containsString(extra, f) {
+			return fmt.Errorf("names hub %s does not take --%s", cmd, f)
+		}
+	}
+	var name string
+	if cmd != "list" {
+		if name, err = hubOneName(pos); err != nil {
+			return err
+		}
+	} else if len(pos) != 0 {
+		return errors.New("names hub list takes no NAME")
+	}
+	adminCmd := cmd == "register" || cmd == "disable" || cmd == "enable"
+	switch {
+	case adminCmd && *tokenFile == "":
+		return fmt.Errorf("names hub %s is the hub administrator's: give --hub https://HOST:PORT and --admin-token-file PATH", cmd)
+	case cmd == "key" && *tokenFile != "":
+		return errors.New("names hub key is the owner's: it uses the hub user token stored for a configured hub, never the admin credential")
+	}
+	var c *hubNamesClient
+	if *tokenFile != "" {
+		ic, err := newIdentityClient(*hub, *tokenFile, *caFile, *pin)
+		if err != nil {
+			return err
+		}
+		c = &hubNamesClient{identityClient: ic, admin: true}
+	} else {
+		if *caFile != "" || *pin != "" {
+			return errors.New("--hub-ca-file and --hub-pin go with --admin-token-file; a configured hub keeps its own trust (aimem hub add)")
+		}
+		if c, err = ownerHubClient(env, *hub); err != nil {
+			return err
+		}
+	}
+	switch cmd {
+	case "register":
+		return c.register(env, name, *owner, *client, *role)
+	case "disable", "enable":
+		return c.setState(env, name, map[string]string{"disable": "disabled", "enable": "active"}[cmd])
+	case "key":
+		return c.setKey(env, name, *keyFile, *hub)
+	case "list":
+		return c.list(env)
+	case "show":
+		return c.show(env, name)
+	case "revoke-key":
+		return c.revoke(env, name)
+	}
+	return nil
+}
+
+func containsString(list []string, v string) bool {
+	for _, s := range list {
+		if s == v {
+			return true
+		}
+	}
+	return false
+}
+
+// hubOneName is the single positional NAME of a hub command: a bare name or
+// hub:NAME.
+func hubOneName(pos []string) (string, error) {
+	if len(pos) != 1 {
+		return "", errors.New("give one NAME")
+	}
+	name := pos[0]
+	if reg, rest, ok := strings.Cut(name, ":"); ok {
+		if reg != msgstore.RegistryHub {
+			return "", fmt.Errorf("the address %s names the registry %s; these commands take a hub name (hub:NAME)", msgstore.Quote(name), msgstore.Quote(reg))
+		}
+		name = rest
+	}
+	if err := msgstore.ValidName(name); err != nil {
+		return "", err
+	}
+	return name, nil
+}
+
+// ownerHubClient is the client for the owner's credential: the configured
+// hub named hub (the default hub when empty), its stored hub user token,
+// over the strict client (https with the hub's own trust, no proxy, no
+// redirect).
+func ownerHubClient(env namesEnv, hub string) (*hubNamesClient, error) {
+	hubs, def, err := adapter.LoadHubsStrict(env.root)
+	if err != nil {
+		return nil, fmt.Errorf("no configured hub to use (%v): add one with `aimem hub add`, or give the administrator's --hub URL and --admin-token-file", err)
+	}
+	if hub == "" {
+		if def == "" {
+			return nil, errors.New("several hubs are configured and none is the default: name one with --hub NAME")
+		}
+		hub = def
+	}
+	h, ok := hubs[hub]
+	if !ok {
+		return nil, fmt.Errorf("no hub %s is configured (aimem hub list)", msgstore.Quote(hub))
+	}
+	if h.TaskToken == "" {
+		return nil, fmt.Errorf("the hub %s has no hub user token stored: store yours with `aimem hub task-token %s --token-file PATH`", hub, hub)
+	}
+	client, err := h.StrictClient(adapter.PushTimeout)
+	if err != nil {
+		return nil, err
+	}
+	base, err := hubBase(h.URL)
+	if err != nil {
+		return nil, err
+	}
+	return &hubNamesClient{identityClient: &identityClient{base: base, token: h.TaskToken, http: client}, hub: hub}, nil
+}
+
+// hubBase is the base URL the owner's commands send to: https and the
+// configured URL's host, in lower case, with its port when it has one.
+func hubBase(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	return "https://" + strings.ToLower(u.Host), nil
+}
+
+// hubCall is identityClient.call with the hub names routes' one special
+// answer: a hub without them. An older hub's mux answers its 404 in plain
+// text to the administrator, and its gate refuses an ordinary token's
+// request for a route it does not know before any handler: both mean the
+// hub's release has no hub names.
+func (c *hubNamesClient) hubCall(method, path string, body any, want int, out any) error {
+	status, data, err := c.do(method, path, body)
+	if err != nil {
+		return err
+	}
+	if status != want {
+		var e struct {
+			Error string `json:"error"`
+			Code  string `json:"code"`
+		}
+		decoded := json.Unmarshal(data, &e) == nil
+		switch {
+		case status == http.StatusNotFound && (!decoded || e.Error == ""):
+			return errNoHubChannel
+		case status == http.StatusForbidden && decoded && e.Error == "ordinary token is not authorized for this endpoint":
+			return errNoHubChannel
+		case decoded && e.Error != "":
+			msg := e.Error
+			if len(msg) > 300 {
+				msg = msg[:300] + "..."
+			}
+			return fmt.Errorf("hub answered %d: %s", status, c.scrub(msg))
+		}
+		return c.hubRefusal(status, data)
+	}
+	if out != nil {
+		if err := json.Unmarshal(data, out); err != nil {
+			return fmt.Errorf("unreadable answer from the hub: %w", err)
+		}
+	}
+	return nil
+}
+
+func hubNamePath(name, tail string) string {
+	return "/v1/hub/names/" + url.PathEscape(name) + tail
+}
+
+func (c *hubNamesClient) register(env namesEnv, name, owner, client, role string) error {
+	var n msgstore.Name
+	if err := c.hubCall(http.MethodPost, "/v1/hub/names", map[string]string{"name": name, "owner": owner, "client": client, "role": role}, http.StatusCreated, &n); err != nil {
+		return err
+	}
+	fmt.Fprintf(env.out, "registered %s for the hub user %s (client %s)\nIt has no key: its owner sets one on the agent's machine with `aimem names hub key %s`.\n", n.Address, n.Owner, n.Client, n.Name)
+	return nil
+}
+
+func (c *hubNamesClient) setState(env namesEnv, name, state string) error {
+	var n msgstore.Name
+	if err := c.hubCall(http.MethodPut, hubNamePath(name, "/state"), map[string]string{"state": state}, http.StatusOK, &n); err != nil {
+		return err
+	}
+	fmt.Fprintf(env.out, "%s is %s\n", n.Address, n.State)
+	return nil
+}
+
+// hubKeysDir is the directory of the hub names' default key files, beside
+// the local names' keys and apart from them.
+func hubKeysDir(root string) string { return filepath.Join(msgstore.KeysDir(root), "hub") }
+
+// windowsDevices are the names Windows takes for devices in any directory.
+var windowsDevices = map[string]bool{"con": true, "prn": true, "aux": true, "nul": true,
+	"com1": true, "com2": true, "com3": true, "com4": true, "com5": true, "com6": true, "com7": true, "com8": true, "com9": true,
+	"lpt1": true, "lpt2": true, "lpt3": true, "lpt4": true, "lpt5": true, "lpt6": true, "lpt7": true, "lpt8": true, "lpt9": true}
+
+// hubDefaultKeyFile is the default key file of the hub name name on the
+// configured hub hub, which the commands reach at base (hubBase):
+// <state root>/names/hub/HUB-ID/NAME.key, ID being the first 12 hex digits
+// of base's SHA-256. The folder names the hub itself, not only the entry: an
+// entry removed and added again for another hub has another folder, so the
+// first hub's key file is never this one. One name on two hubs has two
+// files. A hub's name is lowercase letters, digits and dashes (aimem hub
+// add); one that is not, or that Windows takes for a device, is no path
+// part, and the command asks for --key-file instead.
+func hubDefaultKeyFile(root, hub, base, name string) (string, error) {
+	if _, err := ident.GroupProject(hub); err != nil || windowsDevices[hub] {
+		return "", fmt.Errorf("the configured hub's name %s cannot be part of a file path, so this hub name has no default key file: give one with --key-file PATH", msgstore.Quote(hub))
+	}
+	sum := sha256.Sum256([]byte(base))
+	return filepath.Join(hubKeysDir(root), hub+"-"+hex.EncodeToString(sum[:6]), name+".key"), nil
+}
+
+// hubKeyFile is the key file a key command writes: the given one, absolute,
+// or the name's default on this hub; and the default itself.
+func hubKeyFile(env namesEnv, hub, base, keyFile, name string) (path, def string, err error) {
+	def, defErr := hubDefaultKeyFile(env.root, hub, base, name)
+	switch {
+	case keyFile == "" && defErr != nil:
+		return "", "", defErr
+	case keyFile == "":
+		return def, def, nil
+	case filepath.IsAbs(keyFile):
+		path = filepath.Clean(keyFile)
+	default:
+		if path, err = filepath.Abs(filepath.Join(env.dir, keyFile)); err != nil {
+			return "", "", err
+		}
+	}
+	return path, def, nil
+}
+
+// hubKeyPlace refuses a key file that belongs to someone else, before any
+// key is made: aimem's own directories and temp-file names, a local name's
+// default key file, and any place among the hub names' key files other
+// than this name's default on this hub. A hub knows neither the local
+// names nor another hub's names, so this is the client's to decide.
+func hubKeyPlace(env namesEnv, name, path, def string) error {
+	root, err := filepath.Abs(env.root)
+	if err != nil {
+		return err
+	}
+	addr := "hub:" + name
+	for _, d := range []string{filepath.Join(msgstore.KeysDir(root), "bindings"), msgstore.Dir(root)} {
+		if inside(d, path) {
+			return fmt.Errorf("%s is inside %s, where aimem keeps files of its own; give %s a key file elsewhere", path, d, addr)
+		}
+	}
+	dir, base := filepath.Split(path)
+	if tempName(base) {
+		return fmt.Errorf("%s has the form of aimem's own temp files (NAME.DIGITS.tmp), which a key command writes and renames; give %s a key file with another name", path, addr)
+	}
+	if samePath(dir, msgstore.KeysDir(root)) && strings.HasSuffix(strings.ToLower(base), ".key") {
+		stem := base[:len(base)-len(".key")]
+		if runtime.GOOS == "windows" {
+			stem = strings.ToLower(stem)
+		}
+		if msgstore.ValidName(stem) == nil {
+			return fmt.Errorf("%s is the default key file of the local name %s; give %s a key file of its own", path, msgstore.Address(stem), addr)
+		}
+	}
+	if def != "" && samePath(path, def) {
+		return nil
+	}
+	if inside(hubKeysDir(root), path) {
+		return fmt.Errorf("%s is among the hub names' default key files, and it is not the one of %s on this hub; give %s a key file elsewhere", path, addr, addr)
+	}
+	return nil
+}
+
+// hubKeyHeader is the first line of a hub name's key file: whose key the
+// file holds, the hub name and the address of its hub as the owner's
+// commands reach it (hubBase). The key follows on its own line. A local
+// command reads a key file as one word, so it refuses this file.
+func hubKeyHeader(name, base string) string {
+	return "aimem-hub-name-key-file hub:" + name + " " + base
+}
+
+// hubKeyDestination refuses, before a key is made or anything is sent, a
+// file at path that a key set for name must not replace: anything but
+// nothing, or a private regular file of exactly two lines, header and a
+// well-formed key. The refusal names the path, never what the file holds.
+func hubKeyDestination(path, name, header string) error {
+	exists, err := regularOrAbsent(path)
+	if err != nil || !exists {
+		return err
+	}
+	if err := privatefile.Check(path); err != nil {
+		return fmt.Errorf("the key file is refused: %v; nothing was changed", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("the key file %s cannot be read; nothing was changed", path)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if len(lines) != 2 || lines[0] != header || !msgstore.ValidKey(lines[1]) {
+		return fmt.Errorf("%s is not a key file of hub:%s on this hub, so it may hold another name's key; nothing was changed: give another --key-file, or move that file away", path, name)
+	}
+	return nil
+}
+
+func (c *hubNamesClient) setKey(env namesEnv, name, keyFile, hubFlag string) error {
+	path, def, err := hubKeyFile(env, c.hub, c.base, keyFile, name)
+	if err != nil {
+		return err
+	}
+	if err := hubKeyPlace(env, name, path, def); err != nil {
+		return err
+	}
+	unlock, err := lockKeyFile(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	// Under the lock no other aimem command writes the file. What is there
+	// now is replaced only when it is nothing, or a key file that says it
+	// holds this name's key on this hub, whatever its path: the file, not
+	// its place, tells whose key it holds.
+	header := hubKeyHeader(name, c.base)
+	if err := hubKeyDestination(path, name, header); err != nil {
+		return err
+	}
+	// The advice for a key file that could not be put in place: this
+	// command again, as it was given, never the local registry's
+	// reissue-key, which acts on a local name. It prints no path, so no
+	// shell has to read one back.
+	again := "run `aimem names hub key " + name + "` again"
+	switch {
+	case hubFlag != "" && keyFile != "":
+		again += ", with the same --hub and --key-file as this time"
+	case hubFlag != "":
+		again += ", with the same --hub as this time"
+	case keyFile != "":
+		again += ", with the same --key-file as this time"
+	}
+	var n msgstore.Name
+	if err := withNewKey(path, header, again, func(digest string) error {
+		return c.hubCall(http.MethodPut, hubNamePath(name, "/key"), map[string]string{"key_digest": digest}, http.StatusOK, &n)
+	}); err != nil {
+		return err
+	}
+	fmt.Fprintf(env.out, "key set for %s (key generation %d)\nkey file: %s\nThe key is never printed. Keep the file private; a session claims the name with it.\n", n.Address, n.KeyGeneration, path)
+	return nil
+}
+
+func (c *hubNamesClient) revoke(env namesEnv, name string) error {
+	var n msgstore.Name
+	if err := c.hubCall(http.MethodDelete, hubNamePath(name, "/key"), nil, http.StatusOK, &n); err != nil {
+		return err
+	}
+	fmt.Fprintf(env.out, "%s has no key: its claim ended, and its owner sets a new key with `aimem names hub key %s`\n", n.Address, n.Name)
+	return nil
+}
+
+func (c *hubNamesClient) list(env namesEnv) error {
+	var out struct {
+		Names []msgstore.Name `json:"names"`
+	}
+	if err := c.hubCall(http.MethodGet, "/v1/hub/names", nil, http.StatusOK, &out); err != nil {
+		return err
+	}
+	if len(out.Names) == 0 {
+		fmt.Fprintln(env.out, "no hub names")
+		return nil
+	}
+	tw := tabwriter.NewWriter(env.out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "ADDRESS\tOWNER\tCLIENT\tSTATE\tKEY\tCLAIM")
+	for _, n := range out.Names {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", n.Address, n.Owner, n.Client, n.State, hubKeyState(n), claimState(n))
+	}
+	return tw.Flush()
+}
+
+// hubKeyState is a hub name's key as a listing shows it: none before its
+// owner sets the first one, revoked after a revoke.
+func hubKeyState(n msgstore.Name) string {
+	switch {
+	case n.HasKey:
+		return fmt.Sprintf("gen %d", n.KeyGeneration)
+	case n.KeyGeneration == 0:
+		return "none"
+	}
+	return "revoked"
+}
+
+func (c *hubNamesClient) show(env namesEnv, name string) error {
+	var n msgstore.Name
+	if err := c.hubCall(http.MethodGet, hubNamePath(name, ""), nil, http.StatusOK, &n); err != nil {
+		return err
+	}
+	var ev struct {
+		Events []msgstore.Event `json:"events"`
+	}
+	if err := c.hubCall(http.MethodGet, hubNamePath(name, "/events"), nil, http.StatusOK, &ev); err != nil {
+		return err
+	}
+	fmt.Fprintf(env.out, "%s\n  owner:   %s\n  client:  %s\n  role:    %s\n  state:   %s\n  key:     %s\n  claim:   %s\n", n.Address, n.Owner, n.Client, n.Role, n.State, hubKeyState(n), claimState(n))
+	fmt.Fprintln(env.out, "history:")
+	for _, e := range ev.Events {
+		line := fmt.Sprintf("  %s  %s  %s", e.At, e.Action, e.Actor)
+		if e.Detail != "" {
+			line += "  " + e.Detail
+		}
+		fmt.Fprintln(env.out, line)
+	}
+	return nil
+}

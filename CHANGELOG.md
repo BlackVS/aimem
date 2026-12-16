@@ -13,6 +13,43 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Added
+
+- **Hub names** (the hub channel, part H1). A hub keeps a registry of
+  names, each owned by a hub user, in `messages/hub.db` under its state
+  root. The hub's administrator registers, disables and enables a name
+  (`aimem names hub register|disable|enable`, with `--hub` and
+  `--admin-token-file`). The owner sets its key from the agent's machine
+  with the hub user token stored there (`aimem names hub key NAME`): the
+  key is written into `<state root>/names/hub/HUB-ID/NAME.key` (ID names
+  the hub's address). The file's first line says whose key it holds (the
+  hub name and its hub's address), and `key` replaces an existing file
+  only when that line is this name's on this hub, so no other name's key
+  file, local or on another hub, is ever replaced. Only its
+  digest reaches the hub. A session claims and releases the name with
+  the owner's token and the key, which travels only in that request's
+  body over TLS and is never stored or logged by the hub. A claim has no
+  lease: it ends by its release, a take-over, a key set again, a key
+  revoked, or a disable. The routes (`/v1/hub/names`) answer only over
+  the hub's TLS listener; a read-only or project-scoped token, a peer
+  credential and a writer token are refused, and a hub user sees only
+  the names they own. Conversations through the hub, a session's claim
+  at its start and rights between owners come in later parts
+  (docs/MESSAGES.md, "Hub names").
+
+### Upgrade notes
+
+- The messages store moves from schema 8 to 9, one way: the `names`
+  table is rebuilt so that a row may belong to the hub's registry. A
+  release before this one refuses a store of schema 9 as newer than it
+  knows. The way back is the state copy the installer makes before an
+  upgrade. The step runs where `messages/messages.db` is opened, as
+  before, and for a hub's `messages/hub.db` at the first request for a
+  hub name; a hub that never registers one has no `hub.db`.
+- A build from source does not migrate a `hub.db` of an older schema
+  either, unless `AIMEM_DEV_MIGRATE` is set in its own environment, as
+  for the other stores (docs/DEVELOPMENT.md, rule 4).
+
 ## [0.24.0] — 2026-12-16
 
 One peer credential with a list of operations, one credential file from

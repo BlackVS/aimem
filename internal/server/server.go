@@ -67,6 +67,12 @@ type Server struct {
 	msgMu     sync.Mutex
 	msgDB     *msgstore.Store
 	msgClosed bool
+	// hubDB is the hub's store of hub names (hubnames.go), messages/hub.db,
+	// opened on first use by a hub names route; a read on a root without
+	// the file creates nothing.
+	hubMu     sync.Mutex
+	hubDB     *msgstore.Store
+	hubClosed bool
 	// waits tells the open wake requests that something changed or that
 	// the service stops (wake.go).
 	waits        waitBoard
@@ -202,6 +208,11 @@ func (rt Route) Ordinary() bool { return ordinaryRoutes[rt.Method+" "+rt.Pattern
 // available to writer tokens. The unauthenticated pages are exempted
 // from auth in authWrapper via publicGETs, not here.
 func (s *Server) Routes() []Route {
+	return append(s.baseRoutes(), s.hubNameRoutes()...)
+}
+
+// baseRoutes is the route table before the hub's registry of hub names.
+func (s *Server) baseRoutes() []Route {
 	return []Route{
 		{"GET", "/v1/access", s.getAccess, true},
 		{"GET", "/v1/access/audit", s.getAccessAudit, true},

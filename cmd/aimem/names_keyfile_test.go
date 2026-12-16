@@ -515,7 +515,8 @@ func TestReissueWithAnUnreadableBinding(t *testing.T) {
 	w.intact(b)
 }
 
-// Row 13: a key file inside the bindings directory or the messages
+// Row 13: a key file inside the bindings directory, the hub names' key
+// directory (only `aimem names hub key` writes there) or the messages
 // database's directory, where aimem writes and removes files without
 // reading them, is refused by register, reissue-key and bind.
 func TestKeyFileWhereAimemKeepsItsOwnFiles(t *testing.T) {
@@ -526,7 +527,8 @@ func TestKeyFileWhereAimemKeepsItsOwnFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{gone, filepath.Join(msgstore.KeysDir(w.root), "bindings", "x.key"), filepath.Join(msgstore.Dir(w.root), "messages.db-journal")} {
+	for _, p := range []string{gone, filepath.Join(msgstore.KeysDir(w.root), "bindings", "x.key"), filepath.Join(msgstore.Dir(w.root), "messages.db-journal"),
+		filepath.Join(msgstore.KeysDir(w.root), "hub", "h1-0123456789ab", "c.key"), filepath.Join(msgstore.KeysDir(w.root), "hub", "c.key")} {
 		w.refused("where aimem keeps files of its own", "register", "c", "--client", "claude-code", "--role", "c", "--key-file", p)
 		w.refused("where aimem keeps files of its own", "reissue-key", "a", "--key-file", p)
 		w.refused("where aimem keeps files of its own", "bind", "a", "--key-file", p)

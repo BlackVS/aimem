@@ -52,10 +52,14 @@ func (s *Server) openAccess(create bool) (*access.Store, error) {
 func (s *Server) Close() error {
 	s.waits.stop()
 	merr := s.closeMessages()
+	herr := s.closeHubNames()
 	if err := s.closeAccess(); err != nil {
 		return err
 	}
-	return merr
+	if merr != nil {
+		return merr
+	}
+	return herr
 }
 
 func (s *Server) closeAccess() error {

@@ -98,7 +98,8 @@ No command leaves another name without its working key:
   file, `<state root>/names/OTHER.key`, whether that name is registered
   or not (on Windows in any case of its letters).
 - `register`, `reissue-key` and `bind` refuse a key file inside
-  `<state root>/names/bindings/` or `<state root>/messages/`, where aimem
+  `<state root>/names/bindings/`, `<state root>/names/hub/` (where only
+  `aimem names hub key` writes) or `<state root>/messages/`, where aimem
   writes and removes files of its own without reading them.
 - `register`, `reissue-key` and `bind` refuse a key file named like
   aimem's own temp files, `NAME.DIGITS.tmp`.
@@ -1836,6 +1837,108 @@ waiter read when it last checked before a wake, and when. Arming does
 not show one: it runs inside Codex's `Stop`, while the turn still
 counts as running.
 
+## Hub names
+
+A hub keeps its own registry of names, for the hub channel between
+machines. This release has the registry and the claim; conversations
+through the hub, a session's claim at its start and the rights between
+owners come in later releases. A hub name is owned by a **hub user**, and
+it is written `hub:NAME`.
+
+Who does what:
+
+- The hub's **administrator** registers a hub name for a hub user, and
+  disables and enables it.
+- The name's **owner**, with the hub user token stored on the agent's
+  machine, sets the name's key. The key is made and written on that
+  machine, and only its SHA-256 digest is sent to the hub. Setting it
+  again ends the claim, and every claim after it needs the new key.
+- The owner or the administrator revokes the key. Nothing claims the
+  name until its owner sets a key again.
+- A session claims and releases the name with its owner's token and the
+  key, which travels only in that request's body over TLS. The hub
+  compares digests and never stores, logs or repeats the key. A session
+  id that holds a name key, the random part of one, or the name's key
+  digest in any case of its letters, is refused.
+
+A hub user sees and changes only the names they own; another user's name
+gets the same answer as a name nobody registered. Every route answers
+over the hub's TLS listener only: a plain listener and the unix socket
+refuse it with `tls_required`. A read-only or project-scoped token, a
+peer credential and a writer token are refused.
+
+The administrator's commands take the hub's TLS URL and the admin
+credential's file, as `aimem identity` does:
+
+    aimem names hub register w1 --owner pilot-worker --client codex --role "the worker of project X" --hub https://hub.example.test:8443 --admin-token-file admin.token
+    aimem names hub disable w1 --hub https://hub.example.test:8443 --admin-token-file admin.token
+    aimem names hub enable w1 --hub https://hub.example.test:8443 --admin-token-file admin.token
+    aimem names hub list --hub https://hub.example.test:8443 --admin-token-file admin.token
+    aimem names hub show w1 --hub https://hub.example.test:8443 --admin-token-file admin.token
+    aimem names hub revoke-key w1 --hub https://hub.example.test:8443 --admin-token-file admin.token
+
+`--owner` is a hub user's ID, or a name exactly one hub user has. User
+names are not unique on a hub: a name several users have is refused, and
+the command asks for the ID (`aimem access list --json` shows
+each user's ID). A CA file or a pin for the hub's
+certificate is given with `--hub-ca-file PATH` or `--hub-pin
+sha256-BASE64`.
+
+The owner's commands use a hub configured on the agent's machine (`aimem
+hub add`) and the hub user token stored for it (`aimem hub task-token`);
+`--hub NAME` picks a configured hub other than the default:
+
+    aimem names hub key w1
+    aimem names hub list
+    aimem names hub show w1
+    aimem names hub revoke-key w1
+
+`key` writes the new key into `<state root>/names/hub/HUB-ID/NAME.key`,
+HUB being the configured hub's name and ID the first 12 hex digits of
+the SHA-256 of the hub's address (`https://` and its host in lower case,
+with its port), or into the file `--key-file PATH` names. One name on two
+hubs has two files, and so has a configured hub that is removed and added
+again with another hub's address: the first hub's key file stays as it
+was. Another spelling of the same hub's address gives another file too.
+It prints the file's path, never the key. The file is put in place only
+after the hub accepted the digest: a refused key leaves the file that was
+there.
+
+A hub name's key file says whose key it holds: its first line names the
+hub name and its hub's address, and the key follows on its own line:
+
+    aimem-hub-name-key-file hub:w1 https://hub.example.test:8443
+    aimem-name-key-...
+
+`key` replaces an existing file only when that first line is exactly the
+one it would write for this name on this hub, and the key after it is
+well formed, wherever the file is. It refuses, before it makes a key or
+asks the hub, anything else: a key file of another hub name or of another
+hub, a local name's key file, a file with more text or another line, a
+file other local accounts may read, a link and a directory. The refusal
+names the file, never what it holds. It also refuses a local name's
+default key file, another hub name's default and aimem's own directories
+by their path. A local command reads a key file as one word, so a local
+`reissue-key` refuses a hub name's key file, also when a checkout's
+binding names it. A configured hub whose name cannot be part of a path (one
+`aimem hub add` would refuse, or a name Windows takes for a device, such
+as `con`) has no default, and `key` then asks for `--key-file`.
+
+A claim on the hub has **no lease**. It ends only by its release, a
+take-over by another session of the owner, the key set again, the key
+revoked, or a disable; a hub restart keeps it. A session that died on a
+machine that is gone holds its name until the administrator revokes the
+key (`revoke-key`) or the owner sets a new key from another machine.
+
+An agent that holds its owner's token can set the key of another name of
+the same owner. Names that must not be able to do that to each other
+belong to different hub users.
+
+A hub of an older release has no hub names. The commands then say so,
+once, and change nothing:
+
+    aimem: this hub's release has no hub names: upgrade the hub to a release with the hub channel
+
 ## Not yet
 
 - The status `expired`, and a search for it: it comes with `reply_by`
@@ -1848,4 +1951,5 @@ counts as running.
 - The rest of the flood control: repeated texts, a bound on
   `reply_required` per recipient and on the recipients of a wide `all`,
   a hold of a sender's name, and the hub checking the bounds again.
-- A hub channel, names across machines, and names shared with an aicrew team.
+- Conversations through the hub, a session's claim of its hub name at its
+  start, rights between owners, and names shared with an aicrew team.

@@ -114,6 +114,22 @@ for aicrew's team members: their homes under one OS user do not protect each oth
 workspace contract tells the operator to use separate OS users where isolation is required. With a hub, the token still proves the owner, and everything between owners rests on
 it.
 
+Correction (2026-12-16, the hub channel's part H1, with the architect's decisions on task
+01a27a7b): who controls a hub name. On a member host an agent holds its owner's ordinary token, so
+over TCP the owner cannot be told apart from the owner's agent. The hub's **administrator** therefore
+registers a hub name for a hub user, disables it and enables it. The **owner's token** sets the name's
+key and claims and releases the name for a session; the owner's token or the administrator revokes
+the key. The key is made and kept on the agent's machine: setting it sends only its digest. The key
+itself travels only in the body of a claim or a release, over TLS terminated by the hub, which
+compares digests and never stores, logs or repeats the key. A hub name has **no lease**: a claim ends
+only by its release, a take-over, a key set again, a key revoked, or a disable, and not by time or a
+hub restart. A session that died on a machine that is gone holds the name until the administrator
+revokes the key or the owner sets a new key from another machine. The stated limit: an agent that
+holds its owner's token can set or reissue the key of another name of the same owner. Names that must
+not be able to do that to each other belong to different hub users. The hub keeps its registry in its
+own file, `messages/hub.db` under the state root, with the local store's schema and its rows marked
+`registry = 'hub'`. Each of the two stores reads only its own registry's rows.
+
 ### 4.2 Conversation
 
 An append-only log of messages with a list of participant names and, per participant, a cursor. A
@@ -329,8 +345,11 @@ record per refused send. The bounds are checked by the sender's local service an
 An exhausted quota always has an owner-side release (the lesson of aimem audit finding A-6).
 
 Correction (2026-12-06, the architect, with rule W4 of section 6a): on the local service no agent
-releases a hold, a team's coordinator included; the release is a person's only. A right of that kind
-for a team belongs to the hub channel and is decided with that goal.
+releases a hold, a team's coordinator included; the release is a person's only.
+
+Correction (2026-12-16, the hub channel's part H1, decided by the architect on task 01a27a7b): on the
+hub, a hold is released by the hub's administrator only. There is no owner-level right of release,
+for a team's coordinator or anyone else, since an owner's token on a member host is also its agent's.
 
 What the service cannot do is tell a useful long talk from a slow loop of different texts. The tool
 description therefore says, in one sentence: do not answer a notice, do not send thanks or bare

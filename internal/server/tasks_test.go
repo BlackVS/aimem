@@ -445,7 +445,12 @@ func TestOrdinaryTokenGateMatrix(t *testing.T) {
 		"POST /v1/projects/{p}/tasks/{task_id}/reservation/claim", "POST /v1/projects/{p}/tasks/{task_id}/reservation/transfer",
 		"POST /v1/projects/{p}/tasks/{task_id}/reservation/update", "POST /v1/projects/{p}/tasks/{task_id}/reservation/release",
 		"POST /v1/projects/{p}/tasks/{task_id}/reservation/finalize", "GET /v1/projects/{p}/tasks/{task_id}/reservation",
-		"GET /v1/projects/{p}/tasks/{task_id}/reservation/receipts/{operation}/{request_key}"}
+		"GET /v1/projects/{p}/tasks/{task_id}/reservation/receipts/{operation}/{request_key}",
+		// the hub's registry of hub names: TLS only, and the handler accepts
+		// the administrator and an individual user token alone (TestHubNames*)
+		"GET /v1/hub/names", "POST /v1/hub/names", "GET /v1/hub/names/{name}", "GET /v1/hub/names/{name}/events",
+		"PUT /v1/hub/names/{name}/state", "PUT /v1/hub/names/{name}/key", "DELETE /v1/hub/names/{name}/key",
+		"POST /v1/hub/names/{name}/claim", "POST /v1/hub/names/{name}/release"}
 	if len(ordinaryRoutes) != len(want) {
 		t.Fatalf("ordinary surface changed: %v", ordinaryRoutes)
 	}
@@ -479,6 +484,13 @@ func TestOrdinaryTokenGateMatrix(t *testing.T) {
 			// over real TLS.
 			if w.Code != 403 && w.Code != 401 {
 				t.Errorf("%s %s: identity route reachable without TLS by an ordinary token: %d", rt.Method, rt.Pattern, w.Code)
+			}
+		case strings.HasPrefix(rt.Pattern, hubNamesPrefix):
+			// The gate lets an ordinary token through, and the handler
+			// refuses every request that did not come over TLS;
+			// hubnames_test.go covers each route over real TLS.
+			if w.Code != 403 || !strings.Contains(w.Body.String(), `"tls_required"`) {
+				t.Errorf("%s %s: hub names route without TLS: %d %s", rt.Method, rt.Pattern, w.Code, w.Body)
 			}
 		case rt.Ordinary():
 			if w.Code == 401 || w.Code == 403 {

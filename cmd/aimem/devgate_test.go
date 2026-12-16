@@ -458,12 +458,34 @@ func TestDevBuildRefusesAccessMigration(t *testing.T) {
 	}
 }
 
+// undoMessagesStep9 takes a messages database (messages.db or hub.db) one
+// schema back, to the released version 8: names rebuilt with the check of
+// one registry. The test URI turns no foreign keys on, as the rebuild needs.
+const undoMessagesStep9 = `CREATE TABLE names_v8(
+ name TEXT PRIMARY KEY,
+ registry TEXT NOT NULL CHECK(registry = 'local'),
+ owner TEXT NOT NULL,
+ client TEXT NOT NULL CHECK(client IN ('claude-code','codex','opencode')),
+ host TEXT NOT NULL,
+ checkout TEXT NOT NULL,
+ role TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(state IN ('active','disabled')),
+ key_digest TEXT NOT NULL,
+ key_generation INTEGER NOT NULL,
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL
+);
+INSERT INTO names_v8 SELECT * FROM names;
+DROP TABLE names;
+ALTER TABLE names_v8 RENAME TO names;
+PRAGMA user_version = 8`
+
 // olderMessagesRoot is a state root holding a messages database one schema
-// behind this binary's: step 8 undone, as the msgstore tests do.
+// behind this binary's: step 9 undone.
 func olderMessagesRoot(t *testing.T) (string, string) {
 	t.Helper()
-	if msgstore.Schema != 8 {
-		t.Fatalf("the fixture undoes step 8; update it for schema %d", msgstore.Schema)
+	if msgstore.Schema != 9 {
+		t.Fatalf("the fixture undoes step 9; update it for schema %d", msgstore.Schema)
 	}
 	root := t.TempDir()
 	m, err := msgstore.Open(root)
@@ -472,7 +494,24 @@ func olderMessagesRoot(t *testing.T) (string, string) {
 	}
 	m.Close()
 	path := filepath.Join(msgstore.Dir(root), "messages.db")
-	setUserVersion(t, path, `DROP TABLE hold_refused; ALTER TABLE wakes DROP COLUMN reason; PRAGMA user_version = 7`)
+	setUserVersion(t, path, undoMessagesStep9)
+	return root, path
+}
+
+// olderHubNamesRoot is a state root holding a hub's store of hub names one
+// schema behind this binary's, and a current messages.db.
+func olderHubNamesRoot(t *testing.T) (string, string) {
+	t.Helper()
+	root := t.TempDir()
+	for _, open := range []func(string) (*msgstore.Store, error){msgstore.Open, msgstore.OpenHub} {
+		m, err := open(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.Close()
+	}
+	path := msgstore.HubPath(root)
+	setUserVersion(t, path, undoMessagesStep9)
 	return root, path
 }
 
@@ -555,15 +594,15 @@ func TestDevBuildRefusesMessagesMigration(t *testing.T) {
 		t.Errorf("a refused serve listened: %v", err)
 	}
 	sameRootSnapshot(t, "state root", before, rootSnapshot(t, root))
-	if v := userVersion(t, path); v != 7 {
-		t.Fatalf("user_version %d after the refusal, want 7", v)
+	if v := userVersion(t, path); v != 8 {
+		t.Fatalf("user_version %d after the refusal, want 8", v)
 	}
 
 	// The open itself refuses as well, for a path that skipped the check.
 	msgstore.MigrateGate = devMigrateGate("dev", root, "")
 	_, err := msgstore.Open(root)
 	msgstore.MigrateGate = nil
-	if !errors.Is(err, store.ErrMigrateRefused) || userVersion(t, path) != 7 {
+	if !errors.Is(err, store.ErrMigrateRefused) || userVersion(t, path) != 8 {
 		t.Fatalf("msgstore.Open: %v, user_version %d", err, userVersion(t, path))
 	}
 
@@ -591,13 +630,64 @@ func TestDevBuildRefusesMessagesMigration(t *testing.T) {
 	}
 }
 
+// The gate covers a hub's store of hub names, the fourth database with its
+// own migration: a source build's serve refuses an older hub.db before it
+// listens, the open refuses it too, and AIMEM_DEV_MIGRATE lets serve start.
+// The file migrates at its first open (the first hub names request).
+func TestDevBuildRefusesHubNamesMigration(t *testing.T) {
+	root, path := olderHubNamesRoot(t)
+	sock := shortSocket(t)
+	before := rootSnapshot(t, root)
+	r := runChild(t, childEnv(t, root, sock, "dev"), "serve")
+	if r.code != 1 || !strings.Contains(r.stderr, "migration refused") || !strings.Contains(r.stderr, path) {
+		t.Fatalf("exit %d, stderr %q", r.code, r.stderr)
+	}
+	if _, err := os.Stat(sock); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a refused serve listened: %v", err)
+	}
+	sameRootSnapshot(t, "state root", before, rootSnapshot(t, root))
+	if v := userVersion(t, path); v != 8 {
+		t.Fatalf("user_version %d after the refusal, want 8", v)
+	}
+	msgstore.MigrateGate = devMigrateGate("dev", root, "")
+	_, err := msgstore.OpenHub(root)
+	msgstore.MigrateGate = nil
+	if !errors.Is(err, store.ErrMigrateRefused) || userVersion(t, path) != 8 {
+		t.Fatalf("msgstore.OpenHub: %v, user_version %d", err, userVersion(t, path))
+	}
+	// A preflight with nothing pending: no hub.db at all.
+	fresh := t.TempDir()
+	if err := refusePendingMigrations(fresh, devMigrateGate("dev", fresh, "")); err != nil {
+		t.Fatalf("a root without hub.db: %v", err)
+	}
+	if _, err := os.Stat(msgstore.HubPath(fresh)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the preflight created hub.db: %v", err)
+	}
+	root, path = olderHubNamesRoot(t)
+	sock = shortSocket(t)
+	startServe(t, childEnv(t, root, sock, "dev", "AIMEM_DEV_MIGRATE="+root), sock)
+	if v := userVersion(t, path); v != 8 {
+		t.Fatalf("serve migrated hub.db at its start: user_version %d", v)
+	}
+	msgstore.MigrateGate = devMigrateGate("dev", root, root)
+	m, err := msgstore.OpenHub(root)
+	msgstore.MigrateGate = nil
+	if err != nil {
+		t.Fatalf("OpenHub with AIMEM_DEV_MIGRATE: %v", err)
+	}
+	m.Close()
+	if v := userVersion(t, path); v != msgstore.Schema {
+		t.Fatalf("user_version %d after the allowed open, want %d", v, msgstore.Schema)
+	}
+}
+
 // A root whose name holds a percent escape, beside a sibling with the
 // decoded name: the preflight reads the root's own file, as the real open
 // does, so a source build's serve refuses the root's older database and
 // never listens. The sibling's databases are current, which a check that
 // decoded the escape would have read instead.
 func TestDevBuildPreflightReadsTheEscapedRoot(t *testing.T) {
-	for _, db := range []string{"access", "messages"} {
+	for _, db := range []string{"access", "messages", "hub"} {
 		t.Run(db, func(t *testing.T) {
 			base := t.TempDir()
 			root := filepath.Join(base, "team%20one")
@@ -619,6 +709,13 @@ func TestDevBuildPreflightReadsTheEscapedRoot(t *testing.T) {
 					}
 					m.Close()
 					path = filepath.Join(msgstore.Dir(r), "messages.db")
+				case "hub":
+					m, err := msgstore.OpenHub(r)
+					if err != nil {
+						t.Fatal(err)
+					}
+					m.Close()
+					path = msgstore.HubPath(r)
 				}
 			}
 			// Only the escaped root's database goes one version back.
@@ -626,7 +723,7 @@ func TestDevBuildPreflightReadsTheEscapedRoot(t *testing.T) {
 			if db == "access" {
 				setUserVersion(t, path, `PRAGMA user_version = 12`)
 			} else {
-				setUserVersion(t, path, `DROP TABLE hold_refused; ALTER TABLE wakes DROP COLUMN reason; PRAGMA user_version = 7`)
+				setUserVersion(t, path, undoMessagesStep9)
 			}
 			sock := shortSocket(t)
 			beforeRoot, beforeSibling := rootSnapshot(t, root), rootSnapshot(t, sibling)
