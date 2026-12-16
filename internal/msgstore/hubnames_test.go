@@ -15,8 +15,8 @@ var (
 )
 
 const (
-	hubKey   = "aimem-name-key-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	hubKey2  = "aimem-name-key-fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	hubKey   = "aimem-name-key-AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+	hubKey2  = "aimem-name-key-ZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4CBgoM"
 	hubSess1 = "sess-one"
 	hubSess2 = "sess-two"
 )
@@ -253,6 +253,23 @@ func TestHubClaimByStateAndKey(t *testing.T) {
 		_, err := s.HubClaim("w1", hubKey, hubSess1, false, hubOwner)
 		if refusalKind(err) != "key" || !strings.Contains(err.Error(), "has no key") {
 			t.Fatalf("got %v", err)
+		}
+	})
+	t.Run("a key that is not a name key, even with its digest stored", func(t *testing.T) {
+		s, _ := openHub(t)
+		if _, err := s.HubRegister("w1", "codex", "r", hubOwner.UserID, hubAdmin); err != nil {
+			t.Fatal(err)
+		}
+		for _, odd := range []string{"short", KeyPrefix + "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", hubKey + "=", strings.ToUpper(hubKey)} {
+			if _, err := s.HubSetKey("w1", Digest(odd), hubOwner); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.HubClaim("w1", odd, hubSess1, false, hubOwner); refusalKind(err) != "key" || !strings.Contains(err.Error(), "does not match") {
+				t.Fatalf("claim with %q: %v", odd, err)
+			}
+			if _, err := s.HubRelease("w1", odd, hubSess1, hubOwner); refusalKind(err) != "key" {
+				t.Fatalf("release with %q: %v", odd, err)
+			}
 		}
 	})
 	t.Run("free, then held by this session, then released and taken back", func(t *testing.T) {

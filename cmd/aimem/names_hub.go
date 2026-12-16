@@ -17,10 +17,12 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"text/tabwriter"
 
 	"aimem/internal/adapter"
+	"aimem/internal/ident"
 	"aimem/internal/msgstore"
 )
 
@@ -47,9 +49,11 @@ and its stored hub user token (` + "`aimem hub task-token`" + `):
 
   key NAME [--key-file PATH]
                           make a new key, write it into PATH (default:
-                          <state root>/names/hub/NAME.key) and send the hub
-                          its digest; the claim ends, and every claim after
-                          it needs this key. Prints the path, never the key
+                          <state root>/names/hub/HUB/NAME.key, HUB being the
+                          configured hub's name) and send the hub its
+                          digest; the claim ends, and every claim after it
+                          needs this key. An existing key file is replaced
+                          only at that default. Prints the path, never the key
 
 Either credential:
   list                    the hub names you may read: every one for the
@@ -67,6 +71,8 @@ var errNoHubChannel = errors.New("this hub's release has no hub names: upgrade t
 type hubNamesClient struct {
 	*identityClient
 	admin bool
+	// hub is the configured hub's name, for the owner's credential.
+	hub string
 }
 
 func namesHub(args []string, env namesEnv) error {
@@ -216,7 +222,7 @@ func ownerHubClient(env namesEnv, hub string) (*hubNamesClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &hubNamesClient{identityClient: &identityClient{base: "https://" + u.Host, token: h.TaskToken, http: client}}, nil
+	return &hubNamesClient{identityClient: &identityClient{base: "https://" + u.Host, token: h.TaskToken, http: client}, hub: hub}, nil
 }
 
 // hubCall is identityClient.call with the hub names routes' one special
@@ -279,22 +285,90 @@ func (c *hubNamesClient) setState(env namesEnv, name, state string) error {
 	return nil
 }
 
-// hubKeyFile is the key file of a hub name: the given one, absolute, or
-// the default under the state root, beside the local names' keys and apart
-// from them.
-func hubKeyFile(env namesEnv, keyFile, name string) (string, error) {
-	if keyFile == "" {
-		return filepath.Join(msgstore.KeysDir(env.root), "hub", name+".key"), nil
+// hubKeysDir is the directory of the hub names' default key files, beside
+// the local names' keys and apart from them.
+func hubKeysDir(root string) string { return filepath.Join(msgstore.KeysDir(root), "hub") }
+
+// windowsDevices are the names Windows takes for devices in any directory.
+var windowsDevices = map[string]bool{"con": true, "prn": true, "aux": true, "nul": true,
+	"com1": true, "com2": true, "com3": true, "com4": true, "com5": true, "com6": true, "com7": true, "com8": true, "com9": true,
+	"lpt1": true, "lpt2": true, "lpt3": true, "lpt4": true, "lpt5": true, "lpt6": true, "lpt7": true, "lpt8": true, "lpt9": true}
+
+// hubDefaultKeyFile is the default key file of the hub name name on the
+// configured hub hub: <state root>/names/hub/HUB/NAME.key, so one name on
+// two hubs has two files. A hub's name is lowercase letters, digits and
+// dashes (aimem hub add); one that is not, or that Windows takes for a
+// device, is no path part, and the command asks for --key-file instead.
+func hubDefaultKeyFile(root, hub, name string) (string, error) {
+	if _, err := ident.GroupProject(hub); err != nil || windowsDevices[hub] {
+		return "", fmt.Errorf("the configured hub's name %s cannot be part of a file path, so this hub name has no default key file: give one with --key-file PATH", msgstore.Quote(hub))
 	}
-	if filepath.IsAbs(keyFile) {
-		return filepath.Clean(keyFile), nil
+	return filepath.Join(hubKeysDir(root), hub, name+".key"), nil
+}
+
+// hubKeyFile is the key file a key command writes: the given one, absolute,
+// or the name's default on this hub; and the default itself.
+func hubKeyFile(env namesEnv, hub, keyFile, name string) (path, def string, err error) {
+	def, defErr := hubDefaultKeyFile(env.root, hub, name)
+	switch {
+	case keyFile == "" && defErr != nil:
+		return "", "", defErr
+	case keyFile == "":
+		return def, def, nil
+	case filepath.IsAbs(keyFile):
+		path = filepath.Clean(keyFile)
+	default:
+		if path, err = filepath.Abs(filepath.Join(env.dir, keyFile)); err != nil {
+			return "", "", err
+		}
 	}
-	return filepath.Abs(filepath.Join(env.dir, keyFile))
+	return path, def, nil
+}
+
+// hubKeyPlace refuses a key file that belongs to someone else, before any
+// key is made: aimem's own directories and temp-file names, a local name's
+// default key file, and any place among the hub names' key files other
+// than this name's default on this hub. A hub knows neither the local
+// names nor another hub's names, so this is the client's to decide.
+func hubKeyPlace(env namesEnv, name, path, def string) error {
+	root, err := filepath.Abs(env.root)
+	if err != nil {
+		return err
+	}
+	addr := "hub:" + name
+	for _, d := range []string{filepath.Join(msgstore.KeysDir(root), "bindings"), msgstore.Dir(root)} {
+		if inside(d, path) {
+			return fmt.Errorf("%s is inside %s, where aimem keeps files of its own; give %s a key file elsewhere", path, d, addr)
+		}
+	}
+	dir, base := filepath.Split(path)
+	if tempName(base) {
+		return fmt.Errorf("%s has the form of aimem's own temp files (NAME.DIGITS.tmp), which a key command writes and renames; give %s a key file with another name", path, addr)
+	}
+	if samePath(dir, msgstore.KeysDir(root)) && strings.HasSuffix(strings.ToLower(base), ".key") {
+		stem := base[:len(base)-len(".key")]
+		if runtime.GOOS == "windows" {
+			stem = strings.ToLower(stem)
+		}
+		if msgstore.ValidName(stem) == nil {
+			return fmt.Errorf("%s is the default key file of the local name %s; give %s a key file of its own", path, msgstore.Address(stem), addr)
+		}
+	}
+	if def != "" && samePath(path, def) {
+		return nil
+	}
+	if inside(hubKeysDir(root), path) {
+		return fmt.Errorf("%s is among the hub names' default key files, and it is not the one of %s on this hub; give %s a key file elsewhere", path, addr, addr)
+	}
+	return nil
 }
 
 func (c *hubNamesClient) setKey(env namesEnv, name, keyFile string) error {
-	path, err := hubKeyFile(env, keyFile, name)
+	path, def, err := hubKeyFile(env, c.hub, keyFile, name)
 	if err != nil {
+		return err
+	}
+	if err := hubKeyPlace(env, name, path, def); err != nil {
 		return err
 	}
 	unlock, err := lockKeyFile(path)
@@ -302,6 +376,17 @@ func (c *hubNamesClient) setKey(env namesEnv, name, keyFile string) error {
 		return err
 	}
 	defer unlock()
+	// Under the lock no other aimem command writes the file. What is there
+	// now is replaced only when it is nothing, or a key at this name's
+	// default file on this hub: any other key may be another name's, and
+	// anything that is no key is not aimem's to replace.
+	held, err := destination(path)
+	if err != nil {
+		return err
+	}
+	if held != "" && !samePath(path, def) {
+		return fmt.Errorf("%s already holds a name key, and it is not the default key file of hub:%s on this hub, so it may be another name's; nothing was changed: give another --key-file, or move that file away", path, name)
+	}
 	var n msgstore.Name
 	if err := withNewKey(path, func(digest string) error {
 		return c.hubCall(http.MethodPut, hubNamePath(name, "/key"), map[string]string{"key_digest": digest}, http.StatusOK, &n)

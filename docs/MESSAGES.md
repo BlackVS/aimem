@@ -1856,7 +1856,8 @@ Who does what:
   name until its owner sets a key again.
 - A session claims and releases the name with its owner's token and the
   key, which travels only in that request's body over TLS. The hub
-  compares digests and never stores, logs or repeats the key.
+  compares digests and never stores, logs or repeats the key. A session
+  id that holds a name key, or the random part of one, is refused.
 
 A hub user sees and changes only the names they own; another user's name
 gets the same answer as a name nobody registered. Every route answers
@@ -1874,7 +1875,10 @@ credential's file, as `aimem identity` does:
     aimem names hub show w1 --hub https://hub.example.test:8443 --admin-token-file admin.token
     aimem names hub revoke-key w1 --hub https://hub.example.test:8443 --admin-token-file admin.token
 
-`--owner` is a hub user's ID or name. A CA file or a pin for the hub's
+`--owner` is a hub user's ID, or a name exactly one hub user has. User
+names are not unique on a hub: a name several users have is refused, and
+the command asks for the ID (`aimem access list --json` shows
+each user's ID). A CA file or a pin for the hub's
 certificate is given with `--hub-ca-file PATH` or `--hub-pin
 sha256-BASE64`.
 
@@ -1887,10 +1891,20 @@ hub add`) and the hub user token stored for it (`aimem hub task-token`);
     aimem names hub show w1
     aimem names hub revoke-key w1
 
-`key` writes the new key into `<state root>/names/hub/NAME.key`, or the
-file `--key-file PATH` names, and prints the file's path, never the key.
-The file is put in place only after the hub accepted the digest: a
-refused key leaves the file that was there.
+`key` writes the new key into `<state root>/names/hub/HUB/NAME.key`,
+HUB being the configured hub's name, so one name on two hubs has two
+files; or into the file `--key-file PATH` names. It prints the file's
+path, never the key. The file is put in place only after the hub
+accepted the digest: a refused key leaves the file that was there.
+
+A key file holds one name's key on one hub, and `key` replaces nothing
+else. It replaces an existing key file only at this name's default on
+this hub. It refuses, before it makes a key or asks the hub, a file that
+holds another key, a local name's default key file, another hub name's
+default, a file that holds no key, a link, a directory, and aimem's own
+directories. A configured hub whose name cannot be part of a path (one
+`aimem hub add` would refuse, or a name Windows takes for a device, such
+as `con`) has no default, and `key` then asks for `--key-file`.
 
 A claim on the hub has **no lease**. It ends only by its release, a
 take-over by another session of the owner, the key set again, the key

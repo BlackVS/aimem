@@ -12,6 +12,7 @@ import (
 
 	"aimem/internal/access"
 	"aimem/internal/msgstore"
+	"aimem/internal/privatefile"
 )
 
 // hubNamesRig is the identity CLI rig with a hub user, Alice, whose user
@@ -138,7 +139,7 @@ func TestNamesHubCommands(t *testing.T) {
 		t.Fatalf("register printed %q", out)
 	}
 	out = g.ownerOK(t, "key", "w1")
-	path := filepath.Join(msgstore.KeysDir(g.root), "hub", "w1.key")
+	path := filepath.Join(msgstore.KeysDir(g.root), "hub", "h1", "w1.key")
 	if !strings.Contains(out, "key file: "+path) {
 		t.Fatalf("key printed %q", out)
 	}
@@ -253,7 +254,7 @@ func TestNamesHubRefusesBeforeAnyRequest(t *testing.T) {
 			t.Errorf("%s: %d requests reached the hub", label, n)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(msgstore.KeysDir(g.root), "hub", "w1.key")); err == nil {
+	if _, err := os.Stat(filepath.Join(msgstore.KeysDir(g.root), "hub", "h1", "w1.key")); err == nil {
 		t.Fatal("a refused command wrote a key file")
 	}
 }
@@ -291,7 +292,134 @@ func TestNamesHubOnAnOlderHub(t *testing.T) {
 			t.Errorf("%s: %v", label, err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(msgstore.KeysDir(g.root), "hub", "w1.key")); err == nil {
+	if _, err := os.Stat(filepath.Join(msgstore.KeysDir(g.root), "hub", "h1", "w1.key")); err == nil {
 		t.Fatal("a key file was written for an older hub")
 	}
+}
+
+// TestNamesHubKeyPerHub: one name on two configured hubs has two default
+// key files, so a key set on one hub leaves the other's key working.
+func TestNamesHubKeyPerHub(t *testing.T) {
+	a := newHubNamesRig(t, nil)
+	b := newHubNamesRig(t, nil)
+	for _, g := range []*hubNamesRig{a, b} {
+		g.adminOK(t, "register", "w1", "--owner", "Alice", "--client", "codex", "--role", "r")
+	}
+	raw, _ := json.Marshal(map[string]any{
+		"hubs": map[string]any{
+			"h1": map[string]any{"url": a.ts.URL, "token": "writer-not-used", "task_token": a.alice, "ca_file": a.caFile},
+			"h2": map[string]any{"url": b.ts.URL, "token": "writer-not-used", "task_token": b.alice, "ca_file": b.caFile},
+		},
+		"default": "h1",
+	})
+	if err := os.WriteFile(filepath.Join(a.root, "hub.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.ownerOK(t, "key", "w1", "--hub", "h1")
+	a.ownerOK(t, "key", "w1", "--hub", "h2")
+	p1 := filepath.Join(msgstore.KeysDir(a.root), "hub", "h1", "w1.key")
+	p2 := filepath.Join(msgstore.KeysDir(a.root), "hub", "h2", "w1.key")
+	k1, k2 := readKey(t, p1), readKey(t, p2)
+	if k1 == k2 {
+		t.Fatal("the two hubs share one key")
+	}
+	if code := a.claimWith(t, k1, "s1"); code != 200 {
+		t.Fatalf("hub h1's key after a key set on h2: %d", code)
+	}
+	if code := b.claimWith(t, k2, "s1"); code != 200 {
+		t.Fatalf("hub h2's key: %d", code)
+	}
+	// Another hub's default file for the same name is not this hub's.
+	if _, err := a.owner(t, "key", "w1", "--hub", "h1", "--key-file", p2); err == nil || !strings.Contains(err.Error(), "not the one of hub:w1 on this hub") {
+		t.Fatalf("h2's file for h1: %v", err)
+	}
+	if readKey(t, p2) != k2 {
+		t.Fatal("h2's key file changed")
+	}
+	for _, hub := range []string{"Bad_Hub", "con", "nul", "../x", ""} {
+		if _, err := hubDefaultKeyFile(a.root, hub, "w1"); err == nil {
+			t.Errorf("hub name %q made a default key file", hub)
+		}
+	}
+}
+
+// TestNamesHubKeyDestinations: a key command replaces nothing that is not
+// this name's key on this hub, and refuses before it makes a key or sends
+// a request; the file there is left as it was.
+func TestNamesHubKeyDestinations(t *testing.T) {
+	g := newHubNamesRig(t, nil)
+	g.adminOK(t, "register", "w1", "--owner", "Alice", "--client", "codex", "--role", "r")
+	g.adminOK(t, "register", "w2", "--owner", "Alice", "--client", "codex", "--role", "r")
+	g.ownerOK(t, "key", "w2")
+	w2 := filepath.Join(msgstore.KeysDir(g.root), "hub", "h1", "w2.key")
+	elsewhere := filepath.Join(g.dir, "elsewhere.key")
+	writeKeyFile(t, elsewhere, readKey(t, w2))
+	local := filepath.Join(msgstore.KeysDir(g.root), "w1.key")
+	notKey := filepath.Join(g.dir, "notes.txt")
+	dir := filepath.Join(g.dir, "adir")
+	os.MkdirAll(dir, 0o700)
+	localKey, _ := msgstore.NewKey()
+	writeKeyFile(t, local, localKey)
+	os.WriteFile(notKey, []byte("my notes\n"), 0o600)
+	mdb := filepath.Join(msgstore.Dir(g.root), "messages.db")
+	os.MkdirAll(msgstore.Dir(g.root), 0o700)
+	os.WriteFile(mdb, []byte("SQLite format 3\x00"), 0o600)
+	binding := filepath.Join(msgstore.KeysDir(g.root), "bindings", "x.key")
+	cases := map[string]string{
+		"another name's default":   w2,
+		"another name's key":       elsewhere,
+		"a local name's default":   local,
+		"an absent local default":  filepath.Join(msgstore.KeysDir(g.root), "w3.key"),
+		"a file with no key":       notKey,
+		"a directory":              dir,
+		"the messages database":    mdb,
+		"aimem's bindings":         binding,
+		"a temp file name":         filepath.Join(g.dir, "w1.123.tmp"),
+		"another hub's default":    filepath.Join(msgstore.KeysDir(g.root), "hub", "h2", "w1.key"),
+		"the hub keys' own folder": filepath.Join(msgstore.KeysDir(g.root), "hub", "w1.key"),
+	}
+	link := filepath.Join(g.dir, "link.key")
+	if err := os.Symlink(notKey, link); err == nil {
+		cases["a symbolic link"] = link
+	} else {
+		t.Logf("no symbolic link on this system (%v): that cell is held by destination's own tests", err)
+	}
+	before := map[string][]byte{}
+	for _, p := range cases {
+		before[p], _ = os.ReadFile(p)
+	}
+	for label, p := range cases {
+		n := g.requests.Load()
+		if _, err := g.owner(t, "key", "w1", "--key-file", p); err == nil {
+			t.Errorf("%s: accepted", label)
+		}
+		if g.requests.Load() != n {
+			t.Errorf("%s: a request reached the hub", label)
+		}
+		if got, _ := os.ReadFile(p); string(got) != string(before[p]) {
+			t.Errorf("%s: the file changed", label)
+		}
+	}
+	// The name has no key yet: nothing above set one.
+	if out := g.adminOK(t, "show", "w1"); !strings.Contains(out, "key:     none") {
+		t.Fatalf("a refused key set reached the hub: %s", out)
+	}
+	// This name's default on this hub is replaced; a new path is written.
+	g.ownerOK(t, "key", "w1")
+	g.ownerOK(t, "key", "w1")
+	g.ownerOK(t, "key", "w1", "--key-file", filepath.Join(g.dir, "fresh.key"))
+	if code := g.claimWith(t, readKey(t, filepath.Join(g.dir, "fresh.key")), "s1"); code != 200 {
+		t.Fatalf("a claim with the fresh file: %d", code)
+	}
+}
+
+// writeKeyFile writes key into an owner-only file, as aimem writes one.
+func writeKeyFile(t *testing.T, path, key string) {
+	t.Helper()
+	f, err := privatefile.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString(key + "\n")
+	f.Close()
 }

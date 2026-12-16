@@ -3,6 +3,7 @@ package msgstore
 import (
 	"crypto/subtle"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
@@ -97,17 +98,7 @@ func (s *Store) HubRegister(name, client, role, owner string, by HubActor) (Name
 	if err := s.hubOnly(); err != nil {
 		return Name{}, err
 	}
-	if err := ValidName(name); err != nil {
-		return Name{}, err
-	}
-	known := false
-	for _, c := range Clients {
-		known = known || client == c
-	}
-	if !known {
-		return Name{}, refuse("invalid", "the client is one of %s", strings.Join(Clients, ", "))
-	}
-	if err := validLine("role", role, 200, true); err != nil {
+	if err := CheckHubRegister(name, client, role); err != nil {
 		return Name{}, err
 	}
 	if owner == "" {
@@ -141,6 +132,23 @@ VALUES(?,?,?,?,'','',?,'active','',0,?,?)`, name, RegistryHub, owner, client, ro
 		return err
 	})
 	return out, err
+}
+
+// CheckHubRegister checks a register's own fields: the name, the client
+// and the role. The hub checks them before it opens or creates its store,
+// so a register refused for them creates nothing.
+func CheckHubRegister(name, client, role string) error {
+	if err := ValidName(name); err != nil {
+		return err
+	}
+	known := false
+	for _, c := range Clients {
+		known = known || client == c
+	}
+	if !known {
+		return refuse("invalid", "the client is one of %s", strings.Join(Clients, ", "))
+	}
+	return validLine("role", role, 200, true)
 }
 
 // hubRow reads what a hub call decides on, inside tx: the owner, the state
@@ -290,6 +298,9 @@ func (s *Store) HubClaim(name, key, session string, takeOver bool, by HubActor) 
 	if err := ValidSession(session); err != nil {
 		return Name{}, err
 	}
+	if err := sessionHoldsNoKey(session, key, ""); err != nil {
+		return Name{}, err
+	}
 	var refusal error
 	var out Name
 	err := s.write(func(tx *sql.Tx) error {
@@ -299,6 +310,9 @@ func (s *Store) HubClaim(name, key, session string, takeOver bool, by HubActor) 
 		}
 		if by.Admin || !mayAct(by, owner, false) {
 			return errHubUnknown(name)
+		}
+		if err := sessionHoldsNoKey(session, key, digest); err != nil {
+			return err
 		}
 		var holder, releasedBy string
 		var gen int64
@@ -310,7 +324,7 @@ func (s *Store) HubClaim(name, key, session string, takeOver bool, by HubActor) 
 			refusal = refuse("disabled", "the hub name %s is disabled; the hub's administrator enables it", name)
 		case digest == "":
 			refusal = refuse("key", "the hub name %s has no key; its owner sets one with `aimem names hub key %s`", name, name)
-		case subtle.ConstantTimeCompare([]byte(Digest(key)), []byte(digest)) != 1:
+		case !ValidKey(key) || subtle.ConstantTimeCompare([]byte(Digest(key)), []byte(digest)) != 1:
 			refusal = refuse("key", "the key does not match the hub name %s", name)
 		case holder == session:
 			out, err = s.get(tx, name)
@@ -354,6 +368,34 @@ func (s *Store) HubClaim(name, key, session string, takeOver bool, by HubActor) 
 	return out, nil
 }
 
+// errSessionKey is the one answer for a session id that holds a name key:
+// the id is stored, recorded and repeated back, so it never carries one.
+var errSessionKey = refuse("invalid", "a session id must not hold a name key; nothing was changed")
+
+// sessionHoldsNoKey refuses a session id that holds a name key or the
+// random part of one: the key prefix in any case, the request's own key
+// without its prefix, and, given the name's digest, any run of a key's
+// length that is the name's key without its prefix. A session id is at most
+// 128 characters, so the runs are few.
+func sessionHoldsNoKey(session, key, digest string) error {
+	if strings.Contains(strings.ToLower(session), strings.ToLower(KeyPrefix)) {
+		return errSessionKey
+	}
+	if rest := strings.TrimPrefix(key, KeyPrefix); len(rest) >= 16 && strings.Contains(session, rest) {
+		return errSessionKey
+	}
+	if digest == "" {
+		return nil
+	}
+	n := base64.RawURLEncoding.EncodedLen(32)
+	for i := 0; i+n <= len(session); i++ {
+		if subtle.ConstantTimeCompare([]byte(Digest(KeyPrefix+session[i:i+n])), []byte(digest)) == 1 {
+			return errSessionKey
+		}
+	}
+	return nil
+}
+
 // HubRelease ends the claim of the session that holds a hub name, for its
 // owner's token with the name's key. The generation stays, and the same
 // session claiming again with no claim between takes it back unchanged.
@@ -367,6 +409,9 @@ func (s *Store) HubRelease(name, key, session string, by HubActor) (Name, error)
 	if err := ValidSession(session); err != nil {
 		return Name{}, err
 	}
+	if err := sessionHoldsNoKey(session, key, ""); err != nil {
+		return Name{}, err
+	}
 	var out Name
 	err := s.write(func(tx *sql.Tx) error {
 		owner, _, digest, err := s.hubRow(tx, name)
@@ -376,13 +421,16 @@ func (s *Store) HubRelease(name, key, session string, by HubActor) (Name, error)
 		if by.Admin || !mayAct(by, owner, false) {
 			return errHubUnknown(name)
 		}
+		if err := sessionHoldsNoKey(session, key, digest); err != nil {
+			return err
+		}
 		var holder string
 		var gen int64
 		if err := tx.QueryRow(`SELECT holder, generation FROM claims WHERE name = ?`, name).Scan(&holder, &gen); err != nil {
 			return err
 		}
 		switch {
-		case digest == "" || subtle.ConstantTimeCompare([]byte(Digest(key)), []byte(digest)) != 1:
+		case digest == "" || !ValidKey(key) || subtle.ConstantTimeCompare([]byte(Digest(key)), []byte(digest)) != 1:
 			return refuse("key", "the key does not match the hub name %s", name)
 		case holder != session:
 			return refuse("not_holder", "this session does not hold the hub name %s; nothing was released", name)

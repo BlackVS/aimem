@@ -15,6 +15,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 
@@ -222,8 +223,11 @@ func (s *Server) hubNameEvents(w http.ResponseWriter, r *http.Request, by msgsto
 	s.ok(w, map[string]any{"name": r.PathValue("name"), "events": events})
 }
 
-// hubOwner resolves the owner a register names, by user ID or by name, to
-// an active hub user's ID.
+// hubOwner resolves the owner a register names to an active hub user's
+// ID. An exact ID comes first. A name is taken only when exactly one user
+// has it: user names are not unique on a hub, and the owner is what every
+// right of the name rests on, so a name several users have is refused
+// with the advice to give the ID.
 func (s *Server) hubOwner(owner string) (string, error) {
 	if owner == "" {
 		return "", &msgstore.Refusal{Kind: "invalid", Reason: "the owner is required: a hub user's ID or name"}
@@ -236,15 +240,25 @@ func (s *Server) hubOwner(owner string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	var byName []access.User
 	for _, u := range snap.Users {
-		if u.ID == owner || u.Name == owner {
-			if u.Disabled {
-				return "", &msgstore.Refusal{Kind: "invalid", Reason: "the hub user " + msgstore.Quote(owner) + " is disabled"}
-			}
-			return u.ID, nil
+		if u.ID == owner {
+			byName = []access.User{u}
+			break
+		}
+		if u.Name == owner {
+			byName = append(byName, u)
 		}
 	}
-	return "", &msgstore.Refusal{Kind: "invalid", Reason: "no hub user " + msgstore.Quote(owner) + " exists"}
+	switch {
+	case len(byName) == 0:
+		return "", &msgstore.Refusal{Kind: "invalid", Reason: "no hub user " + msgstore.Quote(owner) + " exists"}
+	case len(byName) > 1:
+		return "", &msgstore.Refusal{Kind: "invalid", Reason: fmt.Sprintf("%d hub users are named %s: give the owner's user ID (aimem access list --json shows each user's ID)", len(byName), msgstore.Quote(owner))}
+	case byName[0].Disabled:
+		return "", &msgstore.Refusal{Kind: "invalid", Reason: "the hub user " + msgstore.Quote(owner) + " is disabled"}
+	}
+	return byName[0].ID, nil
 }
 
 func (s *Server) registerHubName(w http.ResponseWriter, r *http.Request, by msgstore.HubActor) {
@@ -261,7 +275,7 @@ func (s *Server) registerHubName(w http.ResponseWriter, r *http.Request, by msgs
 		s.nameError(w, err)
 		return
 	}
-	if err := msgstore.ValidName(req.Name); err != nil {
+	if err := msgstore.CheckHubRegister(req.Name, req.Client, req.Role); err != nil {
 		s.nameError(w, err)
 		return
 	}

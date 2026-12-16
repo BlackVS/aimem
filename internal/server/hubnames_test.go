@@ -19,8 +19,8 @@ import (
 // hubKey and hubKey2 are name keys the tests send; no answer, log line,
 // record or file byte may hold either.
 const (
-	hubNameKey  = "aimem-name-key-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	hubNameKey2 = "aimem-name-key-fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	hubNameKey  = "aimem-name-key-AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+	hubNameKey2 = "aimem-name-key-ZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4CBgoM"
 )
 
 // hubRig is the identity rig with the credentials the hub names table
@@ -290,6 +290,71 @@ func TestHubNamesRegisterOwner(t *testing.T) {
 	g.mustDo(t, "POST", "/v1/hub/names", g.env, `{"name":"w1","owner":"Alice","client":"codex","role":"r"}`, 409)
 }
 
+// TestHubNamesOwnerByName: user names are not unique on a hub. A name one
+// user has is taken; a name several users have is refused with the advice
+// to give the ID, also when only one of them is enabled; an exact ID comes
+// before a user whose name is that ID.
+func TestHubNamesOwnerByName(t *testing.T) {
+	g := newHubRig(t)
+	db, err := g.s.openAccess(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	twinA, _ := db.CreateUser("admin", "Twin")
+	twinB, _ := db.CreateUser("admin", "Twin")
+	goneA, _ := db.CreateUser("admin", "Gone")
+	goneB, _ := db.CreateUser("admin", "Gone")
+	if err := db.SetUser("admin", goneA.ID, "Gone", true); err != nil {
+		t.Fatal(err)
+	}
+	mimic, err := db.CreateUser("admin", twinA.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	register := func(name, owner string) identityResp {
+		return g.do(t, "POST", "/v1/hub/names", g.env, `{"name":"`+name+`","owner":"`+owner+`","client":"codex","role":"r"}`)
+	}
+	for label, owner := range map[string]string{"two enabled": "Twin", "one of two disabled": "Gone"} {
+		r := register("w1", owner)
+		if r.status != 400 || !strings.Contains(string(r.body), "2 hub users are named") || !strings.Contains(string(r.body), "user ID") {
+			t.Fatalf("%s: %d %s", label, r.status, r.body)
+		}
+	}
+	var n msgstore.Name
+	for owner, want := range map[string]string{twinA.ID: twinA.ID, twinB.ID: twinB.ID, goneB.ID: goneB.ID, mimic.ID: mimic.ID} {
+		json.Unmarshal(g.mustDo(t, "POST", "/v1/hub/names", g.env, `{"name":"n`+strings.ReplaceAll(want[len(want)-8:], "-", "")+`","owner":"`+owner+`","client":"codex","role":"r"}`, 201), &n)
+		if n.Owner != want {
+			t.Fatalf("owner %s registered for %s", owner, n.Owner)
+		}
+	}
+	if r := register("w2", goneA.ID); r.status != 400 || !strings.Contains(string(r.body), "disabled") {
+		t.Fatalf("a disabled owner by ID: %d %s", r.status, r.body)
+	}
+	if r := register("w2", "Nobody"); r.status != 400 || !strings.Contains(string(r.body), "no hub user") {
+		t.Fatalf("no such user: %d %s", r.status, r.body)
+	}
+}
+
+// TestHubNamesRefusedRegisterCreatesNothing: a register refused for its
+// name, client, role or owner, on a root without hub.db, leaves no hub.db.
+func TestHubNamesRefusedRegisterCreatesNothing(t *testing.T) {
+	g := newHubRig(t)
+	for label, body := range map[string]string{
+		"name":   `{"name":"W1","owner":"Alice","client":"codex","role":"r"}`,
+		"client": `{"name":"w1","owner":"Alice","client":"vim","role":"r"}`,
+		"role":   `{"name":"w1","owner":"Alice","client":"codex","role":"two\nlines"}`,
+		"owner":  `{"name":"w1","owner":"Nobody","client":"codex","role":"r"}`,
+		"body":   `{"name":"w1","owner":"Alice","client":"codex","role":"r","x":1}`,
+	} {
+		if r := g.do(t, "POST", "/v1/hub/names", g.env, body); r.status != 400 {
+			t.Fatalf("%s: %d %s", label, r.status, r.body)
+		}
+		if _, err := os.Stat(msgstore.HubPath(g.s.reg.Root())); err == nil {
+			t.Fatalf("a register refused for its %s created hub.db", label)
+		}
+	}
+}
+
 // TestHubNamesClaimOverTLS runs a name's life over the wire: key, claim,
 // a second session refused and then taking over, the old holder refused,
 // release, and the five events that end a claim each seen once.
@@ -404,6 +469,46 @@ func TestHubNamesBodiesNeverEchoAKey(t *testing.T) {
 			t.Fatalf("body %.40q: %d %s", body, r.status, r.body)
 		}
 	}
+	// A session that holds the key, in each spelling, is refused on claim
+	// and on release with one fixed text, before anything is recorded; the
+	// held claim and the history do not change.
+	rest := strings.TrimPrefix(hubNameKey, msgstore.KeyPrefix)
+	g.mustDo(t, "POST", "/v1/hub/names/w1/claim", g.alice, `{"key":"`+hubNameKey+`","session":"s0"}`, 200)
+	before := g.mustDo(t, "GET", "/v1/hub/names/w1/events", g.alice, "", 200)
+	for label, session := range map[string]string{
+		"the key":                   hubNameKey,
+		"the key inside":            "s-" + hubNameKey + "-x",
+		"the prefix in capitals":    strings.ToUpper(msgstore.KeyPrefix) + "abc",
+		"the random part":           rest,
+		"the random part inside":    "ses_" + rest + "_1",
+		"another key's random part": strings.TrimPrefix(hubNameKey2, msgstore.KeyPrefix),
+	} {
+		key := hubNameKey
+		if label == "another key's random part" {
+			key = hubNameKey2
+		}
+		for _, route := range []string{"claim", "release"} {
+			r := g.do(t, "POST", "/v1/hub/names/w1/"+route, g.alice, `{"key":"`+key+`","session":"`+session+`"}`)
+			if r.status != 400 || !strings.Contains(string(r.body), "a session id must not hold a name key") || strings.Contains(string(r.body), rest) {
+				t.Fatalf("%s on %s: %d %s", label, route, r.status, r.body)
+			}
+		}
+	}
+	// The stored key's random part is refused even when the request sends
+	// another key, so a wrong key does not carry the right one into a
+	// refusal's record.
+	if r := g.do(t, "POST", "/v1/hub/names/w1/claim", g.alice, `{"key":"`+hubNameKey2+`","session":"x`+rest+`"}`); r.status != 400 || !strings.Contains(string(r.body), "a session id must not hold a name key") {
+		t.Fatalf("the stored key's random part with another key: %d %s", r.status, r.body)
+	}
+	if after := g.mustDo(t, "GET", "/v1/hub/names/w1/events", g.alice, "", 200); string(after) != string(before) {
+		t.Fatalf("a refused session changed the history:\n%s\n%s", before, after)
+	}
+	var held msgstore.Name
+	json.Unmarshal(g.mustDo(t, "GET", "/v1/hub/names/w1", g.alice, "", 200), &held)
+	if held.Holder != "s0" {
+		t.Fatalf("a refused session moved the claim: %+v", held)
+	}
+	g.mustDo(t, "POST", "/v1/hub/names/w1/release", g.alice, `{"key":"`+hubNameKey+`","session":"s0"}`, 200)
 	if r := g.do(t, "POST", "/v1/hub/names/w1/claim", g.alice, `{"key":"`+hubNameKey+`","session":"`+hubNameKey+`!"}`); r.status != 400 || strings.Contains(string(r.body), "aimem-name-key") {
 		t.Fatalf("a key as the session: %d %s", r.status, r.body)
 	}
