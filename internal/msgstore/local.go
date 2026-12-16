@@ -55,8 +55,10 @@ func ValidKey(key string) bool {
 	if !ok || len(rest) != base64.RawURLEncoding.EncodedLen(32) {
 		return false
 	}
-	_, err := base64.RawURLEncoding.Strict().DecodeString(rest)
-	return err == nil
+	// The decoder skips line feeds and carriage returns, so a text of the
+	// right length can decode to fewer bytes: only 32 bytes are a key.
+	b, err := base64.RawURLEncoding.Strict().DecodeString(rest)
+	return err == nil && len(b) == 32
 }
 
 // WriteKeyTemp writes key into a new owner-only file beside path and

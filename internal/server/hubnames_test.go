@@ -353,6 +353,29 @@ func TestHubNamesRefusedRegisterCreatesNothing(t *testing.T) {
 			t.Fatalf("a register refused for its %s created hub.db", label)
 		}
 	}
+	// Anything after the object but white space gets the body's one fixed
+	// sentence, and creates nothing.
+	const good = `{"name":"w1","owner":"Alice","client":"codex","role":"r"}`
+	for label, tail := range map[string]string{
+		"a closing bracket": "]",
+		"a closing brace":   "}",
+		"a second object":   `{"name":"w2"}`,
+		"the object again":  good,
+		"plain text":        " trailing",
+		"a comma":           ",",
+		"a NUL":             "\x00",
+	} {
+		r := g.do(t, "POST", "/v1/hub/names", g.env, good+tail)
+		if r.status != 400 || !strings.Contains(string(r.body), "the request body is not a JSON object of this route's fields") {
+			t.Fatalf("%s after the object: %d %s", label, r.status, r.body)
+		}
+		if _, err := os.Stat(msgstore.HubPath(g.s.reg.Root())); err == nil {
+			t.Fatalf("a body with %s after the object created hub.db", label)
+		}
+	}
+	if r := g.do(t, "POST", "/v1/hub/names", g.env, good+" \r\n\t "); r.status != 201 {
+		t.Fatalf("white space after the object: %d %s", r.status, r.body)
+	}
 }
 
 // TestHubNamesClaimOverTLS runs a name's life over the wire: key, claim,
@@ -482,6 +505,9 @@ func TestHubNamesBodiesNeverEchoAKey(t *testing.T) {
 		"the random part":           rest,
 		"the random part inside":    "ses_" + rest + "_1",
 		"another key's random part": strings.TrimPrefix(hubNameKey2, msgstore.KeyPrefix),
+		"the stored digest":         msgstore.Digest(hubNameKey),
+		"the digest in capitals":    strings.ToUpper(msgstore.Digest(hubNameKey)),
+		"the digest inside":         "s-" + msgstore.Digest(hubNameKey) + "-1",
 	} {
 		key := hubNameKey
 		if label == "another key's random part" {
@@ -489,7 +515,7 @@ func TestHubNamesBodiesNeverEchoAKey(t *testing.T) {
 		}
 		for _, route := range []string{"claim", "release"} {
 			r := g.do(t, "POST", "/v1/hub/names/w1/"+route, g.alice, `{"key":"`+key+`","session":"`+session+`"}`)
-			if r.status != 400 || !strings.Contains(string(r.body), "a session id must not hold a name key") || strings.Contains(string(r.body), rest) {
+			if r.status != 400 || !strings.Contains(string(r.body), "a session id must not hold a name key") || strings.Contains(string(r.body), rest) || strings.Contains(strings.ToLower(string(r.body)), msgstore.Digest(hubNameKey)) {
 				t.Fatalf("%s on %s: %d %s", label, route, r.status, r.body)
 			}
 		}

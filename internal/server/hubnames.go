@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 
@@ -141,7 +142,9 @@ func decodeHubName(w http.ResponseWriter, r *http.Request, v any) error {
 	if err := dec.Decode(v); err != nil {
 		return errHubBody
 	}
-	if dec.More() {
+	// After the object only white space and the end of the body pass: More
+	// is false on a closing bracket, so a second value is read instead.
+	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
 		return errHubBody
 	}
 	return nil

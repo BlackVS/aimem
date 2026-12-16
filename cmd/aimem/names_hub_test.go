@@ -139,7 +139,7 @@ func TestNamesHubCommands(t *testing.T) {
 		t.Fatalf("register printed %q", out)
 	}
 	out = g.ownerOK(t, "key", "w1")
-	path := filepath.Join(msgstore.KeysDir(g.root), "hub", "h1", "w1.key")
+	path := g.defaultKey(t, "h1", g.ts.URL, "w1")
 	if !strings.Contains(out, "key file: "+path) {
 		t.Fatalf("key printed %q", out)
 	}
@@ -254,7 +254,7 @@ func TestNamesHubRefusesBeforeAnyRequest(t *testing.T) {
 			t.Errorf("%s: %d requests reached the hub", label, n)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(msgstore.KeysDir(g.root), "hub", "h1", "w1.key")); err == nil {
+	if _, err := os.Stat(g.defaultKey(t, "h1", g.ts.URL, "w1")); err == nil {
 		t.Fatal("a refused command wrote a key file")
 	}
 }
@@ -292,7 +292,7 @@ func TestNamesHubOnAnOlderHub(t *testing.T) {
 			t.Errorf("%s: %v", label, err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(msgstore.KeysDir(g.root), "hub", "h1", "w1.key")); err == nil {
+	if _, err := os.Stat(g.defaultKey(t, "h1", g.ts.URL, "w1")); err == nil {
 		t.Fatal("a key file was written for an older hub")
 	}
 }
@@ -317,8 +317,8 @@ func TestNamesHubKeyPerHub(t *testing.T) {
 	}
 	a.ownerOK(t, "key", "w1", "--hub", "h1")
 	a.ownerOK(t, "key", "w1", "--hub", "h2")
-	p1 := filepath.Join(msgstore.KeysDir(a.root), "hub", "h1", "w1.key")
-	p2 := filepath.Join(msgstore.KeysDir(a.root), "hub", "h2", "w1.key")
+	p1 := a.defaultKey(t, "h1", a.ts.URL, "w1")
+	p2 := a.defaultKey(t, "h2", b.ts.URL, "w1")
 	k1, k2 := readKey(t, p1), readKey(t, p2)
 	if k1 == k2 {
 		t.Fatal("the two hubs share one key")
@@ -337,9 +337,53 @@ func TestNamesHubKeyPerHub(t *testing.T) {
 		t.Fatal("h2's key file changed")
 	}
 	for _, hub := range []string{"Bad_Hub", "con", "nul", "../x", ""} {
-		if _, err := hubDefaultKeyFile(a.root, hub, "w1"); err == nil {
+		if _, err := hubDefaultKeyFile(a.root, hub, "https://hub.example", "w1"); err == nil {
 			t.Errorf("hub name %q made a default key file", hub)
 		}
+	}
+}
+
+// TestNamesHubKeyEntryRepointed: an entry removed and added again for
+// another hub with the same registered name gets another default key file,
+// so the key command on the second hub leaves the first hub's key file as
+// it was, and that key still claims on the first hub.
+func TestNamesHubKeyEntryRepointed(t *testing.T) {
+	a := newHubNamesRig(t, nil)
+	b := newHubNamesRig(t, nil)
+	for _, g := range []*hubNamesRig{a, b} {
+		g.adminOK(t, "register", "w1", "--owner", "Alice", "--client", "codex", "--role", "r")
+	}
+	a.ownerOK(t, "key", "w1", "--hub", "h1")
+	first := a.defaultKey(t, "h1", a.ts.URL, "w1")
+	k1 := readKey(t, first)
+	// The entry h1 now names hub b, as `aimem hub remove h1` and
+	// `aimem hub add h1` with b's address leave it.
+	raw, _ := json.Marshal(map[string]any{
+		"hubs":    map[string]any{"h1": map[string]any{"url": b.ts.URL, "token": "writer-not-used", "task_token": b.alice, "ca_file": b.caFile}},
+		"default": "h1",
+	})
+	if err := os.WriteFile(filepath.Join(a.root, "hub.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.ownerOK(t, "key", "w1", "--hub", "h1")
+	second := a.defaultKey(t, "h1", b.ts.URL, "w1")
+	if samePath(first, second) {
+		t.Fatalf("one default key file for two hubs: %s", first)
+	}
+	if readKey(t, first) != k1 {
+		t.Fatal("the first hub's key file changed")
+	}
+	if code := a.claimWith(t, k1, "s1"); code != 200 {
+		t.Fatalf("the first hub's key after the entry was re-pointed: %d", code)
+	}
+	if code := b.claimWith(t, readKey(t, second), "s1"); code != 200 {
+		t.Fatalf("the second hub's key: %d", code)
+	}
+	if x, y := a.defaultKey(t, "h1", "https://Hub.Example:8443", "w1"), a.defaultKey(t, "h1", "https://hub.example:8443/", "w1"); !samePath(x, y) {
+		t.Fatalf("the host's letter case or a path changed the file: %s %s", x, y)
+	}
+	if x, y := a.defaultKey(t, "h1", "https://hub.example:8443", "w1"), a.defaultKey(t, "h1", "https://hub.example:8444", "w1"); samePath(x, y) {
+		t.Fatal("two ports share one file")
 	}
 }
 
@@ -351,7 +395,7 @@ func TestNamesHubKeyDestinations(t *testing.T) {
 	g.adminOK(t, "register", "w1", "--owner", "Alice", "--client", "codex", "--role", "r")
 	g.adminOK(t, "register", "w2", "--owner", "Alice", "--client", "codex", "--role", "r")
 	g.ownerOK(t, "key", "w2")
-	w2 := filepath.Join(msgstore.KeysDir(g.root), "hub", "h1", "w2.key")
+	w2 := g.defaultKey(t, "h1", g.ts.URL, "w2")
 	elsewhere := filepath.Join(g.dir, "elsewhere.key")
 	writeKeyFile(t, elsewhere, readKey(t, w2))
 	local := filepath.Join(msgstore.KeysDir(g.root), "w1.key")
@@ -375,7 +419,8 @@ func TestNamesHubKeyDestinations(t *testing.T) {
 		"the messages database":    mdb,
 		"aimem's bindings":         binding,
 		"a temp file name":         filepath.Join(g.dir, "w1.123.tmp"),
-		"another hub's default":    filepath.Join(msgstore.KeysDir(g.root), "hub", "h2", "w1.key"),
+		"another hub's default":    g.defaultKey(t, "h2", "https://hub2.example", "w1"),
+		"this entry's former hub":  g.defaultKey(t, "h1", "https://former.example", "w1"),
 		"the hub keys' own folder": filepath.Join(msgstore.KeysDir(g.root), "hub", "w1.key"),
 	}
 	link := filepath.Join(g.dir, "link.key")
@@ -425,21 +470,28 @@ func writeKeyFile(t *testing.T, path, key string) {
 }
 
 // TestNamesHubKeyRenameFails: the hub accepted a new key, and its file could
-// not be put in place. The advice names this command with the hub and the
-// file it was given, never the local reissue-key; following it gives a file
-// a session claims with.
+// not be put in place. The advice names this command and says to give the
+// same --hub and --key-file again; it prints no path, so no shell has to
+// read one back, and never names the local reissue-key. Following it gives
+// a file a session claims with.
 func TestNamesHubKeyRenameFails(t *testing.T) {
 	g := newHubNamesRig(t, nil)
 	g.adminOK(t, "register", "w1", "--owner", "Alice", "--client", "codex", "--role", "r")
-	for _, given := range [][]string{nil, {"--hub", "h1"}, {"--key-file", filepath.Join(g.dir, "w1 hub.key")}} {
-		path := filepath.Join(msgstore.KeysDir(g.root), "hub", "h1", "w1.key")
+	custom := filepath.Join(g.dir, "w1 'hub' $x.key")
+	for _, given := range [][]string{nil, {"--hub", "h1"}, {"--key-file", custom}, {"--hub", "h1", "--key-file", custom}} {
+		path := g.defaultKey(t, "h1", g.ts.URL, "w1")
 		want := "run `aimem names hub key w1` again"
-		switch {
-		case len(given) > 0 && given[0] == "--hub":
-			want = "run `aimem names hub key w1 --hub h1` again"
-		case len(given) > 0:
-			path = given[1]
-			want = "run `aimem names hub key w1 --key-file \"" + path + "\"` again"
+		switch len(given) {
+		case 2:
+			if given[0] == "--hub" {
+				want += ", with the same --hub as this time"
+			} else {
+				path = custom
+				want += ", with the same --key-file as this time"
+			}
+		case 4:
+			path = custom
+			want += ", with the same --hub and --key-file as this time"
 		}
 		os.Remove(path)
 		// A directory put at the path after the hub's accept makes the
@@ -451,7 +503,7 @@ func TestNamesHubKeyRenameFails(t *testing.T) {
 		}
 		_, err := g.owner(t, append([]string{"key", "w1"}, given...)...)
 		beforeKeyRename = func() {}
-		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "reissue-key") {
+		if err == nil || !strings.HasSuffix(err.Error(), ": "+want) || strings.Contains(err.Error(), "reissue-key") {
 			t.Fatalf("%v: %v", given, err)
 		}
 		if err := os.RemoveAll(path); err != nil {
@@ -464,4 +516,19 @@ func TestNamesHubKeyRenameFails(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { beforeKeyRename = func() {} })
+}
+
+// defaultKey is the default key file of name on the hub entry hub that
+// points at url, as the key command derives it.
+func (g *hubNamesRig) defaultKey(t *testing.T, hub, url, name string) string {
+	t.Helper()
+	base, err := hubBase(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := hubDefaultKeyFile(g.root, hub, base, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
 }

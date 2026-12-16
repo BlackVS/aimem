@@ -531,7 +531,7 @@ func notAnotherDefault(env namesEnv, name, path string) error {
 	if err != nil {
 		return err
 	}
-	for _, d := range []string{filepath.Join(msgstore.KeysDir(root), "bindings"), msgstore.Dir(root)} {
+	for _, d := range []string{filepath.Join(msgstore.KeysDir(root), "bindings"), hubKeysDir(root), msgstore.Dir(root)} {
 		if inside(d, path) {
 			return fmt.Errorf("%s is inside %s, where aimem keeps files of its own; give %s a key file elsewhere", path, d, msgstore.Address(name))
 		}

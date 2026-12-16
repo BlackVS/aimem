@@ -98,7 +98,8 @@ No command leaves another name without its working key:
   file, `<state root>/names/OTHER.key`, whether that name is registered
   or not (on Windows in any case of its letters).
 - `register`, `reissue-key` and `bind` refuse a key file inside
-  `<state root>/names/bindings/` or `<state root>/messages/`, where aimem
+  `<state root>/names/bindings/`, `<state root>/names/hub/` (where only
+  `aimem names hub key` writes) or `<state root>/messages/`, where aimem
   writes and removes files of its own without reading them.
 - `register`, `reissue-key` and `bind` refuse a key file named like
   aimem's own temp files, `NAME.DIGITS.tmp`.
@@ -1857,7 +1858,8 @@ Who does what:
 - A session claims and releases the name with its owner's token and the
   key, which travels only in that request's body over TLS. The hub
   compares digests and never stores, logs or repeats the key. A session
-  id that holds a name key, or the random part of one, is refused.
+  id that holds a name key, the random part of one, or the name's key
+  digest in any case of its letters, is refused.
 
 A hub user sees and changes only the names they own; another user's name
 gets the same answer as a name nobody registered. Every route answers
@@ -1891,11 +1893,16 @@ hub add`) and the hub user token stored for it (`aimem hub task-token`);
     aimem names hub show w1
     aimem names hub revoke-key w1
 
-`key` writes the new key into `<state root>/names/hub/HUB/NAME.key`,
-HUB being the configured hub's name, so one name on two hubs has two
-files; or into the file `--key-file PATH` names. It prints the file's
-path, never the key. The file is put in place only after the hub
-accepted the digest: a refused key leaves the file that was there.
+`key` writes the new key into `<state root>/names/hub/HUB-ID/NAME.key`,
+HUB being the configured hub's name and ID the first 12 hex digits of
+the SHA-256 of the hub's address (`https://` and its host in lower case,
+with its port), or into the file `--key-file PATH` names. One name on two
+hubs has two files, and so has a configured hub that is removed and added
+again with another hub's address: the first hub's key file stays as it
+was. Another spelling of the same hub's address gives another file too.
+It prints the file's path, never the key. The file is put in place only
+after the hub accepted the digest: a refused key leaves the file that was
+there.
 
 A key file holds one name's key on one hub, and `key` replaces nothing
 else. It replaces an existing key file only at this name's default on

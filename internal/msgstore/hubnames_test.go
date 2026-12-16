@@ -260,7 +260,11 @@ func TestHubClaimByStateAndKey(t *testing.T) {
 		if _, err := s.HubRegister("w1", "codex", "r", hubOwner.UserID, hubAdmin); err != nil {
 			t.Fatal(err)
 		}
-		for _, odd := range []string{"short", KeyPrefix + "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", hubKey + "=", strings.ToUpper(hubKey)} {
+		// 40 characters and three line breaks have a key's length, and the
+		// decoder skips line breaks: 30 bytes are no key.
+		forty := strings.TrimPrefix(hubKey, KeyPrefix)[:40]
+		for _, odd := range []string{"short", KeyPrefix + "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", hubKey + "=", strings.ToUpper(hubKey),
+			KeyPrefix + forty + "\n\n\n", KeyPrefix + forty + "\r\r\r", KeyPrefix + forty + "\r\n\n", KeyPrefix + forty[:20] + "\n\r\n" + forty[20:]} {
 			if _, err := s.HubSetKey("w1", Digest(odd), hubOwner); err != nil {
 				t.Fatal(err)
 			}
@@ -519,5 +523,24 @@ func TestHubRegisterIsWholeOrAbsent(t *testing.T) {
 	}
 	if n, err := s.HubClaim("w1", hubKey, hubSess2, true, hubOwner); err != nil || n.Claim != 2 {
 		t.Fatalf("the rerun: %+v, %v", n, err)
+	}
+}
+
+// TestValidKeyDecodesToThirtyTwoBytes: the shared key check takes only a
+// text that decodes to 32 bytes, for the local names as for the hub's; a
+// text of a key's length with line breaks in it is refused.
+func TestValidKeyDecodesToThirtyTwoBytes(t *testing.T) {
+	k, err := NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ValidKey(k) || !ValidKey(hubKey) {
+		t.Fatal("a key NewKey makes must be valid")
+	}
+	rest := strings.TrimPrefix(k, KeyPrefix)
+	for _, odd := range []string{rest[:40] + "\n\n\n", rest[:40] + "\r\n\r", "\n" + rest[1:41] + "\r\n", rest[:42] + "\n"} {
+		if ValidKey(KeyPrefix + odd) {
+			t.Errorf("%q passed", odd)
+		}
 	}
 }

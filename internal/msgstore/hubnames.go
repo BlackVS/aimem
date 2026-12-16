@@ -370,13 +370,14 @@ func (s *Store) HubClaim(name, key, session string, takeOver bool, by HubActor) 
 
 // errSessionKey is the one answer for a session id that holds a name key:
 // the id is stored, recorded and repeated back, so it never carries one.
-var errSessionKey = refuse("invalid", "a session id must not hold a name key; nothing was changed")
+var errSessionKey = refuse("invalid", "a session id must not hold a name key or its digest; nothing was changed")
 
-// sessionHoldsNoKey refuses a session id that holds a name key or the
-// random part of one: the key prefix in any case, the request's own key
-// without its prefix, and, given the name's digest, any run of a key's
-// length that is the name's key without its prefix. A session id is at most
-// 128 characters, so the runs are few.
+// sessionHoldsNoKey refuses a session id that holds a name key, the random
+// part of one, or the name's digest: the key prefix in any case, the
+// request's own key without its prefix, and, given the name's digest, that
+// digest in any case and any run of a key's length that is the name's key
+// without its prefix. A session id is at most 128 characters, so the runs
+// are few.
 func sessionHoldsNoKey(session, key, digest string) error {
 	if strings.Contains(strings.ToLower(session), strings.ToLower(KeyPrefix)) {
 		return errSessionKey
@@ -386,6 +387,9 @@ func sessionHoldsNoKey(session, key, digest string) error {
 	}
 	if digest == "" {
 		return nil
+	}
+	if strings.Contains(strings.ToLower(session), strings.ToLower(digest)) {
+		return errSessionKey
 	}
 	n := base64.RawURLEncoding.EncodedLen(32)
 	for i := 0; i+n <= len(session); i++ {

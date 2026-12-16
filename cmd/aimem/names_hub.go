@@ -10,6 +10,8 @@ package main
 // key, and no command sends one: a claim is the session's (part H3).
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -49,8 +51,9 @@ and its stored hub user token (` + "`aimem hub task-token`" + `):
 
   key NAME [--key-file PATH]
                           make a new key, write it into PATH (default:
-                          <state root>/names/hub/HUB/NAME.key, HUB being the
-                          configured hub's name) and send the hub its
+                          <state root>/names/hub/HUB-ID/NAME.key, HUB being
+                          the configured hub's name and ID a short digest
+                          of its address) and send the hub its
                           digest; the claim ends, and every claim after it
                           needs this key. An existing key file is replaced
                           only at that default. Prints the path, never the key
@@ -218,11 +221,21 @@ func ownerHubClient(env namesEnv, hub string) (*hubNamesClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	u, err := url.Parse(h.URL)
+	base, err := hubBase(h.URL)
 	if err != nil {
 		return nil, err
 	}
-	return &hubNamesClient{identityClient: &identityClient{base: "https://" + u.Host, token: h.TaskToken, http: client}, hub: hub}, nil
+	return &hubNamesClient{identityClient: &identityClient{base: base, token: h.TaskToken, http: client}, hub: hub}, nil
+}
+
+// hubBase is the base URL the owner's commands send to: https and the
+// configured URL's host, in lower case, with its port when it has one.
+func hubBase(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	return "https://" + strings.ToLower(u.Host), nil
 }
 
 // hubCall is identityClient.call with the hub names routes' one special
@@ -295,21 +308,26 @@ var windowsDevices = map[string]bool{"con": true, "prn": true, "aux": true, "nul
 	"lpt1": true, "lpt2": true, "lpt3": true, "lpt4": true, "lpt5": true, "lpt6": true, "lpt7": true, "lpt8": true, "lpt9": true}
 
 // hubDefaultKeyFile is the default key file of the hub name name on the
-// configured hub hub: <state root>/names/hub/HUB/NAME.key, so one name on
-// two hubs has two files. A hub's name is lowercase letters, digits and
-// dashes (aimem hub add); one that is not, or that Windows takes for a
-// device, is no path part, and the command asks for --key-file instead.
-func hubDefaultKeyFile(root, hub, name string) (string, error) {
+// configured hub hub, which the commands reach at base (hubBase):
+// <state root>/names/hub/HUB-ID/NAME.key, ID being the first 12 hex digits
+// of base's SHA-256. The folder names the hub itself, not only the entry: an
+// entry removed and added again for another hub has another folder, so the
+// first hub's key file is never this one. One name on two hubs has two
+// files. A hub's name is lowercase letters, digits and dashes (aimem hub
+// add); one that is not, or that Windows takes for a device, is no path
+// part, and the command asks for --key-file instead.
+func hubDefaultKeyFile(root, hub, base, name string) (string, error) {
 	if _, err := ident.GroupProject(hub); err != nil || windowsDevices[hub] {
 		return "", fmt.Errorf("the configured hub's name %s cannot be part of a file path, so this hub name has no default key file: give one with --key-file PATH", msgstore.Quote(hub))
 	}
-	return filepath.Join(hubKeysDir(root), hub, name+".key"), nil
+	sum := sha256.Sum256([]byte(base))
+	return filepath.Join(hubKeysDir(root), hub+"-"+hex.EncodeToString(sum[:6]), name+".key"), nil
 }
 
 // hubKeyFile is the key file a key command writes: the given one, absolute,
 // or the name's default on this hub; and the default itself.
-func hubKeyFile(env namesEnv, hub, keyFile, name string) (path, def string, err error) {
-	def, defErr := hubDefaultKeyFile(env.root, hub, name)
+func hubKeyFile(env namesEnv, hub, base, keyFile, name string) (path, def string, err error) {
+	def, defErr := hubDefaultKeyFile(env.root, hub, base, name)
 	switch {
 	case keyFile == "" && defErr != nil:
 		return "", "", defErr
@@ -364,7 +382,7 @@ func hubKeyPlace(env namesEnv, name, path, def string) error {
 }
 
 func (c *hubNamesClient) setKey(env namesEnv, name, keyFile, hubFlag string) error {
-	path, def, err := hubKeyFile(env, c.hub, keyFile, name)
+	path, def, err := hubKeyFile(env, c.hub, c.base, keyFile, name)
 	if err != nil {
 		return err
 	}
@@ -388,17 +406,20 @@ func (c *hubNamesClient) setKey(env namesEnv, name, keyFile, hubFlag string) err
 		return fmt.Errorf("%s already holds a name key, and it is not the default key file of hub:%s on this hub, so it may be another name's; nothing was changed: give another --key-file, or move that file away", path, name)
 	}
 	// The advice for a key file that could not be put in place: this
-	// command again, with the hub and the file it was given, never the
-	// local registry's reissue-key, which acts on a local name.
-	again := "aimem names hub key " + name
-	if hubFlag != "" {
-		again += " --hub " + hubFlag
-	}
-	if keyFile != "" {
-		again += ` --key-file "` + path + `"`
+	// command again, as it was given, never the local registry's
+	// reissue-key, which acts on a local name. It prints no path, so no
+	// shell has to read one back.
+	again := "run `aimem names hub key " + name + "` again"
+	switch {
+	case hubFlag != "" && keyFile != "":
+		again += ", with the same --hub and --key-file as this time"
+	case hubFlag != "":
+		again += ", with the same --hub as this time"
+	case keyFile != "":
+		again += ", with the same --key-file as this time"
 	}
 	var n msgstore.Name
-	if err := withNewKey(path, "run `"+again+"` again", func(digest string) error {
+	if err := withNewKey(path, again, func(digest string) error {
 		return c.hubCall(http.MethodPut, hubNamePath(name, "/key"), map[string]string{"key_digest": digest}, http.StatusOK, &n)
 	}); err != nil {
 		return err
