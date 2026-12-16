@@ -278,7 +278,8 @@ func (s *Store) hubKey(name, digest string, by HubActor, admin bool) (Name, erro
 // A claim by the holding session changes nothing; the session that released
 // the claim takes it back with its generation; a claim while another
 // session holds the name is refused unless takeOver, which moves it with a
-// new generation. A wrong, old or missing key is refused with one answer.
+// new generation. A name without a key and a wrong or old key are
+// refused, each with its own reason; only the owner reaches either.
 func (s *Store) HubClaim(name, key, session string, takeOver bool, by HubActor) (Name, error) {
 	if err := s.hubOnly(); err != nil {
 		return Name{}, err
