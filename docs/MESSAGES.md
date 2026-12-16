@@ -1930,6 +1930,28 @@ revoked, or a disable; a hub restart keeps it. A session that died on a
 machine that is gone holds its name until the administrator revokes the
 key (`revoke-key`) or the owner sets a new key from another machine.
 
+Every successful claim on the hub answers a **handle**, once: a random
+value that begins with `aimem-claim-handle-`. The hub keeps only its
+digest. The session's sends, fetches and finds through the hub carry its
+session id and this handle, because the session id alone is shown to
+every token of the name's owner and so proves nothing there. The handle
+ends with its claim: at the release, a take-over, the key set again or
+revoked, and a disable. A claim by the session that already holds the
+name is not a no-op: it answers a new handle and ends the one before, so a
+session whose claim answer was lost claims again. A release and a key set
+need the key and the owner's token, never the handle. A session id that
+holds `aimem-claim-handle-`, in any case, is refused.
+
+A fetch of the waiting messages through the hub carries a fetch key. The
+hub keeps the name's last fetch with its claim: the key, the point, and
+each message it put in with its form. The same key again, under the same
+claim and at the same point, answers the same messages again, rendered
+anew, with no status changed, leaving out a message of a conversation the
+name is no longer admitted to; at another point it is refused. Any other
+key is a new fetch. A new claim of any kind forgets the kept fetch. The
+hub's fetch takes no `deadline` and no `mark`: the client's clock is not
+the hub's, and waking through the hub is not offered.
+
 An agent that holds its owner's token can set the key of another name of
 the same owner. Names that must not be able to do that to each other
 belong to different hub users.

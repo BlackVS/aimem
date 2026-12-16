@@ -13,7 +13,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,7 +57,7 @@ func fullSize(m Message) int {
 		n += utf8.RuneCountInString(r) + 2
 	}
 	for _, r := range m.Recipients {
-		n += len("local: , ") + utf8.RuneCountInString(r.Name) + len(r.Status)
+		n += len(regOf(m.Address)) + len(": , ") + utf8.RuneCountInString(r.Name) + len(r.Status)
 	}
 	for _, l := range SplitLines(m.Text) {
 		n += utf8.RuneCountInString(l) + len("| \n")
@@ -143,47 +142,18 @@ func conversationNumber(s string) int64 {
 	return n
 }
 
-// ConversationAddress is how a tool shows a conversation: local:cN.
-func ConversationAddress(num int64) string { return fmt.Sprintf("%s:c%d", Registry, num) }
+// ConversationAddress is how a tool shows a local conversation: local:cN.
+func ConversationAddress(num int64) string { return LocalReg.Conv(num) }
 
-// MessageAddress is how a message is named from outside its conversation:
-// local:cN#SEQ.
-func MessageAddress(num, seq int64) string {
-	return fmt.Sprintf("%s#%d", ConversationAddress(num), seq)
-}
+// MessageAddress is how a local message is named from outside its
+// conversation: local:cN#SEQ.
+func MessageAddress(num, seq int64) string { return LocalReg.Msg(num, seq) }
 
 // ParseConversation reads "local:cN" or "cN".
-func ParseConversation(addr string) (int64, error) {
-	c := addr
-	if reg, rest, ok := strings.Cut(addr, ":"); ok {
-		if reg != Registry {
-			return 0, refuse("invalid", "the address %s names the registry %s; this machine's local service knows only %q conversations", quote(addr), quote(reg), Registry)
-		}
-		c = rest
-	}
-	n := conversationNumber(c)
-	if n == 0 {
-		return 0, refuse("invalid", "%s is not a conversation: a conversation is local:cN, such as local:c12", quote(addr))
-	}
-	return n, nil
-}
+func ParseConversation(addr string) (int64, error) { return LocalReg.ParseConv(addr) }
 
 // ParseMessage reads "local:cN#SEQ" or "cN#SEQ".
-func ParseMessage(addr string) (int64, int64, error) {
-	c, s, ok := strings.Cut(addr, "#")
-	if !ok {
-		return 0, 0, refuse("invalid", "%s is not a message: a message is local:cN#SEQ, such as local:c12#3", quote(addr))
-	}
-	num, err := ParseConversation(c)
-	if err != nil {
-		return 0, 0, err
-	}
-	seq, err := strconv.ParseInt(s, 10, 64)
-	if err != nil || seq <= 0 {
-		return 0, 0, refuse("invalid", "%s is not a message: its number after '#' is 1 or more", quote(addr))
-	}
-	return num, seq, nil
-}
+func ParseMessage(addr string) (int64, int64, error) { return LocalReg.ParseMsg(addr) }
 
 // SendRequest is a message as its sender gives it. id, seq, from, the
 // statuses and the admitted names are the service's and are not fields.
@@ -338,15 +308,27 @@ func (r SendRequest) digest() string {
 	return hex.EncodeToString(sum[:])
 }
 
-// actAs checks inside tx that session holds name: no call acts without a
-// live claim.
-func (s *Store) actAs(tx *sql.Tx, name, session string) error {
-	ok, reason, err := s.holds(tx, name, session)
+// holder is what a call proves its claim with: the session, and on a hub
+// the claim's handle and the credential that sent the call (by is nil for
+// a local call).
+type holder struct {
+	session, handle string
+	by              *HubActor
+}
+
+// actAs checks inside tx that the caller holds name: no call acts without
+// a live claim. A hub store checks the handle (hubActAs), so a local call,
+// which has none, never acts on a hub name.
+func (s *Store) actAs(tx *sql.Tx, name string, h holder) error {
+	if s.registry == RegistryHub {
+		return s.hubActAs(tx, name, h)
+	}
+	ok, reason, err := s.holds(tx, name, h.session)
 	if err != nil {
 		return err
 	}
 	if !ok {
-		return refuse("not_holder", "this session does not act as %s: %s", Address(name), reason)
+		return refuse("not_holder", "this session does not act as %s: %s", s.reg.Name(name), reason)
 	}
 	return nil
 }
@@ -390,14 +372,14 @@ func participants(tx *sql.Tx, conv int64) ([]string, error) {
 
 // openConversation is the conversation a name acts in: it exists, and the
 // name is admitted to it now. A removed name is refused at its next call.
-func openConversation(tx *sql.Tx, addr, name string) (int64, admission, error) {
-	num, err := ParseConversation(addr)
+func openConversation(tx *sql.Tx, reg Reg, addr, name string) (int64, admission, error) {
+	num, err := reg.ParseConv(addr)
 	if err != nil {
 		return 0, admission{}, err
 	}
 	var one int
 	if err := tx.QueryRow(`SELECT 1 FROM conversations WHERE num = ?`, num).Scan(&one); errors.Is(err, sql.ErrNoRows) {
-		return 0, admission{}, refuse("not_found", "no conversation %s", ConversationAddress(num))
+		return 0, admission{}, refuse("not_found", "no conversation %s", reg.Conv(num))
 	} else if err != nil {
 		return 0, admission{}, err
 	}
@@ -406,7 +388,7 @@ func openConversation(tx *sql.Tx, addr, name string) (int64, admission, error) {
 		return 0, admission{}, err
 	}
 	if !a.admitted {
-		return 0, admission{}, refuse("not_admitted", "%s is not a participant of %s; the operator adds a name with `aimem conversations add`", Address(name), ConversationAddress(num))
+		return 0, admission{}, refuse("not_admitted", "%s is not a participant of %s; %s", reg.Name(name), reg.Conv(num), reg.addHint())
 	}
 	return num, a, nil
 }
@@ -424,6 +406,10 @@ func admit(tx *sql.Tx, conv int64, name, action string, fromSeq int64, actor, at
 // refused and nothing is stored. The same retry key with the same content
 // returns the stored message; with other content it is refused.
 func (s *Store) Send(from, session string, req SendRequest) (Message, error) {
+	return s.send(from, holder{session: session}, req)
+}
+
+func (s *Store) send(from string, h holder, req SendRequest) (Message, error) {
 	if err := req.validate(); err != nil {
 		return Message{}, err
 	}
@@ -433,7 +419,7 @@ func (s *Store) Send(from, session string, req SendRequest) (Message, error) {
 	// commits: the hold, its notice and the count of refused sends.
 	var pending error
 	err := s.write(func(tx *sql.Tx) error {
-		if err := s.actAs(tx, from, session); err != nil {
+		if err := s.actAs(tx, from, h); err != nil {
 			return err
 		}
 		var conv, seq int64
@@ -441,18 +427,18 @@ func (s *Store) Send(from, session string, req SendRequest) (Message, error) {
 		switch err := tx.QueryRow(`SELECT conv, seq, content_digest FROM messages WHERE sender = ? AND retry_key = ?`, from, req.IdempotencyKey).Scan(&conv, &seq, &stored); {
 		case err == nil:
 			if stored != digest {
-				return refuse("exists", "the idempotency_key %q was used for another message by %s; a retry sends the same content, a new message takes a new key", req.IdempotencyKey, Address(from))
+				return refuse("exists", "the idempotency_key %q was used for another message by %s; a retry sends the same content, a new message takes a new key", req.IdempotencyKey, s.reg.Name(from))
 			}
 			// A retry reads the stored message: a name removed since is refused it,
 			// and a name added again reads only from its new admission, as any read.
 			if a, err := admissionOf(tx, conv, from); err != nil {
 				return err
 			} else if !a.admitted {
-				return refuse("not_admitted", "%s is not a participant of %s; the operator adds a name with `aimem conversations add`", Address(from), ConversationAddress(conv))
+				return refuse("not_admitted", "%s is not a participant of %s; %s", s.reg.Name(from), s.reg.Conv(conv), s.reg.addHint())
 			} else if seq < a.fromSeq {
-				return refuse("not_found", "no message %s for %s", MessageAddress(conv, seq), Address(from))
+				return refuse("not_found", "no message %s for %s", s.reg.Msg(conv, seq), s.reg.Name(from))
 			}
-			m, err := message(tx, conv, seq, true)
+			m, err := message(tx, s.reg, conv, seq, true)
 			if err != nil {
 				return err
 			}
@@ -465,7 +451,7 @@ func (s *Store) Send(from, session string, req SendRequest) (Message, error) {
 
 		var current []string
 		if req.Conversation != "" {
-			num, a, err := openConversation(tx, req.Conversation, from)
+			num, a, err := openConversation(tx, s.reg, req.Conversation, from)
 			if err != nil {
 				return err
 			}
@@ -478,7 +464,7 @@ func (s *Store) Send(from, session string, req SendRequest) (Message, error) {
 				if err := s.countRefused(tx, id, from); err != nil {
 					return err
 				}
-				pending = refuse("on_hold", "%s", holdReason(conv, bound, limit))
+				pending = refuse("on_hold", "%s", holdReason(s.reg, conv, bound, limit))
 				return nil
 			}
 			if current, err = participants(tx, conv); err != nil {
@@ -489,7 +475,7 @@ func (s *Store) Send(from, session string, req SendRequest) (Message, error) {
 				// can see it: a late joiner answers only what it can read.
 				var one int
 				if err := tx.QueryRow(`SELECT 1 FROM messages WHERE conv = ? AND seq = ?`, conv, req.ReplyTo).Scan(&one); errors.Is(err, sql.ErrNoRows) || req.ReplyTo < a.fromSeq {
-					return refuse("not_found", "no message %s for %s to answer", MessageAddress(conv, req.ReplyTo), Address(from))
+					return refuse("not_found", "no message %s for %s to answer", s.reg.Msg(conv, req.ReplyTo), s.reg.Name(from))
 				} else if err != nil {
 					return err
 				}
@@ -503,7 +489,7 @@ func (s *Store) Send(from, session string, req SendRequest) (Message, error) {
 				return err
 			}
 			if author == from {
-				return refuse("invalid", "a reply to %s's own message names its recipients in to", Address(from))
+				return refuse("invalid", "a reply to %s's own message names its recipients in to", s.reg.Name(from))
 			}
 			if author == ServiceSender {
 				return refuse("invalid", "a reply to the service's notice names its recipients in to")
@@ -520,12 +506,12 @@ func (s *Store) Send(from, session string, req SendRequest) (Message, error) {
 			}
 		} else {
 			for _, t := range to {
-				n, err := ParseAddress(t)
+				n, err := s.reg.ParseName(t)
 				if err != nil {
 					return err
 				}
 				if n == from {
-					return refuse("invalid", "%s does not send to itself", Address(from))
+					return refuse("invalid", "%s does not send to itself", s.reg.Name(from))
 				}
 				if !slices.Contains(names, n) {
 					names = append(names, n)
@@ -548,7 +534,7 @@ func (s *Store) Send(from, session string, req SendRequest) (Message, error) {
 			case err != nil:
 				return err
 			case req.Conversation != "" && !slices.Contains(current, n):
-				r.status, r.reason = "undeliverable", n+" is not a participant of "+ConversationAddress(conv)
+				r.status, r.reason = "undeliverable", n+" is not a participant of "+s.reg.Conv(conv)
 			default:
 				if req.Conversation == "" {
 					admitNew = append(admitNew, n)
@@ -587,12 +573,12 @@ func (s *Store) Send(from, session string, req SendRequest) (Message, error) {
 			return err
 		} else if b.Name != "" {
 			if req.Conversation == "" {
-				return refuse("bound", "%s reached the bound %s (%d); nothing was stored, and the count frees as its window moves on", Address(from), b.Name, b.Limit)
+				return refuse("bound", "%s reached the bound %s (%d); nothing was stored, and the count frees as its window moves on", s.reg.Name(from), b.Name, b.Limit)
 			}
 			if err := s.hold(tx, now, conv, b, key, from); err != nil {
 				return err
 			}
-			pending = refuse("on_hold", "%s", holdReason(conv, b.Name, b.Limit))
+			pending = refuse("on_hold", "%s", holdReason(s.reg, conv, b.Name, b.Limit))
 			return nil
 		}
 
@@ -635,7 +621,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, conv, seq, uuidv7.New(), from, toAll, 
 				return err
 			}
 		}
-		m, err := message(tx, conv, seq, true)
+		m, err := message(tx, s.reg, conv, seq, true)
 		out = m
 		return err
 	})
@@ -652,8 +638,8 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, conv, seq, uuidv7.New(), from, toAll, 
 func message(q interface {
 	querier
 	Query(query string, args ...any) (*sql.Rows, error)
-}, conv, seq int64, withText bool) (Message, error) {
-	m := Message{Conversation: ConversationAddress(conv), Seq: seq, Address: MessageAddress(conv, seq)}
+}, reg Reg, conv, seq int64, withText bool) (Message, error) {
+	m := Message{Conversation: reg.Conv(conv), Seq: seq, Address: reg.Msg(conv, seq)}
 	var refs, text string
 	err := q.QueryRow(`SELECT id, sender, to_all, subject, body, reply_to, important, reply_required, reply_by, refs, at FROM messages WHERE conv = ? AND seq = ?`, conv, seq).
 		Scan(&m.ID, &m.From, &m.ToAll, &m.Subject, &text, &m.ReplyTo, &m.Important, &m.ReplyRequired, &m.ReplyBy, &refs, &m.At)
@@ -712,8 +698,12 @@ type FindRequest struct {
 // text returned to a recipient sets its status to read, and moves the
 // name's cursor; a row sets nothing.
 func (s *Store) Find(name, session string, req FindRequest) (Thread, error) {
+	return s.find(name, holder{session: session}, req)
+}
+
+func (s *Store) find(name string, h holder, req FindRequest) (Thread, error) {
 	if req.searching() {
-		return s.search(name, session, req)
+		return s.search(name, h, req)
 	}
 	if req.Text != "" || req.From != "" || req.To != "" || req.Since != "" || req.Until != "" || req.Status != "" {
 		return Thread{}, refuse("invalid", "give message, or conversation with seq, to read one message; the filters search, without them")
@@ -724,33 +714,33 @@ func (s *Store) Find(name, session string, req FindRequest) (Thread, error) {
 		if req.Conversation != "" || req.Seq != 0 {
 			return Thread{}, refuse("invalid", "give message, or conversation with seq, not both")
 		}
-		c, sq, err := ParseMessage(req.Message)
+		c, sq, err := s.reg.ParseMsg(req.Message)
 		if err != nil {
 			return Thread{}, err
 		}
-		conv, seq, addr = c, sq, ConversationAddress(c)
+		conv, seq, addr = c, sq, s.reg.Conv(c)
 	}
 	if addr == "" || seq <= 0 {
-		return Thread{}, refuse("invalid", "find names a message (message local:cN#SEQ, or conversation with seq) or searches with a filter")
+		return Thread{}, refuse("invalid", "find names a message (message %s:cN#SEQ, or conversation with seq) or searches with a filter", string(s.reg))
 	}
 	if req.After != "" && !req.Thread {
 		return Thread{}, refuse("invalid", "after is a position among a thread's replies: give it with thread")
 	}
 	var out Thread
 	err := s.write(func(tx *sql.Tx) error {
-		if err := s.actAs(tx, name, session); err != nil {
+		if err := s.actAs(tx, name, h); err != nil {
 			return err
 		}
-		num, a, err := openConversation(tx, addr, name)
+		num, a, err := openConversation(tx, s.reg, addr, name)
 		if err != nil {
 			return err
 		}
 		conv = num
 		visible := func(sq int64) bool { return sq >= a.fromSeq }
 		if !visible(seq) {
-			return refuse("not_found", "no message %s for %s", MessageAddress(conv, seq), Address(name))
+			return refuse("not_found", "no message %s for %s", s.reg.Msg(conv, seq), s.reg.Name(name))
 		}
-		m, err := message(tx, conv, seq, true)
+		m, err := message(tx, s.reg, conv, seq, true)
 		if err != nil {
 			return err
 		}
@@ -759,14 +749,14 @@ func (s *Store) Find(name, session string, req FindRequest) (Thread, error) {
 		// a message beyond what its own address says.
 		after := int64(0)
 		if req.After != "" {
-			ac, as, err := ParseMessage(req.After)
+			ac, as, err := s.reg.ParseMsg(req.After)
 			if err != nil {
 				return err
 			}
 			if ac != conv {
-				return refuse("invalid", "after names a message of another conversation than %s", MessageAddress(conv, seq))
+				return refuse("invalid", "after names a message of another conversation than %s", s.reg.Msg(conv, seq))
 			}
-			hidden := refuse("not_found", "no message %s for %s", MessageAddress(ac, as), Address(name))
+			hidden := refuse("not_found", "no message %s for %s", s.reg.Msg(ac, as), s.reg.Name(name))
 			if !visible(as) {
 				return hidden
 			}
@@ -780,7 +770,7 @@ func (s *Store) Find(name, session string, req FindRequest) (Thread, error) {
 					return err
 				}
 				if to != seq {
-					return refuse("invalid", "after names %s, which is not a reply to %s", MessageAddress(conv, as), MessageAddress(conv, seq))
+					return refuse("invalid", "after names %s, which is not a reply to %s", s.reg.Msg(conv, as), s.reg.Msg(conv, seq))
 				}
 			}
 			after = as
@@ -790,7 +780,7 @@ func (s *Store) Find(name, session string, req FindRequest) (Thread, error) {
 		if req.Thread && req.After == "" {        // a page of replies lists no messages up
 			up := m.ReplyTo
 			for ; up > 0 && visible(up) && len(thread) < 50; up = thread[0].ReplyTo {
-				p, err := message(tx, conv, up, true)
+				p, err := message(tx, s.reg, conv, up, true)
 				if err != nil {
 					return err
 				}
@@ -825,7 +815,7 @@ func (s *Store) Find(name, session string, req FindRequest) (Thread, error) {
 			}
 			rows.Close()
 			for _, r := range replies {
-				p, err := message(tx, conv, r, true)
+				p, err := message(tx, s.reg, conv, r, true)
 				if err != nil {
 					return err
 				}
@@ -846,7 +836,7 @@ func (s *Store) Find(name, session string, req FindRequest) (Thread, error) {
 				return err
 			}
 			if n, _ := res.RowsAffected(); n > 0 {
-				if thread[i], err = message(tx, conv, t.Seq, true); err != nil {
+				if thread[i], err = message(tx, s.reg, conv, t.Seq, true); err != nil {
 					return err
 				}
 			}
@@ -969,7 +959,7 @@ type Conversation struct {
 }
 
 func (s *Store) conversation(tx *sql.Tx, num int64, full bool) (Conversation, error) {
-	c := Conversation{Address: ConversationAddress(num)}
+	c := Conversation{Address: s.reg.Conv(num)}
 	var next int64
 	err := tx.QueryRow(`SELECT creator, created_at, next_seq FROM conversations WHERE num = ?`, num).Scan(&c.Creator, &c.CreatedAt, &next)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1011,7 +1001,7 @@ func (s *Store) conversation(tx *sql.Tx, num int64, full bool) (Conversation, er
 	}
 	rows.Close()
 	for sq := int64(1); sq < next; sq++ {
-		m, err := message(tx, num, sq, false)
+		m, err := message(tx, s.reg, num, sq, false)
 		if err != nil {
 			return Conversation{}, err
 		}
@@ -1054,7 +1044,7 @@ func (s *Store) Conversations() ([]Conversation, error) {
 // ShowConversation is one conversation with its admission record and its
 // messages without their texts.
 func (s *Store) ShowConversation(addr string) (Conversation, error) {
-	num, err := ParseConversation(addr)
+	num, err := s.reg.ParseConv(addr)
 	if err != nil {
 		return Conversation{}, err
 	}
@@ -1069,11 +1059,11 @@ func (s *Store) ShowConversation(addr string) (Conversation, error) {
 // Admit adds a registered name to a conversation, the operator's command.
 // With history it reads from the first message; without, from the next.
 func (s *Store) Admit(addr, name string, history bool) (Conversation, error) {
-	num, err := ParseConversation(addr)
+	num, err := s.reg.ParseConv(addr)
 	if err != nil {
 		return Conversation{}, err
 	}
-	if name, err = ParseAddress(name); err != nil {
+	if name, err = s.reg.ParseName(name); err != nil {
 		return Conversation{}, err
 	}
 	var out Conversation
@@ -1090,7 +1080,7 @@ func (s *Store) Admit(addr, name string, history bool) (Conversation, error) {
 			return err
 		}
 		if a.admitted {
-			return refuse("exists", "%s is already a participant of %s", Address(name), c.Address)
+			return refuse("exists", "%s is already a participant of %s", s.reg.Name(name), c.Address)
 		}
 		from := c.Messages + 1
 		if history {
@@ -1108,11 +1098,11 @@ func (s *Store) Admit(addr, name string, history bool) (Conversation, error) {
 // Remove takes a name out of a conversation, the operator's command. The
 // name is refused both the send and the read at its next call.
 func (s *Store) Remove(addr, name string) (Conversation, error) {
-	num, err := ParseConversation(addr)
+	num, err := s.reg.ParseConv(addr)
 	if err != nil {
 		return Conversation{}, err
 	}
-	if name, err = ParseAddress(name); err != nil {
+	if name, err = s.reg.ParseName(name); err != nil {
 		return Conversation{}, err
 	}
 	var out Conversation
@@ -1126,7 +1116,7 @@ func (s *Store) Remove(addr, name string) (Conversation, error) {
 			return err
 		}
 		if !a.admitted {
-			return refuse("not_found", "%s is not a participant of %s", Address(name), c.Address)
+			return refuse("not_found", "%s is not a participant of %s", s.reg.Name(name), c.Address)
 		}
 		if err := admit(tx, num, name, "removed", a.fromSeq, Operator, s.now()); err != nil {
 			return err

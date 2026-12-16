@@ -458,9 +458,22 @@ func TestDevBuildRefusesAccessMigration(t *testing.T) {
 	}
 }
 
-// undoMessagesStep9 takes a messages database (messages.db or hub.db) one
-// schema back, to the released version 8: names rebuilt with the check of
-// one registry. The test URI turns no foreign keys on, as the rebuild needs.
+// undoMessagesStep10 takes step 10 out of a messages database: a claim's
+// handle digest and its kept fetch.
+const undoMessagesStep10 = `ALTER TABLE claims DROP COLUMN handle_digest; ALTER TABLE claims DROP COLUMN fetch_key;
+ALTER TABLE claims DROP COLUMN fetch_generation; ALTER TABLE claims DROP COLUMN fetch_point; ALTER TABLE claims DROP COLUMN fetch_items;
+`
+
+// undoMessagesTo takes a messages database (messages.db or hub.db) back to
+// version 9 (H1's) or 8 (the released one). The test URI turns no foreign
+// keys on, as the rebuild of step 9 needs.
+var undoMessagesTo = map[int]string{
+	9: undoMessagesStep10 + `PRAGMA user_version = 9`,
+	8: undoMessagesStep10 + undoMessagesStep9,
+}
+
+// undoMessagesStep9 takes a version 9 messages database back to version 8:
+// names rebuilt with the check of one registry.
 const undoMessagesStep9 = `CREATE TABLE names_v8(
  name TEXT PRIMARY KEY,
  registry TEXT NOT NULL CHECK(registry = 'local'),
@@ -480,12 +493,12 @@ DROP TABLE names;
 ALTER TABLE names_v8 RENAME TO names;
 PRAGMA user_version = 8`
 
-// olderMessagesRoot is a state root holding a messages database one schema
-// behind this binary's: step 9 undone.
-func olderMessagesRoot(t *testing.T) (string, string) {
+// olderMessagesRoot is a state root holding a messages database at the
+// older version to.
+func olderMessagesRoot(t *testing.T, to int) (string, string) {
 	t.Helper()
-	if msgstore.Schema != 9 {
-		t.Fatalf("the fixture undoes step 9; update it for schema %d", msgstore.Schema)
+	if msgstore.Schema != 10 {
+		t.Fatalf("the fixture undoes step 10; update it for schema %d", msgstore.Schema)
 	}
 	root := t.TempDir()
 	m, err := msgstore.Open(root)
@@ -494,13 +507,13 @@ func olderMessagesRoot(t *testing.T) (string, string) {
 	}
 	m.Close()
 	path := filepath.Join(msgstore.Dir(root), "messages.db")
-	setUserVersion(t, path, undoMessagesStep9)
+	setUserVersion(t, path, undoMessagesTo[to])
 	return root, path
 }
 
-// olderHubNamesRoot is a state root holding a hub's store of hub names one
-// schema behind this binary's, and a current messages.db.
-func olderHubNamesRoot(t *testing.T) (string, string) {
+// olderHubNamesRoot is a state root holding a hub's store of hub names at
+// the older version to, and a current messages.db.
+func olderHubNamesRoot(t *testing.T, to int) (string, string) {
 	t.Helper()
 	root := t.TempDir()
 	for _, open := range []func(string) (*msgstore.Store, error){msgstore.Open, msgstore.OpenHub} {
@@ -511,7 +524,7 @@ func olderHubNamesRoot(t *testing.T) (string, string) {
 		m.Close()
 	}
 	path := msgstore.HubPath(root)
-	setUserVersion(t, path, undoMessagesStep9)
+	setUserVersion(t, path, undoMessagesTo[to])
 	return root, path
 }
 
@@ -582,38 +595,43 @@ func startServe(t *testing.T, env []string, sock string) {
 // and migrates it when AIMEM_DEV_MIGRATE names the root; a release build
 // migrates it as before.
 func TestDevBuildRefusesMessagesMigration(t *testing.T) {
-	root, path := olderMessagesRoot(t)
-	sock := shortSocket(t)
-	before := rootSnapshot(t, root)
-	r := runChild(t, childEnv(t, root, sock, "dev"), "serve")
-	if r.code != 1 || !strings.Contains(r.stderr, "migration refused") || !strings.Contains(r.stderr, path) ||
-		!strings.Contains(r.stderr, "state root "+root) {
-		t.Fatalf("exit %d, stderr %q", r.code, r.stderr)
-	}
-	if _, err := os.Stat(sock); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("a refused serve listened: %v", err)
-	}
-	sameRootSnapshot(t, "state root", before, rootSnapshot(t, root))
-	if v := userVersion(t, path); v != 8 {
-		t.Fatalf("user_version %d after the refusal, want 8", v)
-	}
+	for _, from := range []int{8, 9} {
+		root, path := olderMessagesRoot(t, from)
+		sock := shortSocket(t)
+		before := rootSnapshot(t, root)
+		r := runChild(t, childEnv(t, root, sock, "dev"), "serve")
+		if r.code != 1 || !strings.Contains(r.stderr, "migration refused") || !strings.Contains(r.stderr, path) ||
+			!strings.Contains(r.stderr, "state root "+root) {
+			t.Fatalf("from %d: exit %d, stderr %q", from, r.code, r.stderr)
+		}
+		if _, err := os.Stat(sock); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("from %d: a refused serve listened: %v", from, err)
+		}
+		sameRootSnapshot(t, "state root", before, rootSnapshot(t, root))
+		if v := userVersion(t, path); v != from {
+			t.Fatalf("user_version %d after the refusal, want %d", v, from)
+		}
 
-	// The open itself refuses as well, for a path that skipped the check.
-	msgstore.MigrateGate = devMigrateGate("dev", root, "")
-	_, err := msgstore.Open(root)
-	msgstore.MigrateGate = nil
-	if !errors.Is(err, store.ErrMigrateRefused) || userVersion(t, path) != 8 {
-		t.Fatalf("msgstore.Open: %v, user_version %d", err, userVersion(t, path))
+		// The open itself refuses as well, for a path that skipped the check.
+		msgstore.MigrateGate = devMigrateGate("dev", root, "")
+		_, err := msgstore.Open(root)
+		msgstore.MigrateGate = nil
+		if !errors.Is(err, store.ErrMigrateRefused) || userVersion(t, path) != from {
+			t.Fatalf("from %d: msgstore.Open: %v, user_version %d", from, err, userVersion(t, path))
+		}
 	}
 
 	for _, c := range []struct {
 		what, ver string
 		allow     bool
+		from      int
 	}{
-		{"AIMEM_DEV_MIGRATE", "dev", true},
-		{"release", "v9.9.9", false},
+		{"AIMEM_DEV_MIGRATE", "dev", true, 8},
+		{"release", "v9.9.9", false, 8},
+		{"AIMEM_DEV_MIGRATE from 9", "dev", true, 9},
+		{"release from 9", "v9.9.9", false, 9},
 	} {
-		root, path := olderMessagesRoot(t)
+		root, path := olderMessagesRoot(t, c.from)
 		sock := shortSocket(t)
 		var extra []string
 		if c.allow {
@@ -635,25 +653,27 @@ func TestDevBuildRefusesMessagesMigration(t *testing.T) {
 // listens, the open refuses it too, and AIMEM_DEV_MIGRATE lets serve start.
 // The file migrates at its first open (the first hub names request).
 func TestDevBuildRefusesHubNamesMigration(t *testing.T) {
-	root, path := olderHubNamesRoot(t)
-	sock := shortSocket(t)
-	before := rootSnapshot(t, root)
-	r := runChild(t, childEnv(t, root, sock, "dev"), "serve")
-	if r.code != 1 || !strings.Contains(r.stderr, "migration refused") || !strings.Contains(r.stderr, path) {
-		t.Fatalf("exit %d, stderr %q", r.code, r.stderr)
-	}
-	if _, err := os.Stat(sock); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("a refused serve listened: %v", err)
-	}
-	sameRootSnapshot(t, "state root", before, rootSnapshot(t, root))
-	if v := userVersion(t, path); v != 8 {
-		t.Fatalf("user_version %d after the refusal, want 8", v)
-	}
-	msgstore.MigrateGate = devMigrateGate("dev", root, "")
-	_, err := msgstore.OpenHub(root)
-	msgstore.MigrateGate = nil
-	if !errors.Is(err, store.ErrMigrateRefused) || userVersion(t, path) != 8 {
-		t.Fatalf("msgstore.OpenHub: %v, user_version %d", err, userVersion(t, path))
+	for _, from := range []int{8, 9} {
+		root, path := olderHubNamesRoot(t, from)
+		sock := shortSocket(t)
+		before := rootSnapshot(t, root)
+		r := runChild(t, childEnv(t, root, sock, "dev"), "serve")
+		if r.code != 1 || !strings.Contains(r.stderr, "migration refused") || !strings.Contains(r.stderr, path) {
+			t.Fatalf("from %d: exit %d, stderr %q", from, r.code, r.stderr)
+		}
+		if _, err := os.Stat(sock); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("from %d: a refused serve listened: %v", from, err)
+		}
+		sameRootSnapshot(t, "state root", before, rootSnapshot(t, root))
+		if v := userVersion(t, path); v != from {
+			t.Fatalf("user_version %d after the refusal, want %d", v, from)
+		}
+		msgstore.MigrateGate = devMigrateGate("dev", root, "")
+		_, err := msgstore.OpenHub(root)
+		msgstore.MigrateGate = nil
+		if !errors.Is(err, store.ErrMigrateRefused) || userVersion(t, path) != from {
+			t.Fatalf("from %d: msgstore.OpenHub: %v, user_version %d", from, err, userVersion(t, path))
+		}
 	}
 	// A preflight with nothing pending: no hub.db at all.
 	fresh := t.TempDir()
@@ -663,8 +683,8 @@ func TestDevBuildRefusesHubNamesMigration(t *testing.T) {
 	if _, err := os.Stat(msgstore.HubPath(fresh)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the preflight created hub.db: %v", err)
 	}
-	root, path = olderHubNamesRoot(t)
-	sock = shortSocket(t)
+	root, path := olderHubNamesRoot(t, 8)
+	sock := shortSocket(t)
 	startServe(t, childEnv(t, root, sock, "dev", "AIMEM_DEV_MIGRATE="+root), sock)
 	if v := userVersion(t, path); v != 8 {
 		t.Fatalf("serve migrated hub.db at its start: user_version %d", v)
@@ -723,7 +743,7 @@ func TestDevBuildPreflightReadsTheEscapedRoot(t *testing.T) {
 			if db == "access" {
 				setUserVersion(t, path, `PRAGMA user_version = 12`)
 			} else {
-				setUserVersion(t, path, undoMessagesStep9)
+				setUserVersion(t, path, undoMessagesTo[9])
 			}
 			sock := shortSocket(t)
 			beforeRoot, beforeSibling := rootSnapshot(t, root), rootSnapshot(t, sibling)

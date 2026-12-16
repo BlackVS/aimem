@@ -148,7 +148,7 @@ func searchYear(field, v string, t time.Time) error {
 	return nil
 }
 
-func (r FindRequest) filters() (filters, error) {
+func (r FindRequest) filters(reg Reg) (filters, error) {
 	var f filters
 	var err error
 	if r.Thread {
@@ -160,12 +160,12 @@ func (r FindRequest) filters() (filters, error) {
 		}
 	}
 	if r.From != "" {
-		if f.from, err = ParseAddress(r.From); err != nil {
+		if f.from, err = reg.ParseName(r.From); err != nil {
 			return f, err
 		}
 	}
 	if r.To != "" {
-		if f.to, err = ParseAddress(r.To); err != nil {
+		if f.to, err = reg.ParseName(r.To); err != nil {
 			return f, err
 		}
 	}
@@ -194,16 +194,16 @@ func (r FindRequest) filters() (filters, error) {
 // next is the request of a search's next page: each filter as the store
 // read it, in canonical form, and after the given address. Its length so
 // follows the bounds of the filters, whatever the caller's spelling.
-func (f filters) next(text, after string) *FindRequest {
+func (f filters) next(reg Reg, text, after string) *FindRequest {
 	n := &FindRequest{Text: text, Since: f.since, Until: f.until, Status: f.status, After: after}
 	if f.from != "" {
-		n.From = Address(f.from)
+		n.From = reg.Name(f.from)
 	}
 	if f.to != "" {
-		n.To = Address(f.to)
+		n.To = reg.Name(f.to)
 	}
 	if f.conv > 0 {
-		n.Conversation = ConversationAddress(f.conv)
+		n.Conversation = reg.Conv(f.conv)
 	}
 	return n
 }
@@ -215,24 +215,24 @@ func (f filters) next(text, after string) *FindRequest {
 // and the admission is part of the query, so nothing else reaches a row, a
 // fragment or whether more exist. After is the address of the last row of
 // the page before: the search goes on below it, whether or not it matches.
-func (s *Store) search(name, session string, req FindRequest) (Thread, error) {
-	f, err := req.filters()
+func (s *Store) search(name string, h holder, req FindRequest) (Thread, error) {
+	f, err := req.filters(s.reg)
 	if err != nil {
 		return Thread{}, err
 	}
 	var out Thread
 	err = s.read(func(tx *sql.Tx) error {
-		if err := s.actAs(tx, name, session); err != nil {
+		if err := s.actAs(tx, name, h); err != nil {
 			return err
 		}
 		if req.Conversation != "" {
-			num, _, err := openConversation(tx, req.Conversation, name)
+			num, _, err := openConversation(tx, s.reg, req.Conversation, name)
 			if err != nil {
 				return err
 			}
 			f.conv = num
 		}
-		q := searchQuery{}
+		q := searchQuery{reg: s.reg}
 		if f.match != "" {
 			// the index drives: each match is joined to its message by (conv, seq)
 			q.from = `messages_text t CROSS JOIN messages m ON m.conv = t.conv AND m.seq = t.seq`
@@ -267,11 +267,11 @@ func (s *Store) search(name, session string, req FindRequest) (Thread, error) {
 		}
 		var after int64
 		if req.After != "" {
-			ac, as, err := ParseMessage(req.After)
+			ac, as, err := s.reg.ParseMsg(req.After)
 			if err != nil {
 				return err
 			}
-			at, err := visibleAt(tx, name, ac, as)
+			at, err := visibleAt(tx, s.reg, name, ac, as)
 			if err != nil {
 				return err
 			}
@@ -288,7 +288,7 @@ func (s *Store) search(name, session string, req FindRequest) (Thread, error) {
 		}
 		out = Thread{Messages: rows, Search: true, More: more, After: after}
 		if more {
-			out.Next = f.next(req.Text, rows[len(rows)-1].Address)
+			out.Next = f.next(s.reg, req.Text, rows[len(rows)-1].Address)
 		}
 		return nil
 	})
@@ -301,8 +301,8 @@ func (s *Store) search(name, session string, req FindRequest) (Thread, error) {
 // visibleAt is the time of a message the name may read now, for after. One
 // it may not read answers as one that does not exist, and the reason names
 // nothing beyond the address given.
-func visibleAt(tx *sql.Tx, name string, conv, seq int64) (string, error) {
-	hidden := refuse("not_found", "no message %s for %s", MessageAddress(conv, seq), Address(name))
+func visibleAt(tx *sql.Tx, reg Reg, name string, conv, seq int64) (string, error) {
+	hidden := refuse("not_found", "no message %s for %s", reg.Msg(conv, seq), reg.Name(name))
 	a, err := admissionOf(tx, conv, name)
 	if err != nil {
 		return "", err
@@ -321,6 +321,7 @@ func visibleAt(tx *sql.Tx, name string, conv, seq int64) (string, error) {
 // searchQuery is a search's statement, built from fixed fragments with
 // every value bound as an argument.
 type searchQuery struct {
+	reg   Reg
 	from  string
 	conds []string
 	args  []any
@@ -360,7 +361,7 @@ func (q *searchQuery) run(tx *sql.Tx, f filters) ([]Message, error) {
 		if err := rows.Scan(&conv, &m.Seq, &m.From, &m.At, &m.Subject, &m.ReplyTo, &fragment); err != nil {
 			return nil, err
 		}
-		m.Conversation, m.Address = ConversationAddress(conv), MessageAddress(conv, m.Seq)
+		m.Conversation, m.Address = q.reg.Conv(conv), q.reg.Msg(conv, m.Seq)
 		m.TextWithheld = true
 		m.Fragment = Fragment(fragment)
 		out = append(out, m)

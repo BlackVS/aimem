@@ -89,7 +89,7 @@ SELECT ?, ?, name, generation, ?, ? FROM claims WHERE name = ?`, convNum(m), m.S
 // the claim's current generation are brought back: every claim that
 // changes the holder advances it, so a session that took the name over,
 // or took it back, did not have the turn in which the marks were written.
-func dueAtEnd(tx *sql.Tx, registry, name string) ([]Message, error) {
+func dueAtEnd(tx *sql.Tx, reg Reg, name string) ([]Message, error) {
 	const added = `(SELECT action FROM admissions a WHERE a.conv = d.conv AND a.name = %s ORDER BY a.id DESC LIMIT 1) = 'added'`
 	rows, err := tx.Query(`SELECT d.conv, d.seq, m.sender, m.subject, m.reply_to, m.important, m.reply_required, m.reply_by, m.at
 FROM due_replies d
@@ -103,7 +103,7 @@ WHERE d.name = ? AND d.generation = (SELECT generation FROM claims c WHERE c.nam
  AND a.action = 'added' AND m.seq >= a.from_seq
  AND NOT EXISTS (SELECT 1 FROM holds h WHERE h.conv = d.conv AND h.released_at = '')
  AND `+strings.Replace(added, "%s", "m.sender", 1)+`
-ORDER BY m.at, d.conv, d.seq`, registry, name)
+ORDER BY m.at, d.conv, d.seq`, string(reg), name)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +117,7 @@ ORDER BY m.at, d.conv, d.seq`, registry, name)
 			rows.Close()
 			return nil, err
 		}
-		m.Conversation, m.Address = ConversationAddress(conv), MessageAddress(conv, m.Seq)
+		m.Conversation, m.Address = reg.Conv(conv), reg.Msg(conv, m.Seq)
 		out = append(out, m)
 	}
 	rows.Close()

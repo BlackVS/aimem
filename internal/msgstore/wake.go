@@ -117,8 +117,8 @@ INSERT INTO hold_refused(hold, name) SELECT id, by_name FROM holds;`)
 }
 
 // wakeSetting reads a name's setting, the default when none is stored.
-func wakeSetting(q querier, name string) (WakeSetting, error) {
-	ws := WakeSetting{Name: name, Address: Address(name), PerHour: WakeBound}
+func wakeSetting(q querier, reg Reg, name string) (WakeSetting, error) {
+	ws := WakeSetting{Name: name, Address: reg.Name(name), PerHour: WakeBound}
 	var on int
 	err := q.QueryRow(`SELECT enabled, per_hour, updated_at, updated_by FROM wake_settings WHERE name = ?`, name).Scan(&on, &ws.PerHour, &ws.UpdatedAt, &ws.UpdatedBy)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -144,7 +144,7 @@ func (s *Store) SetWakeBound(name string, perHour int, by string) (WakeSetting, 
 func (s *Store) putWake(name, by string, edit func(*WakeSetting)) (WakeSetting, error) {
 	var out WakeSetting
 	err := s.write(func(tx *sql.Tx) error {
-		if err := ValidName(name); err != nil {
+		if err := s.reg.ValidName(name); err != nil {
 			return err
 		}
 		var n int
@@ -152,9 +152,9 @@ func (s *Store) putWake(name, by string, edit func(*WakeSetting)) (WakeSetting, 
 			return err
 		}
 		if n == 0 {
-			return refuse("not_found", "no name %s is registered", Address(name))
+			return refuse("not_found", "no name %s is registered", s.reg.Name(name))
 		}
-		ws, err := wakeSetting(tx, name)
+		ws, err := wakeSetting(tx, s.reg, name)
 		if err != nil {
 			return err
 		}
@@ -197,10 +197,10 @@ func (s *Store) WakeSettings(name string) ([]WakeSetting, error) {
 			return err
 		}
 		if name != "" && len(names) == 0 {
-			return refuse("not_found", "no name %s is registered", Address(name))
+			return refuse("not_found", "no name %s is registered", s.reg.Name(name))
 		}
 		for _, n := range names {
-			ws, err := wakeSetting(tx, n)
+			ws, err := wakeSetting(tx, s.reg, n)
 			if err != nil {
 				return err
 			}
@@ -226,7 +226,7 @@ func (s *Store) Wakes(name string) ([]WakeRecord, error) {
 			if err := rows.Scan(&r.Name, &conv, &seq, &r.At, &r.Wake, &r.Over, &r.Reason); err != nil {
 				return err
 			}
-			r.Conversation, r.Message = ConversationAddress(conv), MessageAddress(conv, seq)
+			r.Conversation, r.Message = s.reg.Conv(conv), s.reg.Msg(conv, seq)
 			out = append(out, r)
 		}
 		return rows.Err()
@@ -244,10 +244,10 @@ func (s *Store) Wakes(name string) ([]WakeRecord, error) {
 func (s *Store) Wake(name, session string, inTurn func() bool) (WakeAnswer, error) {
 	var out WakeAnswer
 	err := s.write(func(tx *sql.Tx) error {
-		if err := s.actAs(tx, name, session); err != nil {
+		if err := s.actAs(tx, name, holder{session: session}); err != nil {
 			return err
 		}
-		ws, err := wakeSetting(tx, name)
+		ws, err := wakeSetting(tx, s.reg, name)
 		if err != nil {
 			return err
 		}

@@ -575,6 +575,9 @@ func TestHubNamesKeyNotInFileOrPanicTrace(t *testing.T) {
 		if strings.Contains(text, hubNameKey) {
 			t.Fatal("a log holds the key")
 		}
+		if strings.Contains(text, msgstore.HandlePrefix) {
+			t.Fatal("a log holds a claim handle")
+		}
 	}
 	g.s.closeHubNames()
 	raw, err := os.ReadFile(msgstore.HubPath(g.s.reg.Root()))
@@ -607,4 +610,61 @@ func TestServerCloseClosesHubNames(t *testing.T) {
 			t.Fatalf("%s is still held after Close: %v", path, err)
 		}
 	}
+}
+
+// TestHubClaimAnswersItsHandleOnce: the claim route's answer carries the
+// claim's handle (part H2a), a new one at every successful claim, the
+// holding session's repeated claim included. No other answer of the hub
+// names routes, and no log line, holds one.
+func TestHubClaimAnswersItsHandleOnce(t *testing.T) {
+	g := newHubRig(t)
+	g.registered(t)
+	claim := func(session string, takeOver bool) string {
+		t.Helper()
+		b, _ := json.Marshal(map[string]any{"key": hubNameKey, "session": session, "take_over": takeOver})
+		var n struct {
+			Handle string `json:"handle"`
+			Holder string `json:"holder"`
+		}
+		json.Unmarshal(g.mustDo(t, "POST", "/v1/hub/names/w1/claim", g.alice, string(b), 200), &n)
+		if !strings.HasPrefix(n.Handle, msgstore.HandlePrefix) || n.Holder != session {
+			t.Fatalf("the claim's answer: %+v", n)
+		}
+		return n.Handle
+	}
+	handles := []string{claim("s1", false), claim("s1", false), claim("s2", true)}
+	g.mustDo(t, "POST", "/v1/hub/names/w1/release", g.alice, `{"key":"`+hubNameKey+`","session":"s2"}`, 200)
+	handles = append(handles, claim("s2", false))
+	seen := map[string]bool{}
+	for _, h := range handles {
+		if seen[h] {
+			t.Fatalf("a handle was answered twice: %v", handles)
+		}
+		seen[h] = true
+	}
+	for _, read := range []struct{ path, bearer string }{
+		{"/v1/hub/names/w1", g.alice},
+		{"/v1/hub/names/w1", g.env},
+		{"/v1/hub/names", g.alice},
+		{"/v1/hub/names/w1/events", g.env},
+	} {
+		if body := string(g.mustDo(t, "GET", read.path, read.bearer, "", 200)); strings.Contains(body, msgstore.HandlePrefix) || strings.Contains(body, `"handle"`) {
+			t.Fatalf("%s answers a handle: %s", read.path, body)
+		}
+	}
+	for _, session := range []string{msgstore.HandlePrefix + "1", strings.ToUpper(msgstore.HandlePrefix), handles[3]} {
+		for _, route := range []string{"claim", "release"} {
+			r := g.do(t, "POST", "/v1/hub/names/w1/"+route, g.alice, `{"key":"`+hubNameKey+`","session":"`+session+`","take_over":true}`)
+			if route == "release" {
+				r = g.do(t, "POST", "/v1/hub/names/w1/release", g.alice, `{"key":"`+hubNameKey+`","session":"`+session+`"}`)
+			}
+			if r.status != 400 || !strings.Contains(string(r.body), "a session id must not hold a claim handle") || strings.Contains(string(r.body), strings.TrimPrefix(handles[3], msgstore.HandlePrefix)) {
+				t.Fatalf("session %q on %s: %d %s", session, route, r.status, r.body)
+			}
+		}
+	}
+	if strings.Contains(g.logs.String(), msgstore.HandlePrefix) {
+		t.Fatal("the service log holds a handle")
+	}
+	g.assertNoSecretLeak(t)
 }

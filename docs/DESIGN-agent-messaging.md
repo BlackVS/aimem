@@ -130,6 +130,20 @@ not be able to do that to each other belong to different hub users. The hub keep
 own file, `messages/hub.db` under the state root, with the local store's schema and its rows marked
 `registry = 'hub'`. Each of the two stores reads only its own registry's rows.
 
+Correction (2026-12-16, part H2a, the frozen table of tasks 01a27f57 and 01a27f5b): H1 said that a
+claim by the session that already holds a hub name changes nothing. On the hub every successful claim,
+that one included, answers a new **claim handle** once and ends the handle before it, and the hub keeps
+only the handle's digest. The holder's session id is shown to every token of the owner, so on the hub
+a send, a fetch and a find prove the claim with the session and the handle; another agent of the same
+owner can act as the name only by a take-over, which ends the holder's claim visibly. A fetch carries
+a key, and the name's last fetch is kept with its claim: the same key under the same claim and point
+answers the same messages again without marking them, so a lost answer loses nothing. Every new claim
+forgets the kept fetch, so a client keeps its handle and its fetch key on disk before it fetches and
+repeats that fetch first after a restart (part H3). The hub's fetch takes no deadline, since the
+client's and the hub's clocks differ, and no mark. The hub store speaks for the hub: its addresses are
+`hub:NAME`, `hub:cN` and `hub:cN#SEQ`, a delivery opens with "aimem: messages from other agents
+through the hub.", and its refusals name the hub's administrator and its commands.
+
 ### 4.2 Conversation
 
 An append-only log of messages with a list of participant names and, per participant, a cursor. A

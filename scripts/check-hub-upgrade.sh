@@ -319,6 +319,14 @@ if [ "$TO_MSG" -ge 9 ]; then
     fail "upgrade-name lost its registry or its claim row in the upgrade"
   [ "$(sqlite3 -readonly "$STATE/messages/messages.db" "PRAGMA foreign_key_check" | grep -c .)" = 0 ] || fail "the messages store breaks a reference after the upgrade"
 fi
+if [ "$TO_MSG" -ge 10 ]; then
+  # Step 10: a claim's handle digest and its kept fetch, empty on the local
+  # store; the local name keeps its claim row.
+  [ "$(sqlite3 -readonly "$STATE/messages/messages.db" "SELECT count(*) FROM pragma_table_info('claims') WHERE name IN ('handle_digest','fetch_key','fetch_generation','fetch_point','fetch_items')")" = 5 ] ||
+    fail "the claims table lacks step 10's columns after the upgrade"
+  [ "$(sqlite3 -readonly "$STATE/messages/messages.db" "SELECT handle_digest||'|'||fetch_key||'|'||fetch_items FROM claims WHERE name='upgrade-name'")" = "||" ] ||
+    fail "the local claim of upgrade-name holds a handle or a kept fetch after the upgrade"
+fi
 echo "ok: no hub.db, the hub names answer $plain_names over plain HTTP, and upgrade-name reads back from messages schema $TO_MSG"
 after_memory=$(api POST "/v1/projects/$P/memories" '{"text":"Written by the tree after the upgrade.","kind":"fact"}' | jq -r '.id')
 

@@ -104,7 +104,7 @@ func TestBoundsEachRateHoldsAtItsNumber(t *testing.T) {
 			from, to := c.next(b.Limit)
 			_, err := trySend(s, from, SendRequest{Conversation: "local:c1", To: []string{to}, Subject: "over", Text: "t"})
 			reason := mustRefuse(t, err, "on_hold")
-			if want := holdReason(1, b.Name, b.Limit); reason != want || len(reason) >= 300 {
+			if want := holdReason(LocalReg, 1, b.Name, b.Limit); reason != want || len(reason) >= 300 {
 				t.Fatalf("reason %q, want %q under 300", reason, want)
 			}
 			h := held(t, s)
