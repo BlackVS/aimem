@@ -234,7 +234,7 @@ func namesRegister(args []string, env namesEnv) error {
 		return fmt.Errorf("the key file %s already exists; give another --key-file, or remove it first", path)
 	}
 	var n msgstore.Name
-	if err := withNewKey(path, func(digest string) error {
+	if err := withNewKey(path, "run reissue-key again", func(digest string) error {
 		return namesDo(env, http.MethodPost, "/v1/names", msgstore.NewName{
 			Name: name, Client: *client, Role: *role, Checkout: *checkout, KeyDigest: digest,
 		}, &n)
@@ -248,8 +248,9 @@ func namesRegister(args []string, env namesEnv) error {
 // withNewKey makes a key, writes it beside path, lets send hand its digest
 // to the service, and puts the file in place only once the service accepted
 // it. The key file is whole or absent, and an earlier key stays in place
-// while a reissue is refused.
-func withNewKey(path string, send func(digest string) error) error {
+// while a reissue is refused. again is the advice for a rename that fails
+// after the service accepted: the command that issues the key once more.
+func withNewKey(path, again string, send func(digest string) error) error {
 	key, err := msgstore.NewKey()
 	if err != nil {
 		return err
@@ -265,7 +266,7 @@ func withNewKey(path string, send func(digest string) error) error {
 	beforeKeyRename()
 	if err := os.Rename(tmp, path); err != nil {
 		os.Remove(tmp)
-		return fmt.Errorf("the service accepted the new key but its file could not be put at %s (%v); the name has no usable key file now: run reissue-key again", path, err)
+		return fmt.Errorf("the service accepted the new key but its file could not be put at %s (%v); the name has no usable key file now: %s", path, err, again)
 	}
 	return nil
 }
@@ -491,7 +492,7 @@ func namesReissue(args []string, env namesEnv) error {
 		return err
 	}
 	var n msgstore.Name
-	if err := withNewKey(path, func(digest string) error {
+	if err := withNewKey(path, "run reissue-key again", func(digest string) error {
 		err := namesDo(env, http.MethodPut, namePath(name, "/key"), map[string]any{"key_digest": digest, "replaces": replaces}, &n)
 		if err != nil && strings.Contains(err.Error(), `unknown field "replaces"`) {
 			return errors.New("the local service is older than this aimem and cannot check whose key the file holds, so nothing was changed: restart the service with this version, then run this again")

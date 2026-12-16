@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -422,4 +423,46 @@ func writeKeyFile(t *testing.T, path, key string) {
 	}
 	f.WriteString(key + "\n")
 	f.Close()
+}
+
+// TestNamesHubKeyRenameFails: the hub accepted a new key, and its file could
+// not be put in place. The advice names this command with the hub and the
+// file it was given, never the local reissue-key; following it gives a file
+// a session claims with.
+func TestNamesHubKeyRenameFails(t *testing.T) {
+	g := newHubNamesRig(t, nil)
+	g.adminOK(t, "register", "w1", "--owner", "Alice", "--client", "codex", "--role", "r")
+	for _, given := range [][]string{nil, {"--hub", "h1"}, {"--key-file", filepath.Join(g.dir, "w1 hub.key")}} {
+		path := filepath.Join(msgstore.KeysDir(g.root), "hub", "h1", "w1.key")
+		want := "run `aimem names hub key w1` again"
+		switch {
+		case len(given) > 0 && given[0] == "--hub":
+			want = "run `aimem names hub key w1 --hub h1` again"
+		case len(given) > 0:
+			path = given[1]
+			want = fmt.Sprintf("run `aimem names hub key w1 --key-file %q` again", path)
+		}
+		os.Remove(path)
+		// A directory put at the path after the hub's accept makes the
+		// rename fail.
+		beforeKeyRename = func() {
+			if err := os.MkdirAll(filepath.Join(path, "x"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, err := g.owner(t, append([]string{"key", "w1"}, given...)...)
+		beforeKeyRename = func() {}
+		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "reissue-key") {
+			t.Fatalf("%v: %v", given, err)
+		}
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatal(err)
+		}
+		// The advised command, as given, issues a key the hub accepts.
+		g.ownerOK(t, append([]string{"key", "w1"}, given...)...)
+		if code := g.claimWith(t, readKey(t, path), "s1"); code != 200 {
+			t.Fatalf("%v: a claim with the advised command's file: %d", given, code)
+		}
+	}
+	t.Cleanup(func() { beforeKeyRename = func() {} })
 }

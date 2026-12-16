@@ -153,7 +153,7 @@ func namesHub(args []string, env namesEnv) error {
 	case "disable", "enable":
 		return c.setState(env, name, map[string]string{"disable": "disabled", "enable": "active"}[cmd])
 	case "key":
-		return c.setKey(env, name, *keyFile)
+		return c.setKey(env, name, *keyFile, *hub)
 	case "list":
 		return c.list(env)
 	case "show":
@@ -363,7 +363,7 @@ func hubKeyPlace(env namesEnv, name, path, def string) error {
 	return nil
 }
 
-func (c *hubNamesClient) setKey(env namesEnv, name, keyFile string) error {
+func (c *hubNamesClient) setKey(env namesEnv, name, keyFile, hubFlag string) error {
 	path, def, err := hubKeyFile(env, c.hub, keyFile, name)
 	if err != nil {
 		return err
@@ -387,8 +387,18 @@ func (c *hubNamesClient) setKey(env namesEnv, name, keyFile string) error {
 	if held != "" && !samePath(path, def) {
 		return fmt.Errorf("%s already holds a name key, and it is not the default key file of hub:%s on this hub, so it may be another name's; nothing was changed: give another --key-file, or move that file away", path, name)
 	}
+	// The advice for a key file that could not be put in place: this
+	// command again, with the hub and the file it was given, never the
+	// local registry's reissue-key, which acts on a local name.
+	again := "aimem names hub key " + name
+	if hubFlag != "" {
+		again += " --hub " + hubFlag
+	}
+	if keyFile != "" {
+		again += fmt.Sprintf(" --key-file %q", path)
+	}
 	var n msgstore.Name
-	if err := withNewKey(path, func(digest string) error {
+	if err := withNewKey(path, "run `"+again+"` again", func(digest string) error {
 		return c.hubCall(http.MethodPut, hubNamePath(name, "/key"), map[string]string{"key_digest": digest}, http.StatusOK, &n)
 	}); err != nil {
 		return err
