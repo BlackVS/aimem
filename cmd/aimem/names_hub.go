@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -26,6 +27,7 @@ import (
 	"aimem/internal/adapter"
 	"aimem/internal/ident"
 	"aimem/internal/msgstore"
+	"aimem/internal/privatefile"
 )
 
 const namesHubUsage = `usage: aimem names hub <command>
@@ -55,8 +57,10 @@ and its stored hub user token (` + "`aimem hub task-token`" + `):
                           the configured hub's name and ID a short digest
                           of its address) and send the hub its
                           digest; the claim ends, and every claim after it
-                          needs this key. An existing key file is replaced
-                          only at that default. Prints the path, never the key
+                          needs this key. The file's first line says whose
+                          key it holds; an existing file is replaced only
+                          when it is this name's on this hub. Prints the
+                          path, never the key
 
 Either credential:
   list                    the hub names you may read: every one for the
@@ -381,6 +385,37 @@ func hubKeyPlace(env namesEnv, name, path, def string) error {
 	return nil
 }
 
+// hubKeyHeader is the first line of a hub name's key file: whose key the
+// file holds, the hub name and the address of its hub as the owner's
+// commands reach it (hubBase). The key follows on its own line. A local
+// command reads a key file as one word, so it refuses this file.
+func hubKeyHeader(name, base string) string {
+	return "aimem-hub-name-key-file hub:" + name + " " + base
+}
+
+// hubKeyDestination refuses, before a key is made or anything is sent, a
+// file at path that a key set for name must not replace: anything but
+// nothing, or a private regular file of exactly two lines, header and a
+// well-formed key. The refusal names the path, never what the file holds.
+func hubKeyDestination(path, name, header string) error {
+	exists, err := regularOrAbsent(path)
+	if err != nil || !exists {
+		return err
+	}
+	if err := privatefile.Check(path); err != nil {
+		return fmt.Errorf("the key file is refused: %v; nothing was changed", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("the key file %s cannot be read; nothing was changed", path)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if len(lines) != 2 || lines[0] != header || !msgstore.ValidKey(lines[1]) {
+		return fmt.Errorf("%s is not a key file of hub:%s on this hub, so it may hold another name's key; nothing was changed: give another --key-file, or move that file away", path, name)
+	}
+	return nil
+}
+
 func (c *hubNamesClient) setKey(env namesEnv, name, keyFile, hubFlag string) error {
 	path, def, err := hubKeyFile(env, c.hub, c.base, keyFile, name)
 	if err != nil {
@@ -395,15 +430,12 @@ func (c *hubNamesClient) setKey(env namesEnv, name, keyFile, hubFlag string) err
 	}
 	defer unlock()
 	// Under the lock no other aimem command writes the file. What is there
-	// now is replaced only when it is nothing, or a key at this name's
-	// default file on this hub: any other key may be another name's, and
-	// anything that is no key is not aimem's to replace.
-	held, err := destination(path)
-	if err != nil {
+	// now is replaced only when it is nothing, or a key file that says it
+	// holds this name's key on this hub, whatever its path: the file, not
+	// its place, tells whose key it holds.
+	header := hubKeyHeader(name, c.base)
+	if err := hubKeyDestination(path, name, header); err != nil {
 		return err
-	}
-	if held != "" && !samePath(path, def) {
-		return fmt.Errorf("%s already holds a name key, and it is not the default key file of hub:%s on this hub, so it may be another name's; nothing was changed: give another --key-file, or move that file away", path, name)
 	}
 	// The advice for a key file that could not be put in place: this
 	// command again, as it was given, never the local registry's
@@ -419,7 +451,7 @@ func (c *hubNamesClient) setKey(env namesEnv, name, keyFile, hubFlag string) err
 		again += ", with the same --key-file as this time"
 	}
 	var n msgstore.Name
-	if err := withNewKey(path, again, func(digest string) error {
+	if err := withNewKey(path, header, again, func(digest string) error {
 		return c.hubCall(http.MethodPut, hubNamePath(name, "/key"), map[string]string{"key_digest": digest}, http.StatusOK, &n)
 	}); err != nil {
 		return err

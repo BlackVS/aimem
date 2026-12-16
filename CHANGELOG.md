@@ -22,8 +22,10 @@ currently 29); a binary refuses a database newer than it understands.
   `--admin-token-file`). The owner sets its key from the agent's machine
   with the hub user token stored there (`aimem names hub key NAME`): the
   key is written into `<state root>/names/hub/HUB-ID/NAME.key` (ID names
-  the hub's address, so a hub entry re-pointed to another hub never
-  replaces the first hub's key), and only its
+  the hub's address). The file's first line says whose key it holds (the
+  hub name and its hub's address), and `key` replaces an existing file
+  only when that line is this name's on this hub, so no other name's key
+  file, local or on another hub, is ever replaced. Only its
   digest reaches the hub. A session claims and releases the name with
   the owner's token and the key, which travels only in that request's
   body over TLS and is never stored or logged by the hub. A claim has no

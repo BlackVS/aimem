@@ -126,7 +126,8 @@ func readKey(t *testing.T, path string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return strings.TrimSpace(string(raw))
+	text := strings.TrimSpace(string(raw))
+	return text[strings.LastIndex(text, "\n")+1:]
 }
 
 // TestNamesHubCommands runs the commands in the order an operator does:
@@ -531,4 +532,194 @@ func (g *hubNamesRig) defaultKey(t *testing.T, hub, url, name string) string {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// claimNamed claims name for a session with key, straight over TLS with
+// Alice's token; 200 means the key is the name's working key.
+func (g *hubNamesRig) claimNamed(t *testing.T, name, key, session string) int {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{"key": key, "session": session, "take_over": true})
+	req, _ := http.NewRequest("POST", g.ts.URL+"/v1/hub/names/"+name+"/claim", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+g.alice)
+	resp, err := g.ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+// otherRoot is a second state root of the same OS user, configured for the
+// same hub, as AIMEM_STATE_DIR selects one.
+func (g *hubNamesRig) otherRoot(t *testing.T) *hubNamesRig {
+	t.Helper()
+	o := &hubNamesRig{identityCLIRig: g.identityCLIRig, root: t.TempDir(), aliceID: g.aliceID, alice: g.alice, bob: g.bob}
+	o.configure(t, g.ts.URL, g.alice)
+	return o
+}
+
+// TestNamesHubKeyFileSaysWhose is the destination table of return 2: the
+// file, not its path, tells whose key it holds. `key w2` on hub H writes
+// where nothing is, replaces a file that says it holds w2's key on H at
+// any path, and refuses everything else before it makes a key or sends a
+// request, leaving the file as it was; "kept" means the earlier file still
+// claims its own name.
+func TestNamesHubKeyFileSaysWhose(t *testing.T) {
+	g := newHubNamesRig(t, nil)
+	b := newHubNamesRig(t, nil)
+	for _, n := range []string{"w1", "w2"} {
+		g.adminOK(t, "register", n, "--owner", "Alice", "--client", "codex", "--role", "r")
+		b.adminOK(t, "register", n, "--owner", "Alice", "--client", "codex", "--role", "r")
+	}
+	base, _ := hubBase(g.ts.URL)
+	header := hubKeyHeader("w2", base)
+	def := g.defaultKey(t, "h1", g.ts.URL, "w2")
+	refused := func(label, path string) {
+		t.Helper()
+		before, _ := os.ReadFile(path)
+		n := g.requests.Load()
+		_, err := g.owner(t, "key", "w2", "--key-file", path)
+		if err == nil || !strings.Contains(err.Error(), path) {
+			t.Fatalf("%s: %v", label, err)
+		}
+		if strings.Contains(err.Error(), "aimem-hub-name-key-file") || strings.Contains(err.Error(), msgstore.KeyPrefix) {
+			t.Fatalf("%s: the refusal repeats the file: %v", label, err)
+		}
+		if g.requests.Load() != n {
+			t.Fatalf("%s: a request reached the hub", label)
+		}
+		if after, _ := os.ReadFile(path); string(after) != string(before) {
+			t.Fatalf("%s: the file changed", label)
+		}
+	}
+
+	// None: written, with the line and the key.
+	g.ownerOK(t, "key", "w2")
+	raw, _ := os.ReadFile(def)
+	if lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n"); len(lines) != 2 || lines[0] != header || !msgstore.ValidKey(lines[1]) {
+		t.Fatalf("the written file: %d lines", len(lines))
+	}
+	// w2 on H, at the default and at a custom path: replaced.
+	g.ownerOK(t, "key", "w2")
+	custom := filepath.Join(g.dir, "w2-custom.key")
+	g.ownerOK(t, "key", "w2", "--key-file", custom)
+	g.ownerOK(t, "key", "w2", "--key-file", custom)
+	if code := g.claimNamed(t, "w2", readKey(t, custom), "s1"); code != 200 {
+		t.Fatalf("w2's replaced custom file: %d", code)
+	}
+	// w2 on H with its key revoked, and with a key the hub never took (its
+	// answer to the last set was lost): replaced.
+	g.ownerOK(t, "revoke-key", "w2")
+	g.ownerOK(t, "key", "w2", "--key-file", custom)
+	stray, _ := msgstore.NewKey()
+	os.Remove(custom)
+	writeKeyFile(t, custom, header+"\n"+stray)
+	g.ownerOK(t, "key", "w2", "--key-file", custom)
+	if code := g.claimNamed(t, "w2", readKey(t, custom), "s1"); code != 200 {
+		t.Fatalf("w2 after the lost answer: %d", code)
+	}
+
+	// w1 on H, put at w2's default by another state root: refused, kept.
+	os.Remove(def)
+	other := g.otherRoot(t)
+	other.ownerOK(t, "key", "w1", "--key-file", def)
+	k1 := readKey(t, def)
+	n := g.requests.Load()
+	if _, err := g.owner(t, "key", "w2"); err == nil || !strings.Contains(err.Error(), "is not a key file of hub:w2 on this hub") {
+		t.Fatalf("w1's key at w2's default: %v", err)
+	}
+	if g.requests.Load() != n || readKey(t, def) != k1 {
+		t.Fatal("w1's key at w2's default was touched")
+	}
+	if code := g.claimNamed(t, "w1", k1, "s1"); code != 200 {
+		t.Fatalf("w1's key after the refusal: %d", code)
+	}
+
+	// w2 on another hub, at a custom path: refused, kept.
+	raw2, _ := json.Marshal(map[string]any{
+		"hubs": map[string]any{
+			"h1": map[string]any{"url": g.ts.URL, "token": "writer-not-used", "task_token": g.alice, "ca_file": g.caFile},
+			"h2": map[string]any{"url": b.ts.URL, "token": "writer-not-used", "task_token": b.alice, "ca_file": b.caFile},
+		},
+		"default": "h1",
+	})
+	if err := os.WriteFile(filepath.Join(g.root, "hub.json"), raw2, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	onB := filepath.Join(g.dir, "w2-on-b.key")
+	g.ownerOK(t, "key", "w2", "--hub", "h2", "--key-file", onB)
+	refused("w2 on another hub", onB)
+	if code := b.claimNamed(t, "w2", readKey(t, onB), "s1"); code != 200 {
+		t.Fatalf("the other hub's key after the refusal: %d", code)
+	}
+
+	// A local name's key file (one word, the local format): refused, kept.
+	local := filepath.Join(g.dir, "local.key")
+	lk, _ := msgstore.NewKey()
+	writeKeyFile(t, local, lk)
+	refused("a local name's key file", local)
+
+	// The right line with a key that is not well formed, with more text
+	// after it, or in another spelling: refused. So are another name's line
+	// and a line for another spelling of the hub's address.
+	k, _ := msgstore.NewKey()
+	for label, text := range map[string]string{
+		"a short key":             header + "\n" + k[:len(k)-1],
+		"a key with a line break": header + "\n" + k[:len(k)-3] + "\n\n\n",
+		"a third line":            header + "\n" + k + "\nmore",
+		"text after the key":      header + "\n" + k + " more",
+		"carriage returns":        header + "\r\n" + k + "\r",
+		"a space after the line":  header + " \n" + k,
+		"the key alone":           k,
+		"the line alone":          header,
+		"the key before the line": k + "\n" + header,
+		"another name's line":     hubKeyHeader("w1", base) + "\n" + k,
+		"the address in capitals": hubKeyHeader("w2", strings.ToUpper(base)) + "\n" + k,
+		"another hub's address":   hubKeyHeader("w2", "https://hub.example:8443") + "\n" + k,
+		"the line in capitals":    strings.ToUpper(header) + "\n" + k,
+		"an empty file":           "",
+	} {
+		p := filepath.Join(g.dir, "odd.key")
+		os.Remove(p)
+		writeKeyFile(t, p, text)
+		refused(label, p)
+	}
+	// The right file that other local accounts may read is refused too, as
+	// a local key file is.
+	open := filepath.Join(g.dir, "open.key")
+	if err := os.WriteFile(open, []byte(header+"\n"+k+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if privatefile.Check(open) == nil {
+		t.Logf("a file written with mode 0644 is private on this system: that cell is held by privatefile's own tests")
+	} else {
+		refused("a file others may read", open)
+	}
+}
+
+// TestLocalReissueRefusesAHubKeyFile: a local `reissue-key` reads a key
+// file as one word, so it refuses a hub name's key file, given with
+// --key-file or named by the checkout's binding, before anything changes;
+// the hub key still claims.
+func TestLocalReissueRefusesAHubKeyFile(t *testing.T) {
+	g := newHubNamesRig(t, nil)
+	g.adminOK(t, "register", "w1", "--owner", "Alice", "--client", "codex", "--role", "r")
+	hubKey := filepath.Join(g.dir, "hub-w1.key")
+	g.ownerOK(t, "key", "w1", "--key-file", hubKey)
+	before, _ := os.ReadFile(hubKey)
+
+	w := newNamesWorld(t)
+	w.ok("register", "a", "--client", "claude-code", "--role", "a")
+	w.refused("does not hold one name key", "reissue-key", "a", "--key-file", hubKey)
+	w.ok("bind", "a", "--key-file", hubKey)
+	w.refused("does not hold one name key", "reissue-key", "a")
+
+	if after, _ := os.ReadFile(hubKey); string(after) != string(before) {
+		t.Fatal("a local reissue changed the hub key file")
+	}
+	if code := g.claimWith(t, readKey(t, hubKey), "s1"); code != 200 {
+		t.Fatalf("the hub key after the local refusals: %d", code)
+	}
+	// The local name keeps its own key: nothing was reissued.
+	w.claims("a", msgstore.DefaultKeyFile(w.root, "a"))
 }

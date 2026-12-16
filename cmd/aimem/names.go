@@ -234,7 +234,7 @@ func namesRegister(args []string, env namesEnv) error {
 		return fmt.Errorf("the key file %s already exists; give another --key-file, or remove it first", path)
 	}
 	var n msgstore.Name
-	if err := withNewKey(path, "run reissue-key again", func(digest string) error {
+	if err := withNewKey(path, "", "run reissue-key again", func(digest string) error {
 		return namesDo(env, http.MethodPost, "/v1/names", msgstore.NewName{
 			Name: name, Client: *client, Role: *role, Checkout: *checkout, KeyDigest: digest,
 		}, &n)
@@ -248,14 +248,20 @@ func namesRegister(args []string, env namesEnv) error {
 // withNewKey makes a key, writes it beside path, lets send hand its digest
 // to the service, and puts the file in place only once the service accepted
 // it. The key file is whole or absent, and an earlier key stays in place
-// while a reissue is refused. again is the advice for a rename that fails
-// after the service accepted: the command that issues the key once more.
-func withNewKey(path, again string, send func(digest string) error) error {
+// while a reissue is refused. header, when not empty, is a line written
+// before the key (a hub name's key file says whose key it holds). again is
+// the advice for a rename that fails after the service accepted: the
+// command that issues the key once more.
+func withNewKey(path, header, again string, send func(digest string) error) error {
 	key, err := msgstore.NewKey()
 	if err != nil {
 		return err
 	}
-	tmp, err := msgstore.WriteKeyTemp(path, key)
+	text := key
+	if header != "" {
+		text = header + "\n" + key
+	}
+	tmp, err := msgstore.WriteKeyTemp(path, text)
 	if err != nil {
 		return fmt.Errorf("the key file cannot be written: %w", err)
 	}
@@ -492,7 +498,7 @@ func namesReissue(args []string, env namesEnv) error {
 		return err
 	}
 	var n msgstore.Name
-	if err := withNewKey(path, "run reissue-key again", func(digest string) error {
+	if err := withNewKey(path, "", "run reissue-key again", func(digest string) error {
 		err := namesDo(env, http.MethodPut, namePath(name, "/key"), map[string]any{"key_digest": digest, "replaces": replaces}, &n)
 		if err != nil && strings.Contains(err.Error(), `unknown field "replaces"`) {
 			return errors.New("the local service is older than this aimem and cannot check whose key the file holds, so nothing was changed: restart the service with this version, then run this again")
@@ -600,20 +606,8 @@ func samePath(a, b string) bool {
 // directory, a file other accounts can read or that cannot be read, or a
 // file that holds no name key.
 func destination(path string) (string, error) {
-	fi, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("the key file %s cannot be looked at (%v); nothing was changed", path, err)
-	}
-	switch {
-	case fi.Mode()&os.ModeSymlink != 0:
-		return "", fmt.Errorf("%s is a symbolic link; nothing was changed: give the file it points to with --key-file, or remove the link", path)
-	case fi.IsDir():
-		return "", fmt.Errorf("%s is a directory; nothing was changed: give another --key-file", path)
-	case !fi.Mode().IsRegular():
-		return "", fmt.Errorf("%s is not a regular file; nothing was changed: give another --key-file", path)
+	if exists, err := regularOrAbsent(path); err != nil || !exists {
+		return "", err
 	}
 	key, err := msgstore.ReadKey(path)
 	if err != nil {
@@ -623,6 +617,28 @@ func destination(path string) (string, error) {
 		return "", fmt.Errorf("the file %s holds no name key; nothing was changed: remove it, or give another --key-file", path)
 	}
 	return msgstore.Digest(key), nil
+}
+
+// regularOrAbsent reports whether a key command may look into path: false
+// with no error when nothing is there, true for a regular file, and an
+// error, with nothing changed, for a link, a directory or anything else.
+func regularOrAbsent(path string) (bool, error) {
+	fi, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("the key file %s cannot be looked at (%v); nothing was changed", path, err)
+	}
+	switch {
+	case fi.Mode()&os.ModeSymlink != 0:
+		return false, fmt.Errorf("%s is a symbolic link; nothing was changed: give the file it points to with --key-file, or remove the link", path)
+	case fi.IsDir():
+		return false, fmt.Errorf("%s is a directory; nothing was changed: give another --key-file", path)
+	case !fi.Mode().IsRegular():
+		return false, fmt.Errorf("%s is not a regular file; nothing was changed: give another --key-file", path)
+	}
+	return true, nil
 }
 
 func namesRevoke(args []string, env namesEnv) error {

@@ -1904,12 +1904,23 @@ It prints the file's path, never the key. The file is put in place only
 after the hub accepted the digest: a refused key leaves the file that was
 there.
 
-A key file holds one name's key on one hub, and `key` replaces nothing
-else. It replaces an existing key file only at this name's default on
-this hub. It refuses, before it makes a key or asks the hub, a file that
-holds another key, a local name's default key file, another hub name's
-default, a file that holds no key, a link, a directory, and aimem's own
-directories. A configured hub whose name cannot be part of a path (one
+A hub name's key file says whose key it holds: its first line names the
+hub name and its hub's address, and the key follows on its own line:
+
+    aimem-hub-name-key-file hub:w1 https://hub.example.test:8443
+    aimem-name-key-...
+
+`key` replaces an existing file only when that first line is exactly the
+one it would write for this name on this hub, and the key after it is
+well formed, wherever the file is. It refuses, before it makes a key or
+asks the hub, anything else: a key file of another hub name or of another
+hub, a local name's key file, a file with more text or another line, a
+file other local accounts may read, a link and a directory. The refusal
+names the file, never what it holds. It also refuses a local name's
+default key file, another hub name's default and aimem's own directories
+by their path. A local command reads a key file as one word, so a local
+`reissue-key` refuses a hub name's key file, also when a checkout's
+binding names it. A configured hub whose name cannot be part of a path (one
 `aimem hub add` would refuse, or a name Windows takes for a device, such
 as `con`) has no default, and `key` then asks for `--key-file`.
 
