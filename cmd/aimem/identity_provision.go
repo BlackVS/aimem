@@ -1,10 +1,10 @@
 package main
 
 // `aimem identity peer provision`: one command registers an identity peer
-// and writes its six credentials and the hub's ID into a directory aicrew
-// reads them from (aicrew hub add --cred-dir). A rerun keeps what exists
-// and issues only what is missing, so a provisioning cut short is finished
-// by running it again.
+// and writes one credential, listing every operation the team service
+// uses, and the hub's ID into a directory aicrew reads them from (aicrew
+// hub add --cred-dir). A rerun keeps what exists and issues only what is
+// missing, so a provisioning cut short is finished by running it again.
 
 import (
 	"fmt"
@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"aimem/internal/access"
 	"aimem/internal/privatefile"
 )
 
@@ -27,9 +28,19 @@ const provisionDefaultExpiry = "90d"
 // provisionMaxLife is the hub's limit on a peer credential's life.
 const provisionMaxLife = 366 * 24 * time.Hour
 
-// provisionFiles are the credential files a provisioned peer gets, one per
-// operation, under fixed names.
-var provisionFiles = []struct{ operation, name string }{
+// provisionFile is the one credential file a provisioned peer gets; its
+// credential lists provisionOperations.
+const provisionFile = "aimem-peer.token"
+
+// provisionOperations are the operations the team service uses: all of
+// them.
+var provisionOperations = slices.Clone(access.PeerOperations)
+
+// legacyProvisionFiles are the per-operation files earlier releases wrote,
+// one credential each. Provision no longer writes them, never reads them
+// and never revokes their credentials: it names them, so the operator
+// retires them once the team service reads provisionFile.
+var legacyProvisionFiles = []struct{ operation, name string }{
 	{"identity.redeem", "aimem-redeem.token"},
 	{"reservation.read", "aimem-read.token"},
 	{"team.register", "aimem-team-register.token"},
@@ -149,48 +160,73 @@ func (c *identityClient) peerProvision(req provisionRequest, out io.Writer) erro
 		return err
 	}
 
-	// The files: present ones are kept, missing or empty ones are reserved
-	// before anything is issued. A new peer starts with none present.
-	var kept []string
-	type pending struct {
-		operation, path string
-		sink            *secretOutput
-	}
-	var todo []pending
-	abandon := func() {
-		for _, p := range todo {
-			p.sink.abandon()
+	// The one file: a present one is kept, a missing or empty one is
+	// reserved before anything is issued. A new peer starts with none.
+	path := filepath.Join(req.dir, provisionFile)
+	var sink *secretOutput
+	fi, err := provisionLstat(path)
+	switch {
+	case err == nil && !fi.Mode().IsRegular():
+		return fmt.Errorf("%s is not a regular file; nothing changed", path)
+	case err == nil && fi.Size() > 0:
+		if existing == nil {
+			return fmt.Errorf("%s already holds a credential and is never overwritten, but %s is not registered; move the file away first; nothing changed", path, req.service)
 		}
-	}
-	for _, f := range provisionFiles {
-		path := filepath.Join(req.dir, f.name)
-		fi, err := os.Lstat(path)
-		switch {
-		case err == nil && !fi.Mode().IsRegular():
-			abandon()
-			return fmt.Errorf("%s is not a regular file; nothing changed", path)
-		case err == nil && fi.Size() > 0:
-			if existing == nil {
-				abandon()
-				return fmt.Errorf("%s already holds a credential and is never overwritten, but %s is not registered; move the file away first; nothing changed", path, req.service)
-			}
-			kept = append(kept, f.name)
-			continue
-		case err == nil:
-			if err := os.Remove(path); err != nil {
-				abandon()
-				return fmt.Errorf("%s is empty and cannot be replaced (%v); nothing changed", path, err)
-			}
-		case !os.IsNotExist(err):
-			abandon()
-			return fmt.Errorf("%s cannot be inspected (%v); nothing changed", path, err)
+	case err == nil:
+		if err := os.Remove(path); err != nil {
+			return fmt.Errorf("%s is empty and cannot be replaced (%v); nothing changed", path, err)
 		}
-		f2, err := reserveSecretFile("--output-dir", path)
+		fallthrough
+	case os.IsNotExist(err):
+		f, err := reserveSecretFile("--output-dir", path)
 		if err != nil {
-			abandon()
 			return err
 		}
-		todo = append(todo, pending{f.operation, path, &secretOutput{flag: "--output-dir", path: path, f: f2}})
+		sink = &secretOutput{flag: "--output-dir", path: path, f: f}
+	default:
+		return fmt.Errorf("%s cannot be inspected (%v); nothing changed", path, err)
+	}
+	abandon := func() {
+		if sink != nil {
+			sink.abandon()
+		}
+	}
+	// The per-operation files of an earlier release are never read: they
+	// are named, and a peer registered by this run (a new one, or one that
+	// --replace brings in) does not take a directory that holds them.
+	// A name that is there but is not a regular file counts as present, and
+	// one that cannot be inspected refuses: only a missing name is absent.
+	var legacy []string
+	for _, f := range legacyProvisionFiles {
+		lp := filepath.Join(req.dir, f.name)
+		fi, err := provisionLstat(lp)
+		switch {
+		case os.IsNotExist(err):
+		case err != nil:
+			abandon()
+			return fmt.Errorf("%s cannot be inspected (%v); nothing changed", lp, err)
+		case !fi.Mode().IsRegular() || fi.Size() > 0:
+			legacy = append(legacy, f.name)
+		}
+	}
+	if len(legacy) > 0 && existing == nil {
+		abandon()
+		return fmt.Errorf("%s holds the per-operation credential files of an earlier provisioning (%s), but %s is not registered; move them away first; nothing changed", req.dir, strings.Join(legacy, ", "), req.service)
+	}
+	// The hub allows two active credentials per operation. A full list
+	// needs a slot of every operation, so a full operation is refused here,
+	// before the hub changes, with the credentials that fill it.
+	if existing != nil && sink != nil {
+		creds, err := c.creds(req.service)
+		if err != nil {
+			abandon()
+			return fmt.Errorf("cannot read the credentials of %s (%v); nothing changed", req.service, err)
+		}
+		if full := fullOperations(creds, time.Now()); len(full) > 0 {
+			abandon()
+			return fmt.Errorf("%s already has two active credentials for %s, the most the hub allows, so a credential listing every operation cannot be issued; nothing changed.\n%s",
+				req.service, strings.Join(full, ", "), c.revokeHint(req.service, creds, full, time.Now()))
+		}
 	}
 
 	// The hub changes from here on: the old peer steps aside, the new one
@@ -220,51 +256,72 @@ func (c *identityClient) peerProvision(req provisionRequest, out io.Writer) erro
 		fmt.Fprintf(out, "identity peer %s already registered with this endpoint and trust\n", req.service)
 	}
 
-	before, err := c.creds(req.service)
-	if err != nil {
-		abandon()
-		return fmt.Errorf("cannot read the credentials of %s (%v); no credential was issued; run the same command again", req.service, err)
-	}
-	known := map[string]bool{}
-	for _, cr := range before {
-		known[cr.ID] = true
-	}
-	for i, p := range todo {
-		cred, err := c.issueOne(req.service, []string{p.operation}, req.expiry, p.sink, known, out)
+	issued := ""
+	if sink != nil {
+		before, err := c.creds(req.service)
 		if err != nil {
-			for _, rest := range todo[i:] {
-				rest.sink.abandon()
-			}
-			return fmt.Errorf("%s: %v; the files written so far are kept, and running the same command again issues only what is missing", p.path, err)
+			abandon()
+			return fmt.Errorf("cannot read the credentials of %s (%v); no credential was issued; run the same command again", req.service, err)
 		}
-		known[cred.ID] = true
-		fmt.Fprintf(out, "issued %s credential %s into %s, expiring %s\n", cred.opsText(), cred.ID, p.path, cred.ExpiresAt.Format(time.RFC3339))
+		known := map[string]bool{}
+		for _, cr := range before {
+			known[cr.ID] = true
+		}
+		cred, err := c.issueOne(req.service, provisionOperations, req.expiry, sink, known, out)
+		if err != nil {
+			abandon()
+			return fmt.Errorf("%s: %v; running the same command again issues it", path, err)
+		}
+		issued = cred.ID
+		fmt.Fprintf(out, "issued credential %s (%s) into %s, expiring %s\n", cred.ID, cred.opsText(), path, cred.ExpiresAt.Format(time.RFC3339))
 	}
-	// A kept file is not read; the hub's list says whether a credential of
-	// its operation is still active.
-	active := map[string]bool{}
+	// A kept file is not read; the hub's list says whether a credential
+	// with the whole list is active, and which credentials of an earlier
+	// provisioning are still active.
 	creds, credsErr := c.creds(req.service)
 	now := time.Now()
+	var whole, single []identityCred
 	for _, cr := range creds {
-		// A file holds a credential of its one operation; a credential with
-		// a longer list does not stand in for it.
-		if ops := cr.ops(); cr.state(now) == "active" && len(ops) == 1 {
-			active[ops[0]] = true
+		switch ops := cr.ops(); {
+		case cr.state(now) != "active":
+		case sameOperationSet(ops, provisionOperations):
+			whole = append(whole, cr)
+		case len(ops) == 1:
+			single = append(single, cr)
 		}
 	}
-	if credsErr != nil && len(kept) > 0 {
-		fmt.Fprintf(out, "warning: the credentials of %s could not be read (%v); the kept files were not checked against the hub\n", req.service, credsErr)
-	}
-	for _, f := range provisionFiles {
-		if !slices.Contains(kept, f.name) {
-			continue
-		}
-		path := filepath.Join(req.dir, f.name)
+	switch {
+	case credsErr != nil:
+		fmt.Fprintf(out, "warning: the credentials of %s could not be read (%v); %s was not checked against the hub\n", req.service, credsErr, path)
+	case issued == "":
 		fmt.Fprintf(out, "kept %s (exists; nothing issued for it)\n", path)
-		if credsErr == nil && !active[f.operation] {
-			fmt.Fprintf(out, "warning: %s has no active %s credential on the hub; %s may hold an expired or revoked one: move it away and run this again\n",
-				req.service, f.operation, path)
+		if len(whole) == 0 {
+			fmt.Fprintf(out, "warning: %s has no active credential listing every operation on the hub; %s may hold an expired or revoked one: move it away and run this again\n", req.service, path)
 		}
+	default:
+		// Another active credential with the whole list is either one an
+		// interrupted run never delivered or another directory's.
+		var others []identityCred
+		for _, cr := range whole {
+			if cr.ID != issued {
+				others = append(others, cr)
+			}
+		}
+		if len(others) > 0 {
+			fmt.Fprintf(out, "%s has other active credentials listing every operation; %s holds %s. Each other one was either never delivered (an interrupted run) or is held by another directory; revoke each one nothing holds:\n", req.service, path, issued)
+			for _, cr := range others {
+				fmt.Fprintf(out, "  %s  created %s  expires %s\n    %s\n", cr.ID, cr.CreatedAt.Format(time.RFC3339), cr.ExpiresAt.Format(time.RFC3339), c.command("cred", "revoke", "--peer", req.service, "--credential", cr.ID))
+			}
+		}
+	}
+	if len(single) > 0 {
+		fmt.Fprintf(out, "%s still has %d active single-operation credentials; nothing revoked them. An earlier provisioning issued them, or another use still holds one: once the team service uses %s, revoke each one nothing uses any more, or let it expire on its date:\n", req.service, len(single), provisionFile)
+		for _, cr := range single {
+			fmt.Fprintf(out, "  %s  %s  expires %s\n    %s\n", cr.ID, cr.opsText(), cr.ExpiresAt.Format(time.RFC3339), c.command("cred", "revoke", "--peer", req.service, "--credential", cr.ID))
+		}
+	}
+	if len(legacy) > 0 {
+		fmt.Fprintf(out, "the per-operation files in %s (%s) are not read once the team service uses %s; delete them after that\n", req.dir, strings.Join(legacy, ", "), provisionFile)
 	}
 	hub := ""
 	if peers, err := c.peers(); err == nil {
@@ -286,17 +343,63 @@ func (c *identityClient) peerProvision(req provisionRequest, out io.Writer) erro
 		}
 		fmt.Fprintf(out, "wrote the hub ID into %s\n", hubIDPath)
 	}
-	if len(todo) == 0 {
+	if issued == "" {
 		fmt.Fprintf(out, "identity peer %s was already provisioned; nothing was issued\n", req.service)
+	}
+	if len(legacy) > 0 {
+		fmt.Fprintf(out, "next: bind the team service to %s (aicrew hub add --cred-dir) with a release that reads %s; an older one keeps using the per-operation files\n", req.dir, provisionFile)
+	} else {
+		fmt.Fprintf(out, "next: bind the team service to %s (aicrew hub add --cred-dir); it needs a release that reads %s, and an older one refuses this directory for the missing per-operation files\n", req.dir, provisionFile)
 	}
 	return nil
 }
+
+// sameOperationSet reports whether two lists name the same operations.
+func sameOperationSet(a, b []string) bool {
+	return len(a) == len(b) && !slices.ContainsFunc(a, func(op string) bool { return !slices.Contains(b, op) })
+}
+
+// fullOperations lists the operations that already have two active
+// credentials of this peer, in provisionOperations order.
+func fullOperations(creds []identityCred, now time.Time) []string {
+	var full []string
+	for _, op := range provisionOperations {
+		n := 0
+		for _, cr := range creds {
+			if cr.state(now) == "active" && slices.Contains(cr.ops(), op) {
+				n++
+			}
+		}
+		if n >= 2 {
+			full = append(full, op)
+		}
+	}
+	return full
+}
+
+// revokeHint lists the active credentials that fill the full operations,
+// each with its revoke command, so the operator can free one slot.
+func (c *identityClient) revokeHint(service string, creds []identityCred, full []string, now time.Time) string {
+	var b strings.Builder
+	b.WriteString("revoke one credential of each of these operations that nothing holds, then run this again:")
+	for _, cr := range creds {
+		if cr.state(now) != "active" || !slices.ContainsFunc(cr.ops(), func(op string) bool { return slices.Contains(full, op) }) {
+			continue
+		}
+		fmt.Fprintf(&b, "\n  %s  %s  created %s\n    %s", cr.ID, cr.opsText(), cr.CreatedAt.Format(time.RFC3339), c.command("cred", "revoke", "--peer", service, "--credential", cr.ID))
+	}
+	return b.String()
+}
+
+// provisionLstat is os.Lstat for every file peer provision inspects; a test
+// replaces it to make one inspection fail.
+var provisionLstat = os.Lstat
 
 // readHubIDFile reads the hub ID file: present reports whether it exists,
 // and held is its trimmed content, so an empty or whitespace-only file
 // holds nothing. The check and the write share this one definition.
 func readHubIDFile(path string) (held string, present bool, err error) {
-	fi, err := os.Lstat(path)
+	fi, err := provisionLstat(path)
 	switch {
 	case os.IsNotExist(err):
 		return "", false, nil

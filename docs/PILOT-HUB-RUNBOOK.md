@@ -105,19 +105,9 @@ project.repository.set for project "pilot"
 
 ## 3. Provision aicrew as the identity peer
 
-One command registers aicrew as the hub's identity peer and writes aicrew's seven credentials into a directory, one file each, readable only by you. Each credential permits exactly one operation. Beside them, `aimem-hub-id` holds the hub's ID on one line, also readable only by you:
+One command registers aicrew as the hub's identity peer and writes aicrew's credential into a directory, readable only by you. It is one credential, in `aimem-peer.token`, and it lists every operation aicrew uses: `identity.redeem` (redeem identity proofs), `reservation.read` (read the reservation scope), `team.register` (create and name its own teams' profiles, step 5), `team.read` (read its own teams' grants, each granted project's repository and its process pin), `board.read` (read the task state changes of its teams' granted projects), `task.read` (read one task's text there) and `review.read` (read the review records on those tasks, with each writer's roles in the team). The credential reaches only the routes of these operations. Beside it, `aimem-hub-id` holds the hub's ID on one line, also readable only by you.
 
-| File | Operation | What aicrew uses it for |
-|---|---|---|
-| `aimem-redeem.token` | `identity.redeem` | redeem identity proofs |
-| `aimem-read.token` | `reservation.read` | read the reservation scope |
-| `aimem-team-register.token` | `team.register` | create and name its own teams' profiles (step 5) |
-| `aimem-team-read.token` | `team.read` | read its own teams' grants, each granted project's repository and its process pin |
-| `aimem-board-read.token` | `board.read` | read the task state changes of its teams' granted projects (the board feed) |
-| `aimem-task-read.token` | `task.read` | read one task's text in its teams' granted projects |
-| `aimem-review-read.token` | `review.read` | read the review records on its teams' granted projects' tasks, with each writer's roles in the team |
-
-`--endpoint` is aicrew's introspection route. `--peer-trust-dns` trusts the endpoint's certificate by its name and the system roots; `--peer-trust-pin sha256-BASE64` pins it instead. The credentials expire after 90 days unless `--expires` says otherwise.
+`--endpoint` is aicrew's introspection route. `--peer-trust-dns` trusts the endpoint's certificate by its name and the system roots; `--peer-trust-pin sha256-BASE64` pins it instead. The credential expires after 90 days unless `--expires` says otherwise.
 
 ```sh
 aimem identity peer provision aicrew-example \
@@ -129,37 +119,32 @@ aimem identity peer provision aicrew-example \
 
 ```
 identity peer aicrew-example registered (endpoint trust ca_dns aicrew.example.test)
-issued identity.redeem credential 01a0…-… into aicrew-creds/aimem-redeem.token, expiring …
-issued reservation.read credential 01a0…-… into aicrew-creds/aimem-read.token, expiring …
-issued team.register credential 01a0…-… into aicrew-creds/aimem-team-register.token, expiring …
-issued team.read credential 01a0…-… into aicrew-creds/aimem-team-read.token, expiring …
-issued board.read credential 01a0…-… into aicrew-creds/aimem-board-read.token, expiring …
-issued task.read credential 01a0…-… into aicrew-creds/aimem-task-read.token, expiring …
-issued review.read credential 01a0…-… into aicrew-creds/aimem-review-read.token, expiring …
-hub ID 01a0…-…
+issued credential 01a2…-… (identity.redeem,reservation.read,team.register,team.read,board.read,task.read,review.read) into aicrew-creds/aimem-peer.token, expiring …
+hub ID 01a2…-…
 wrote the hub ID into aicrew-creds/aimem-hub-id
+next: bind the team service to aicrew-creds (aicrew hub add --cred-dir); it needs a release that reads aimem-peer.token, and an older one refuses this directory for the missing per-operation files
 ```
 
-aicrew reads the directory with `aicrew hub add --cred-dir aicrew-creds`, the hub ID included, so it is never retyped. The bearers are never printed.
+aicrew reads the directory with `aicrew hub add --cred-dir aicrew-creds`, the hub ID included, so it is never retyped. The bearer is never printed. aicrew needs a release that reads `aimem-peer.token`: an older aicrew reads the per-operation files of earlier aimem releases and refuses this directory, so upgrade aicrew first.
 
-**Running it again** is safe. It keeps every file that holds a credential, issues only for a file that is missing or empty, and says so; a provisioning that was cut short is finished this way. A file that holds a credential is never overwritten: for a peer that is not registered yet, the command refuses before it changes anything. `aimem-hub-id` is kept when it holds this hub's ID; a directory whose `aimem-hub-id` names another hub is refused before anything changes, and so is one that holds an ID while the hub has no peer yet to confirm it against.
+**Running it again** is safe. It keeps `aimem-peer.token` when it holds a credential, issues only when the file is missing or empty, and says so; a provisioning that was cut short is finished this way. When an interrupted run left a credential that nobody holds, the rerun names it with its revoke command. A file that holds a credential is never overwritten: for a peer that is not registered yet, the command refuses before it changes anything, and so it does for a directory that holds the per-operation files of earlier releases. The hub allows two active credentials of each operation; when a new credential would be a third, the command refuses before it changes anything and lists the credentials to choose from. `aimem-hub-id` is kept when it holds this hub's ID; a directory whose `aimem-hub-id` names another hub is refused before anything changes, and so is one that holds an ID while the hub has no peer yet to confirm it against.
 
-**After an upgrade that adds an operation.** A release can add a peer operation that an existing peer has no credential for, as `task.read` did (one task's text for aicrew) and `review.read` did (the review records). Upgrade the hub first, then run the same `peer provision` command again, with the same service, `--endpoint`, trust flag and `--output-dir`. It issues a credential for each new operation into its own file and leaves every other file and credential as it was. Running it once more issues nothing:
+**A directory provisioned by an earlier release.** Earlier releases wrote seven files, one credential per operation (`aimem-redeem.token`, `aimem-read.token`, `aimem-team-register.token`, `aimem-team-read.token`, `aimem-board-read.token`, `aimem-task-read.token`, `aimem-review-read.token`). Upgrade the hub and aicrew first, then run the same `peer provision` command again, with the same service, `--endpoint`, trust flag and `--output-dir`. It writes `aimem-peer.token` beside the old files and revokes none of the existing credentials; it reads, changes and deletes none of the old files. It names the old credentials, which aicrew no longer reads once it uses `aimem-peer.token`:
 
 ```
 identity peer aicrew-example already registered with this endpoint and trust
-issued review.read credential 01a1…-… into aicrew-creds/aimem-review-read.token, expiring …
-kept aicrew-creds/aimem-redeem.token (exists; nothing issued for it)
-kept aicrew-creds/aimem-read.token (exists; nothing issued for it)
-kept aicrew-creds/aimem-team-register.token (exists; nothing issued for it)
-kept aicrew-creds/aimem-team-read.token (exists; nothing issued for it)
-kept aicrew-creds/aimem-board-read.token (exists; nothing issued for it)
-kept aicrew-creds/aimem-task-read.token (exists; nothing issued for it)
-hub ID 01a0…-…
+issued credential 01a2…-… (identity.redeem,reservation.read,team.register,team.read,board.read,task.read,review.read) into aicrew-creds/aimem-peer.token, expiring …
+aicrew-example still has 7 active single-operation credentials; nothing revoked them. An earlier provisioning issued them, or another use still holds one: once the team service uses aimem-peer.token, revoke each one nothing uses any more, or let it expire on its date:
+  01a2…-…  identity.redeem  expires …
+    aimem identity cred revoke --peer aicrew-example --credential 01a2…-… --hub … --admin-token-file …
+  …
+the per-operation files in aicrew-creds (aimem-redeem.token, aimem-read.token, aimem-team-register.token, aimem-team-read.token, aimem-board-read.token, aimem-task-read.token, aimem-review-read.token) are not read once the team service uses aimem-peer.token; delete them after that
+hub ID 01a2…-…
 aicrew-creds/aimem-hub-id already holds this hub ID
+next: bind the team service to aicrew-creds (aicrew hub add --cred-dir) with a release that reads aimem-peer.token; an older one keeps using the per-operation files
 ```
 
-Check with `aimem identity cred list aicrew-example $HUB`: one active credential per operation, `task.read` and `review.read` included. A different endpoint or trust is refused before anything changes, so take them from `aimem identity peer list $HUB`.
+Once aicrew uses the new file, revoke the old credentials that nothing else uses with the printed commands, or let them expire, and delete the old files. Until then each operation holds two active credentials, the most the hub allows, so a second new credential for that peer (another directory, a renewal) is refused: `peer provision` names the credentials to revoke, and `cred issue` and `cred rotate` get the hub's limit. An operation added by a later release is a change of the credential's list with `aimem identity cred operations` (section 4), not a new file. A different endpoint or trust is refused before anything changes, so take them from `aimem identity peer list $HUB`.
 
 **Replacing the peer.** The hub allows one enabled peer. To move aicrew to another service ID, name the old peer with `--replace`: it is disabled in the same step (and enabled again if the new registration fails). Then retire the old peer, so the new one can take its teams; `team.register` refuses a team UUID that another peer's profile holds, even a disabled one:
 
@@ -216,16 +201,13 @@ aimem identity cred list aicrew-example $HUB
 
 ```
 credentials of aicrew-example:
-  01a0…-…  active   created …  expires …  identity.redeem
-  01a0…-…  active   created …  expires …  reservation.read
-  01a0…-…  active   created …  expires …  team.register
-  01a0…-…  active   created …  expires …  team.read
+  01a2…-…  active   created …  expires …  identity.redeem,reservation.read,team.register,team.read,board.read,task.read,review.read
 ```
 
-**One credential for several operations:** a credential can instead list several operations, separated by commas, so that aicrew keeps one file instead of seven:
+**One credential for several operations:** a credential lists one or more operations, separated by commas. `peer provision` issues one with every operation; `cred issue` does the same by hand, for example into the file aicrew reads:
 
 ```sh
-aimem identity cred issue aicrew-example --operation identity.redeem,reservation.read,team.register,team.read,board.read,task.read,review.read --expires 90d --output aicrew-peer.token $HUB
+aimem identity cred issue aicrew-example --operation identity.redeem,reservation.read,team.register,team.read,board.read,task.read,review.read --expires 90d --output aimem-peer.token $HUB
 ```
 
 An operation added later is a change of the list, not a new credential. The bearer stays the same, so nothing changes on aicrew's side. Give the whole new list:
@@ -233,8 +215,6 @@ An operation added later is a change of the list, not a new credential. The bear
 ```sh
 aimem identity cred operations --peer aicrew-example --credential CREDENTIAL_ID --operation identity.redeem,reservation.read $HUB
 ```
-
-`aimem identity peer provision` still writes one file per operation in this release.
 
 **Rotation:** `aimem identity cred rotate ... --operation ...` issues the second credential with that operation or list. After aicrew has switched to it, revoke the old one with `aimem identity cred revoke --peer aicrew-example --credential CREDENTIAL_ID $HUB`. `--output -` writes a bearer to standard output for a pipe into aicrew's own command instead of a file; it is refused when standard output is a terminal.
 
