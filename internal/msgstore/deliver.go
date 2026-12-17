@@ -69,8 +69,10 @@ type DeliverRequest struct {
 	// take, in the client's measure, when it is lower than DeliveryLimit.
 	// The client sends it when another text comes before the fetch's in
 	// the same hook output. A repeat of a kept fetch ignores it: the kept
-	// fetch is its key, its claim and its point.
-	Limit int `json:"limit,omitempty"`
+	// fetch is its key, its claim and its point. A pointer keeps whether
+	// the field was given: a given 0 is refused like any value out of
+	// range, and a JSON null is the same as no field.
+	Limit *int `json:"limit,omitempty"`
 }
 
 // MinDeliveryLimit is the lowest Limit a fetch may give: room for the
@@ -157,7 +159,7 @@ func (w waiting) order() int {
 // a line, delivered for a message only counted. A message put in whole is
 // never put in again, and a line is given once.
 func (s *Store) Deliver(name, session string, req DeliverRequest) (Delivery, error) {
-	if req.Limit != 0 {
+	if req.Limit != nil {
 		return Delivery{}, refuse("invalid", "limit is given only to the hub's fetch")
 	}
 	return s.deliver(name, holder{session: session}, req, "")
@@ -225,11 +227,11 @@ func (s *Store) deliver(name string, h holder, req DeliverRequest, key string) (
 			return err
 		}
 		limit := DeliveryLimit
-		if req.Limit != 0 {
-			if low := MinDeliveryLimit(s.reg, name, req, client); req.Limit < low || req.Limit > DeliveryLimit {
+		if req.Limit != nil {
+			if low := MinDeliveryLimit(s.reg, name, req, client); *req.Limit < low || *req.Limit > DeliveryLimit {
 				return refuse("invalid", "limit is from %d to %d for this fetch", low, DeliveryLimit)
 			}
-			limit = req.Limit
+			limit = *req.Limit
 		}
 		if out, err = s.compose(tx, name, req, client, limit, repeats, ws); err != nil {
 			return err

@@ -1,6 +1,7 @@
 package hubchan
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -448,6 +449,136 @@ func TestFetchCountsTheLines(t *testing.T) {
 					t.Fatalf("%s at %s: a delivery's least room %d is below the longest line %d", client, p, low, line)
 				}
 			}
+		}
+	})
+}
+
+// Every line passes one gate (return 1 of #504, B3, and the sibling of
+// B1): a point that does not show it, a line already said, and no room
+// all hold it back unmarked, so a later point gives it.
+func TestLinesPassOneGate(t *testing.T) {
+	refusedClaim := func(w *world) {
+		w.setFile(&claimFile{Session: sessA, State: stateWanted})
+		w.hub.set(routeClaim, refused(403, "disabled", "x"))
+	}
+	t.Run("a context ask is quiet for lines; the next prompt gives it", func(t *testing.T) {
+		w := newWorld(t, "")
+		refusedClaim(w)
+		if a := w.ask(msgstore.HubPointAsk{Session: sessA, Point: PointPrompt, Turn: msgstore.TurnContext}); a.Line != "" {
+			t.Fatalf("a line at a context ask: %q", a.Line)
+		}
+		if f := w.file(); f.State != stateLost || f.said("disabled") {
+			t.Fatalf("%+v", f)
+		}
+		if a := w.ask(msgstore.HubPointAsk{Session: sessA, Point: PointPrompt, Turn: msgstore.TurnPrompt}); !strings.Contains(a.Line, "disabled") {
+			t.Fatalf("the next prompt: %q", a.Line)
+		}
+	})
+	t.Run("a start labelled context gives its line", func(t *testing.T) {
+		w := newWorld(t, "")
+		w.hub.set(routeClaim, refused(403, "disabled", "x"))
+		if a := w.ask(msgstore.HubPointAsk{Session: sessA, Point: PointStart, Turn: msgstore.TurnContext}); !strings.Contains(a.Line, "disabled") {
+			t.Fatalf("%q", a.Line)
+		}
+	})
+	t.Run("no room: the lost claim's line waits, in both measures", func(t *testing.T) {
+		for _, client := range []string{"claude-code", "codex"} {
+			w := newWorld(t, "")
+			if client == "codex" {
+				b, _ := msgstore.FindHubBinding(w.root, w.checkout)
+				b.Client = "codex"
+				msgstore.SaveHubBinding(w.root, w.checkout, *b)
+			}
+			w.setFile(&claimFile{Session: sessA, State: stateLost, Lost: "disabled"})
+			full := msgstore.HubPointAsk{Session: sessA, Point: PointPrompt}
+			if client == "codex" {
+				full.BeforeBytes = msgstore.DeliveryLimit - 10
+			} else {
+				full.BeforeRunes = msgstore.DeliveryLimit - 10
+			}
+			if a := w.ask(full); a.Line != "" || w.file().said("disabled") {
+				t.Fatalf("%s: a line without room: %q", client, a.Line)
+			}
+			if a := w.ask(msgstore.HubPointAsk{Session: sessA, Point: PointPrompt}); !strings.Contains(a.Line, "disabled") || !w.file().said("disabled") {
+				t.Fatalf("%s: the next prompt with room: %q", client, a.Line)
+			}
+			if a := w.ask(msgstore.HubPointAsk{Session: sessA, Point: PointPrompt}); a.Line != "" {
+				t.Fatalf("%s: said twice: %q", client, a.Line)
+			}
+		}
+	})
+	t.Run("a line that just fits is given; one character more holds it back", func(t *testing.T) {
+		line := lineFor("disabled", "hub:w1")
+		for _, before := range []int{msgstore.DeliveryLimit - 2 - utf8.RuneCountInString(line), msgstore.DeliveryLimit - 1 - utf8.RuneCountInString(line)} {
+			w := newWorld(t, "")
+			w.setFile(&claimFile{Session: sessA, State: stateLost, Lost: "disabled"})
+			a := w.ask(msgstore.HubPointAsk{Session: sessA, Point: PointPrompt, BeforeRunes: before})
+			if fits := before+2+utf8.RuneCountInString(line) <= msgstore.DeliveryLimit; (a.Line != "") != fits {
+				t.Fatalf("before %d: line %q", before, a.Line)
+			}
+		}
+	})
+	t.Run("an unreadable claim file's line without room is dropped", func(t *testing.T) {
+		w := newWorld(t, "")
+		writePrivate(t, w.claim, "{not json")
+		w.hub.set(routeClaim, claimed(handleA))
+		if a := w.ask(msgstore.HubPointAsk{Session: sessA, Point: PointStart, BeforeRunes: msgstore.DeliveryLimit - 10}); a.Line != "" {
+			t.Fatalf("%q", a.Line)
+		}
+		if a := w.ask(msgstore.HubPointAsk{Session: sessA, Point: PointPrompt}); strings.Contains(a.Line, "could not be read") {
+			t.Fatalf("given at a later point: %q", a.Line)
+		}
+	})
+	t.Run("the binding's line is measured by the larger size", func(t *testing.T) {
+		w := newWorld(t, "")
+		// The binding saved by newWorld, found by its file: a path built
+		// from an 8.3 temporary directory names another file.
+		found, _ := filepath.Glob(filepath.Join(filepath.Dir(msgstore.HubBindingPath(w.root, w.checkout)), "*.hub.json"))
+		if len(found) != 1 {
+			t.Fatalf("bindings: %v", found)
+		}
+		writePrivate(t, found[0], "{not json")
+		line := lineFor("binding", "")
+		room := msgstore.DeliveryLimit - 2 - len(line)
+		if a := w.ask(msgstore.HubPointAsk{Session: sessA, Point: PointStart, BeforeRunes: room, BeforeBytes: room}); a.Line != line {
+			t.Fatalf("with room: %q", a.Line)
+		}
+		if a := w.ask(msgstore.HubPointAsk{Session: sessA, Point: PointStart, BeforeRunes: room - 100, BeforeBytes: room + 1}); a.Line != "" {
+			t.Fatalf("the bytes leave no room: %q", a.Line)
+		}
+	})
+}
+
+// A first request that carried limit and is refused invalid gives no line
+// at any point (return 1 of #504, B4): the messages wait for a point
+// without text before them. A refusal that still stands gives its line at
+// the next prompt, whose fetch it refuses too.
+func TestFetchRefusedAtAStop(t *testing.T) {
+	t.Run("invalid for a limit: no line, the next prompt brings the message", func(t *testing.T) {
+		for _, point := range []string{PointStop, PointPrompt} {
+			w := newWorld(t, "")
+			w.held(fetchState{})
+			w.hub.set(routeFetch, refused(400, "invalid", `json: unknown field "limit"`), delivered(hubText, false))
+			if a := w.ask(msgstore.HubPointAsk{Session: sessA, Point: point, BeforeRunes: 100}); a.Text != "" || a.Line != "" {
+				t.Fatalf("%s: %+v", point, a)
+			}
+			if f := w.file(); f.Fetch.pending() || f.State != stateHeld || f.said("invalid") {
+				t.Fatalf("%s: %+v", point, f)
+			}
+			if a := w.ask(msgstore.HubPointAsk{Session: sessA, Point: PointPrompt}); a.Text != hubText || a.Line != "" {
+				t.Fatalf("%s, then a prompt: %+v", point, a)
+			}
+		}
+	})
+	t.Run("a refusal that still stands gives its line at the next prompt", func(t *testing.T) {
+		w := newWorld(t, "")
+		w.held(fetchState{})
+		w.hub.set(routeFetch, refused(401, "", ""))
+		if a := w.ask(msgstore.HubPointAsk{Session: sessA, Point: PointStop, BeforeRunes: 100}); a.Line != "" || w.file().said("credential_refused") {
+			t.Fatalf("at the stop: %+v", a)
+		}
+		if a := w.ask(msgstore.HubPointAsk{Session: sessA, Point: PointPrompt}); !strings.Contains(a.Line, "token stored for this hub is refused") {
+			t.Fatalf("the next prompt: %+v", a)
 		}
 	})
 }

@@ -52,8 +52,13 @@ type pointRun struct {
 	lines  []string
 }
 
+// newRun starts a point's run. A point is quiet for lines where the client
+// does not show one: the end of a turn, and a prompt labelled context (the
+// OpenCode plugin's ask before a model request, which puts in only a
+// delivery).
 func newRun(t *target, ask msgstore.HubPointAsk) *pointRun {
-	r := &pointRun{ask: ask, quiet: ask.Point == PointStop, size: utf8.RuneCountInString, used: ask.BeforeRunes}
+	quiet := ask.Point == PointStop || ask.Point == PointPrompt && ask.Turn == msgstore.TurnContext
+	r := &pointRun{ask: ask, quiet: quiet, size: utf8.RuneCountInString, used: ask.BeforeRunes}
 	if t.b.Client == "codex" {
 		r.size, r.used = func(s string) int { return len(s) }, ask.BeforeBytes
 	}
@@ -82,13 +87,26 @@ func (r *pointRun) give(text string) {
 	}
 }
 
-// line adds a claim's or a refusal's line. It is counted with the
-// separator of a text, the hook's separator before the first line, which
-// is one character more than the one between two lines.
-func (r *pointRun) line(l string) {
-	if l != "" {
-		r.used += r.sep() + r.size(l)
-		r.lines = append(r.lines, l)
+// offer gives a line when the client shows one at this point and it fits
+// in what is left, and reports whether it was given. Every line passes
+// here. It is counted with the separator of a text, the hook's separator
+// before the first line, which is one character more than the one between
+// two lines.
+func (r *pointRun) offer(l string) bool {
+	if l == "" || r.quiet || r.used+r.sep()+r.size(l) > msgstore.DeliveryLimit {
+		return false
+	}
+	r.used += r.sep() + r.size(l)
+	r.lines = append(r.lines, l)
+	return true
+}
+
+// say gives the line of code once per session: it is marked as said only
+// when it was given, so a line held back by a quiet point or by a full
+// output is given at a later point.
+func (r *pointRun) say(f *claimFile, code, addr string) {
+	if !f.said(code) && r.offer(lineFor(code, addr)) {
+		f.Said = append(f.Said, code)
 	}
 }
 
@@ -123,16 +141,6 @@ func settledText(addr string) string {
 		fmt.Sprintf("Messages for %s were fetched and are not shown here; read them with `find`, whose status `unanswered` lists those that ask for a reply.", addr)
 }
 
-// lineOnce gives a refusal's line once per session: at the end of a turn
-// it is neither given nor marked, so the next prompt gives it.
-func (c *Channel) lineOnce(t *target, f *claimFile, r *pointRun, code string) {
-	if r.quiet || f.said(code) {
-		return
-	}
-	f.Said = append(f.Said, code)
-	r.line(lineFor(code, t.addr()))
-}
-
 // advance takes a session's claim file through the order of a point: the
 // pending repeat, the claim when it is wanted, a new fetch. Each step
 // stops the rest when it leaves the fetch pending or the bound ends.
@@ -147,7 +155,7 @@ func (c *Channel) advance(ctx context.Context, t *target, f *claimFile, r *point
 		return
 	}
 	if f.State == stateWanted {
-		r.line(c.claim(ctx, t, f, r.quiet))
+		c.claim(ctx, t, f, r)
 	}
 	if ctx.Err() != nil {
 		return
@@ -188,7 +196,7 @@ func (c *Channel) settle(ctx context.Context, t *target, f *claimFile) bool {
 // settled.
 func (c *Channel) repeat(ctx context.Context, t *target, f *claimFile, r *pointRun) bool {
 	if p := t.hubProblem(); p != "" {
-		c.lineOnce(t, f, r, p)
+		r.say(f, p, t.addr())
 		writeClaim(t.claim, f)
 		return false
 	}
@@ -209,7 +217,7 @@ func (c *Channel) repeat(ctx context.Context, t *target, f *claimFile, r *pointR
 		// messages are read at the hub.
 		if fe.Session == f.Session && fe.Handle == f.Handle && f.State == stateHeld {
 			f.State, f.Handle, f.Lost = stateLost, "", "not_holder"
-			c.lineOnce(t, f, r, "not_holder")
+			r.say(f, "not_holder", t.addr())
 		}
 		if !c.settle(ctx, t, f) {
 			return false
@@ -218,13 +226,13 @@ func (c *Channel) repeat(ctx context.Context, t *target, f *claimFile, r *pointR
 		r.give(settled)
 		return true
 	case a.old:
-		c.lineOnce(t, f, r, "no_channel")
+		r.say(f, "no_channel", t.addr())
 		writeClaim(t.claim, f)
 		return false
 	case a.code != "":
 		// It proves nothing of the first request, which may have been
 		// marked: the fetch stays pending, and the refusal's line is given.
-		c.lineOnce(t, f, r, a.code)
+		r.say(f, a.code, t.addr())
 		writeClaim(t.claim, f)
 		return false
 	}
@@ -283,17 +291,26 @@ func (c *Channel) fetch(ctx context.Context, t *target, f *claimFile, r *pointRu
 	case a.old:
 		// The first request refused: nothing was marked.
 		f.Fetch.State = fetchDone
-		r.line(c.noChannel(t, f, r.quiet))
+		c.noChannel(t, f, r)
 		return
 	case a.code == "not_holder" || a.code == "key" || a.code == "disabled":
 		f.Fetch.State = fetchDone
-		r.line(c.lose(t, f, a.code, r.quiet))
+		c.lose(t, f, a.code, r)
+		return
+	case a.code == "invalid" && limit > 0:
+		// A hub that does not know limit (or a limit it does not take):
+		// nothing was marked, the messages wait for a point without text
+		// before them, and nobody has to act, so no line is given.
+		f.Fetch.State = fetchDone
+		c.log.Info("hub fetch with limit refused", "name", t.addr(), "code", "invalid")
+		writeClaim(t.claim, f)
 		return
 	case a.code != "":
-		// Refused before anything was marked (an older hub's unknown
-		// limit, a refused token): settled; the messages wait.
+		// Refused before anything was marked (a refused token, a hub
+		// problem): settled; the messages wait. A refusal that still stands
+		// refuses the next point's fetch too, which gives its line.
 		f.Fetch.State = fetchDone
-		c.lineOnce(t, f, r, a.code)
+		r.say(f, a.code, t.addr())
 		writeClaim(t.claim, f)
 		return
 	}

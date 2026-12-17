@@ -433,8 +433,8 @@ func TestHubFetchKey(t *testing.T) {
 			}
 		}
 		low := MinDeliveryLimit(HubReg, "b", DeliverRequest{Point: PointPrompt}, "claude-code")
-		for _, bad := range []int{-1, low - 1, DeliveryLimit + 1} {
-			_, err := s.HubDeliver("b", sess, h["b"], hubOwner, DeliverRequest{Point: PointPrompt, Limit: bad}, "lim-bad")
+		for _, bad := range []int{0, -1, low - 1, DeliveryLimit + 1} {
+			_, err := s.HubDeliver("b", sess, h["b"], hubOwner, DeliverRequest{Point: PointPrompt, Limit: &bad}, "lim-bad")
 			if refusalKind(err) != "invalid" || !strings.Contains(err.Error(), "limit is from") {
 				t.Fatalf("limit %d: %v", bad, err)
 			}
@@ -443,18 +443,24 @@ func TestHubFetchKey(t *testing.T) {
 			t.Fatal("a refused limit marked or kept something")
 		}
 		limit := low + 2000
-		d, err := s.HubDeliver("b", sess, h["b"], hubOwner, DeliverRequest{Point: PointPrompt, Limit: limit}, "lim-1")
+		d, err := s.HubDeliver("b", sess, h["b"], hubOwner, DeliverRequest{Point: PointPrompt, Limit: &limit}, "lim-1")
 		if err != nil || d.Text == "" || utf8.RuneCountInString(d.Text) > limit || len(d.Counted) == 0 {
 			t.Fatalf("a fetch within its limit: %d runes of %d, %v, counted %v", utf8.RuneCountInString(d.Text), limit, err, d.Counted)
 		}
 		// The repeat ignores limit, whatever its value.
-		r, err := s.HubDeliver("b", sess, h["b"], hubOwner, DeliverRequest{Point: PointPrompt, Limit: low - 1}, "lim-1")
+		under, zero := low-1, 0
+		r, err := s.HubDeliver("b", sess, h["b"], hubOwner, DeliverRequest{Point: PointPrompt, Limit: &under}, "lim-1")
 		if err != nil || withoutStatuses(r.Text) != withoutStatuses(d.Text) {
 			t.Fatalf("a repeat with another limit: %v\n%s\n---\n%s", err, d.Text, r.Text)
 		}
+		if r, err := s.HubDeliver("b", sess, h["b"], hubOwner, DeliverRequest{Point: PointPrompt, Limit: &zero}, "lim-1"); err != nil || withoutStatuses(r.Text) != withoutStatuses(d.Text) {
+			t.Fatalf("a repeat with limit 0: %v", err)
+		}
 		// The local route takes no limit.
-		if _, err := s.Deliver("b", sess, DeliverRequest{Point: PointPrompt, Limit: limit}); refusalKind(err) != "invalid" {
-			t.Fatalf("a local delivery with a limit: %v", err)
+		for _, l := range []int{limit, 0} {
+			if _, err := s.Deliver("b", sess, DeliverRequest{Point: PointPrompt, Limit: &l}); refusalKind(err) != "invalid" {
+				t.Fatalf("a local delivery with limit %d: %v", l, err)
+			}
 		}
 	})
 

@@ -359,6 +359,16 @@ function isDelivery(text: string): boolean {
   return [DELIVERY_OPENING, HUB_DELIVERY_OPENING].some((o) => text === o || text.startsWith(o + "\n"))
 }
 
+// carriesDelivery reports a text with a delivery anywhere in it: an
+// opening that starts the text, or stands as a whole line after a blank
+// line, as the hub's does behind the local channel's line. A message's own
+// text cannot imitate one: each of its lines begins with "| ". Only the
+// context hook asks this; the prompt hook (reclaim) and the waiter (arm)
+// keep isDelivery's meaning, that the session acted as its name.
+function carriesDelivery(text: string): boolean {
+  return isDelivery(text) || [DELIVERY_OPENING, HUB_DELIVERY_OPENING].some((o) => text.includes("\n\n" + o + "\n") || text.endsWith("\n\n" + o))
+}
+
 // askDeliver runs `aimem deliver`, the Claude Code hook, with that hook's
 // input for one event of one session, and returns what it would put in.
 // The frame, the bounds and the delivery record are the command's and the
@@ -1408,7 +1418,7 @@ async function setupV2(ctx: any) {
       // ask nothing more is asked in this turn.
       if (canDeliver && !quiet.has(sid)) {
         const a = await ask(sid, "context")
-        if (a.text && (a.start || isDelivery(a.text))) {
+        if (a.text && (a.start || carriesDelivery(a.text))) {
           await putIn(sid, a.text)
         }
       }

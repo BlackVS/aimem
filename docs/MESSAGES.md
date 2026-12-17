@@ -1959,9 +1959,12 @@ the hub's, and waking through the hub is not offered. It takes an
 optional `limit`, the most the new fetch's text may take in the name's
 client's measure, when the client puts another text before it in the
 same hook output: from the size of the delivery's opening and a count
-line up to the hub's own limit, else refused before anything is marked.
-A repeat ignores `limit`. A hub of an older release refuses the field,
-also before anything is marked.
+line up to the hub's own limit, else refused before anything is marked;
+a `limit` of 0 is refused too, and a JSON `null` is no limit. A repeat
+ignores `limit`. The local service's own delivery route refuses the
+field. A hub of an older release refuses it, also before anything is
+marked; the client then gives no line, since nothing is wrong with the
+claim, and the messages come at a point without text before them.
 
 An agent that holds its owner's token can set the key of another name of
 the same owner. Names that must not be able to do that to each other
@@ -2117,8 +2120,11 @@ Then a session in the checkout:
   seconds, or less when the hook's own time is shorter) is completed at
   the session's next prompt or end of a turn. A claim the hub refused is
   claimed again only by a session's start, so two sessions never take the
-  name from each other in turns. A line due at the end of a turn, where
-  a hook's text is not shown, is given at the next prompt instead.
+  name from each other in turns. A line is given only where the client
+  shows it and where it fits in what is left of the hook's output; a
+  line due at the end of a turn, at OpenCode's ask before a model
+  request, or where the output is full is given at a later prompt
+  instead.
 - **At its end** (Claude Code's `SessionEnd`) the service releases the
   claim, also one whose claim was refused for a reason that says nothing
   of it, such as a token that was refused. The service forgets a session

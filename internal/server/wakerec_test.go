@@ -375,3 +375,20 @@ func TestWaitTurnNewGenerationSameSession(t *testing.T) {
 		t.Fatalf("the new claim, idle: %s", w.Body)
 	}
 }
+
+// The local route refuses any given limit, 0 included, before anything is
+// marked; a JSON null is no limit (return 1 of #504, B2).
+func TestLocalDeliverRefusesLimit(t *testing.T) {
+	s, _ := wakeWorld(t)
+	ask2b(t, s, "limit-q")
+	for _, l := range []string{"0", "9000"} {
+		w := local(s, "POST", "/v1/messages/deliver", `{"name":"b","session":"s-b","point":"prompt","limit":`+l+`}`)
+		if w.Code != 400 || !strings.Contains(w.Body.String(), "limit is given only to the hub's fetch") {
+			t.Fatalf("limit %s: %d %s", l, w.Code, w.Body)
+		}
+	}
+	w := local(s, "POST", "/v1/messages/deliver", `{"name":"b","session":"s-b","point":"prompt","limit":null}`)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "limit-q") {
+		t.Fatalf("limit null: %d %s", w.Code, w.Body)
+	}
+}
