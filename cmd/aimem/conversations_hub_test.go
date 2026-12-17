@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -184,5 +185,64 @@ func TestConversationsHubOnAnOlderHub(t *testing.T) {
 		if _, err := g.conversationsAdmin(t, args...); err == nil || err.Error() != errNoHubConversations.Error() {
 			t.Errorf("%v: %v", args, err)
 		}
+	}
+}
+
+// TestConversationsHubLargeAnswer: a hub whose conversation answers are
+// larger than the client reads. add and remove make their change and say
+// so without reading the answer; show and list name the answer as too
+// large, with the limit, instead of an unreadable one.
+func TestConversationsHubLargeAnswer(t *testing.T) {
+	large := func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !strings.HasPrefix(r.URL.Path, "/v1/hub/conversations") {
+				h.ServeHTTP(w, r)
+				return
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, r)
+			body := rec.Body.Bytes()
+			if rec.Code == http.StatusOK && len(body) > 1 && body[0] == '{' {
+				body = append([]byte(`{"pad":"`+strings.Repeat("x", hubAnswerLimit+1024)+`",`), body[1:]...)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(rec.Code)
+			w.Write(body)
+		})
+	}
+	g := newHubNamesRig(t, large)
+	handles := map[string]string{}
+	for _, n := range []string{"w1", "w2", "w3"} {
+		g.adminOK(t, "register", n, "--owner", "Alice", "--client", "codex", "--role", "r")
+		g.ownerOK(t, "key", n)
+		key := readKey(t, g.defaultKey(t, "h1", g.ts.URL, n))
+		var c msgstore.Name
+		if st := g.hubPost(t, "/v1/hub/names/"+n+"/claim", g.alice, map[string]any{"key": key, "session": "s-" + n}, &c); st != 200 {
+			t.Fatalf("claim %s: %d", n, st)
+		}
+		handles[n] = c.Handle
+	}
+	if st := g.hubPost(t, "/v1/hub/messages", g.alice, map[string]any{"name": "w1", "session": "s-w1", "handle": handles["w1"],
+		"to": []string{"w2"}, "subject": "s", "text": "t", "idempotency_key": "k"}, nil); st != 200 {
+		t.Fatalf("send: %d", st)
+	}
+	tooLarge := "the hub's answer is larger than the 1 MiB this command reads"
+	for _, args := range [][]string{{"show", "hub:c1"}, {"list"}} {
+		if _, err := g.conversationsAdmin(t, args...); err == nil || err.Error() != tooLarge {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+	if out := g.conversationsAdminOK(t, "add", "hub:c1", "w3"); out != "added hub:w3 to hub:c1; it reads from the next message\n" {
+		t.Fatalf("add: %q", out)
+	}
+	// The change was made: a second add is refused as a participant's.
+	if _, err := g.conversationsAdmin(t, "add", "hub:c1", "w3"); err == nil || !strings.Contains(err.Error(), "hub:w3 is already a participant of hub:c1") {
+		t.Fatalf("add again: %v", err)
+	}
+	if out := g.conversationsAdminOK(t, "remove", "hub:c1", "w3"); out != "removed hub:w3 from hub:c1; its next send or read there is refused\n" {
+		t.Fatalf("remove: %q", out)
+	}
+	if _, err := g.conversationsAdmin(t, "remove", "hub:c1", "w3"); err == nil || !strings.Contains(err.Error(), "hub:w3 is not a participant of hub:c1") {
+		t.Fatalf("remove again: %v", err)
 	}
 }

@@ -281,6 +281,9 @@ func (c *hubNamesClient) hubCall(method, path string, body any, want int, out an
 	}
 	if out != nil {
 		if err := json.Unmarshal(data, out); err != nil {
+			if len(data) >= hubAnswerLimit {
+				return fmt.Errorf("the hub's answer is larger than the %d MiB this command reads", hubAnswerLimit>>20)
+			}
 			return fmt.Errorf("unreadable answer from the hub: %w", err)
 		}
 	}

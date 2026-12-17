@@ -84,9 +84,9 @@ func conversationsHub(args []string, env namesEnv) error {
 		return errors.New("give a conversation and a name, such as hub:c1 hub:reviewer")
 	}
 	var conv, name string
+	var num int64
 	if want >= 1 {
-		num, err := msgstore.HubReg.ParseConv(pos[0])
-		if err != nil {
+		if num, err = msgstore.HubReg.ParseConv(pos[0]); err != nil {
 			return err
 		}
 		conv = fmt.Sprintf("c%d", num)
@@ -116,22 +116,23 @@ func conversationsHub(args []string, env namesEnv) error {
 		printConversationIn(env, msgstore.HubReg, out)
 		return nil
 	case "add":
-		var out msgstore.Conversation
-		if err := c.hubCall(http.MethodPost, path+"/participants", map[string]any{"name": name, "history": *history}, http.StatusOK, &out); err != nil {
+		// The answer is the whole conversation, which may be larger than
+		// the client reads: the status says the change was made, and the
+		// answer is not read.
+		if err := c.hubCall(http.MethodPost, path+"/participants", map[string]any{"name": name, "history": *history}, http.StatusOK, nil); err != nil {
 			return err
 		}
 		from := "the next message"
 		if *history {
 			from = "the first message"
 		}
-		fmt.Fprintf(env.out, "added %s to %s; it reads from %s\n", msgstore.HubReg.Name(name), out.Address, from)
+		fmt.Fprintf(env.out, "added %s to %s; it reads from %s\n", msgstore.HubReg.Name(name), msgstore.HubReg.Conv(num), from)
 		return nil
 	case "remove":
-		var out msgstore.Conversation
-		if err := c.hubCall(http.MethodDelete, path+"/participants/"+url.PathEscape(name), nil, http.StatusOK, &out); err != nil {
+		if err := c.hubCall(http.MethodDelete, path+"/participants/"+url.PathEscape(name), nil, http.StatusOK, nil); err != nil {
 			return err
 		}
-		fmt.Fprintf(env.out, "removed %s from %s; its next send or read there is refused\n", msgstore.HubReg.Name(name), out.Address)
+		fmt.Fprintf(env.out, "removed %s from %s; its next send or read there is refused\n", msgstore.HubReg.Name(name), msgstore.HubReg.Conv(num))
 		return nil
 	case "held":
 		return c.heldConversations(env)
