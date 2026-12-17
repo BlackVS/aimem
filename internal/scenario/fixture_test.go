@@ -184,6 +184,7 @@ func newWorld(t *testing.T) *world {
 		"token-file":         filepath.Join(fx, "writer.token"),
 		"task-token-file":    filepath.Join(fx, "task.token"),
 		"project-token-file": filepath.Join(fx, "project.token"),
+		"admin-token-file":   filepath.Join(fx, "admin.token"),
 		"project":            "scenario-project",
 		"project-2":          "scenario-project-2",
 		"hub-name":           "team",
@@ -199,6 +200,10 @@ func newWorld(t *testing.T) *world {
 		"AIMEM_TLS_CERT="+certFile, "AIMEM_TLS_KEY="+keyFile)
 	w.waitHTTPS(caFile, w.vars["hub-url"], adminToken)
 	w.writerToken(w.vars["token-file"])
+	if err := os.WriteFile(w.vars["admin-token-file"], []byte(adminToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ownerOnly(t, w.vars["admin-token-file"])
 	w.start(w.ws)
 	return w
 }

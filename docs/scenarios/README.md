@@ -35,6 +35,7 @@ client installed on the machine running the suite.
 | [00-fixture](00-fixture.md) | The hub and workstation answer; a skills release and a process set by tag on the hub; the workstation adds the hub and reads its skills over TLS | on demand |
 | [01-new-project](01-new-project.md) | QUICKSTART-NEW-PROJECT, sections 2 and 3, with a user task token: the hub's board, process, user, grant and token; the workstation's wiring, hub, task credential and checks; a task created and listed through the API; a second project that needs only a grant | release gate |
 | [02-new-project-project-token](02-new-project-project-token.md) | The same path with a project-local task token (TASK-CREDENTIALS.md, "Project-local override"): `token-issue --project` on the hub, `task-token set` in the checkout, the token writes to its project and is refused for another | release gate |
+| [08-hub-name](08-hub-name.md) | MESSAGES.md, "A session on a hub name": the administrator registers a hub name over the hub's TLS listener, the owner stores the hub user token and sets the name's key on the workstation, the checkout is bound to the name, the owner reads it, and the binding is removed | on demand |
 
 Tiers: **release gate** cards must pass before a release's prepare pull
 request is marked ready (DEVELOPMENT.md, "Release gate"); **pilot** cards

@@ -53,7 +53,15 @@ read the key file (docs/MESSAGES.md).
   bind NAME [--key-file PATH] [--dir DIR]
                           make NAME this checkout's default name; the binding
                           lives under the state root, never in the checkout
+  bind hub:NAME [--hub HUB] [--key-file PATH] [--dir DIR]
+                          make the hub name NAME this checkout's hub name, on
+                          the configured hub HUB (default: the default hub);
+                          its key file defaults to the one that "aimem names
+                          hub key NAME" writes. The local service claims it on
+                          the hub at a session's start
   unbind [--dir DIR]      remove this checkout's binding
+  unbind hub:NAME [--dir DIR]
+                          remove this checkout's hub name binding
   claim [NAME] --session ID [--key-file PATH] [--take-over]
                           claim the name for the client session ID; the name
                           is NAME, else $AIMEM_NAME, else the checkout's
@@ -663,17 +671,27 @@ func namesBind(args []string, env namesEnv) error {
 	fs := flag.NewFlagSet("bind", flag.ContinueOnError)
 	keyFile := fs.String("key-file", "", "the name's key file (default: <state root>/names/NAME.key)")
 	dir := fs.String("dir", "", "the checkout (default: the current directory)")
+	hub := fs.String("hub", "", "the configured hub of a hub name (default: the default hub)")
 	pos, err := parseNames(fs, args)
-	if err != nil {
-		return err
-	}
-	name, err := oneName(pos, false)
 	if err != nil {
 		return err
 	}
 	d := env.dir
 	if *dir != "" {
 		d = *dir
+	}
+	if len(pos) == 1 && strings.HasPrefix(pos[0], "hub:") {
+		return namesBindHub(env, pos[0], *hub, *keyFile, d)
+	}
+	if *hub != "" {
+		return errors.New("--hub goes with a hub name: bind hub:NAME --hub HUB")
+	}
+	name, err := oneName(pos, false)
+	if err != nil {
+		return err
+	}
+	if hb, err := msgstore.FindHubBinding(env.root, d); err == nil && hb != nil && hb.Name == name {
+		return fmt.Errorf("this checkout is bound to the hub name %s; one checkout does not hold one name in both registries: give the local name another name, or `aimem names unbind hub:%s` first", msgstore.HubReg.Name(name), name)
 	}
 	kf := *keyFile
 	if kf != "" {
@@ -703,12 +721,15 @@ func namesUnbind(args []string, env namesEnv) error {
 	if err != nil {
 		return err
 	}
-	if len(pos) != 0 {
-		return errors.New("unbind takes no NAME")
-	}
 	d := env.dir
 	if *dir != "" {
 		d = *dir
+	}
+	if len(pos) == 1 && strings.HasPrefix(pos[0], "hub:") {
+		return namesUnbindHub(env, pos[0], d)
+	}
+	if len(pos) != 0 {
+		return errors.New("unbind takes no NAME, except hub:NAME for a hub name's binding")
 	}
 	c, err := msgstore.Canonical(d)
 	if err != nil {

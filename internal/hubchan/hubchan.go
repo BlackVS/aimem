@@ -1,0 +1,523 @@
+// Package hubchan is the local service's client of the hub channel
+// (docs/MESSAGES.md, "A session on a hub name"): it claims a checkout's
+// hub name on the hub when a session starts, completes a claim that got no
+// answer at the session's next point, releases it at the session's end,
+// and sends and finds messages under it. The service alone reads the
+// owner's hub user token (hub.json), the name's key file and the claim
+// file with its handle; a hook and the MCP server name only the checkout
+// and the session, and get back fixed texts that carry none of the three.
+package hubchan
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"aimem/internal/adapter"
+	"aimem/internal/msgstore"
+	"aimem/internal/procid"
+)
+
+// The points a hook asks at.
+const (
+	PointStart  = msgstore.PointStart
+	PointPrompt = msgstore.PointPrompt
+	PointStop   = msgstore.PointStop
+	PointEnd    = "end"
+)
+
+// PointBound is the most the hub calls of one delivery point take
+// together: the start's read of the holder and its claim, or a later
+// point's claim again. Less when less is left before the hook's deadline.
+const PointBound = 2 * time.Second
+
+// ToolBound is the most a send or a find through the hub waits for it:
+// the bound of every other call to a hub (adapter.PushTimeout).
+const ToolBound = 5 * time.Second
+
+// answerLimit is the most of a hub's answer the service reads; a longer
+// one counts as no answer.
+const answerLimit = 4 << 20
+
+// Channel is the hub channel of one state root.
+type Channel struct {
+	root string
+	log  *slog.Logger
+
+	// hubs reads the configured hubs (adapter.LoadHubsStrict).
+	hubs func(root string) (map[string]*adapter.HubConfig, string, error)
+	// client is the HTTP client for a hub entry (its strict client).
+	client func(h *adapter.HubConfig) (*http.Client, error)
+	// lookup reads a client process now; check looks at a recorded one.
+	lookup func(pid int64) (procid.Process, procid.State)
+	check  func(procid.Process) procid.State
+
+	mu    sync.Mutex
+	locks map[string]chan struct{}
+}
+
+// New is the hub channel of the state root root.
+func New(root string, log *slog.Logger) *Channel {
+	if log == nil {
+		log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	return &Channel{
+		root: root, log: log,
+		hubs:   adapter.LoadHubsStrict,
+		client: func(h *adapter.HubConfig) (*http.Client, error) { return h.StrictClient(ToolBound) },
+		lookup: procid.Lookup,
+		check:  procid.Check,
+		locks:  map[string]chan struct{}{},
+	}
+}
+
+// lock takes the one lock of a hub name, waiting no longer than ctx
+// allows: one claim, release or delivery per name at a time.
+func (c *Channel) lock(ctx context.Context, key string) (func(), bool) {
+	c.mu.Lock()
+	l, ok := c.locks[key]
+	if !ok {
+		l = make(chan struct{}, 1)
+		c.locks[key] = l
+	}
+	c.mu.Unlock()
+	// A free lock is taken also when ctx has ended: the caller's own
+	// steps then decide, and the outcome never depends on which of two
+	// ready cases a select picks.
+	select {
+	case l <- struct{}{}:
+		return func() { <-l }, true
+	default:
+	}
+	select {
+	case l <- struct{}{}:
+		return func() { <-l }, true
+	case <-ctx.Done():
+		return nil, false
+	}
+}
+
+// refusal is a refusal of a tool call, with a fixed text.
+func refusal(kind, format string, a ...any) error {
+	return &msgstore.Refusal{Kind: kind, Reason: fmt.Sprintf(format, a...)}
+}
+
+// target is a bound checkout's hub name, its hub entry and its files.
+type target struct {
+	b      *msgstore.HubBinding
+	hub    *adapter.HubConfig
+	claim  string // the claim file's path
+	lockID string
+}
+
+func (t *target) addr() string { return msgstore.HubReg.Name(t.b.Name) }
+
+// errUnbound: the checkout names no hub name.
+var errUnbound = errors.New("unbound")
+
+// resolve finds the checkout's hub binding and the hub it names. The
+// binding alone says which name and which key file: a caller names only
+// the checkout.
+func (c *Channel) resolve(checkout string) (*target, error) {
+	if !filepath.IsAbs(checkout) {
+		return nil, refusal("invalid", "the checkout is not an absolute path")
+	}
+	b, err := msgstore.FindHubBinding(c.root, checkout)
+	if err != nil {
+		return nil, refusal("invalid", "this checkout's hub name binding cannot be read; bind it again with `aimem names bind hub:NAME`")
+	}
+	if b == nil {
+		return nil, errUnbound
+	}
+	path, err := claimPath(c.root, b.Hub, b.Base, b.Name)
+	if err != nil {
+		return nil, refusal("invalid", "the hub of %s has a name that is no path part; bind the checkout to a hub whose name is lowercase letters, digits and dashes", msgstore.HubReg.Name(b.Name))
+	}
+	t := &target{b: b, claim: path, lockID: b.Hub + "\n" + b.Name}
+	hubs, _, err := c.hubs(c.root)
+	if err == nil {
+		t.hub = hubs[b.Hub]
+	}
+	return t, nil
+}
+
+// hubProblem says what is wrong with the binding's hub entry, "" when it
+// can be used: there, holding a hub user token, at the bound address.
+func (t *target) hubProblem() string {
+	switch {
+	case t.hub == nil:
+		return "hub_entry"
+	case t.hub.TaskToken == "":
+		return "token_missing"
+	case msgstore.HubBase(t.hub.URL) != t.b.Base:
+		return "hub_moved"
+	}
+	return ""
+}
+
+// answer is a hub's answer as the channel reads it.
+type answer struct {
+	// none: no answer the service may use: a failed or timed-out
+	// request, a 5xx, a cut or too large body, an unreadable success.
+	none bool
+	// old: a hub of a release without the hub channel.
+	old bool
+	// code is a refusal's code; "" for a success.
+	code   string
+	status int
+	// text is a refusal's own text, for a message-level refusal only.
+	text string
+	body []byte
+}
+
+// call sends one request to the hub with the owner's token, within ctx.
+func (c *Channel) call(ctx context.Context, t *target, method, path string, body any) answer {
+	hc, err := c.client(t.hub)
+	if err != nil {
+		// The entry's CA file or pin did not load (the error carries that
+		// cause); otherwise it is no https entry, or one that skips the
+		// certificate's check.
+		if errors.Unwrap(err) != nil {
+			return answer{code: "hub_trust"}
+		}
+		return answer{code: "tls_required"}
+	}
+	var rd io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return answer{none: true}
+		}
+		rd = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, t.b.Base+path, rd)
+	if err != nil {
+		return answer{none: true}
+	}
+	req.Header.Set("Authorization", "Bearer "+t.hub.TaskToken)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return answer{none: true}
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, answerLimit+1))
+	if err != nil || len(data) > answerLimit {
+		return answer{none: true}
+	}
+	return classify(resp.StatusCode, data)
+}
+
+// classify reads a hub's answer. Only the code of a refusal is kept for a
+// name's refusals; a message-level refusal keeps its text for the tool.
+func classify(status int, data []byte) answer {
+	switch {
+	case status >= 200 && status <= 299:
+		return answer{status: status, body: data}
+	case status >= 500:
+		return answer{none: true}
+	case status == http.StatusUnauthorized:
+		return answer{code: "credential_refused", status: status}
+	}
+	var e struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}
+	decoded := json.Unmarshal(data, &e) == nil
+	switch {
+	case status == http.StatusNotFound && (!decoded || (e.Error == "" && e.Code == "")):
+		return answer{old: true}
+	case status == http.StatusForbidden && decoded && e.Error == "ordinary token is not authorized for this endpoint":
+		return answer{old: true}
+	case !decoded || e.Code == "":
+		return answer{code: "refused", status: status}
+	}
+	return answer{code: e.Code, status: status, text: e.Error}
+}
+
+func hubPath(name, tail string) string { return "/v1/hub/names/" + url.PathEscape(name) + tail }
+
+// boundFor is a point's context: PointBound, and no later than deadline.
+func boundFor(deadline time.Time, bound time.Duration) (context.Context, context.CancelFunc) {
+	by := time.Now().Add(bound)
+	if !deadline.IsZero() && deadline.Before(by) {
+		by = deadline
+	}
+	return context.WithDeadline(context.Background(), by)
+}
+
+// Point is what a hook asks at a point of a session: a claim at its start,
+// a claim again at a later point where the start's got no answer, the
+// release at its end. It returns at most one line for the session; the
+// hook prints none at the end of a turn. deadline is the hook's: nothing
+// is sent past it.
+func (c *Channel) Point(checkout, session string, pid int64, point string, deadline time.Time) string {
+	if msgstore.ValidSession(session) != nil {
+		return ""
+	}
+	t, err := c.resolve(checkout)
+	if err != nil {
+		if errors.Is(err, errUnbound) || point != PointStart {
+			return ""
+		}
+		return lineFor("binding", "")
+	}
+	ctx, cancel := boundFor(deadline, PointBound)
+	defer cancel()
+	unlock, ok := c.lock(ctx, t.lockID)
+	if !ok {
+		return ""
+	}
+	defer unlock()
+	switch point {
+	case PointStart:
+		return c.start(ctx, t, session, pid)
+	case PointPrompt, PointStop:
+		return c.later(ctx, t, session)
+	case PointEnd:
+		c.end(ctx, t, session)
+	}
+	return ""
+}
+
+// start claims the name for a session at its start (C1, R2, R3).
+func (c *Channel) start(ctx context.Context, t *target, session string, pid int64) string {
+	removeTemps(t.claim)
+	old, err := readClaim(t.claim)
+	f := &claimFile{Session: session, State: stateWanted}
+	if pid > 0 {
+		if p, st := c.lookup(pid); st == procid.Alive {
+			f.Process = claimProcess{PID: p.PID, Start: p.Start, Exe: p.Exe}
+		}
+	}
+	var lines []string
+	if err != nil {
+		f.Said = append(f.Said, "unreadable")
+		lines = append(lines, lineFor("unreadable", t.addr()))
+	}
+	switch {
+	case old == nil:
+	case old.Session == session:
+		// The same session again (a resume or a compact): its lines are
+		// said, and a take-over it was allowed stays allowed.
+		f.Said = old.Said
+		if old.State == stateWanted {
+			f.TakeOverFrom = old.TakeOverFrom
+		}
+	case old.State == stateEnding || c.check(old.Process.proc()) == procid.Gone:
+		f.TakeOverFrom = old.Session
+	case old.State != stateLost:
+		// Another session of this machine holds or wants the name and may
+		// still use it: its file stays, and this session asks the hub only
+		// in case that claim ended there.
+		f.guest = true
+		if l := c.claim(ctx, t, f); l != "" {
+			lines = append(lines, l)
+		}
+		return strings.Join(lines, "\n")
+	}
+	if werr := writeClaim(t.claim, f); werr != nil {
+		c.log.Warn("hub claim file not written", "name", t.addr())
+		return strings.Join(lines, "\n")
+	}
+	if l := c.claim(ctx, t, f); l != "" {
+		lines = append(lines, l)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// later completes a claim the session's start wanted and got no answer
+// for. A session whose claim is held or lost, or that has no claim file,
+// asks the hub nothing.
+func (c *Channel) later(ctx context.Context, t *target, session string) string {
+	f, err := readClaim(t.claim)
+	if err != nil || f == nil || f.Session != session || f.State != stateWanted || f.NoChannelAt != "" {
+		return ""
+	}
+	return c.claim(ctx, t, f)
+}
+
+// claim sends the claim of f's session and records its outcome in the
+// claim file. It returns the line to give, once per session for each.
+func (c *Channel) claim(ctx context.Context, t *target, f *claimFile) string {
+	if p := t.hubProblem(); p != "" {
+		return c.lose(t, f, p)
+	}
+	key, err := msgstore.ReadHubKey(t.b.KeyFile, t.b.Name, t.b.Base)
+	if err != nil {
+		return c.lose(t, f, "key_file")
+	}
+	takeOver := false
+	if f.TakeOverFrom != "" {
+		a := c.call(ctx, t, http.MethodGet, hubPath(t.b.Name, ""), nil)
+		switch {
+		case a.none:
+			return "" // still wanted: the next point reads the holder again
+		case a.old:
+			return c.noChannel(t, f)
+		case a.code != "":
+			return c.lose(t, f, a.code)
+		}
+		var n msgstore.Name
+		if json.Unmarshal(a.body, &n) != nil {
+			return ""
+		}
+		takeOver = n.Holder != "" && n.Holder == f.TakeOverFrom
+	}
+	a := c.call(ctx, t, http.MethodPost, hubPath(t.b.Name, "/claim"), map[string]any{"key": key, "session": f.Session, "take_over": takeOver})
+	switch {
+	case a.none:
+		return ""
+	case a.old:
+		return c.noChannel(t, f)
+	case a.code != "":
+		return c.lose(t, f, a.code)
+	}
+	var n msgstore.Name
+	if json.Unmarshal(a.body, &n) != nil || !strings.HasPrefix(n.Handle, msgstore.HandlePrefix) {
+		return "" // an answer without a handle is no answer: still wanted
+	}
+	f.State, f.Handle, f.TakeOverFrom, f.Lost = stateHeld, n.Handle, "", ""
+	if err := writeClaim(t.claim, f); err != nil {
+		c.log.Warn("hub claim file not written", "name", t.addr())
+		return ""
+	}
+	c.log.Info("hub name claimed", "name", t.addr(), "taken_over", takeOver)
+	return ""
+}
+
+// lose records a claim the hub refused (or one that cannot be sent) and
+// gives its line once.
+func (c *Channel) lose(t *target, f *claimFile, code string) string {
+	f.State, f.Handle, f.TakeOverFrom, f.Lost = stateLost, "", "", code
+	line := ""
+	if !f.said(code) {
+		f.Said = append(f.Said, code)
+		line = lineFor(code, t.addr())
+	}
+	if f.guest {
+		c.log.Info("hub name not claimed", "name", t.addr(), "code", safeCode(code))
+		return line
+	}
+	if err := writeClaim(t.claim, f); err != nil {
+		c.log.Warn("hub claim file not written", "name", t.addr())
+	}
+	c.log.Info("hub name not claimed", "name", t.addr(), "code", safeCode(code))
+	return line
+}
+
+// noChannel records a hub of a release without the hub channel: the
+// session's later points call it no more. The line is given once.
+func (c *Channel) noChannel(t *target, f *claimFile) string {
+	f.NoChannelAt = time.Now().UTC().Format(time.RFC3339)
+	f.State, f.Handle, f.TakeOverFrom = stateLost, "", ""
+	f.Lost = "no_channel"
+	line := ""
+	if !f.said("no_channel") {
+		f.Said = append(f.Said, "no_channel")
+		line = lineFor("no_channel", t.addr())
+	}
+	if !f.guest {
+		writeClaim(t.claim, f)
+	}
+	return line
+}
+
+// end releases the session's claim at its end (C5, R3): it writes ending
+// before it sends, and removes the file only after the hub answered, so
+// a release whose answer was lost leaves a claim the next start may take
+// over.
+func (c *Channel) end(ctx context.Context, t *target, session string) {
+	f, err := readClaim(t.claim)
+	if err != nil || f == nil || f.Session != session {
+		return
+	}
+	if f.State == stateLost {
+		os.Remove(t.claim)
+		return
+	}
+	f.State = stateEnding
+	if writeClaim(t.claim, f) != nil || t.hubProblem() != "" {
+		return
+	}
+	key, err := msgstore.ReadHubKey(t.b.KeyFile, t.b.Name, t.b.Base)
+	if err != nil {
+		return
+	}
+	a := c.call(ctx, t, http.MethodPost, hubPath(t.b.Name, "/release"), map[string]any{"key": key, "session": session})
+	switch {
+	case a.none:
+		return
+	case a.code == "" && !a.old, a.code == "not_holder", a.old:
+		os.Remove(t.claim)
+		c.log.Info("hub name released", "name", t.addr())
+	}
+}
+
+// safeCode is a refusal's code as a log line or a text carries it: one of
+// the hub's identifiers, never its text.
+func safeCode(code string) string {
+	if code == "" || len(code) > 32 {
+		return "refused"
+	}
+	for _, r := range code {
+		if !(r >= 'a' && r <= 'z' || r == '_') {
+			return "refused"
+		}
+	}
+	return code
+}
+
+// lineFor is the one line for a session whose hub name is not claimed, by
+// its cause. It names the commands that help, never a path, a key or a
+// token.
+func lineFor(code, addr string) string {
+	why := ""
+	switch code {
+	case "unreadable":
+		why = fmt.Sprintf("the claim file of %s could not be read, so it was replaced; a claim it recorded is not known", addr)
+		return "aimem: " + why + "."
+	case "binding":
+		why = "this checkout's hub name binding cannot be read: bind it again with `aimem names bind hub:NAME`"
+	case "held":
+		why = fmt.Sprintf("%s is held by another session. If no session should hold it, its owner ends the claim with `aimem names hub key %s` on this machine, and the next start claims it", addr, strings.TrimPrefix(addr, "hub:"))
+	case "not_holder":
+		why = fmt.Sprintf("this session no longer holds %s; the next session start claims it", addr)
+	case "disabled":
+		why = fmt.Sprintf("%s is disabled on the hub; the hub's administrator enables it", addr)
+	case "key", "key_file":
+		why = fmt.Sprintf("the key of %s is refused or its key file cannot be used: its owner sets a new one with `aimem names hub key %s`", addr, strings.TrimPrefix(addr, "hub:"))
+	case "not_found":
+		why = fmt.Sprintf("%s is not registered on the hub for this machine's hub user", addr)
+	case "credential_refused":
+		why = "the hub user token stored for this hub is refused: store a valid one with `aimem hub task-token`"
+	case "token_missing":
+		why = "no hub user token is stored for the bound hub: store one with `aimem hub task-token`"
+	case "hub_entry":
+		why = "the hub this checkout is bound to is no longer configured (`aimem hub list`): bind the checkout again with `aimem names bind hub:NAME`"
+	case "hub_moved":
+		why = "the bound hub's entry now names another address: bind the checkout again with `aimem names bind hub:NAME`"
+	case "tls_required":
+		why = "the hub's address must be an https URL the hub itself serves (`aimem hub list`)"
+	case "hub_trust":
+		why = "the CA file or pin of the bound hub's entry cannot be loaded (`aimem hub list` shows each entry's trust)"
+	case "no_channel":
+		why = "this hub's release has no hub channel: its administrator upgrades it"
+	default:
+		why = fmt.Sprintf("the hub refused the claim of %s (%s)", addr, safeCode(code))
+	}
+	return "aimem: this session gets no messages through the hub: " + why + "."
+}

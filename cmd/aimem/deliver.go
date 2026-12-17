@@ -17,6 +17,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
 	"aimem/internal/adapter"
@@ -124,7 +125,9 @@ func runDeliver(env deliverEnv) error {
 		env.dir = in.Cwd
 	}
 	if in.Event == "SessionEnd" {
+		hub := hubAtPoint(env, in.Session, hubPointEnd, env.releaseBy)
 		releaseAtEnd(env, in.Session)
+		<-hub
 		return nil
 	}
 	// The clients whose waiter reads the turn: Claude Code, the only one
@@ -144,7 +147,16 @@ func runDeliver(env deliverEnv) error {
 	if point != msgstore.PointStop && (in.AimemPoint == msgstore.TurnPrompt || in.AimemPoint == msgstore.TurnContext) {
 		turn = in.AimemPoint
 	}
+	hub := hubAtPoint(env, in.Session, point, env.deadline.Add(-deliverMargin))
 	text, refuse, asked := deliverText(env, in.Session, point, turn, turnMark(in, point, marks))
+	if line := <-hub; line != "" && point != msgstore.PointStop {
+		// The hub channel's line after the local delivery; none at the end
+		// of a turn, where any text would refuse the stop.
+		if text != "" {
+			text += "\n\n"
+		}
+		text += line
+	}
 	blocked := point == msgstore.PointStop && text != "" && refuse
 	if marks {
 		// Before the hook answers: when the asking began, and at a refused
@@ -166,6 +178,60 @@ func runDeliver(env deliverEnv) error {
 			"additionalContext": text,
 		},
 	})
+}
+
+// hubPointEnd is the hub channel's point at a session's end.
+const hubPointEnd = "end"
+
+// hubAtPoint asks the local service's hub channel at a point of the
+// session, when the checkout is bound to a hub name: it claims the name at
+// the start, completes a claim that got no answer at a later point, and
+// releases it at the end. The service reads the binding, the key and the
+// token; the hook names only the checkout and the session. The channel
+// gives the one line to print, or none; it is closed by `by` at the latest.
+func hubAtPoint(env deliverEnv, session, point string, by time.Time) <-chan string {
+	out := make(chan string, 1)
+	dir, err := filepath.Abs(env.dir)
+	if err != nil || msgstore.ValidSession(session) != nil {
+		out <- ""
+		return out
+	}
+	if b, err := msgstore.FindHubBinding(env.root, dir); err == nil && b == nil {
+		out <- "" // no hub name here: nothing to ask
+		return out
+	}
+	req := map[string]any{"checkout": dir, "session": session, "deadline": by.UTC().Format(time.RFC3339Nano)}
+	if point == msgstore.PointStart && env.client != nil {
+		if p, ok := env.client(); ok {
+			req["pid"] = p.PID
+		}
+	}
+	done := make(chan string, 1)
+	go func() {
+		code, data, err := env.call(http.MethodPost, "/v1/hub-channel/points/"+point, req)
+		var a struct {
+			Line string `json:"line"`
+		}
+		if err != nil || code != http.StatusOK || json.Unmarshal(data, &a) != nil {
+			done <- "" // an older service, or none running: nothing
+			return
+		}
+		done <- a.Line
+	}()
+	go func() {
+		wait := time.Until(by)
+		if wait <= 0 {
+			out <- ""
+			return
+		}
+		select {
+		case l := <-done:
+			out <- l
+		case <-time.After(wait):
+			out <- ""
+		}
+	}()
+	return out
 }
 
 // turnMark is what a delivery point says of the session's turn, for the

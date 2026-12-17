@@ -64,6 +64,8 @@ type Server struct {
 	accessClosed bool
 	// msgDB is the messages store (names.go), opened on first use by a
 	// local-only route.
+	// hub is the hub channel, which cmd/aimem gives (WithHubChannel).
+	hub       HubChannel
 	msgMu     sync.Mutex
 	msgDB     *msgstore.Store
 	msgClosed bool

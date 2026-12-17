@@ -34,6 +34,7 @@ func (s *Server) localRoutes() []Route {
 		{"GET", "/v1/names/{name}/events", s.nameEvents, false},
 	}
 	routes = append(routes, s.wakeRoutes()...)
+	routes = append(routes, s.hubChannelRoutes()...)
 	return append(routes, s.conversationRoutes()...)
 }
 
@@ -93,6 +94,9 @@ func (s *Server) nameError(w http.ResponseWriter, err error) {
 		"not_holder": http.StatusForbidden, "not_admitted": http.StatusForbidden, "undeliverable": http.StatusUnprocessableEntity,
 		"on_hold": http.StatusConflict, "bound": http.StatusTooManyRequests,
 		"other_key": http.StatusConflict,
+		"unbound":   http.StatusConflict, "busy": http.StatusConflict, "hub_unavailable": http.StatusServiceUnavailable,
+		"no_channel": http.StatusBadGateway, "credential_refused": http.StatusForbidden, "tls_required": http.StatusForbidden,
+		"hub_trust": http.StatusForbidden,
 	}[r.Kind]
 	if code == 0 {
 		code = http.StatusBadRequest

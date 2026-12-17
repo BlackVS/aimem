@@ -1840,12 +1840,13 @@ counts as running.
 ## Hub names
 
 A hub keeps its own registry of names, for the hub channel between
-machines. This release has the registry, the claim and the hub's
-conversations ("Hub conversations" below); a session's claim at its
-start, its fetch at the delivery points and the routing of `send` and
-`find` through the hub (the client's part), and the rights between owners
-come in later releases. A hub name is owned by a **hub user**, and it is
-written `hub:NAME`.
+machines. This release has the registry, the claim, the hub's
+conversations ("Hub conversations" below), and a session's claim of its
+checkout's hub name with `send` and `find` through the hub ("A session on
+a hub name" below). The fetch at the delivery points, so that messages
+arrive by themselves, and the rights between owners come in later
+releases. A hub name is owned by a **hub user**, and it is written
+`hub:NAME`.
 
 Who does what:
 
@@ -1865,9 +1866,11 @@ Who does what:
 
 A hub user sees and changes only the names they own; another user's name
 gets the same answer as a name nobody registered. Every route answers
-over the hub's TLS listener only: a plain listener and the unix socket
-refuse it with `tls_required`. A read-only or project-scoped token, a
-peer credential and a writer token are refused.
+over a TLS connection that the hub itself accepts: a plain listener and
+the unix socket refuse it with `tls_required`. A proxy that ends TLS and
+forwards plain HTTP to the hub is therefore refused; a proxy that opens
+its own TLS connection to the hub's TLS listener is not. A read-only or
+project-scoped token, a peer credential and a writer token are refused.
 
 The administrator's commands take the hub's TLS URL and the admin
 credential's file, as `aimem identity` does:
@@ -2052,6 +2055,91 @@ say so, once:
 
     aimem: this hub's release has no hub conversations: upgrade the hub to a release with them
 
+## A session on a hub name
+
+A checkout bound to a hub name has its sessions claim that name on the
+hub, and send and find messages through it. The machine's local service
+makes every call to the hub: it alone reads the owner's hub user token,
+the name's key file and the claim's handle, and none of the three is in
+a hook's output, a tool's answer or the service's log. **Messages do not
+yet arrive by themselves**: a session reads them with the tool `find`.
+Their delivery at a session's start, prompt and end of a turn comes in a
+later release.
+
+The operator's steps, from a hub name to a message sent and found. The
+first two are the administrator's, on any machine; the rest run on the
+agent's machine, whose hub entry has the owner's hub user token:
+
+    aimem names hub register w1 --owner pilot-worker --client claude-code --role "the worker" --hub https://hub.example.test:8443 --admin-token-file admin.token
+    aimem names hub register w2 --owner pilot-worker --client claude-code --role "the reviewer" --hub https://hub.example.test:8443 --admin-token-file admin.token
+    aimem hub task-token hub1 --token-file user.token
+    aimem names hub key w1
+    aimem names bind hub:w1
+
+`aimem names bind hub:NAME [--hub HUB] [--key-file PATH] [--dir DIR]`
+binds the checkout to the hub name on the configured hub `HUB` (the
+default hub when not given); the key file is the one `aimem names hub key`
+wrote unless `--key-file` names another. The binding is a file of its own
+beside the local one, `<state root>/names/bindings/<digest>.hub.json`,
+readable by its owner only; an aimem without the hub channel never reads
+it. One checkout may have a local name and a hub name, but not the same
+name in both. `aimem names unbind hub:NAME` removes the binding.
+
+Then a session in the checkout:
+
+- **At its start** the service claims the name on the hub. When an
+  earlier session of the checkout still holds it, the service takes the
+  claim over only when that session's client process is gone or its end
+  began, and the hub says that session is still the holder. Otherwise the
+  session is told once that the name is held, and how its owner ends the
+  claim: `aimem names hub key NAME` sets a new key, which ends the claim
+  and every claim made with the old key, and the next start claims it.
+  The session that holds the name keeps it: a start that is refused
+  changes nothing of its claim.
+- **A claim that got no answer** (the hub did not answer within two
+  seconds, or less when the hook's own time is shorter) is completed at
+  the session's next prompt or end of a turn. A claim the hub refused is
+  claimed again only by a session's start, so two sessions never take the
+  name from each other in turns.
+- **At its end** (Claude Code's `SessionEnd`) the service releases the
+  claim. A release without an answer leaves the claim, and the next start
+  takes it over as above.
+- The tool **`send`** with `hub:` addresses (`to: ["hub:w2"]`, or
+  `conversation: "hub:c4"`) goes through the hub, under the hub name. One
+  call goes through one channel. An address without a registry stays
+  local, as before.
+- The tool **`find`** with a `hub:` address reads the hub's
+  conversations. Without an address, in a checkout with both a local and
+  a hub name, it answers in two groups, the machine's and then the hub's,
+  each with its own next page; when the hub does not answer, the local
+  group still comes, with a line that says so. A call of a session that
+  holds no claim is refused with its reason each time.
+
+The lines a session is given, each once per session, name the command
+that helps: a name held by another session, disabled, not registered for
+this hub user, a key refused, the stored hub user token refused or
+missing, a hub address that is not an https URL the hub serves, a hub
+entry whose CA file or pin cannot be loaded, a hub
+entry removed or moved, and a hub of a release without the hub channel,
+which the session's later points then do not ask again. Any other refusal
+is named by its code, never by the hub's text.
+
+The service keeps the claim in `<state root>/names/hub/HUB-ID/NAME.claim`,
+beside the name's default key file and readable by its owner only: the
+session, its client process, the handle, the state (held, wanted, lost or
+ending), the lines already given, and the fields the delivery's fetch
+uses in a later release. A file that cannot be read is replaced at the
+next start, which says so once.
+
+Codex runs no delivery hook at a session's end, so a Codex session does
+not release its hub name: a later Codex session takes it over only once
+the earlier one's client process is gone, as with a local name.
+
+The local routes are `POST /v1/hub-channel/points/{point}`, <!-- doc-check: skip -->
+`/v1/hub-channel/messages` and `/v1/hub-channel/messages/find`, on the <!-- doc-check: skip -->
+local socket only. A request names the checkout and the session, never a
+name or a key file: the service reads the checkout's binding itself.
+
 ## Not yet
 
 - The status `expired`, and a search for it: it comes with `reply_by`
@@ -2064,7 +2152,6 @@ say so, once:
 - The rest of the flood control: repeated texts, a bound on
   `reply_required` per recipient and on the recipients of a wide `all`,
   a hold of a sender's name, and the hub checking the bounds again.
-- A session's claim of its hub name at its start, its fetch at the
-  delivery points and the routing of `send` and `find` through the hub
-  (the client's part), waking through the hub, rights between owners, and
-  names shared with an aicrew team.
+- The fetch of a hub name's messages at the delivery points, so that
+  they arrive by themselves, waking through the hub, rights between
+  owners, and names shared with an aicrew team.

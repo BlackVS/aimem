@@ -1,0 +1,146 @@
+package mcp
+
+import (
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"aimem/internal/msgstore"
+	"aimem/internal/server"
+	"aimem/internal/store"
+)
+
+// hubChannelFake stands for the service's hub channel: it records what the
+// facade's calls reach it with, and answers a hub message.
+type hubChannelFake struct {
+	mu       sync.Mutex
+	sends    []msgstore.SendRequest
+	finds    []msgstore.FindRequest
+	checkout string
+	session  string
+}
+
+func (f *hubChannelFake) Point(string, string, int64, string, time.Time) string { return "" }
+
+func (f *hubChannelFake) Send(checkout, session string, req msgstore.SendRequest) (msgstore.Message, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sends = append(f.sends, req)
+	f.checkout, f.session = checkout, session
+	return msgstore.Message{Address: "hub:c4#1", Conversation: "hub:c4", Seq: 1, From: "w1",
+		Recipients: []msgstore.Recipient{{Name: "w2", Status: "pending"}}}, nil
+}
+
+func (f *hubChannelFake) Find(checkout, session string, req msgstore.FindRequest) (msgstore.Thread, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.finds = append(f.finds, req)
+	f.checkout, f.session = checkout, session
+	return msgstore.Thread{Search: true, Messages: []msgstore.Message{{Address: "hub:c4#1", Conversation: "hub:c4", Seq: 1, From: "w2", Subject: "hi", At: "2026-12-17T10:00:00Z"}}}, nil
+}
+
+// newHubMessaging is newMessaging with the service's hub channel faked.
+func newHubMessaging(t *testing.T) (*messaging, *hubChannelFake) {
+	t.Helper()
+	root := t.TempDir()
+	reg, err := store.NewRegistry(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := &hubChannelFake{}
+	svc := server.New(reg, slog.New(slog.NewTextHandler(new(strings.Builder), nil))).WithHubChannel(fake)
+	hs := httptest.NewServer(svc.LocalHandler())
+	t.Cleanup(func() { hs.Close(); svc.Close(); reg.Close() })
+	api := hs.Client()
+	api.Transport = &rewriteHost{to: hs.URL[len("http://"):], rt: http.DefaultTransport}
+	return &messaging{t: t, root: root, url: hs.URL, api: api}, fake
+}
+
+// hubAgent is a facade of a checkout bound to the hub name w1, its
+// session's id in CLAUDE_CODE_SESSION_ID; with local, also to a local name.
+func (m *messaging) hubAgent(local bool) *srv {
+	m.t.Helper()
+	env := map[string]string{"CLAUDE_CODE_SESSION_ID": "s-hub"}
+	if local {
+		m.register("arch", "claude-code")
+		m.claim("arch", "s-hub", false)
+		env[msgstore.NameEnv] = "arch"
+	}
+	s := m.agent(env)
+	if _, _, err := msgstore.SaveHubBinding(m.root, s.local.dir, msgstore.HubBinding{Hub: "h1", Base: "https://hub.example:8443",
+		Name: "w1", KeyFile: filepath.Join(m.t.TempDir(), "w1.key"), Client: "claude-code"}); err != nil {
+		m.t.Fatal(err)
+	}
+	return s
+}
+
+func TestHubMessageTools(t *testing.T) {
+	t.Run("a hub binding alone lists the tools and routes hub addresses", func(t *testing.T) {
+		m, fake := newHubMessaging(t)
+		s := m.hubAgent(false)
+		if l := listed(t, s); !l["send"] || !l["find"] {
+			t.Fatal("a session of a hub-bound checkout lists neither send nor find")
+		}
+		text, isErr := call(t, s, "send", map[string]any{"to": []string{"hub:w2"}, "subject": "hi", "text": "t", "idempotency_key": "k"})
+		if isErr || !strings.Contains(text, "sent hub:c4#1 from hub:w1") || !strings.Contains(text, "hub:w2 pending") {
+			t.Fatalf("send: %v %s", isErr, text)
+		}
+		if abs, _ := filepath.Abs(s.local.dir); fake.checkout != abs || fake.session != "s-hub" || fake.sends[0].To[0] != "hub:w2" {
+			t.Fatalf("the service got %q %q %+v", fake.checkout, fake.session, fake.sends)
+		}
+		text, isErr = call(t, s, "find", map[string]any{"status": "unread"})
+		if isErr || !strings.Contains(text, "hub:c4#1 from hub:w2") || strings.Contains(text, "local:") {
+			t.Fatalf("find: %v %s", isErr, text)
+		}
+		// R6: an address without a registry is local, and refused here
+		// with the hint.
+		text, isErr = call(t, s, "find", map[string]any{"message": "c4#1"})
+		if !isErr || !strings.Contains(text, "write a hub address") {
+			t.Fatalf("a bare address under a hub binding alone: %v %s", isErr, text)
+		}
+		text, isErr = call(t, s, "send", map[string]any{"to": []string{"local:w2"}, "subject": "hi", "text": "t", "idempotency_key": "k2"})
+		if !isErr || !strings.Contains(text, "write a hub address") {
+			t.Fatalf("a local send under a hub binding alone: %v %s", isErr, text)
+		}
+	})
+	t.Run("both bindings: two groups; a bare address stays local", func(t *testing.T) {
+		m, fake := newHubMessaging(t)
+		s := m.hubAgent(true)
+		text, isErr := call(t, s, "find", map[string]any{"status": "unread"})
+		if isErr || !strings.Contains(text, "Messages on this machine:") || !strings.Contains(text, "Messages through the hub:") {
+			t.Fatalf("find over both: %v %s", isErr, text)
+		}
+		n := len(fake.finds)
+		if text, isErr = call(t, s, "find", map[string]any{"conversation": "c1", "seq": 1}); len(fake.finds) != n {
+			t.Fatalf("a bare address went to the hub: %v %s", isErr, text)
+		}
+		call(t, s, "find", map[string]any{"message": "hub:c4#1"})
+		if len(fake.finds) != n+1 {
+			t.Fatal("a hub address did not go to the hub")
+		}
+	})
+	t.Run("one call, one channel; no service field is an argument", func(t *testing.T) {
+		m, _ := newHubMessaging(t)
+		s := m.hubAgent(true)
+		if text, isErr := call(t, s, "send", map[string]any{"to": []string{"hub:w2", "local:arch"}, "subject": "x", "text": "y", "idempotency_key": "k"}); !isErr || !strings.Contains(text, "one channel") {
+			t.Fatalf("%v %s", isErr, text)
+		}
+		for _, k := range []string{"checkout", "handle", "session", "name"} {
+			if text, isErr := call(t, s, "find", map[string]any{k: "x"}); !isErr || !strings.Contains(text, "is not an argument") {
+				t.Fatalf("%s: %v %s", k, isErr, text)
+			}
+		}
+	})
+	t.Run("without a hub binding a hub address is refused", func(t *testing.T) {
+		m, _ := newHubMessaging(t)
+		s := m.named("arch")
+		if text, isErr := call(t, s, "find", map[string]any{"message": "hub:c4#1"}); !isErr || !strings.Contains(text, "bound to no hub name") {
+			t.Fatalf("%v %s", isErr, text)
+		}
+	})
+}
