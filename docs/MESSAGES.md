@@ -1984,6 +1984,12 @@ In this release the names of a hub conversation belong to one hub user:
   and stores nothing. A conversation of another hub user answers as one
   that does not exist, in a send, a read, a thread and a search.
 - A disabled name of the owner is `undeliverable`, as locally.
+- The numbers of conversations run over all hub users. From the gaps
+  between the numbers of its own conversations a hub user can tell that
+  other hub users have conversations, and about how many, and nothing
+  else: whose they are, their names and their messages stay undisclosed,
+  and a number that is not the user's own answers as one that does not
+  exist.
 
 The hub's administrator reads the conversations and their holds, admits
 and removes a name, and releases a held conversation. A hub user's token

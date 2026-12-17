@@ -198,7 +198,11 @@ removed. To a sender a name of another owner is a name that is not registered, m
 as locally, and a conversation of another owner answers as one that does not exist. The admission is
 the hub administrator's, as the release of a hold is (section 6): a name of another owner is refused,
 and an admission, a removal and a release record the administrator's credential, not the local
-operator.
+operator. The numbers of conversations run over all owners of a hub, an exception the owner of the
+project accepted on 2026-12-17: from the gaps between the numbers of its own conversations a hub user
+can tell that other owners have conversations, and about how many, and nothing else. Whose they are,
+their names and their messages stay undisclosed, and a number that is not the user's own answers as
+one that does not exist.
 
 ### 4.3 Message
 
