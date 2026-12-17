@@ -103,13 +103,28 @@ const messageBodyLimit = 256 << 10
 // decodeAgent reads an agent's request: the name and session it acts as,
 // and the request itself into v. A field in reserved is refused by name.
 func decodeAgent(w http.ResponseWriter, r *http.Request, v any, reserved []string) (name, session string, err error) {
+	as, err := decodeCall(w, r, v, reserved, "name", "session")
+	if err != nil {
+		return "", "", err
+	}
+	n, err := msgstore.ParseAddress(as["name"])
+	if err != nil {
+		return "", "", err
+	}
+	return n, as["session"], nil
+}
+
+// decodeCall reads an agent's request: the string fields named in as, taken
+// out of the body, and the rest into v. A field in reserved is refused by
+// name. No refusal repeats a value: a field's name, or its type, only.
+func decodeCall(w http.ResponseWriter, r *http.Request, v any, reserved []string, as ...string) (map[string]string, error) {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, messageBodyLimit))
 	if err != nil {
-		return "", "", &msgstore.Refusal{Kind: "invalid", Reason: "the request body is too large or unreadable"}
+		return nil, &msgstore.Refusal{Kind: "invalid", Reason: "the request body is too large or unreadable"}
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
-		return "", "", &msgstore.Refusal{Kind: "invalid", Reason: "the request body is not a JSON object"}
+		return nil, &msgstore.Refusal{Kind: "invalid", Reason: "the request body is not a JSON object"}
 	}
 	var set []string
 	for k := range fields {
@@ -119,16 +134,15 @@ func decodeAgent(w http.ResponseWriter, r *http.Request, v any, reserved []strin
 	}
 	if len(set) > 0 {
 		slices.Sort(set)
-		return "", "", &msgstore.Refusal{Kind: "invalid", Reason: "the service sets " + strings.Join(set, ", ") + "; a sender never gives it"}
+		return nil, &msgstore.Refusal{Kind: "invalid", Reason: "the service sets " + strings.Join(set, ", ") + "; a sender never gives it"}
 	}
-	var as struct {
-		Name    string `json:"name"`
-		Session string `json:"session"`
+	out := make(map[string]string, len(as))
+	for _, k := range as {
+		var val string
+		json.Unmarshal(fields[k], &val)
+		out[k] = val
+		delete(fields, k)
 	}
-	json.Unmarshal(fields["name"], &as.Name)
-	json.Unmarshal(fields["session"], &as.Session)
-	delete(fields, "name")
-	delete(fields, "session")
 	rest, _ := json.Marshal(fields)
 	dec := json.NewDecoder(bytes.NewReader(rest))
 	dec.DisallowUnknownFields()
@@ -150,13 +164,9 @@ func decodeAgent(w http.ResponseWriter, r *http.Request, v any, reserved []strin
 			}
 			msg = "json: unknown field " + msgstore.Quote(f)
 		}
-		return "", "", &msgstore.Refusal{Kind: "invalid", Reason: "the request is not valid: " + msg}
+		return nil, &msgstore.Refusal{Kind: "invalid", Reason: "the request is not valid: " + msg}
 	}
-	n, err := msgstore.ParseAddress(as.Name)
-	if err != nil {
-		return "", "", err
-	}
-	return n, as.Session, nil
+	return out, nil
 }
 
 func (s *Server) listConversations(w http.ResponseWriter, r *http.Request) {

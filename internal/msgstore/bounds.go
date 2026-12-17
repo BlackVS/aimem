@@ -306,6 +306,15 @@ WHERE conv = ? AND seq = (SELECT seq FROM messages WHERE conv = ? AND sender = ?
 	return out, err
 }
 
+// HubReleaseHold is Release on the hub, the administrator's (the server's
+// rule), recorded with the administrator's credential.
+func (s *Store) HubReleaseHold(addr string, by HubActor) (Hold, error) {
+	if err := s.hubOnly(); err != nil {
+		return Hold{}, err
+	}
+	return s.Release(addr, by.record())
+}
+
 // Held is every conversation on hold now, the oldest hold first.
 func (s *Store) Held() ([]Hold, error) {
 	out := []Hold{}

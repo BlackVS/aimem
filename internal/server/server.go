@@ -208,7 +208,7 @@ func (rt Route) Ordinary() bool { return ordinaryRoutes[rt.Method+" "+rt.Pattern
 // available to writer tokens. The unauthenticated pages are exempted
 // from auth in authWrapper via publicGETs, not here.
 func (s *Server) Routes() []Route {
-	return append(s.baseRoutes(), s.hubNameRoutes()...)
+	return append(append(s.baseRoutes(), s.hubNameRoutes()...), s.hubMessageRoutes()...)
 }
 
 // baseRoutes is the route table before the hub's registry of hub names.

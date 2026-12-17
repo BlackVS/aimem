@@ -50,6 +50,21 @@ currently 29); a binary refuses a database newer than it understands.
   messages without marking them. The routes that use it come in part H2b,
   in the same release; the local service's texts and behaviour do not
   change.
+- **Hub conversations** (part H2b). A session that holds a hub name
+  sends, fetches and finds messages through the hub over TLS
+  (`POST /v1/hub/messages`, `/v1/hub/messages/deliver`,
+  `/v1/hub/messages/find`) with its owner's token, its session and its
+  claim's handle, in conversations `hub:cN` with the local service's
+  rules: admission by name, the recipients' statuses, the idempotency key
+  and the bounds with their hold. In this release a conversation's names
+  belong to one hub user: another user's name is a name that is not
+  registered, and another user's conversation one that does not exist.
+  The hub's administrator lists the conversations and the holds, admits
+  and removes a name and releases a held conversation (`aimem
+  conversations hub list|show|add|remove|held|release`, with `--hub` and
+  `--admin-token-file`), recorded with the administrator's credential. A
+  session's claim and fetch through the hub on the agent's machine come
+  in part H3 (docs/MESSAGES.md, "Hub conversations").
 
 ### Upgrade notes
 

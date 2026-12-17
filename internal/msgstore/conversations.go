@@ -396,6 +396,17 @@ func openConversation(tx *sql.Tx, reg Reg, addr, name string) (int64, admission,
 	} else if err != nil {
 		return 0, admission{}, err
 	}
+	if reg == HubReg {
+		// On the hub a conversation of another owner answers as one that
+		// does not exist, byte for byte.
+		same, err := sameOwner(tx, reg, num, name)
+		if err != nil {
+			return 0, admission{}, err
+		}
+		if !same {
+			return 0, admission{}, refuse("not_found", "no conversation %s", reg.Conv(num))
+		}
+	}
 	a, err := admissionOf(tx, num, name)
 	if err != nil {
 		return 0, admission{}, err
@@ -404,6 +415,29 @@ func openConversation(tx *sql.Tx, reg Reg, addr, name string) (int64, admission,
 		return 0, admission{}, refuse("not_admitted", "%s is not a participant of %s; %s", reg.Name(name), reg.Conv(num), reg.addHint())
 	}
 	return num, a, nil
+}
+
+// convOwner is the owner of a conversation: the owner of the name that
+// created it by a send. No statement deletes a name or changes its owner,
+// so it stays the conversation's owner, also when every name was removed.
+func convOwner(q querier, reg Reg, conv int64) (string, error) {
+	var owner string
+	err := q.QueryRow(`SELECT n.owner FROM conversations c JOIN names n ON n.name = c.creator AND n.registry = ? WHERE c.num = ?`, string(reg), conv).Scan(&owner)
+	return owner, err
+}
+
+// sameOwner reports whether name belongs to the owner of the conversation.
+func sameOwner(q querier, reg Reg, conv int64, name string) (bool, error) {
+	owner, err := convOwner(q, reg, conv)
+	if err != nil {
+		return false, err
+	}
+	var one int
+	err = q.QueryRow(`SELECT 1 FROM names WHERE name = ? AND registry = ? AND owner = ?`, name, string(reg), owner).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func admit(tx *sql.Tx, conv int64, name, action string, fromSeq int64, actor, at string) error {
@@ -537,9 +571,22 @@ func (s *Store) send(from string, h holder, req SendRequest) (Message, error) {
 		var rcpts []rcpt
 		var admitNew []string
 		reached := 0
+		fromOwner := ""
+		if s.registry == RegistryHub {
+			f, err := s.get(tx, from)
+			if err != nil {
+				return err
+			}
+			fromOwner = f.Owner
+		}
 		for _, n := range names {
 			r := rcpt{name: n, status: "accepted"}
 			nm, err := s.get(tx, n)
+			if err == nil && s.registry == RegistryHub && nm.Owner != fromOwner {
+				// On the hub a name of another owner is one that is not
+				// registered, in a new conversation and in an existing one.
+				err = refuse("not_found", "no name %s is registered", n)
+			}
 			var ref *Refusal
 			switch {
 			case errors.As(err, &ref):
@@ -1072,6 +1119,21 @@ func (s *Store) ShowConversation(addr string) (Conversation, error) {
 // Admit adds a registered name to a conversation, the operator's command.
 // With history it reads from the first message; without, from the next.
 func (s *Store) Admit(addr, name string, history bool) (Conversation, error) {
+	return s.admitName(addr, name, history, Operator)
+}
+
+// HubAdmit is Admit on the hub, the administrator's (the server's rule),
+// recorded with the administrator's credential. A name of another owner
+// than the conversation's is refused, naming the reason: only the
+// administrator reaches it, so the reason discloses nothing.
+func (s *Store) HubAdmit(addr, name string, history bool, by HubActor) (Conversation, error) {
+	if err := s.hubOnly(); err != nil {
+		return Conversation{}, err
+	}
+	return s.admitName(addr, name, history, by.record())
+}
+
+func (s *Store) admitName(addr, name string, history bool, actor string) (Conversation, error) {
 	num, err := s.reg.ParseConv(addr)
 	if err != nil {
 		return Conversation{}, err
@@ -1088,6 +1150,15 @@ func (s *Store) Admit(addr, name string, history bool) (Conversation, error) {
 		if _, err := s.get(tx, name); err != nil {
 			return err
 		}
+		if s.registry == RegistryHub {
+			same, err := sameOwner(tx, s.reg, num, name)
+			if err != nil {
+				return err
+			}
+			if !same {
+				return refuse("invalid", "the name %s belongs to another owner than %s's; in this release the names of a hub conversation belong to one hub user", s.reg.Name(name), c.Address)
+			}
+		}
 		a, err := admissionOf(tx, num, name)
 		if err != nil {
 			return err
@@ -1099,7 +1170,7 @@ func (s *Store) Admit(addr, name string, history bool) (Conversation, error) {
 		if history {
 			from = 1
 		}
-		if err := admit(tx, num, name, "added", from, Operator, s.now()); err != nil {
+		if err := admit(tx, num, name, "added", from, actor, s.now()); err != nil {
 			return err
 		}
 		out, err = s.conversation(tx, num, true)
@@ -1111,6 +1182,19 @@ func (s *Store) Admit(addr, name string, history bool) (Conversation, error) {
 // Remove takes a name out of a conversation, the operator's command. The
 // name is refused both the send and the read at its next call.
 func (s *Store) Remove(addr, name string) (Conversation, error) {
+	return s.removeName(addr, name, Operator)
+}
+
+// HubRemove is Remove on the hub, the administrator's (the server's rule),
+// recorded with the administrator's credential.
+func (s *Store) HubRemove(addr, name string, by HubActor) (Conversation, error) {
+	if err := s.hubOnly(); err != nil {
+		return Conversation{}, err
+	}
+	return s.removeName(addr, name, by.record())
+}
+
+func (s *Store) removeName(addr, name, actor string) (Conversation, error) {
 	num, err := s.reg.ParseConv(addr)
 	if err != nil {
 		return Conversation{}, err
@@ -1131,7 +1215,7 @@ func (s *Store) Remove(addr, name string) (Conversation, error) {
 		if !a.admitted {
 			return refuse("not_found", "%s is not a participant of %s", s.reg.Name(name), c.Address)
 		}
-		if err := admit(tx, num, name, "removed", a.fromSeq, Operator, s.now()); err != nil {
+		if err := admit(tx, num, name, "removed", a.fromSeq, actor, s.now()); err != nil {
 			return err
 		}
 		out, err = s.conversation(tx, num, true)

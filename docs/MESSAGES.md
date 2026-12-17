@@ -1840,10 +1840,12 @@ counts as running.
 ## Hub names
 
 A hub keeps its own registry of names, for the hub channel between
-machines. This release has the registry and the claim; conversations
-through the hub, a session's claim at its start and the rights between
-owners come in later releases. A hub name is owned by a **hub user**, and
-it is written `hub:NAME`.
+machines. This release has the registry, the claim and the hub's
+conversations ("Hub conversations" below); a session's claim at its
+start, its fetch at the delivery points and the routing of `send` and
+`find` through the hub (the client's part), and the rights between owners
+come in later releases. A hub name is owned by a **hub user**, and it is
+written `hub:NAME`.
 
 Who does what:
 
@@ -1961,6 +1963,69 @@ once, and change nothing:
 
     aimem: this hub's release has no hub names: upgrade the hub to a release with the hub channel
 
+## Hub conversations
+
+A session that holds a hub name sends, fetches and finds messages through
+the hub, in conversations `hub:cN` kept in the hub's `messages/hub.db`.
+The hub uses the message store and the rules of the local service:
+admission by name, the recipients' statuses, the idempotency key, the
+repeat at the end of a turn, and the bounds with their hold. Each call
+carries the owner's token, the session id and the claim's handle; a
+session that does not prove the live claim with them gets one answer,
+`not_holder`, which does not say why. The administrator's credential is
+not a session and is refused these calls (`owner_only`).
+
+In this release the names of a hub conversation belong to one hub user:
+
+- A conversation belongs to the owner of the name that started it.
+- A name of another hub user is, for a sender, a name that is not
+  registered: the recipient is marked `undeliverable` with the reason "no
+  name N is registered", and a send that reaches no recipient is refused
+  and stores nothing. A conversation of another hub user answers as one
+  that does not exist, in a send, a read, a thread and a search.
+- A disabled name of the owner is `undeliverable`, as locally.
+
+The hub's administrator reads the conversations and their holds, admits
+and removes a name, and releases a held conversation. A hub user's token
+is refused these routes (`admin_only`) before anything is read, so it
+learns nothing of a conversation. An admission, a removal and a release
+are recorded with the administrator's credential (`admin LABEL`), not as
+the local operator. A name of another hub user than the conversation's is
+refused at its admission, with that reason. The commands take the hub's
+TLS URL and the admin credential's file, as `aimem names hub` does:
+
+    aimem conversations hub list --hub https://hub.example.test:8443 --admin-token-file admin.token
+    aimem conversations hub show hub:c1 --hub https://hub.example.test:8443 --admin-token-file admin.token
+    aimem conversations hub add hub:c1 hub:w3 --with-history --hub https://hub.example.test:8443 --admin-token-file admin.token
+    aimem conversations hub remove hub:c1 hub:w3 --hub https://hub.example.test:8443 --admin-token-file admin.token
+    aimem conversations hub held --hub https://hub.example.test:8443 --admin-token-file admin.token
+    aimem conversations hub release hub:c1 --hub https://hub.example.test:8443 --admin-token-file admin.token
+
+None of them prints a message's text. The bounds are the local service's
+start values, counted on the hub's messages only. When
+a send reaches one, the conversation is held, and the refusal and the
+notice name `aimem conversations hub release`. Only the administrator
+releases a hub conversation; the count that held it starts again from
+the release, and each name whose send the hold refused, and that is
+still a participant, is sent the hub's notice of the release, which its
+session reads at its next fetch. A conversation that is not held is
+refused as "not held", and the first release's record stands.
+
+The routes are `POST /v1/hub/messages`, `/v1/hub/messages/deliver` and
+`/v1/hub/messages/find` for a session, and `/v1/hub/conversations`,
+`/v1/hub/conversations/{conv}`, its `participants` and `release`, and
+`/v1/hub/holds` for the administrator (the API reference,
+`internal/server/openapi.json`). Like the hub names' routes, they answer
+over the hub's TLS listener only. A hub that never registered a hub name
+answers them as for a name or a conversation that is not there, and
+creates nothing. The hub's log names a message by its address and its
+sender, never its text or a handle.
+
+A hub of an older release has no hub conversations. The commands then
+say so, once:
+
+    aimem: this hub's release has no hub conversations: upgrade the hub to a release with them
+
 ## Not yet
 
 - The status `expired`, and a search for it: it comes with `reply_by`
@@ -1973,5 +2038,7 @@ once, and change nothing:
 - The rest of the flood control: repeated texts, a bound on
   `reply_required` per recipient and on the recipients of a wide `all`,
   a hold of a sender's name, and the hub checking the bounds again.
-- Conversations through the hub, a session's claim of its hub name at its
-  start, rights between owners, and names shared with an aicrew team.
+- A session's claim of its hub name at its start, its fetch at the
+  delivery points and the routing of `send` and `find` through the hub
+  (the client's part), waking through the hub, rights between owners, and
+  names shared with an aicrew team.

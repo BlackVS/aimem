@@ -43,6 +43,8 @@ operator's. They never print a message's text.
   release CONV            end a conversation's hold; the count that held
                           it starts again from now. A loop that goes on can
                           be held again, at the same or another bound
+  hub <command>           a hub's conversations over TLS: the hub
+                          administrator's (aimem conversations hub help)
 `
 
 func conversationsCmd(args []string) error {
@@ -73,6 +75,8 @@ func runConversations(args []string, env namesEnv) error {
 		return conversationsHeld(rest, env)
 	case "release":
 		return conversationsRelease(rest, env)
+	case "hub":
+		return conversationsHub(rest, env)
 	}
 	return fmt.Errorf("unknown conversations command %q (aimem conversations help)", cmd)
 }
@@ -87,9 +91,14 @@ func conversationPath(addr, tail string) (string, error) {
 }
 
 func participantNames(c msgstore.Conversation) string {
+	return participantNamesIn(msgstore.LocalReg, c)
+}
+
+// participantNamesIn is the participants as the registry reg spells them.
+func participantNamesIn(reg msgstore.Reg, c msgstore.Conversation) string {
 	var ps []string
 	for _, p := range c.Participants {
-		ps = append(ps, msgstore.Address(p.Name))
+		ps = append(ps, reg.Name(p.Name))
 	}
 	return strings.Join(ps, ", ")
 }
@@ -121,28 +130,34 @@ func conversationsList(args []string, env namesEnv) error {
 }
 
 func printConversation(env namesEnv, c msgstore.Conversation) {
-	fmt.Fprintf(env.out, "%s, started by %s at %s, %d messages\n", c.Address, msgstore.Address(c.Creator), c.CreatedAt, c.Messages)
+	printConversationIn(env, msgstore.LocalReg, c)
+}
+
+// printConversationIn prints a conversation with its names as the registry
+// reg spells them.
+func printConversationIn(env namesEnv, reg msgstore.Reg, c msgstore.Conversation) {
+	fmt.Fprintf(env.out, "%s, started by %s at %s, %d messages\n", c.Address, reg.Name(c.Creator), c.CreatedAt, c.Messages)
 	fmt.Fprintln(env.out, "participants:")
 	for _, p := range c.Participants {
-		fmt.Fprintf(env.out, "  %s  reads from #%d, cursor #%d\n", msgstore.Address(p.Name), p.FromSeq, p.Cursor)
+		fmt.Fprintf(env.out, "  %s  reads from #%d, cursor #%d\n", reg.Name(p.Name), p.FromSeq, p.Cursor)
 	}
 	fmt.Fprintln(env.out, "admissions:")
 	for _, a := range c.Admissions {
-		fmt.Fprintf(env.out, "  %s  %-7s %s by %s (from #%d)\n", a.At, a.Action, msgstore.Address(a.Name), a.Actor, a.FromSeq)
+		fmt.Fprintf(env.out, "  %s  %-7s %s by %s (from #%d)\n", a.At, a.Action, reg.Name(a.Name), a.Actor, a.FromSeq)
 	}
 	if len(c.History) == 0 {
 		return
 	}
 	fmt.Fprintln(env.out, "messages:")
 	for _, m := range c.History {
-		head := fmt.Sprintf("  #%d  %s  from %s", m.Seq, m.At, msgstore.Address(m.From))
+		head := fmt.Sprintf("  #%d  %s  from %s", m.Seq, m.At, reg.Name(m.From))
 		if m.ReplyTo > 0 {
 			head += fmt.Sprintf(", reply to #%d", m.ReplyTo)
 		}
 		fmt.Fprintf(env.out, "%s: %s\n", head, m.Subject)
 		var st []string
 		for _, r := range m.Recipients {
-			s := msgstore.Address(r.Name) + " " + r.Status
+			s := reg.Name(r.Name) + " " + r.Status
 			if r.Reason != "" {
 				s += " (" + r.Reason + ")"
 			}
@@ -269,6 +284,10 @@ func conversationsHeld(args []string, env namesEnv) error {
 		fmt.Fprintln(env.out, "no conversation is held")
 		return nil
 	}
+	return printHolds(env, out)
+}
+
+func printHolds(env namesEnv, out []msgstore.Hold) error {
 	tw := tabwriter.NewWriter(env.out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "CONVERSATION\tBOUND\tREACHED BY\tHELD AT\tREFUSED\tLAST REFUSED")
 	for _, h := range out {

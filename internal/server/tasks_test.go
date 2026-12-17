@@ -450,7 +450,10 @@ func TestOrdinaryTokenGateMatrix(t *testing.T) {
 		// the administrator and an individual user token alone (TestHubNames*)
 		"GET /v1/hub/names", "POST /v1/hub/names", "GET /v1/hub/names/{name}", "GET /v1/hub/names/{name}/events",
 		"PUT /v1/hub/names/{name}/state", "PUT /v1/hub/names/{name}/key", "DELETE /v1/hub/names/{name}/key",
-		"POST /v1/hub/names/{name}/claim", "POST /v1/hub/names/{name}/release"}
+		"POST /v1/hub/names/{name}/claim", "POST /v1/hub/names/{name}/release",
+		"POST /v1/hub/messages", "POST /v1/hub/messages/deliver", "POST /v1/hub/messages/find",
+		"GET /v1/hub/conversations", "GET /v1/hub/conversations/{conv}", "POST /v1/hub/conversations/{conv}/participants",
+		"DELETE /v1/hub/conversations/{conv}/participants/{name}", "GET /v1/hub/holds", "POST /v1/hub/conversations/{conv}/release"}
 	if len(ordinaryRoutes) != len(want) {
 		t.Fatalf("ordinary surface changed: %v", ordinaryRoutes)
 	}
@@ -485,7 +488,8 @@ func TestOrdinaryTokenGateMatrix(t *testing.T) {
 			if w.Code != 403 && w.Code != 401 {
 				t.Errorf("%s %s: identity route reachable without TLS by an ordinary token: %d", rt.Method, rt.Pattern, w.Code)
 			}
-		case strings.HasPrefix(rt.Pattern, hubNamesPrefix):
+		case strings.HasPrefix(rt.Pattern, hubNamesPrefix), strings.HasPrefix(rt.Pattern, hubMessagesPrefix),
+			strings.HasPrefix(rt.Pattern, hubConversationsPrefix), rt.Pattern == hubHoldsPath:
 			// The gate lets an ordinary token through, and the handler
 			// refuses every request that did not come over TLS;
 			// hubnames_test.go covers each route over real TLS.

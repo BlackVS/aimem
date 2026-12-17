@@ -1,0 +1,188 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"aimem/internal/msgstore"
+)
+
+// hubPost sends a JSON body to the rig's hub with a bearer and answers the
+// status and the decoded body.
+func (g *hubNamesRig) hubPost(t *testing.T, path, bearer string, body any, out any) int {
+	t.Helper()
+	raw, _ := json.Marshal(body)
+	req, _ := http.NewRequest("POST", g.ts.URL+path, bytes.NewReader(raw))
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	resp, err := g.ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if out != nil {
+		json.NewDecoder(resp.Body).Decode(out)
+	}
+	return resp.StatusCode
+}
+
+// conversationsAdmin runs a conversations hub command with the
+// administrator's flags.
+func (g *hubNamesRig) conversationsAdmin(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	full := append(append([]string{"hub"}, args...), "--hub", g.ts.URL, "--admin-token-file", g.tokenFile, "--hub-ca-file", g.caFile)
+	env, out := g.env()
+	err := runConversations(full, env)
+	g.outputs = append(g.outputs, out.String())
+	if err != nil {
+		g.outputs = append(g.outputs, err.Error())
+	}
+	return out.String(), err
+}
+
+func (g *hubNamesRig) conversationsAdminOK(t *testing.T, args ...string) string {
+	t.Helper()
+	out, err := g.conversationsAdmin(t, args...)
+	if err != nil {
+		t.Fatalf("%v: %v\n%s", args, err, out)
+	}
+	return out
+}
+
+// TestConversationsHubCommands runs the administrator's commands in the
+// order an operator does, each twice, the second time on the state the
+// first one left: list, show, add, remove, held and release. No output
+// holds a message's text or a local address.
+func TestConversationsHubCommands(t *testing.T) {
+	var mu sync.Mutex
+	now := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	t.Cleanup(msgstore.ClockForTests(func() time.Time { mu.Lock(); defer mu.Unlock(); return now }))
+	g := newHubNamesRig(t, nil)
+	if out := g.conversationsAdminOK(t, "list"); !strings.Contains(out, "no hub conversations yet") {
+		t.Fatalf("list on a fresh hub: %q", out)
+	}
+	if out := g.conversationsAdminOK(t, "held"); out != "no hub conversation is held\n" {
+		t.Fatalf("held on a fresh hub: %q", out)
+	}
+	if _, err := g.conversationsAdmin(t, "show", "hub:c1"); err == nil || !strings.Contains(err.Error(), "no conversation hub:c1") {
+		t.Fatalf("show on a fresh hub: %v", err)
+	}
+	handles := map[string]string{}
+	for _, n := range []string{"w1", "w2", "w3"} {
+		g.adminOK(t, "register", n, "--owner", "Alice", "--client", "codex", "--role", "r")
+		g.ownerOK(t, "key", n)
+		key := readKey(t, g.defaultKey(t, "h1", g.ts.URL, n))
+		var c msgstore.Name
+		if st := g.hubPost(t, "/v1/hub/names/"+n+"/claim", g.alice, map[string]any{"key": key, "session": "s-" + n}, &c); st != 200 {
+			t.Fatalf("claim %s: %d", n, st)
+		}
+		handles[n] = c.Handle
+	}
+	send := func(subject, key string) int {
+		return g.hubPost(t, "/v1/hub/messages", g.alice, map[string]any{"name": "w1", "session": "s-w1", "handle": handles["w1"],
+			"conversation": map[bool]string{true: "", false: "hub:c1"}[key == "first"], "to": []string{"w2"}, "subject": subject,
+			"text": "a text no command prints", "idempotency_key": key}, nil)
+	}
+	if st := send("first", "first"); st != 200 {
+		t.Fatalf("first send: %d", st)
+	}
+	for i := 0; i < 2; i++ {
+		if out := g.conversationsAdminOK(t, "list"); !strings.Contains(out, "hub:c1") || !strings.Contains(out, "hub:w1, hub:w2") {
+			t.Fatalf("list %d: %q", i, out)
+		}
+		if out := g.conversationsAdminOK(t, "show", "hub:c1"); !strings.Contains(out, "hub:c1, started by hub:w1") || !strings.Contains(out, "hub:w2 accepted") {
+			t.Fatalf("show %d: %q", i, out)
+		}
+	}
+	if out := g.conversationsAdminOK(t, "add", "hub:c1", "hub:w3", "--with-history"); out != "added hub:w3 to hub:c1; it reads from the first message\n" {
+		t.Fatalf("add: %q", out)
+	}
+	if _, err := g.conversationsAdmin(t, "add", "hub:c1", "hub:w3"); err == nil || !strings.Contains(err.Error(), "hub:w3 is already a participant of hub:c1") {
+		t.Fatalf("add again: %v", err)
+	}
+	if out := g.conversationsAdminOK(t, "show", "c1"); !strings.Contains(out, "added   hub:w3 by admin ") {
+		t.Fatalf("show after add: %q", out)
+	}
+	if out := g.conversationsAdminOK(t, "remove", "c1", "w3"); out != "removed hub:w3 from hub:c1; its next send or read there is refused\n" {
+		t.Fatalf("remove: %q", out)
+	}
+	if _, err := g.conversationsAdmin(t, "remove", "c1", "w3"); err == nil || !strings.Contains(err.Error(), "hub:w3 is not a participant of hub:c1") {
+		t.Fatalf("remove again: %v", err)
+	}
+	for i := 0; i < 4; i++ {
+		send(fmt.Sprintf("burst %d", i), fmt.Sprintf("burst-%d", i))
+	}
+	for i := 0; i < 2; i++ {
+		if out := g.conversationsAdminOK(t, "held"); !strings.Contains(out, "hub:c1") || !strings.Contains(out, "pair per minute (4)") || !strings.Contains(out, "hub:w1") {
+			t.Fatalf("held %d: %q", i, out)
+		}
+	}
+	mu.Lock()
+	now = now.Add(time.Second)
+	mu.Unlock()
+	out := g.conversationsAdminOK(t, "release", "hub:c1")
+	if !strings.HasPrefix(out, "released hub:c1, held at the bound pair per minute (4)") || !strings.Contains(out, hubReleaseNext) {
+		t.Fatalf("release: %q", out)
+	}
+	if _, err := g.conversationsAdmin(t, "release", "hub:c1"); err == nil || !strings.Contains(err.Error(), "hub:c1 is not held") {
+		t.Fatalf("release again: %v", err)
+	}
+	if out := g.conversationsAdminOK(t, "held"); out != "no hub conversation is held\n" {
+		t.Fatalf("held after the release: %q", out)
+	}
+	for _, o := range g.outputs {
+		if strings.Contains(o, "a text no command prints") || strings.Contains(o, "local:") || strings.Contains(o, "this machine") || strings.Contains(o, "aimem conversations release") {
+			t.Fatalf("an output holds a text or a local address: %q", o)
+		}
+	}
+}
+
+// TestConversationsHubRefusesBeforeAnyRequest: a wrong command, argument
+// or flag, a local address and a missing credential are refused before
+// any request, in the hub's texts.
+func TestConversationsHubRefusesBeforeAnyRequest(t *testing.T) {
+	env := namesEnv{getenv: func(string) string { return "" }, out: &bytes.Buffer{}}
+	for label, c := range map[string]struct {
+		args []string
+		want string
+	}{
+		"unknown":         {[]string{"hub", "drop"}, `unknown conversations hub command "drop"`},
+		"no credential":   {[]string{"hub", "list"}, "is the hub administrator's: give --hub"},
+		"local address":   {[]string{"hub", "show", "local:c1"}, `this hub knows only "hub" conversations`},
+		"local name":      {[]string{"hub", "add", "hub:c1", "local:w1"}, `this hub knows only "hub" names`},
+		"no conversation": {[]string{"hub", "release"}, "give one conversation, such as hub:c1"},
+		"history":         {[]string{"hub", "remove", "c1", "w1", "--with-history"}, "does not take --with-history"},
+		"arguments":       {[]string{"hub", "held", "c1"}, "conversations hub held takes no arguments"},
+	} {
+		err := runConversations(c.args, env)
+		if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), "local:cN") {
+			t.Errorf("%s: %v", label, err)
+		}
+	}
+}
+
+// TestConversationsHubOnAnOlderHub: a hub of a release without the hub's
+// conversation routes, as its mux answers the administrator, reads as an
+// older hub.
+func TestConversationsHubOnAnOlderHub(t *testing.T) {
+	older := func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/v1/hub/conversations") || r.URL.Path == "/v1/hub/holds" {
+				http.NotFound(w, r)
+				return
+			}
+			h.ServeHTTP(w, r)
+		})
+	}
+	g := newHubNamesRig(t, older)
+	for _, args := range [][]string{{"list"}, {"show", "hub:c1"}, {"add", "hub:c1", "w1"}, {"remove", "hub:c1", "w1"}, {"held"}, {"release", "hub:c1"}} {
+		if _, err := g.conversationsAdmin(t, args...); err == nil || err.Error() != errNoHubConversations.Error() {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+}

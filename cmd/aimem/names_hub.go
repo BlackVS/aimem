@@ -80,6 +80,9 @@ type hubNamesClient struct {
 	admin bool
 	// hub is the configured hub's name, for the owner's credential.
 	hub string
+	// noRoutes is the answer for a hub without the command's routes
+	// (errNoHubChannel when nil).
+	noRoutes error
 }
 
 func namesHub(args []string, env namesEnv) error {
@@ -193,7 +196,7 @@ func hubOneName(pos []string) (string, error) {
 		}
 		name = rest
 	}
-	if err := msgstore.ValidName(name); err != nil {
+	if err := msgstore.HubReg.ValidName(name); err != nil {
 		return "", err
 	}
 	return name, nil
@@ -252,6 +255,10 @@ func (c *hubNamesClient) hubCall(method, path string, body any, want int, out an
 	if err != nil {
 		return err
 	}
+	noRoutes := errNoHubChannel
+	if c.noRoutes != nil {
+		noRoutes = c.noRoutes
+	}
 	if status != want {
 		var e struct {
 			Error string `json:"error"`
@@ -260,9 +267,9 @@ func (c *hubNamesClient) hubCall(method, path string, body any, want int, out an
 		decoded := json.Unmarshal(data, &e) == nil
 		switch {
 		case status == http.StatusNotFound && (!decoded || e.Error == ""):
-			return errNoHubChannel
+			return noRoutes
 		case status == http.StatusForbidden && decoded && e.Error == "ordinary token is not authorized for this endpoint":
-			return errNoHubChannel
+			return noRoutes
 		case decoded && e.Error != "":
 			msg := e.Error
 			if len(msg) > 300 {

@@ -1,0 +1,184 @@
+package main
+
+// aimem conversations hub: the hub's administrator's view of the hub's
+// conversations (docs/DESIGN-agent-messaging.md, sections 4, 6 and 10,
+// part H2), and its admission of a hub name and release of a hold. They
+// speak to the hub over TLS only, with the admin credential in a file, as
+// the administrator's `aimem names hub` commands do. Agents send and read
+// through the hub with their session's claim; none of these commands is
+// theirs. They never print a message's text.
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"net/http"
+	"net/url"
+	"text/tabwriter"
+
+	"aimem/internal/msgstore"
+)
+
+const conversationsHubUsage = `usage: aimem conversations hub <command> --hub https://HOST:PORT --admin-token-file PATH [--hub-ca-file PATH | --hub-pin sha256-BASE64]
+
+The hub's conversations between hub names. Hub names write and read them
+through the hub with their session's claim; these commands are the hub
+administrator's. They never print a message's text.
+
+  list                    every hub conversation, newest first, with its
+                          participants
+  show CONV               one conversation (hub:cN): its admission record
+                          and each message's sender, subject and statuses
+  add CONV NAME [--with-history]
+                          admit a hub name of the conversation's owner; it
+                          reads from the next message, or from the first
+                          with --with-history
+  remove CONV NAME        take a name out; it is refused both the send and
+                          the read at its next call
+  held                    the hub conversations on hold, with the bound
+                          that held each and the sends refused since
+  release CONV            end a conversation's hold; the count that held
+                          it starts again from now
+`
+
+// errNoHubConversations is a hub of a release without the hub's
+// conversation routes.
+var errNoHubConversations = errors.New("this hub's release has no hub conversations: upgrade the hub to a release with them")
+
+func conversationsHub(args []string, env namesEnv) error {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+		fmt.Fprint(env.out, conversationsHubUsage)
+		if len(args) == 0 {
+			return errors.New("aimem conversations hub needs a command")
+		}
+		return nil
+	}
+	cmd, rest := args[0], args[1:]
+	fs := flag.NewFlagSet("conversations hub "+cmd, flag.ContinueOnError)
+	hub := fs.String("hub", "", "")
+	tokenFile := fs.String("admin-token-file", "", "")
+	caFile := fs.String("hub-ca-file", "", "")
+	pin := fs.String("hub-pin", "", "")
+	history := fs.Bool("with-history", false, "")
+	pos, err := parseNames(fs, rest)
+	if err != nil {
+		return err
+	}
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	args1 := map[string]int{"list": 0, "show": 1, "add": 2, "remove": 2, "held": 0, "release": 1}
+	want, known := args1[cmd]
+	if !known {
+		return fmt.Errorf("unknown conversations hub command %q (aimem conversations hub help)", cmd)
+	}
+	if set["with-history"] && cmd != "add" {
+		return fmt.Errorf("conversations hub %s does not take --with-history", cmd)
+	}
+	if len(pos) != want {
+		switch want {
+		case 0:
+			return fmt.Errorf("conversations hub %s takes no arguments", cmd)
+		case 1:
+			return errors.New("give one conversation, such as hub:c1")
+		}
+		return errors.New("give a conversation and a name, such as hub:c1 hub:reviewer")
+	}
+	var conv, name string
+	if want >= 1 {
+		num, err := msgstore.HubReg.ParseConv(pos[0])
+		if err != nil {
+			return err
+		}
+		conv = fmt.Sprintf("c%d", num)
+	}
+	if want == 2 {
+		if name, err = msgstore.HubReg.ParseName(pos[1]); err != nil {
+			return err
+		}
+	}
+	if *tokenFile == "" {
+		return fmt.Errorf("conversations hub %s is the hub administrator's: give --hub https://HOST:PORT and --admin-token-file PATH", cmd)
+	}
+	ic, err := newIdentityClient(*hub, *tokenFile, *caFile, *pin)
+	if err != nil {
+		return err
+	}
+	c := &hubNamesClient{identityClient: ic, admin: true, noRoutes: errNoHubConversations}
+	path := "/v1/hub/conversations/" + url.PathEscape(conv)
+	switch cmd {
+	case "list":
+		return c.listConversations(env)
+	case "show":
+		var out msgstore.Conversation
+		if err := c.hubCall(http.MethodGet, path, nil, http.StatusOK, &out); err != nil {
+			return err
+		}
+		printConversationIn(env, msgstore.HubReg, out)
+		return nil
+	case "add":
+		var out msgstore.Conversation
+		if err := c.hubCall(http.MethodPost, path+"/participants", map[string]any{"name": name, "history": *history}, http.StatusOK, &out); err != nil {
+			return err
+		}
+		from := "the next message"
+		if *history {
+			from = "the first message"
+		}
+		fmt.Fprintf(env.out, "added %s to %s; it reads from %s\n", msgstore.HubReg.Name(name), out.Address, from)
+		return nil
+	case "remove":
+		var out msgstore.Conversation
+		if err := c.hubCall(http.MethodDelete, path+"/participants/"+url.PathEscape(name), nil, http.StatusOK, &out); err != nil {
+			return err
+		}
+		fmt.Fprintf(env.out, "removed %s from %s; its next send or read there is refused\n", msgstore.HubReg.Name(name), out.Address)
+		return nil
+	case "held":
+		return c.heldConversations(env)
+	case "release":
+		var h msgstore.Hold
+		if err := c.hubCall(http.MethodPost, path+"/release", nil, http.StatusOK, &h); err != nil {
+			return err
+		}
+		fmt.Fprintf(env.out, "released %s, held at the bound %s (%d) since %s; sends refused while held: %d\n", h.Conversation, h.Bound, h.Limit, h.HeldAt, h.Refused)
+		fmt.Fprintln(env.out, hubReleaseNext)
+		return nil
+	}
+	return nil
+}
+
+// hubReleaseNext is the sentence a hub release prints on what happens next
+// for the names whose sends the hold refused. Waking through the hub is not
+// offered, so the notice waits for the session's next fetch.
+const hubReleaseNext = "Each name whose send was refused while the conversation was held, and that is still a participant, is sent the hub's notice of the release: its session reads it at its next fetch."
+
+func (c *hubNamesClient) listConversations(env namesEnv) error {
+	var out struct {
+		Conversations []msgstore.Conversation `json:"conversations"`
+	}
+	if err := c.hubCall(http.MethodGet, "/v1/hub/conversations", nil, http.StatusOK, &out); err != nil {
+		return err
+	}
+	if len(out.Conversations) == 0 {
+		fmt.Fprintln(env.out, "no hub conversations yet; a session that holds a hub name starts one with a send")
+		return nil
+	}
+	tw := tabwriter.NewWriter(env.out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "CONVERSATION\tMESSAGES\tSTARTED BY\tCREATED\tPARTICIPANTS")
+	for _, cv := range out.Conversations {
+		fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\n", cv.Address, cv.Messages, msgstore.HubReg.Name(cv.Creator), cv.CreatedAt, participantNamesIn(msgstore.HubReg, cv))
+	}
+	return tw.Flush()
+}
+
+func (c *hubNamesClient) heldConversations(env namesEnv) error {
+	var out []msgstore.Hold
+	if err := c.hubCall(http.MethodGet, "/v1/hub/holds", nil, http.StatusOK, &out); err != nil {
+		return err
+	}
+	if len(out) == 0 {
+		fmt.Fprintln(env.out, "no hub conversation is held")
+		return nil
+	}
+	return printHolds(env, out)
+}
