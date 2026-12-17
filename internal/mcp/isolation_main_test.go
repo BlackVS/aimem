@@ -7,6 +7,7 @@ import (
 
 	"aimem/internal/adapter"
 	"aimem/internal/isolation"
+	"aimem/internal/processctx"
 	"aimem/internal/taskcred"
 	"aimem/internal/textcheck"
 	"aimem/internal/wiring"
@@ -25,6 +26,9 @@ func TestMain(m *testing.M) {
 	taskCheckTimeout = time.Minute
 	adapter.PushTimeout = time.Minute
 	taskcred.ClientTimeout = time.Minute
+	// The process context's and a team conversation's reads (internal/
+	// processctx, 1.5s each) against the in-process hubs.
+	processctx.SetTimeoutsForTest(time.Minute)
 	os.Setenv(textcheck.ModelKey, "") // no real model behind an in-process hub
 	os.Setenv(textcheck.FilterKey, "")
 	wiring.ClaudeVersion = func() string { return wiring.WaiterFloor } // never a real client
