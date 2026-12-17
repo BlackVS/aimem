@@ -77,10 +77,6 @@ type claimFile struct {
 	// Said is the lines of this session already given at its points, each
 	// once.
 	Said []string `json:"said,omitempty"`
-	// guest marks a start that found another session's claim it may not
-	// take over: that file stays as it is unless the hub grants this
-	// session the name. Never written.
-	guest bool
 	// NoChannelAt is when the hub answered as a release without the hub
 	// channel; the points of this session then call it no more.
 	NoChannelAt string     `json:"no_channel_at,omitempty"`

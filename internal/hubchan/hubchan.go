@@ -326,19 +326,25 @@ func (c *Channel) start(ctx context.Context, t *target, session string, pid int6
 		// start of its own claims it again. It is forgotten only when the
 		// hub's answer proved it holds nothing.
 		add := old.Session
-		if provesNone(old.Lost) {
+		if proves(callClaim, old.Lost) {
 			add = ""
 		}
 		f.TakeOverFrom = takeOverList(old.TakeOverFrom, add, session)
 	default:
 		// Another session of this machine holds or wants the name and may
-		// still use it: its file stays, and this session asks the hub only
-		// in case that claim ended there.
-		f.guest = true
-		if l := c.claim(ctx, t, f, false); l != "" {
-			lines = append(lines, l)
+		// still use it. Only the hub's holder decides: when it names
+		// nobody, or this session, that session holds nothing and this one
+		// takes the file. Any other holder, a refusal or no answer leaves
+		// the file as it is and sends no claim; with no answer nothing
+		// changed on the hub, and this session claims at its next start.
+		line, free := c.holderFree(ctx, t, session)
+		if !free {
+			if line != "" {
+				lines = append(lines, line)
+			}
+			return strings.Join(lines, "\n")
 		}
-		return strings.Join(lines, "\n")
+		f.TakeOverFrom = takeOverList(old.TakeOverFrom, "", session)
 	}
 	if werr := writeClaim(t.claim, f); werr != nil {
 		c.log.Warn("hub claim file not written", "name", t.addr())
@@ -348,6 +354,32 @@ func (c *Channel) start(ctx context.Context, t *target, session string, pid int6
 		lines = append(lines, l)
 	}
 	return strings.Join(lines, "\n")
+}
+
+// holderFree reads the name's holder on the hub for a start beside a
+// live session: free when the hub names nobody or this session. Otherwise
+// it gives the line to show, or none when the hub did not answer.
+func (c *Channel) holderFree(ctx context.Context, t *target, session string) (string, bool) {
+	if p := t.hubProblem(); p != "" {
+		return lineFor(p, t.addr()), false
+	}
+	a := c.call(ctx, t, http.MethodGet, hubPath(t.b.Name, ""), nil)
+	switch {
+	case a.none:
+		return "", false
+	case a.old:
+		return lineFor("no_channel", t.addr()), false
+	case a.code != "":
+		return lineFor(a.code, t.addr()), false
+	}
+	var n msgstore.Name
+	if json.Unmarshal(a.body, &n) != nil {
+		return "", false
+	}
+	if n.Holder == "" || n.Holder == session {
+		return "", true
+	}
+	return lineFor("held", t.addr()), false
 }
 
 // maxTakeOver bounds the take-over list. When it is full, the oldest
@@ -427,9 +459,7 @@ func (c *Channel) claim(ctx context.Context, t *target, f *claimFile, quiet bool
 	a := c.call(ctx, t, http.MethodPost, hubPath(t.b.Name, "/claim"), map[string]any{"key": key, "session": f.Session, "take_over": takeOver})
 	switch {
 	case a.none:
-		if !f.guest {
-			writeClaim(t.claim, f)
-		}
+		writeClaim(t.claim, f)
 		return ""
 	case a.old:
 		return c.noChannel(t, f, quiet)
@@ -460,9 +490,6 @@ func (c *Channel) lose(t *target, f *claimFile, code string, quiet bool) string 
 		line = lineFor(code, t.addr())
 	}
 	c.log.Info("hub name not claimed", "name", t.addr(), "code", safeCode(code))
-	if f.guest {
-		return line
-	}
 	if err := writeClaim(t.claim, f); err != nil {
 		c.log.Warn("hub claim file not written", "name", t.addr())
 	}
@@ -477,22 +504,35 @@ func (c *Channel) noChannel(t *target, f *claimFile, quiet bool) string {
 }
 
 // releasedCode is the code end gives a release the hub granted, for
-// provesNone.
+// proves.
 const releasedCode = "released"
 
-// provesNone says whether a hub's answer to a session's own claim or
-// release proves that the session holds nothing on the hub: the release
-// granted, not_holder, the name held by another session, disabled, not
-// registered for this hub user, or its key refused by the hub (a new or
-// revoked key ends the claim). Every other end of a call, with an answer
-// or without, proves nothing, and the session stays remembered: in its
-// claim file, or in the next session's take-over list. An earlier
-// session on that list is forgotten only by the holder the hub names, or
-// a claim the hub grants (claim).
-func provesNone(code string) bool {
-	switch code {
-	case releasedCode, "not_holder", "held", "disabled", "not_found", "key":
-		return true
+// The hub calls whose answers can prove that a session holds nothing.
+const (
+	callClaim   = "claim"
+	callRelease = "release"
+)
+
+// proves says whether the hub's answer code to a session's own call
+// proves that the session holds nothing on the hub. It follows from where
+// the hub gives each refusal relative to its check of the holder
+// (msgstore.HubClaim, HubRelease):
+//   - a claim: held, given only after the owner and the key were right,
+//     and disabled, because a disable ends the claim in the same write;
+//   - a release: the release granted, and not_holder.
+//
+// Nothing else proves it: not_found (the hub answers it for any name the
+// caller may not see, before the holder), key (before the holder), a tool
+// call's not_holder (the handle is not valid, which says nothing of the
+// holder), a refused token, any other refusal, or no answer. A lost
+// claim's code is read as a claim's answer: of the codes a tool call
+// records, only disabled is one of them, and it holds the same there.
+func proves(call, code string) bool {
+	switch call {
+	case callClaim:
+		return code == "held" || code == "disabled"
+	case callRelease:
+		return code == releasedCode || code == "not_holder"
 	}
 	return false
 }
@@ -508,7 +548,7 @@ func (c *Channel) end(ctx context.Context, t *target, session string) {
 		return
 	}
 	settled := len(f.TakeOverFrom) == 0
-	if f.State == stateLost && provesNone(f.Lost) {
+	if f.State == stateLost && proves(callClaim, f.Lost) {
 		// The hub already said this session holds nothing.
 		if settled {
 			os.Remove(t.claim)
@@ -536,7 +576,7 @@ func (c *Channel) end(ctx context.Context, t *target, session string) {
 	if code == "" {
 		code = releasedCode
 	}
-	if !provesNone(code) {
+	if !proves(callRelease, code) {
 		return
 	}
 	c.log.Info("hub name released", "name", t.addr())
@@ -548,7 +588,7 @@ func (c *Channel) end(ctx context.Context, t *target, session string) {
 // safeCode is a refusal's code as a log line or a text carries it: one of
 // the hub's identifiers, never its text.
 func safeCode(code string) string {
-	if code == "" || len(code) > 32 {
+	if code == "" || len(code) > 32 || carriesPrefix(code) {
 		return "refused"
 	}
 	for _, r := range code {

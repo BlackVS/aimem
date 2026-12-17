@@ -223,6 +223,66 @@ func TestHubChannelEndToEnd(t *testing.T) {
 	}
 }
 
+// TestHubChannelReleaseThatProvesNothing (X2): against the real store, a
+// release refused before the hub's check of the holder proves nothing, so
+// the session is not forgotten: the credential of another hub user gives
+// not_found, and an older key file gives key. With the right credential
+// and key again, the next end releases.
+func TestHubChannelReleaseThatProvesNothing(t *testing.T) {
+	h := newHubChannelWorld(t)
+	h.adminOK(t, "register", "w1", "--owner", "Alice", "--client", "claude-code", "--role", "a worker")
+	keyPath := h.defaultKey(t, "h1", h.ts.URL, "w1")
+	h.ownerOK(t, "key", "w1")
+	older, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.ownerOK(t, "key", "w1") // the key the claim uses
+	current, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c1 := t.TempDir()
+	if _, err := h.bind(t, c1, "hub:w1"); err != nil {
+		t.Fatal(err)
+	}
+	ending := func(label string) {
+		t.Helper()
+		if f := h.claimFile(t, "w1"); f == nil || f["session"] != "s1" || f["state"] != "ending" {
+			t.Fatalf("%s: the session was forgotten: %v", label, f)
+		}
+		if out := h.ownerOK(t, "show", "w1"); strings.Contains(out, "released") {
+			t.Fatalf("%s: the hub released: %s", label, out)
+		}
+	}
+	h.hook(t, c1, "SessionStart", "s1")
+	if f := h.claimFile(t, "w1"); f == nil || f["state"] != "held" {
+		t.Fatalf("the start: %v", f)
+	}
+
+	h.configure(t, h.ts.URL, h.bob)
+	h.hook(t, c1, "SessionEnd", "s1")
+	h.configure(t, h.ts.URL, h.alice)
+	ending("another hub user's credential")
+
+	if err := os.WriteFile(keyPath, older, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.hook(t, c1, "SessionEnd", "s1")
+	ending("an older key file")
+
+	if err := os.WriteFile(keyPath, current, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.hook(t, c1, "SessionEnd", "s1")
+	if f := h.claimFile(t, "w1"); f != nil {
+		t.Fatalf("the release with the right credential and key: %v", f)
+	}
+	if out := h.ownerOK(t, "show", "w1"); !strings.Contains(out, "released") {
+		t.Fatalf("the hub did not record the release: %s", out)
+	}
+}
+
 // TestHubChannelNoBinding: a checkout without a hub name asks the hub
 // channel nothing, and its hook output is as before.
 func TestHubChannelNoBinding(t *testing.T) {

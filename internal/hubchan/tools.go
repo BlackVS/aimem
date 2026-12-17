@@ -83,10 +83,10 @@ func (c *Channel) toolCall(checkout, session, path string, send bool, req any, o
 	case a.old:
 		return refusal("no_channel", "%s", toolReason("no_channel", t.addr()))
 	case a.code == "not_holder":
-		c.lost(t, session, f.Handle, "not_holder")
+		c.lost(ctx, t, session, f.Handle, "not_holder")
 		return refusal("not_holder", "%s", toolReason("not_holder", t.addr()))
 	case a.code != "":
-		return c.hubRefusal(t, a, f.Handle, session)
+		return c.hubRefusal(ctx, t, a, f.Handle, session)
 	}
 	if json.Unmarshal(a.body, out) != nil {
 		return refusal("hub_unavailable", "the hub's answer could not be read; try again")
@@ -117,9 +117,12 @@ func holds(t *target, f *claimFile, rerr error, session string) error {
 
 // lost records that the hub ended the claim with handle, unless the file
 // already moved on.
-func (c *Channel) lost(t *target, session, handle, code string) {
-	ctx, cancel := context.WithTimeout(context.Background(), ToolBound)
-	defer cancel()
+func (c *Channel) lost(ctx context.Context, t *target, session, handle, code string) {
+	// Within the tool call's own bound: when it ends first, the loss is
+	// not recorded, and the next call gets the same answer from the hub.
+	if ctx.Err() != nil {
+		return
+	}
 	unlock, ok := c.lock(ctx, t.lockID)
 	if !ok {
 		return
@@ -139,10 +142,10 @@ func (c *Channel) lost(t *target, session, handle, code string) {
 // only when it carries nothing of the token, the key or the handle.
 var nameCodes = map[string]bool{"key": true, "disabled": true, "credential_refused": true, "tls_required": true, "hub_trust": true, "held": true, "refused": true}
 
-func (c *Channel) hubRefusal(t *target, a answer, handle, session string) error {
+func (c *Channel) hubRefusal(ctx context.Context, t *target, a answer, handle, session string) error {
 	if nameCodes[a.code] {
 		if a.code == "key" || a.code == "disabled" {
-			c.lost(t, session, handle, a.code)
+			c.lost(ctx, t, session, handle, a.code)
 		}
 		return refusal(safeCode(a.code), "%s", toolReason(a.code, t.addr()))
 	}
@@ -162,14 +165,23 @@ func (c *Channel) hubRefusal(t *target, a answer, handle, session string) error 
 // carriesSecret says whether a hub's text holds the token, a key or a
 // handle, or the prefix of any.
 func carriesSecret(text, token, handle string) bool {
-	low := strings.ToLower(text)
-	for _, p := range []string{msgstore.KeyPrefix, msgstore.HandlePrefix, "aimem_user_"} {
-		if strings.Contains(low, strings.ToLower(p)) {
-			return true
-		}
+	if carriesPrefix(text) {
+		return true
 	}
 	for _, s := range []string{token, handle} {
 		if s != "" && strings.Contains(text, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// carriesPrefix says whether text holds the prefix of a key, a handle or
+// a hub user token, in any case.
+func carriesPrefix(text string) bool {
+	low := strings.ToLower(text)
+	for _, p := range []string{msgstore.KeyPrefix, msgstore.HandlePrefix, "aimem_user_"} {
+		if strings.Contains(low, strings.ToLower(p)) {
 			return true
 		}
 	}

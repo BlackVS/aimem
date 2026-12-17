@@ -2089,12 +2089,19 @@ Then a session in the checkout:
 
 - **At its start** the service claims the name on the hub. When an
   earlier session of the checkout still holds it, the service takes the
-  claim over only when that session's client process is gone or its end
-  began, and the hub says that session is still the holder. The service
+  claim over only when that session's client process is gone, its end
+  began, or its own claim was refused for a reason that proves nothing
+  (it then no longer uses the name), and the hub says that session is
+  still the holder. The service
   remembers each such earlier session, up to eight, until the hub grants
   the name or names a holder that is none of them, so a hub or a token
   out of service across several sessions does not leave the name with a
-  session that is gone. Otherwise the
+  session that is gone. When the earlier session may still use the
+  name, the start first asks the hub who holds it. Only when the hub
+  names no holder, or this session, does the start take the claim and
+  claim the name. When the hub names another holder, refuses or does not
+  answer, the start changes nothing and sends no claim; without an
+  answer, this session claims at its next start. Otherwise the
   session is told once that the name is held, and how its owner ends the
   claim: `aimem names hub key NAME` sets a new key, which ends the claim
   and every claim made with the old key, and the next start claims it.
@@ -2110,20 +2117,24 @@ Then a session in the checkout:
   claim, also one whose claim was refused for a reason that says nothing
   of it, such as a token that was refused. The service forgets a session
   only after the hub's answer proved it holds nothing: the release
-  granted, or the answer that it is not the holder, that another session
-  holds the name, or that the name is disabled, not registered or its key
-  refused. After any other answer, or none, the claim stays remembered
-  and the next start takes it over as above.
+  granted, or the release's answer that it is not the holder; a claim's
+  answer that another session holds the name, or that the name is
+  disabled. The hub gives a name not registered for this hub user, and a
+  key refused, before it looks at the holder, so neither proves anything:
+  after those, any other answer, or none, the claim stays remembered and
+  the next start takes it over as above.
 - The tool **`send`** with `hub:` addresses (`to: ["hub:w2"]`, or
   `conversation: "hub:c4"`) goes through the hub, under the hub name. One
   call goes through one channel. An address without a registry stays
-  local, as before.
+  local, as before. Both tools refuse an argument whose name is not
+  exactly one of the tool's own, so no other spelling of a field can
+  reach either channel.
 - The tool **`find`** with a `hub:` address reads the hub's
   conversations. Without an address, in a checkout with both a local and
   a hub name, it answers in two groups, the machine's and then the hub's,
   each with its own next page. When one channel refuses or does not
-  answer, the other group still comes, and the refused one is a line
-  that says why. A call of a session that
+  answer, or the checkout's name on one side cannot be looked up, the
+  other group still comes, and the failed one is a line that says why. A call of a session that
   holds no claim is refused with its reason each time.
 
 The lines a session is given, each once per session, name the command

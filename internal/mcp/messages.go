@@ -33,7 +33,8 @@ const (
 	// a facade that can list send; it is conditional, so it is true also
 	// for a session of a checkout without a name.
 	serverInstructions = "aimem connects this session to other agents on this machine. When a name is registered for this checkout, " +
-		"a person registered it so that the session holding it exchanges messages with them, through the tools send and find. " + msgstore.ReplyRule
+		"a person registered it so that the session holding it exchanges messages with them, through the tools send and find. " +
+		"Addresses written hub: (hub:NAME, hub:cN) go through the hub to agents on other machines; others stay on this machine. " + msgstore.ReplyRule
 )
 
 // messageToolDefs have a budget of their own, 3,000 bytes: a session with a
@@ -190,10 +191,24 @@ func (s *srv) messageCall(name string, args json.RawMessage, meta map[string]any
 	if fields == nil {
 		fields = map[string]json.RawMessage{}
 	}
-	for _, k := range []string{"name", "session", "checkout", "handle"} {
-		if _, ok := fields[k]; ok {
-			return "", fmt.Errorf("%s is not an argument: the service takes the name and the session from this session's claim", k)
+	// Every argument is one of the tool's own, spelled exactly: the
+	// routing below reads the names as written, while the service's
+	// decoder would match another spelling (any case, and the characters
+	// Unicode folds to ASCII letters) to a field of its own.
+	own := toolArgs(name)
+	for k := range fields {
+		if own[k] {
+			continue
 		}
+		for _, svc := range []string{"name", "session", "checkout", "handle"} {
+			if strings.EqualFold(k, svc) {
+				return "", fmt.Errorf("%s is not an argument: the service takes the name and the session from this session's claim", svc)
+			}
+		}
+		if r := []rune(k); len(r) > 40 {
+			k = string(r[:40]) + "…"
+		}
+		return "", fmt.Errorf("%q is not an argument of %s; its arguments are spelled as its schema gives them", k, name)
 	}
 	ch, err := channelOf(name, fields)
 	if err != nil {
@@ -202,7 +217,7 @@ func (s *srv) messageCall(name string, args json.RawMessage, meta map[string]any
 	local := func() (string, error) {
 		as, session, err := s.sessionName(meta)
 		if err != nil {
-			if _, _, herr := s.hubSession(meta); herr == nil {
+			if _, _, herr := s.hubSession(meta); herr == nil && errors.Is(err, msgstore.ErrNoName) {
 				return "", fmt.Errorf("%s is not available on this machine's channel: this checkout is bound to a hub name only, so write a hub address (hub:NAME, hub:cN, hub:cN#SEQ)", name)
 			}
 			return "", fmt.Errorf("%s is not available: %w", name, err)
@@ -234,12 +249,14 @@ func (s *srv) messageCall(name string, args json.RawMessage, meta map[string]any
 	}
 	// A find without an address: the rows of each channel this session
 	// has, local then hub, each in its own group with its own next page.
+	// A channel without a name of this checkout has no group. A lookup
+	// that failed is not an absent name: its group is the failure's line.
 	_, _, lerr := s.sessionName(meta)
 	_, _, herr := s.hubSession(meta)
 	switch {
-	case herr != nil:
+	case errors.Is(herr, errNoHubName):
 		return local()
-	case lerr != nil:
+	case errors.Is(lerr, msgstore.ErrNoName):
 		return hub()
 	}
 	// Each group stands alone: a refusal of one is its group's line, and
@@ -310,6 +327,22 @@ func channelOf(tool string, fields map[string]json.RawMessage) (string, error) {
 		return channelLocal, nil
 	}
 	return channelBoth, nil
+}
+
+// toolArgs are the argument names of the message tool, from its schema.
+func toolArgs(tool string) map[string]bool {
+	out := map[string]bool{}
+	for _, d := range messageToolDefs {
+		if d["name"] != tool {
+			continue
+		}
+		schema, _ := d["inputSchema"].(map[string]any)
+		props, _ := schema["properties"].(map[string]any)
+		for k := range props {
+			out[k] = true
+		}
+	}
+	return out
 }
 
 func copyFields(f map[string]json.RawMessage) map[string]json.RawMessage {

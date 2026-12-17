@@ -4,9 +4,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +20,8 @@ import (
 // hubChannelFake stands for the service's hub channel: it records what the
 // facade's calls reach it with, and answers a hub message.
 type hubChannelFake struct {
+	// calls counts the requests to the message routes of either channel.
+	calls    atomic.Int64
 	mu       sync.Mutex
 	sends    []msgstore.SendRequest
 	finds    []msgstore.FindRequest
@@ -54,7 +58,13 @@ func newHubMessaging(t *testing.T) (*messaging, *hubChannelFake) {
 	}
 	fake := &hubChannelFake{}
 	svc := server.New(reg, slog.New(slog.NewTextHandler(new(strings.Builder), nil))).WithHubChannel(fake)
-	hs := httptest.NewServer(svc.LocalHandler())
+	h := svc.LocalHandler()
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/v1/messages") || strings.HasPrefix(r.URL.Path, "/v1/hub-channel") {
+			fake.calls.Add(1)
+		}
+		h.ServeHTTP(w, r)
+	}))
 	t.Cleanup(func() { hs.Close(); svc.Close(); reg.Close() })
 	api := hs.Client()
 	api.Transport = &rewriteHost{to: hs.URL[len("http://"):], rt: http.DefaultTransport}
@@ -144,6 +154,52 @@ func TestHubMessageTools(t *testing.T) {
 			if text, isErr := call(t, s, "find", map[string]any{k: "x"}); !isErr || !strings.Contains(text, "is not an argument") {
 				t.Fatalf("%s: %v %s", k, isErr, text)
 			}
+		}
+	})
+	t.Run("X3: an argument in another spelling reaches neither channel", func(t *testing.T) {
+		m, fake := newHubMessaging(t)
+		s := m.hubAgent(true)
+		for _, args := range []map[string]any{
+			{"Message": "c1#1"},
+			{"MESSAGE": "hub:c4#1"},
+			{"\u017fession": "s-other"},     // U+017F folds to s
+			{"chec\u212aout": "/elsewhere"}, // U+212A folds to k
+			{"status": "unread", "Handle": "x"},
+		} {
+			for _, tool := range []string{"find", "send"} {
+				text, isErr := call(t, s, tool, args)
+				if !isErr || !strings.Contains(text, "is not an argument") {
+					t.Fatalf("%s %v: %v %s", tool, args, isErr, text)
+				}
+			}
+		}
+		if n := fake.calls.Load(); n != 0 || len(fake.finds) != 0 || len(fake.sends) != 0 {
+			t.Fatalf("a message route was called %d times", n)
+		}
+	})
+	t.Run("X6: a failed local lookup is the local group's line", func(t *testing.T) {
+		m, _ := newHubMessaging(t)
+		s := m.hubAgent(true)
+		// The checkout names a local name that is not registered.
+		env := map[string]string{"CLAUDE_CODE_SESSION_ID": "s-hub", msgstore.NameEnv: "ghost"}
+		s.getenv = func(k string) string { return env[k] }
+		text, isErr := call(t, s, "find", map[string]any{"status": "unread"})
+		if isErr || !strings.Contains(text, "This machine's messages are not listed:") || !strings.Contains(text, "hub:c4#1 from hub:w2") {
+			t.Fatalf("%v %s", isErr, text)
+		}
+	})
+	t.Run("X6: a failed hub lookup is the hub group's line", func(t *testing.T) {
+		m, fake := newHubMessaging(t)
+		s := m.hubAgent(true)
+		if err := os.WriteFile(msgstore.HubBindingPath(m.root, s.local.dir), []byte("{not json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		text, isErr := call(t, s, "find", map[string]any{"status": "unread"})
+		if isErr || !strings.Contains(text, "Messages on this machine:") || !strings.Contains(text, "The hub's messages are not listed:") {
+			t.Fatalf("%v %s", isErr, text)
+		}
+		if len(fake.finds) != 0 {
+			t.Fatal("the hub was asked")
 		}
 	})
 	t.Run("without a hub binding a hub address is refused", func(t *testing.T) {

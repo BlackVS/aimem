@@ -1,6 +1,7 @@
 package hubchan
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -266,22 +267,25 @@ func TestStartAfterAnEarlierSession(t *testing.T) {
 		label      string
 		state      procid.State
 		ending     bool
-		holder     string
-		wantGet    bool
+		get        reply // the hub's answer to the holder read
+		wantClaim  bool
 		wantTake   bool
 		claimReply reply
-		wantState  string
+		wantState  string // "": the earlier session's file stays as it was
 		wantLine   string
 	}{
-		// wantState "": the earlier session's file stays as it was.
-		{"alive: no take-over", procid.Alive, false, "", false, false, refused(409, "held", "held"), "", "held by another session"},
-		{"unknown: no take-over", procid.Unknown, false, "", false, false, refused(409, "held", "held"), "", "aimem names hub key w1"},
-		{"alive, no answer", procid.Alive, false, "", false, false, reply{hang: true}, "", ""},
-		{"alive, claim ended on the hub", procid.Alive, false, "", false, false, claimed(handleB), stateHeld, ""},
-		{"gone, holder is it", procid.Gone, false, sessA, true, true, claimed(handleB), stateHeld, ""},
-		{"gone, holder is another", procid.Gone, false, "session-x", true, false, refused(409, "held", "held"), stateLost, "held by another session"},
-		{"gone, no holder", procid.Gone, false, "", true, false, claimed(handleB), stateHeld, ""},
-		{"ending with its process alive, holder is it", procid.Alive, true, sessA, true, true, claimed(handleB), stateHeld, ""},
+		// X1: beside a live (or unknown) session only the holder decides.
+		{"alive, the hub's holder is it", procid.Alive, false, holder(sessA), false, false, reply{}, "", "held by another session"},
+		{"unknown, the hub's holder is it", procid.Unknown, false, holder(sessA), false, false, reply{}, "", "aimem names hub key w1"},
+		{"alive, the holder read gets no answer", procid.Alive, false, down, false, false, reply{}, "", ""},
+		{"alive, the holder read is refused", procid.Alive, false, refused(401, "", ""), false, false, reply{}, "", "hub user token"},
+		{"alive, the hub names no holder", procid.Alive, false, holder(""), true, false, claimed(handleB), stateHeld, ""},
+		{"alive, the hub names this session", procid.Alive, false, holder(sessB), true, false, claimed(handleB), stateHeld, ""},
+		{"alive, no holder, the claim gets no answer", procid.Alive, false, holder(""), true, false, down, stateWanted, ""},
+		{"gone, holder is it", procid.Gone, false, holder(sessA), true, true, claimed(handleB), stateHeld, ""},
+		{"gone, holder is another", procid.Gone, false, holder("session-x"), true, false, refused(409, "held", "held"), stateLost, "held by another session"},
+		{"gone, no holder", procid.Gone, false, holder(""), true, false, claimed(handleB), stateHeld, ""},
+		{"ending with its process alive, holder is it", procid.Alive, true, holder(sessA), true, true, claimed(handleB), stateHeld, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.label, func(t *testing.T) {
@@ -292,14 +296,18 @@ func TestStartAfterAnEarlierSession(t *testing.T) {
 				st = stateEnding
 			}
 			w.setFile(&claimFile{Session: sessA, Process: claimProcess{PID: 41, Start: "s", Exe: "claude"}, Handle: handleA, State: st})
-			w.hub.set(routeGet, holder(tc.holder))
+			w.hub.set(routeGet, tc.get)
 			w.hub.set(routeClaim, tc.claimReply)
 			line := w.point(sessB, 42, PointStart)
-			if gotGet := len(w.hub.requests(routeGet)) > 0; gotGet != tc.wantGet {
-				t.Fatalf("read the holder: %v, want %v", gotGet, tc.wantGet)
+			if len(w.hub.requests(routeGet)) == 0 {
+				t.Fatal("the holder was not read")
 			}
 			reqs := w.hub.requests(routeClaim)
-			if len(reqs) != 1 || reqs[0].body["take_over"] != tc.wantTake {
+			if !tc.wantClaim {
+				if len(reqs) != 0 {
+					t.Fatalf("a claim went out: %+v", reqs)
+				}
+			} else if len(reqs) != 1 || reqs[0].body["take_over"] != tc.wantTake {
 				t.Fatalf("claims sent: %+v; want one with take_over %v", reqs, tc.wantTake)
 			}
 			f := w.file()
@@ -523,7 +531,7 @@ func TestOwnKeyFile(t *testing.T) {
 	b, _ := msgstore.FindHubBinding(w.root, w.checkout)
 	writePrivate(t, own, msgstore.HubKeyHeader("w2", b.Base)+"\n"+testKey+"\n")
 	n := len(w.hub.requests(routeClaim))
-	line := w.point(sessB, 0, PointStart)
+	line := w.point(sessA, 0, PointStart) // a resume: the same session claims again
 	if len(w.hub.requests(routeClaim)) != n || !strings.Contains(line, "key file") {
 		t.Fatalf("a key file of another name: line %q", line)
 	}
@@ -878,10 +886,12 @@ func TestRefusalThatProvesNothing(t *testing.T) {
 	})
 }
 
-// Each answer that proves a session holds nothing ends with its file
-// gone; every other answer of a release leaves it.
+// X2: only the answers that prove a session holds nothing end with its
+// file gone: a claim's held and disabled, a release granted and
+// not_holder. Every other answer keeps it, and a lost claim whose code
+// proves nothing is released at its end.
 func TestProofsOfNothingHeld(t *testing.T) {
-	for _, code := range []string{"held", "disabled", "not_found", "key", "not_holder"} {
+	for _, code := range []string{"held", "disabled"} {
 		t.Run("lost with "+code, func(t *testing.T) {
 			w := newWorld(t, "")
 			w.setFile(&claimFile{Session: sessA, State: stateLost, Lost: code})
@@ -894,10 +904,22 @@ func TestProofsOfNothingHeld(t *testing.T) {
 			}
 		})
 	}
+	for _, code := range []string{"not_found", "key", "not_holder", "credential_refused", "key_file", "refused"} {
+		t.Run("lost with "+code+" is released", func(t *testing.T) {
+			w := newWorld(t, "")
+			w.setFile(&claimFile{Session: sessA, State: stateLost, Lost: code})
+			w.hub.set(routeRelease, down)
+			w.point(sessA, 0, PointEnd)
+			if len(w.hub.requests(routeRelease)) != 1 {
+				t.Fatal("no release was sent")
+			}
+			if f, _ := readClaim(w.claim); f == nil || f.State != stateEnding {
+				t.Fatalf("%+v", f)
+			}
+		})
+	}
 	for label, r := range map[string]reply{
 		"released": {status: 200, body: `{"name":"w1"}`}, "not_holder": refused(403, "not_holder", "x"),
-		"held": refused(409, "held", "x"), "disabled": refused(403, "disabled", "x"),
-		"not_found": refused(404, "not_found", "x"), "key": refused(403, "key", "x"),
 	} {
 		t.Run("release answered "+label, func(t *testing.T) {
 			w := newWorld(t, "")
@@ -910,6 +932,7 @@ func TestProofsOfNothingHeld(t *testing.T) {
 		})
 	}
 	for label, r := range map[string]reply{
+		"not_found": refused(404, "not_found", "x"), "key": refused(403, "key", "x"),
 		"401": refused(401, "", ""), "429": refused(429, "rate_limited", "x"), "503": down,
 		"an older hub": {status: 404, body: "404 page not found\n"}, "tls_required": refused(403, "tls_required", "x"),
 	} {
@@ -923,9 +946,45 @@ func TestProofsOfNothingHeld(t *testing.T) {
 			}
 		})
 	}
-	for _, code := range []string{"credential_refused", "refused", "rate_limited", "tls_required", "hub_trust", "key_file", "token_missing", "hub_entry", "hub_moved", "no_channel", releasedCode} {
-		if code != releasedCode && provesNone(code) {
-			t.Errorf("%s proves nothing held", code)
+	for _, code := range []string{"not_found", "key", "not_holder", "credential_refused", "refused", "tls_required", "hub_trust", "key_file", "token_missing", "hub_entry", "hub_moved", "no_channel"} {
+		if proves(callClaim, code) {
+			t.Errorf("a claim's %s proves nothing held", code)
 		}
+	}
+	for _, code := range []string{"not_found", "key", "held", "disabled", "credential_refused"} {
+		if proves(callRelease, code) {
+			t.Errorf("a release's %s proves nothing held", code)
+		}
+	}
+}
+
+// The hub's refusal codes reach no output with a secret's prefix.
+func TestSafeCodeRefusesPrefixes(t *testing.T) {
+	for _, c := range []string{"aimem_user_x", "AIMEM_USER_X"} {
+		if got := safeCode(c); got != "refused" {
+			t.Errorf("safeCode(%q) = %q", c, got)
+		}
+	}
+	if got := safeCode("held"); got != "held" {
+		t.Errorf("held became %q", got)
+	}
+}
+
+// X5: a loss is recorded within the tool call's own bound. When that has
+// ended, nothing is recorded and the next call gets the same answer from
+// the hub; no fresh bound starts.
+func TestLossWithinTheCallsBound(t *testing.T) {
+	w := newWorld(t, "")
+	w.setFile(&claimFile{Session: sessA, Handle: handleA, State: stateHeld})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	b, _ := w.ch.resolve(w.checkout)
+	w.ch.lost(ctx, b, sessA, handleA, "not_holder")
+	if f := w.file(); f.State != stateHeld {
+		t.Fatalf("a loss was recorded after the call's bound ended: %+v", f)
+	}
+	w.ch.lost(context.Background(), b, sessA, handleA, "not_holder")
+	if f := w.file(); f.State != stateLost {
+		t.Fatalf("a loss within the bound was not recorded: %+v", f)
 	}
 }
