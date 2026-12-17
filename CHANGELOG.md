@@ -13,6 +13,21 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+## [0.25.0] — 2026-12-17
+
+The hub channel's first three parts: a hub's registry of hub names (H1),
+the hub's message store with a claim's handle (H2a), and conversations
+through the hub with the administrator's commands for them (H2b). They
+work over the hub's own TLS listener only. A session's claim of its hub
+name, its fetch and its `send` and `find` through the hub come in a later
+release (H3), so upgrading the clients now gives their sessions nothing
+new in the hub channel. In this release the names of one hub
+conversation belong to one hub user. **The messages store moves from
+schema 8 to 10, one way**: afterwards a v0.24.0 binary answers the
+names and conversations commands with "the messages store is
+unavailable", so the way back is the state copy the installer makes.
+The project stores stay at 29 and the access store at 13.
+
 ### Added
 
 - **Hub names** (the hub channel, part H1). A hub keeps a registry of
@@ -70,17 +85,49 @@ currently 29); a binary refuses a database newer than it understands.
 
 ### Upgrade notes
 
-- The messages store moves from schema 8 to 10, one way: step 9
-  rebuilds the `names` table so that a row may belong to the hub's
-  registry, and step 10 adds a claim's handle digest and its last fetch
-  to `claims`, empty on a machine's own store. A release before this one
-  refuses a store of schema 9 or 10 as newer than it knows. The way back is the state copy the installer makes before an
-  upgrade. The step runs where `messages/messages.db` is opened, as
-  before, and for a hub's `messages/hub.db` at the first request for a
-  hub name; a hub that never registers one has no `hub.db`.
-- A build from source does not migrate a `hub.db` of an older schema
-  either, unless `AIMEM_DEV_MIGRATE` is set in its own environment, as
-  for the other stores (docs/DEVELOPMENT.md, rule 4).
+- **The messages store moves from schema 8 to 10, one way**, on every
+  machine: step 9 rebuilds the `names` table so that a row may belong to
+  the hub's registry, and step 10 adds a claim's handle digest and its
+  last fetch to `claims`, empty on a machine's own store. The step runs
+  at the first request that opens `messages/messages.db`, not when the
+  service starts. The local names and their claims read back unchanged.
+- Before the upgrade there is nothing to run. The installer copies the
+  state root before it replaces the binary; keep that copy until the
+  machine works on this release, because it is the only way back.
+  Upgrade every aimem on a machine together: the service, the hooks and
+  the MCP server are one binary.
+- After the upgrade, a v0.24.0 binary on the same state root still
+  starts and answers the other commands (`aimem identity peer list` on a
+  hub, for one), but `aimem names list` and `aimem conversations list`
+  answer "the messages store is unavailable", exit 1, and the service
+  logs "the messages database has schema 10, newer than this binary's
+  8". It does not change the store. To go back, stop the service and put
+  the state copy back in place; v0.24.0 then lists the names as before.
+- **A hub needs no step before the new routes answer**, if it already
+  serves TLS itself (`AIMEM_TLS_CERT` and `AIMEM_TLS_KEY` in its
+  environment file, or `AIMEM_DOMAIN` given to `install-hub.sh`). The
+  hub's `messages/hub.db` is created at the first `aimem names hub
+  register`; until then `aimem names hub list` answers "no hub names" and
+  `aimem conversations hub list` "no hub conversations yet". The routes
+  answer only over TLS that the hub terminates itself: a hub that listens
+  on plain HTTP, or that sits behind a proxy which terminates TLS,
+  refuses them with 403 `tls_required`, and the commands refuse an
+  `http://` address before any request. To serve them, give the hub a
+  certificate in its environment file and restart it.
+- A client of this release against a v0.24.0 hub says "this hub's
+  release has no hub names: upgrade the hub to a release with the hub
+  channel", and to `aimem conversations hub` "this hub's release has no
+  hub conversations: upgrade the hub to a release with them". It changes
+  nothing, so the hub and the clients may be upgraded in either order.
+- Hub names and conversations are set up by the hub's administrator and
+  each name's owner (docs/MESSAGES.md, "Hub names" and "Hub
+  conversations"). A session's own claim, fetch and send through the hub
+  come in H3; until then no session uses them.
+- A build from source does not migrate a `messages.db` or a `hub.db` of
+  an older schema unless `AIMEM_DEV_MIGRATE` names the state root in its
+  own environment, as for the other stores (docs/DEVELOPMENT.md, rule
+  4): `serve` stops with "migration refused: this build (version "dev")
+  is not a release" and leaves the store at 8.
 
 ## [0.24.0] — 2026-12-16
 
