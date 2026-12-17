@@ -2144,8 +2144,11 @@ Then a session in the checkout:
   the claim it was made under, after a restart of the service too; no
   claim and no new fetch go out before it is settled. A repeat that does
   not fit into what is left, or whose claim has ended, is settled with
-  one line in place of its messages: they were fetched, and `find` reads
-  them; at the end of a turn that line refuses the stop once. Within the
+  one line in place of its messages: they were fetched, `find` reads
+  them, and its status `unanswered` lists those that ask for a reply. A
+  message behind that line may not come back at the end of the turn, so
+  the line names `find` rather than a reminder. At the end of a turn the
+  line refuses the stop once. Within the
   point's two seconds the order is the repeat, a claim that is due, and
   then a new fetch; what is left goes on at the next point. Every text
   and line of the point counts in the budget: the repeat keeps room for

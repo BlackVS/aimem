@@ -113,11 +113,15 @@ func (r *pointRun) longestLine(addr string) int {
 }
 
 // settledText is what a fetch that could not be shown is settled with: its
-// messages are read at the hub, and find shows them. It opens as a
+// messages are read at the hub, and find shows them. It promises no
+// reminder: the hub brings a message back at the end of a turn only when
+// it was put in at a prompt of that turn under the same claim, which a
+// stop's fetch, a new fetch after the line and a claim taken over all
+// undo; find's status unanswered lists every one that asks for a reply. It opens as a
 // delivery, so the journal's adapter reads it as one.
 func settledText(addr string) string {
 	return msgstore.HubDeliveryOpening + "\n" +
-		fmt.Sprintf("Messages for %s were fetched and are not shown here; read them with `find` (a message that asks for a reply comes back at the end of a turn).", addr)
+		fmt.Sprintf("Messages for %s were fetched and are not shown here; read them with `find`, whose status `unanswered` lists those that ask for a reply.", addr)
 }
 
 // lineOnce gives a refusal's line once per session: at the end of a turn
