@@ -810,3 +810,122 @@ func TestLineAfterAStop(t *testing.T) {
 		t.Fatalf("the prompt after a tool's loss gave %q", line)
 	}
 }
+
+// F4: a refusal that proves nothing about A's claim never makes A
+// forgotten. A holds the name; its token stops working; A is compacted (a
+// start of the same session) and its claim is refused. Then A ends, goes
+// without an end, or still runs; the operator stores a new token; B's
+// start takes the name over.
+func TestRefusalThatProvesNothing(t *testing.T) {
+	for _, refusal := range []struct {
+		label string
+		r     reply
+	}{
+		{"401", refused(401, "", "")},
+		{"429", refused(429, "rate_limited", "slow down")},
+	} {
+		for _, after := range []string{"ended", "gone without an end", "alive"} {
+			t.Run(refusal.label+", A "+after, func(t *testing.T) {
+				w := newWorld(t, "")
+				w.procs[41] = procid.Alive
+				w.hub.set(routeClaim, claimed(handleA))
+				w.point(sessA, 41, PointStart)
+				w.hub.set(routeClaim, refusal.r)
+				w.hub.set(routeRelease, refusal.r)
+				w.point(sessA, 41, PointStart)
+				if f := w.file(); f.State != stateLost {
+					t.Fatalf("after the refused claim: %+v", f)
+				}
+				switch after {
+				case "ended":
+					w.point(sessA, 41, PointEnd)
+					if f := w.file(); f == nil || f.State != stateEnding || f.Session != sessA {
+						t.Fatalf("an end whose release proved nothing: %+v", f)
+					}
+				case "gone without an end":
+					w.procs[41] = procid.Gone
+				}
+				back(w)
+				w.point(sessB, 42, PointStart)
+				tookOver(t, w, sessB)
+			})
+		}
+	}
+	t.Run("key_file", func(t *testing.T) {
+		w := newWorld(t, "")
+		b, err := msgstore.FindHubBinding(w.root, w.checkout)
+		if err != nil || b == nil {
+			t.Fatal(err)
+		}
+		good, _ := os.ReadFile(b.KeyFile)
+		w.hub.set(routeClaim, claimed(handleA))
+		w.point(sessA, 41, PointStart)
+		os.Remove(b.KeyFile)
+		writePrivate(t, b.KeyFile, "not a key file\n")
+		w.point(sessA, 41, PointStart)
+		if f := w.file(); f.State != stateLost || f.Lost != "key_file" {
+			t.Fatalf("%+v", f)
+		}
+		w.point(sessA, 41, PointEnd)
+		if f := w.file(); f == nil || f.State != stateEnding {
+			t.Fatalf("an end without a usable key removed the file: %+v", f)
+		}
+		os.Remove(b.KeyFile)
+		writePrivate(t, b.KeyFile, string(good))
+		back(w)
+		w.point(sessB, 42, PointStart)
+		tookOver(t, w, sessB)
+	})
+}
+
+// Each answer that proves a session holds nothing ends with its file
+// gone; every other answer of a release leaves it.
+func TestProofsOfNothingHeld(t *testing.T) {
+	for _, code := range []string{"held", "disabled", "not_found", "key", "not_holder"} {
+		t.Run("lost with "+code, func(t *testing.T) {
+			w := newWorld(t, "")
+			w.setFile(&claimFile{Session: sessA, State: stateLost, Lost: code})
+			w.point(sessA, 0, PointEnd)
+			if len(w.hub.requests(routeRelease)) != 0 {
+				t.Fatal("a release was sent after a proof")
+			}
+			if f, _ := readClaim(w.claim); f != nil {
+				t.Fatalf("the file stayed: %+v", f)
+			}
+		})
+	}
+	for label, r := range map[string]reply{
+		"released": {status: 200, body: `{"name":"w1"}`}, "not_holder": refused(403, "not_holder", "x"),
+		"held": refused(409, "held", "x"), "disabled": refused(403, "disabled", "x"),
+		"not_found": refused(404, "not_found", "x"), "key": refused(403, "key", "x"),
+	} {
+		t.Run("release answered "+label, func(t *testing.T) {
+			w := newWorld(t, "")
+			w.setFile(&claimFile{Session: sessA, Handle: handleA, State: stateHeld})
+			w.hub.set(routeRelease, r)
+			w.point(sessA, 0, PointEnd)
+			if f, _ := readClaim(w.claim); f != nil {
+				t.Fatalf("the file stayed: %+v", f)
+			}
+		})
+	}
+	for label, r := range map[string]reply{
+		"401": refused(401, "", ""), "429": refused(429, "rate_limited", "x"), "503": down,
+		"an older hub": {status: 404, body: "404 page not found\n"}, "tls_required": refused(403, "tls_required", "x"),
+	} {
+		t.Run("release answered "+label, func(t *testing.T) {
+			w := newWorld(t, "")
+			w.setFile(&claimFile{Session: sessA, Handle: handleA, State: stateHeld})
+			w.hub.set(routeRelease, r)
+			w.point(sessA, 0, PointEnd)
+			if f, _ := readClaim(w.claim); f == nil || f.State != stateEnding {
+				t.Fatalf("a release that proved nothing: %+v", f)
+			}
+		})
+	}
+	for _, code := range []string{"credential_refused", "refused", "rate_limited", "tls_required", "hub_trust", "key_file", "token_missing", "hub_entry", "hub_moved", "no_channel", releasedCode} {
+		if code != releasedCode && provesNone(code) {
+			t.Errorf("%s proves nothing held", code)
+		}
+	}
+}

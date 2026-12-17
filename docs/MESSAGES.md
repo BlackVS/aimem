@@ -2107,8 +2107,13 @@ Then a session in the checkout:
   name from each other in turns. A line due at the end of a turn, where
   a hook's text is not shown, is given at the next prompt instead.
 - **At its end** (Claude Code's `SessionEnd`) the service releases the
-  claim. A release without an answer leaves the claim, and the next start
-  takes it over as above.
+  claim, also one whose claim was refused for a reason that says nothing
+  of it, such as a token that was refused. The service forgets a session
+  only after the hub's answer proved it holds nothing: the release
+  granted, or the answer that it is not the holder, that another session
+  holds the name, or that the name is disabled, not registered or its key
+  refused. After any other answer, or none, the claim stays remembered
+  and the next start takes it over as above.
 - The tool **`send`** with `hub:` addresses (`to: ["hub:w2"]`, or
   `conversation: "hub:c4"`) goes through the hub, under the hub name. One
   call goes through one channel. An address without a registry stays

@@ -322,9 +322,14 @@ func (c *Channel) start(ctx context.Context, t *target, session string, pid int6
 	case old.State == stateEnding || c.check(old.Process.proc()) == procid.Gone:
 		f.TakeOverFrom = takeOverList(old.TakeOverFrom, old.Session, session)
 	case old.State == stateLost:
-		// A lost claim was never this name's holder's, and its session may
-		// still run: what it may take over from is carried on, not it.
-		f.TakeOverFrom = takeOverList(old.TakeOverFrom, "", session)
+		// By its own file that session no longer uses the name, and only a
+		// start of its own claims it again. It is forgotten only when the
+		// hub's answer proved it holds nothing.
+		add := old.Session
+		if provesNone(old.Lost) {
+			add = ""
+		}
+		f.TakeOverFrom = takeOverList(old.TakeOverFrom, add, session)
 	default:
 		// Another session of this machine holds or wants the name and may
 		// still use it: its file stays, and this session asks the hub only
@@ -471,18 +476,40 @@ func (c *Channel) noChannel(t *target, f *claimFile, quiet bool) string {
 	return c.lose(t, f, "no_channel", quiet)
 }
 
+// releasedCode is the code end gives a release the hub granted, for
+// provesNone.
+const releasedCode = "released"
+
+// provesNone says whether a hub's answer to a session's own claim or
+// release proves that the session holds nothing on the hub: the release
+// granted, not_holder, the name held by another session, disabled, not
+// registered for this hub user, or its key refused by the hub (a new or
+// revoked key ends the claim). Every other end of a call, with an answer
+// or without, proves nothing, and the session stays remembered: in its
+// claim file, or in the next session's take-over list. An earlier
+// session on that list is forgotten only by the holder the hub names, or
+// a claim the hub grants (claim).
+func provesNone(code string) bool {
+	switch code {
+	case releasedCode, "not_holder", "held", "disabled", "not_found", "key":
+		return true
+	}
+	return false
+}
+
 // end releases the session's claim at its end (C5, R3): it writes ending
-// before it sends, and removes the file only after the hub answered and
-// no earlier session's claim may still stand, so the next start can take
-// over whatever is left.
+// before it sends, and removes the file only when the hub's answer proved
+// the session holds nothing and no earlier session's claim may still
+// stand. Otherwise the file stays, and the next start takes over whatever
+// is left.
 func (c *Channel) end(ctx context.Context, t *target, session string) {
 	f, err := readClaim(t.claim)
 	if err != nil || f == nil || f.Session != session {
 		return
 	}
 	settled := len(f.TakeOverFrom) == 0
-	if f.State == stateLost {
-		// A lost claim holds nothing on the hub to release.
+	if f.State == stateLost && provesNone(f.Lost) {
+		// The hub already said this session holds nothing.
 		if settled {
 			os.Remove(t.claim)
 		} else {
@@ -491,6 +518,8 @@ func (c *Channel) end(ctx context.Context, t *target, session string) {
 		}
 		return
 	}
+	// Any other claim, a lost one whose refusal proved nothing included,
+	// is released: the token or the hub may work again by now.
 	f.State = stateEnding
 	if writeClaim(t.claim, f) != nil || t.hubProblem() != "" {
 		return
@@ -500,14 +529,19 @@ func (c *Channel) end(ctx context.Context, t *target, session string) {
 		return
 	}
 	a := c.call(ctx, t, http.MethodPost, hubPath(t.b.Name, "/release"), map[string]any{"key": key, "session": session})
-	switch {
-	case a.none:
+	if a.none || a.old {
 		return
-	case a.code == "" && !a.old, a.code == "not_holder", a.old:
-		c.log.Info("hub name released", "name", t.addr())
-		if settled {
-			os.Remove(t.claim)
-		}
+	}
+	code := a.code
+	if code == "" {
+		code = releasedCode
+	}
+	if !provesNone(code) {
+		return
+	}
+	c.log.Info("hub name released", "name", t.addr())
+	if settled {
+		os.Remove(t.claim)
 	}
 }
 
