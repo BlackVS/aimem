@@ -64,11 +64,13 @@ type claimFile struct {
 	Process claimProcess `json:"process"`
 	Handle  string       `json:"handle,omitempty"`
 	State   string       `json:"state"`
-	// TakeOverFrom is the earlier session whose claim this one may take
-	// over: set by a start that found that session's process gone (or its
-	// end begun); every claim that may take over reads the hub's holder
-	// first and takes over only when it is this session.
-	TakeOverFrom string `json:"take_over_from,omitempty"`
+	// TakeOverFrom are the earlier sessions of this checkout whose claim
+	// may still be the hub's holder: a session whose end began or whose
+	// process is gone, and the ones it could take over from in turn, oldest
+	// first, at most maxTakeOver. Every claim reads the hub's holder first
+	// and takes over only when it is one of them; the list is cleared when
+	// the hub grants the claim or names a holder that is none of them.
+	TakeOverFrom []string `json:"take_over_from,omitempty"`
 	// Lost is why the claim is lost: the refusal's code, for the reason a
 	// refused tool call gives.
 	Lost string `json:"lost,omitempty"`

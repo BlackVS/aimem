@@ -2,11 +2,13 @@ package hubchan
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -363,7 +365,7 @@ func TestTakeOverDecidedAtEachClaim(t *testing.T) {
 	w.setFile(&claimFile{Session: sessA, Process: claimProcess{PID: 41, Start: "s"}, Handle: handleA, State: stateHeld})
 	w.hub.set(routeGet, reply{hang: true})
 	w.pointPast(sessB, PointStart)
-	if f := w.file(); f.State != stateWanted || f.TakeOverFrom != sessA {
+	if f := w.file(); f.State != stateWanted || !slices.Equal(f.TakeOverFrom, []string{sessA}) {
 		t.Fatalf("after a start whose holder read got no answer: %+v", f)
 	}
 	if len(w.hub.requests(routeClaim)) != 0 {
@@ -645,5 +647,166 @@ func TestClientRefusals(t *testing.T) {
 				t.Fatal("a claim was sent")
 			}
 		})
+	}
+}
+
+const sessC = "session-c"
+
+var down = reply{status: 503, body: `{"error":"down"}`}
+
+// outage is session A holding the name, its end without an answer, and
+// session B's start without an answer: the state every form of F1 starts
+// from. A's client process is pid 41, B's 42; both alive.
+func outage(t *testing.T) *world {
+	t.Helper()
+	w := newWorld(t, "")
+	w.procs[41], w.procs[42] = procid.Alive, procid.Alive
+	w.hub.set(routeClaim, claimed(handleA))
+	w.point(sessA, 41, PointStart)
+	w.hub.set(routeRelease, down)
+	w.point(sessA, 41, PointEnd)
+	w.hub.set(routeGet, down)
+	w.hub.set(routeClaim, down)
+	w.point(sessB, 42, PointStart)
+	if f := w.file(); f.Session != sessB || f.State != stateWanted || !slices.Equal(f.TakeOverFrom, []string{sessA}) {
+		t.Fatalf("after the outage: %+v", f)
+	}
+	return w
+}
+
+// back is the hub answering again with A as the holder.
+func back(w *world) {
+	w.hub.set(routeGet, holder(sessA))
+	w.hub.set(routeClaim, claimed(handleB))
+	w.hub.set(routeRelease, refused(403, "not_holder", "not the holder"))
+}
+
+// tookOver checks that the last claim went out with take_over and that
+// session holds the name with an empty list.
+func tookOver(t *testing.T, w *world, session string) {
+	t.Helper()
+	reqs := w.hub.requests(routeClaim)
+	if last := reqs[len(reqs)-1]; last.body["take_over"] != true || last.body["session"] != session {
+		t.Fatalf("the last claim: %+v", last.body)
+	}
+	if f := w.file(); f.Session != session || f.State != stateHeld || len(f.TakeOverFrom) != 0 {
+		t.Fatalf("the claim file: %+v", f)
+	}
+}
+
+// F1: an outage across two sessions leaves no name with a dead session.
+func TestOutageAcrossSessions(t *testing.T) {
+	t.Run("B ended while the hub was down", func(t *testing.T) {
+		w := outage(t)
+		w.point(sessB, 42, PointEnd)
+		back(w)
+		if line := w.point(sessC, 43, PointStart); line != "" {
+			t.Fatalf("the line: %q", line)
+		}
+		tookOver(t, w, sessC)
+	})
+	t.Run("B ended after the hub came back", func(t *testing.T) {
+		w := outage(t)
+		back(w)
+		w.point(sessB, 42, PointEnd)
+		if f := w.file(); f == nil || f.State != stateEnding || !slices.Equal(f.TakeOverFrom, []string{sessA}) {
+			t.Fatalf("an end with an unsettled list: %+v", f)
+		}
+		w.point(sessC, 43, PointStart)
+		tookOver(t, w, sessC)
+	})
+	t.Run("B's client gone without an end", func(t *testing.T) {
+		w := outage(t)
+		w.procs[42] = procid.Gone
+		back(w)
+		w.point(sessC, 43, PointStart)
+		tookOver(t, w, sessC)
+	})
+	t.Run("B resumed after its end", func(t *testing.T) {
+		w := outage(t)
+		w.point(sessB, 42, PointEnd)
+		back(w)
+		w.point(sessB, 42, PointStart)
+		tookOver(t, w, sessB)
+	})
+	t.Run("a refused token across two sessions", func(t *testing.T) {
+		w := newWorld(t, "")
+		w.procs[41], w.procs[42] = procid.Alive, procid.Alive
+		w.hub.set(routeClaim, claimed(handleA))
+		w.point(sessA, 41, PointStart)
+		w.hub.set(routeRelease, refused(401, "", ""))
+		w.point(sessA, 41, PointEnd)
+		w.hub.set(routeGet, refused(401, "", ""))
+		if line := w.point(sessB, 42, PointStart); !strings.Contains(line, "hub user token") {
+			t.Fatalf("the line: %q", line)
+		}
+		if f := w.file(); f.State != stateLost || !slices.Equal(f.TakeOverFrom, []string{sessA}) {
+			t.Fatalf("a refusal dropped the list: %+v", f)
+		}
+		w.point(sessB, 42, PointEnd)
+		// The operator stores a new token.
+		back(w)
+		w.point(sessC, 43, PointStart)
+		tookOver(t, w, sessC)
+	})
+	t.Run("a holder that is none of them settles the list", func(t *testing.T) {
+		w := outage(t)
+		w.hub.set(routeGet, holder("session-elsewhere"))
+		w.hub.set(routeClaim, refused(409, "held", "held"))
+		w.point(sessB, 42, PointPrompt)
+		if f := w.file(); f.State != stateLost || len(f.TakeOverFrom) != 0 {
+			t.Fatalf("%+v", f)
+		}
+		w.point(sessB, 42, PointEnd)
+		if f, _ := readClaim(w.claim); f != nil {
+			t.Fatalf("a settled lost claim's end left %+v", f)
+		}
+	})
+}
+
+// The list keeps its first entry and the newest after it.
+func TestTakeOverListBound(t *testing.T) {
+	var list []string
+	for i := range 12 {
+		list = takeOverList(list, fmt.Sprintf("s%02d", i), "me")
+	}
+	want := []string{"s00", "s05", "s06", "s07", "s08", "s09", "s10", "s11"}
+	if !slices.Equal(list, want) {
+		t.Fatalf("%v, want %v", list, want)
+	}
+	if l := takeOverList([]string{"a", "me"}, "a", "me"); !slices.Equal(l, []string{"a"}) {
+		t.Fatalf("%v", l)
+	}
+}
+
+// F2: a line due at the end of a turn waits for the next prompt, which
+// sends nothing; a loss a tool call found is said there too.
+func TestLineAfterAStop(t *testing.T) {
+	w := newWorld(t, "")
+	w.hub.set(routeClaim, down)
+	w.point(sessA, 41, PointStart)
+	w.hub.set(routeClaim, refused(403, "disabled", "disabled"))
+	if line := w.point(sessA, 0, PointStop); line != "" {
+		t.Fatalf("a stop gave %q", line)
+	}
+	n := len(w.hub.requests(routeClaim))
+	if line := w.point(sessA, 0, PointPrompt); !strings.Contains(line, "is disabled on the hub") {
+		t.Fatalf("the next prompt gave %q", line)
+	}
+	if line := w.point(sessA, 0, PointPrompt); line != "" {
+		t.Fatalf("a second prompt gave %q", line)
+	}
+	if len(w.hub.requests(routeClaim)) != n {
+		t.Fatal("a prompt of a lost claim sent a request")
+	}
+
+	w = newWorld(t, "")
+	w.setFile(&claimFile{Session: sessA, Handle: handleA, State: stateHeld})
+	w.hub.set(routeFind, refused(403, "not_holder", "not the holder"))
+	if _, err := w.ch.Find(w.checkout, sessA, msgstore.FindRequest{}); err == nil {
+		t.Fatal("a find after the claim ended passed")
+	}
+	if line := w.point(sessA, 0, PointPrompt); !strings.Contains(line, "no longer holds hub:w1") {
+		t.Fatalf("the prompt after a tool's loss gave %q", line)
 	}
 }

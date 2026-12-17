@@ -124,6 +124,16 @@ func TestHubMessageTools(t *testing.T) {
 			t.Fatal("a hub address did not go to the hub")
 		}
 	})
+	t.Run("both bindings: a local refusal leaves the hub's group", func(t *testing.T) {
+		m, _ := newHubMessaging(t)
+		s := m.hubAgent(true)
+		// The local name is now held by another session of another client.
+		m.claim("arch", "s-elsewhere", true)
+		text, isErr := call(t, s, "find", map[string]any{"status": "unread"})
+		if isErr || !strings.Contains(text, "This machine's messages are not listed:") || !strings.Contains(text, "hub:c4#1 from hub:w2") {
+			t.Fatalf("find over both with the local group refused: %v %s", isErr, text)
+		}
+	})
 	t.Run("one call, one channel; no service field is an argument", func(t *testing.T) {
 		m, _ := newHubMessaging(t)
 		s := m.hubAgent(true)

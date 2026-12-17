@@ -2090,7 +2090,11 @@ Then a session in the checkout:
 - **At its start** the service claims the name on the hub. When an
   earlier session of the checkout still holds it, the service takes the
   claim over only when that session's client process is gone or its end
-  began, and the hub says that session is still the holder. Otherwise the
+  began, and the hub says that session is still the holder. The service
+  remembers each such earlier session, up to eight, until the hub grants
+  the name or names a holder that is none of them, so a hub or a token
+  out of service across several sessions does not leave the name with a
+  session that is gone. Otherwise the
   session is told once that the name is held, and how its owner ends the
   claim: `aimem names hub key NAME` sets a new key, which ends the claim
   and every claim made with the old key, and the next start claims it.
@@ -2100,7 +2104,8 @@ Then a session in the checkout:
   seconds, or less when the hook's own time is shorter) is completed at
   the session's next prompt or end of a turn. A claim the hub refused is
   claimed again only by a session's start, so two sessions never take the
-  name from each other in turns.
+  name from each other in turns. A line due at the end of a turn, where
+  a hook's text is not shown, is given at the next prompt instead.
 - **At its end** (Claude Code's `SessionEnd`) the service releases the
   claim. A release without an answer leaves the claim, and the next start
   takes it over as above.
@@ -2111,8 +2116,9 @@ Then a session in the checkout:
 - The tool **`find`** with a `hub:` address reads the hub's
   conversations. Without an address, in a checkout with both a local and
   a hub name, it answers in two groups, the machine's and then the hub's,
-  each with its own next page; when the hub does not answer, the local
-  group still comes, with a line that says so. A call of a session that
+  each with its own next page. When one channel refuses or does not
+  answer, the other group still comes, and the refused one is a line
+  that says why. A call of a session that
   holds no claim is refused with its reason each time.
 
 The lines a session is given, each once per session, name the command

@@ -242,13 +242,18 @@ func (s *srv) messageCall(name string, args json.RawMessage, meta map[string]any
 	case lerr != nil:
 		return hub()
 	}
-	lt, err := local()
-	if err != nil {
-		return "", err
+	// Each group stands alone: a refusal of one is its group's line, and
+	// the call fails only when both are refused.
+	lt, lerr := local()
+	ht, herr := hub()
+	if lerr != nil && herr != nil {
+		return "", fmt.Errorf("%w; through the hub: %w", lerr, herr)
 	}
-	ht, err := hub()
-	if err != nil {
-		ht = "The hub's messages are not listed: " + err.Error()
+	if lerr != nil {
+		lt = "This machine's messages are not listed: " + lerr.Error()
+	}
+	if herr != nil {
+		ht = "The hub's messages are not listed: " + herr.Error()
 	}
 	return "Messages on this machine:\n\n" + lt + "\n\nMessages through the hub:\n\n" + ht, nil
 }
