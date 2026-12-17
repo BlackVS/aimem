@@ -8,6 +8,7 @@ import (
 
 	"aimem/internal/adapter"
 	"aimem/internal/isolation"
+	"aimem/internal/processctx"
 	"aimem/internal/server"
 	"aimem/internal/taskcred"
 	"aimem/internal/textcheck"
@@ -37,5 +38,8 @@ func TestMain(m *testing.M) {
 	groupMetaTimeout = time.Minute // a fake hub the machine paused still answers
 	hubAddProbeTimeout = time.Minute
 	server.LocalDeadline = hangGuard // the in-process local service, paused, still answers
+	// The process context's and a team conversation's reads at session
+	// start (internal/processctx, 1.5s each) against the in-process hubs.
+	processctx.SetTimeoutsForTest(time.Minute)
 	os.Exit(m.Run())
 }

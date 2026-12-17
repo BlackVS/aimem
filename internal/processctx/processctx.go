@@ -36,6 +36,19 @@ import (
 // cache miss. Tests raise it so a loaded machine never decides an outcome.
 var hubLookupTimeout = 1500 * time.Millisecond
 
+// SetTimeoutsForTest sets the bounds of every hub contact of this package
+// for a test: each lookup and the read of a set to d, and the content step
+// of a set read to 2*d. It returns the function that restores all three.
+// Only tests call it: a test package whose fake hub answers on loopback
+// raises the bounds so that a loaded machine never decides an outcome.
+func SetTimeoutsForTest(d time.Duration) (restore func()) {
+	oldLookup, oldRead, oldFetch := hubLookupTimeout, setReadTimeout, setFetchDeadline
+	hubLookupTimeout, setReadTimeout, setFetchDeadline = d, d, 2*d
+	return func() {
+		hubLookupTimeout, setReadTimeout, setFetchDeadline = oldLookup, oldRead, oldFetch
+	}
+}
+
 // Deadline, when set, ends every hub contact and fetch of this process:
 // the session-start hook sets it to the end of its run, so the lookups,
 // the set read and a Git fetch on a cache miss all fit the hook's budget.
