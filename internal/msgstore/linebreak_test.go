@@ -23,7 +23,7 @@ func TestLineBreaks(t *testing.T) {
 			t.Errorf("a subject with %q: %v", br, err)
 		}
 		r := SendRequest{To: []string{"arch"}, Subject: "s", Text: "t", IdempotencyKey: "k", Refs: []string{"x" + br + "y"}}
-		if err := r.validate(); kind(err) != "invalid" {
+		if err := r.validate(LocalReg); kind(err) != "invalid" {
 			t.Errorf("a ref with %q: %v", br, err)
 		}
 	}

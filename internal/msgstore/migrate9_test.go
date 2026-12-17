@@ -106,8 +106,8 @@ func TestMigrate9FromReleasedSchemaKeepsRowsAndReferences(t *testing.T) {
 	}
 	defer s.Close()
 	v, after := fileState(t, path)
-	if v != 9 {
-		t.Fatalf("version %d after the open, want 9", v)
+	if v != schemaVersion {
+		t.Fatalf("version %d after the open, want %d", v, schemaVersion)
 	}
 	if after != before {
 		t.Fatalf("rows changed by the rebuild:\nbefore:\n%s\nafter:\n%s", before, after)
@@ -167,7 +167,7 @@ func TestMigrate9StopBeforeCommitLeavesVersion8(t *testing.T) {
 		t.Fatalf("the next open: %v", err)
 	}
 	s.Close()
-	if v, after := fileState(t, path); v != 9 || after != before {
+	if v, after := fileState(t, path); v != schemaVersion || after != before {
 		t.Fatalf("the next open left %d with rows\n%s", v, after)
 	}
 }
@@ -274,7 +274,7 @@ func TestMigrate9TwoOpensAtOnce(t *testing.T) {
 	if rebuilds != 1 {
 		t.Fatalf("the migration ran %d times, want once", rebuilds)
 	}
-	if v, after := fileState(t, path); v != 9 || after != before {
+	if v, after := fileState(t, path); v != schemaVersion || after != before {
 		t.Fatalf("after two opens the file is at %d with rows\n%s", v, after)
 	}
 }

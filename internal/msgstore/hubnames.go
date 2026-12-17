@@ -138,7 +138,7 @@ VALUES(?,?,?,?,'','',?,'active','',0,?,?)`, name, RegistryHub, owner, client, ro
 // and the role. The hub checks them before it opens or creates its store,
 // so a register refused for them creates nothing.
 func CheckHubRegister(name, client, role string) error {
-	if err := ValidName(name); err != nil {
+	if err := HubReg.ValidName(name); err != nil {
 		return err
 	}
 	known := false
@@ -176,7 +176,7 @@ func (s *Store) HubSetState(name, state string, by HubActor) (Name, error) {
 	if err := s.hubOnly(); err != nil {
 		return Name{}, err
 	}
-	if err := ValidName(name); err != nil {
+	if err := s.reg.ValidName(name); err != nil {
 		return Name{}, err
 	}
 	if state != "active" && state != "disabled" {
@@ -223,7 +223,7 @@ func (s *Store) HubSetKey(name, digest string, by HubActor) (Name, error) {
 	if err := s.hubOnly(); err != nil {
 		return Name{}, err
 	}
-	if err := ValidName(name); err != nil {
+	if err := s.reg.ValidName(name); err != nil {
 		return Name{}, err
 	}
 	if !validDigest(digest) {
@@ -239,7 +239,7 @@ func (s *Store) HubRevokeKey(name string, by HubActor) (Name, error) {
 	if err := s.hubOnly(); err != nil {
 		return Name{}, err
 	}
-	if err := ValidName(name); err != nil {
+	if err := s.reg.ValidName(name); err != nil {
 		return Name{}, err
 	}
 	return s.hubKey(name, "", by, true)
@@ -283,16 +283,19 @@ func (s *Store) hubKey(name, digest string, by HubActor, admin bool) (Name, erro
 // HubClaim makes session the holder of a hub name, for its owner's token
 // with the name's key. There is no lease and no process to watch: a claim
 // ends only by its release, a take-over, a key set or revoke, or a disable.
-// A claim by the holding session changes nothing; the session that released
-// the claim takes it back with its generation; a claim while another
-// session holds the name is refused unless takeOver, which moves it with a
-// new generation. A name without a key and a wrong or old key are
-// refused, each with its own reason; only the owner reaches either.
+// Every successful claim answers a new handle once (Name.Handle), the
+// holding session's repeated claim included, and ends the handle and the
+// kept fetch of the claim before it: a claim whose answer was lost is made
+// again. The session that released the claim takes it back with its
+// generation; a claim while another session holds the name is refused
+// unless takeOver, which moves it with a new generation. A name without a
+// key and a wrong or old key are refused, each with its own reason; only
+// the owner reaches either.
 func (s *Store) HubClaim(name, key, session string, takeOver bool, by HubActor) (Name, error) {
 	if err := s.hubOnly(); err != nil {
 		return Name{}, err
 	}
-	if err := ValidName(name); err != nil {
+	if err := s.reg.ValidName(name); err != nil {
 		return Name{}, err
 	}
 	if err := ValidSession(session); err != nil {
@@ -301,9 +304,16 @@ func (s *Store) HubClaim(name, key, session string, takeOver bool, by HubActor) 
 	if err := sessionHoldsNoKey(session, key, ""); err != nil {
 		return Name{}, err
 	}
+	if err := sessionHoldsNoHandle(session); err != nil {
+		return Name{}, err
+	}
+	handle, err := newHandle()
+	if err != nil {
+		return Name{}, err
+	}
 	var refusal error
 	var out Name
-	err := s.write(func(tx *sql.Tx) error {
+	err = s.write(func(tx *sql.Tx) error {
 		owner, state, digest, err := s.hubRow(tx, name)
 		if err != nil {
 			return err
@@ -326,10 +336,7 @@ func (s *Store) HubClaim(name, key, session string, takeOver bool, by HubActor) 
 			refusal = refuse("key", "the hub name %s has no key; its owner sets one with `aimem names hub key %s`", name, name)
 		case !ValidKey(key) || subtle.ConstantTimeCompare([]byte(Digest(key)), []byte(digest)) != 1:
 			refusal = refuse("key", "the key does not match the hub name %s", name)
-		case holder == session:
-			out, err = s.get(tx, name)
-			return err
-		case holder != "" && !takeOver:
+		case holder != "" && holder != session && !takeOver:
 			refusal = refuse("held", "the hub name %s is held by another session; claim it with take_over to take it over", name)
 		}
 		if refusal != nil {
@@ -337,6 +344,8 @@ func (s *Store) HubClaim(name, key, session string, takeOver bool, by HubActor) 
 		}
 		action, detail := "claimed", "session "+session
 		switch {
+		case holder == session:
+			detail = "session " + session + " claims again; the handle of its claim before is ended"
 		case holder == "" && releasedBy == session:
 			detail = "session " + session + " takes back the claim it released"
 		case holder != "":
@@ -345,8 +354,8 @@ func (s *Store) HubClaim(name, key, session string, takeOver bool, by HubActor) 
 		default:
 			gen++
 		}
-		if _, err := tx.Exec(`UPDATE claims SET holder = ?, generation = ?, claimed_at = ?, `+noProcess+`, released_by = '', released_at = '' WHERE name = ?`,
-			session, gen, s.now(), name); err != nil {
+		if _, err := tx.Exec(`UPDATE claims SET holder = ?, generation = ?, claimed_at = ?, `+noProcess+`, handle_digest = ?, `+fetchCleared+`, released_by = '', released_at = '' WHERE name = ?`,
+			session, gen, s.now(), Digest(handle), name); err != nil {
 			return err
 		}
 		if err := s.step("claim"); err != nil {
@@ -356,7 +365,7 @@ func (s *Store) HubClaim(name, key, session string, takeOver bool, by HubActor) 
 			return err
 		}
 		out, err = s.get(tx, name)
-		out.HolderChanged = true
+		out.HolderChanged = holder != session
 		return err
 	})
 	if err != nil {
@@ -365,6 +374,7 @@ func (s *Store) HubClaim(name, key, session string, takeOver bool, by HubActor) 
 	if refusal != nil {
 		return Name{}, refusal
 	}
+	out.Handle = handle
 	return out, nil
 }
 
@@ -407,13 +417,16 @@ func (s *Store) HubRelease(name, key, session string, by HubActor) (Name, error)
 	if err := s.hubOnly(); err != nil {
 		return Name{}, err
 	}
-	if err := ValidName(name); err != nil {
+	if err := s.reg.ValidName(name); err != nil {
 		return Name{}, err
 	}
 	if err := ValidSession(session); err != nil {
 		return Name{}, err
 	}
 	if err := sessionHoldsNoKey(session, key, ""); err != nil {
+		return Name{}, err
+	}
+	if err := sessionHoldsNoHandle(session); err != nil {
 		return Name{}, err
 	}
 	var out Name
@@ -440,7 +453,7 @@ func (s *Store) HubRelease(name, key, session string, by HubActor) (Name, error)
 			return refuse("not_holder", "this session does not hold the hub name %s; nothing was released", name)
 		}
 		now := s.now()
-		if _, err := tx.Exec(`UPDATE claims SET holder = '', claimed_at = '', `+noProcess+`, released_by = ?, released_at = ? WHERE name = ?`, session, now, name); err != nil {
+		if _, err := tx.Exec(`UPDATE claims SET holder = '', claimed_at = '', `+claimCleared+`, released_by = ?, released_at = ? WHERE name = ?`, session, now, name); err != nil {
 			return err
 		}
 		if err := s.step("release"); err != nil {
@@ -461,7 +474,7 @@ func (s *Store) HubGet(name string, by HubActor) (Name, error) {
 	if err := s.hubOnly(); err != nil {
 		return Name{}, err
 	}
-	if err := ValidName(name); err != nil {
+	if err := s.reg.ValidName(name); err != nil {
 		return Name{}, err
 	}
 	n, err := s.get(s.db, name)

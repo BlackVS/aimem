@@ -153,7 +153,7 @@ func decodeHubName(w http.ResponseWriter, r *http.Request, v any) error {
 // unknownHubName answers a name the caller may not see, or that a root
 // without the store cannot hold: the same answer as the store's.
 func (s *Server) unknownHubName(w http.ResponseWriter, name string) {
-	if err := msgstore.ValidName(name); err != nil {
+	if err := msgstore.HubReg.ValidName(name); err != nil {
 		s.nameError(w, err)
 		return
 	}

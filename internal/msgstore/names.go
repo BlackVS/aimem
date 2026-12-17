@@ -19,11 +19,14 @@ const Registry = "local"
 // adapter by it in a later part.
 var Clients = []string{"claude-code", "codex", "opencode"}
 
+// ValidName checks a local name; Reg.ValidName says the rule.
+func ValidName(name string) error { return LocalReg.ValidName(name) }
+
 // ValidName checks a name: 1 to 64 characters of lowercase letters, digits,
 // '-' and '.', starting with a letter or a digit, and never "all", which is
 // the recipient value for every participant of a conversation. A name
 // carries no ':', so an address can carry its registry in front of it.
-func ValidName(name string) error {
+func (r Reg) ValidName(name string) error {
 	if name == "" || len(name) > 64 {
 		return refuse("invalid", "a name is 1 to 64 characters long")
 	}
@@ -37,29 +40,18 @@ func ValidName(name string) error {
 		return refuse("invalid", `"all" is not a name: it addresses every participant of a conversation`)
 	}
 	if conversationLike(name) {
-		return refuse("invalid", "the name %s is not valid: 'c' followed by digits only is a conversation's address (local:%s)", quote(name), name)
+		return refuse("invalid", "the name %s is not valid: 'c' followed by digits only is a conversation's address (%s:%s)", quote(name), string(r), name)
 	}
 	return nil
 }
 
-// Address is how a tool shows a name: its registry, a colon and the name.
-func Address(name string) string { return Registry + ":" + name }
+// Address is how a tool shows a local name: its registry, a colon and the
+// name.
+func Address(name string) string { return LocalReg.Name(name) }
 
-// ParseAddress reads a name as a person or a tool gives it: "local:NAME",
-// or a bare NAME, which in this goal is a local name.
-func ParseAddress(addr string) (string, error) {
-	name := addr
-	if reg, rest, ok := strings.Cut(addr, ":"); ok {
-		if reg != Registry {
-			return "", refuse("invalid", "the address %s names the registry %s; this machine's local service knows only %q names", quote(addr), quote(reg), Registry)
-		}
-		name = rest
-	}
-	if err := ValidName(name); err != nil {
-		return "", err
-	}
-	return name, nil
-}
+// ParseAddress reads a local name as a person or a tool gives it:
+// "local:NAME", or a bare NAME.
+func ParseAddress(addr string) (string, error) { return LocalReg.ParseName(addr) }
 
 // ValidSession checks a client's session id as the claim records it.
 func ValidSession(id string) error {
@@ -126,10 +118,13 @@ type Name struct {
 	// holder (a fresh claim, a take-back, a take-over, a gone holder
 	// replaced), and not when the session already held the name. It is
 	// the service's, never sent.
-	HolderChanged bool   `json:"-"`
-	ReleasedAt    string `json:"released_at,omitempty"`
-	CreatedAt     string `json:"created_at"`
-	UpdatedAt     string `json:"updated_at"`
+	HolderChanged bool `json:"-"`
+	// Handle is a hub claim's handle, set only in the answer of the claim
+	// that issued it (HubClaim). The hub keeps only its digest.
+	Handle     string `json:"handle,omitempty"`
+	ReleasedAt string `json:"released_at,omitempty"`
+	CreatedAt  string `json:"created_at"`
+	UpdatedAt  string `json:"updated_at"`
 }
 
 // Event is one record of a name's history.
@@ -146,7 +141,7 @@ const Operator = "operator"
 // Register adds a name to the registry with the digest of its key. owner
 // and host are the service's own: the OS user it runs as and its machine.
 func (s *Store) Register(n NewName, owner, host string) (Name, error) {
-	if err := ValidName(n.Name); err != nil {
+	if err := s.reg.ValidName(n.Name); err != nil {
 		return Name{}, err
 	}
 	known := false
@@ -297,7 +292,7 @@ func (s *Store) Events(name string) ([]Event, error) {
 // release ends the name's live claim inside tx for an operator's command;
 // the generation stays, and no session takes this claim back unchanged.
 func release(tx *sql.Tx, name string) error {
-	_, err := tx.Exec(`UPDATE claims SET holder = '', claimed_at = '', `+noProcess+`, released_by = '', released_at = '' WHERE name = ?`, name)
+	_, err := tx.Exec(`UPDATE claims SET holder = '', claimed_at = '', `+claimCleared+`, released_by = '', released_at = '' WHERE name = ?`, name)
 	return err
 }
 
@@ -312,7 +307,7 @@ const noProcess = `holder_pid = 0, holder_start = '', holder_exe = ''`
 // it (`claude -p`). A session that does not hold the name releases
 // nothing, and nothing is recorded.
 func (s *Store) EndClaim(name, key, session string) (Name, error) {
-	if err := ValidName(name); err != nil {
+	if err := s.reg.ValidName(name); err != nil {
 		return Name{}, err
 	}
 	if err := ValidSession(session); err != nil {
@@ -334,7 +329,7 @@ func (s *Store) EndClaim(name, key, session string) (Name, error) {
 			return refuse("not_holder", "this session does not hold the name %s; nothing was released", name)
 		}
 		now := s.now()
-		if _, err := tx.Exec(`UPDATE claims SET holder = '', claimed_at = '', `+noProcess+`, released_by = ?, released_at = ? WHERE name = ?`, session, now, name); err != nil {
+		if _, err := tx.Exec(`UPDATE claims SET holder = '', claimed_at = '', `+claimCleared+`, released_by = ?, released_at = ? WHERE name = ?`, session, now, name); err != nil {
 			return err
 		}
 		if err := s.step("release"); err != nil {
@@ -425,7 +420,7 @@ func (s *Store) ReissueKey(name, digest string, replaces *string) (Name, error) 
 			var other string
 			err := tx.QueryRow(`SELECT name FROM names WHERE key_digest = ? AND name <> ? AND registry = ? LIMIT 1`, *replaces, name, s.registry).Scan(&other)
 			if err == nil {
-				return refuse("other_key", "the key file holds the current key of %s; it is left as it is: give %s a key file of its own with --key-file", Address(other), Address(name))
+				return refuse("other_key", "the key file holds the current key of %s; it is left as it is: give %s a key file of its own with --key-file", s.reg.Name(other), s.reg.Name(name))
 			} else if !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
@@ -481,7 +476,7 @@ func (s *Store) Claim(name, key, session string, takeOver bool) (Name, error) {
 // look fails) the claim is refused. Every refusal of a registered name is
 // recorded too.
 func (s *Store) ClaimAs(name, key, session string, takeOver bool, proc procid.Process) (Name, error) {
-	if err := ValidName(name); err != nil {
+	if err := s.reg.ValidName(name); err != nil {
 		return Name{}, err
 	}
 	if err := ValidSession(session); err != nil {

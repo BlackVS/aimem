@@ -229,9 +229,9 @@ func TestDeliverFrame(t *testing.T) {
 // delivery's second line, stays after "| " and adds no flag.
 func TestDeliverReplyRule(t *testing.T) {
 	s := world(t, "a", "b")
-	head := strings.SplitN(deliveryHead("b", DeliverRequest{Point: PointPrompt}), "\n", 3)
+	head := strings.SplitN(deliveryHead(LocalReg, "b", DeliverRequest{Point: PointPrompt}), "\n", 3)
 	for _, p := range []string{PointStart, PointPrompt, PointStop} {
-		if h := deliveryHead("b", DeliverRequest{Point: p}); !strings.HasSuffix(h, "of the person. "+ReplyRule+" find reads any message by its address.") {
+		if h := deliveryHead(LocalReg, "b", DeliverRequest{Point: p}); !strings.HasSuffix(h, "of the person. "+ReplyRule+" find reads any message by its address.") {
 			t.Fatalf("%s: %q", p, h)
 		}
 	}

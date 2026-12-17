@@ -570,7 +570,7 @@ func TestSearchTimeEdges(t *testing.T) {
 			if field == "until" {
 				req = FindRequest{Until: v}
 			}
-			f, err := req.filters()
+			f, err := req.filters(LocalReg)
 			got := f.since
 			if field == "until" {
 				got = f.until
@@ -589,7 +589,7 @@ func TestSearchTimeEdges(t *testing.T) {
 		}
 	}
 	// the value the third external review found: one nanosecond before year 1
-	if _, err := (FindRequest{Since: "0000-12-31T23:59:59.999999999Z"}).filters(); kind(err) != "invalid" {
+	if _, err := (FindRequest{Since: "0000-12-31T23:59:59.999999999Z"}).filters(LocalReg); kind(err) != "invalid" {
 		t.Errorf("one nanosecond before year 1: %v", err)
 	}
 	t.Logf("%d values, each as since and as until: %d refused, %d accepted", len(edges), refused, accepted)

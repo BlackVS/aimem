@@ -36,13 +36,28 @@ currently 29); a binary refuses a database newer than it understands.
   the names they own. Conversations through the hub, a session's claim
   at its start and rights between owners come in later parts
   (docs/MESSAGES.md, "Hub names").
+- **A hub claim's handle, and the hub's message store** (part H2a). Every
+  successful claim of a hub name answers a new handle, once, in the
+  field `handle`; the hub keeps only its digest, and the handle ends with
+  its claim. A claim by the session that already holds the name is no
+  longer a no-op: it answers a new handle and ends the one before, so a
+  session whose claim answer was lost claims again. A session id that
+  holds the handle's prefix (`aimem-claim-handle-`) is refused. The hub's
+  message store now speaks for the hub in every text it makes
+  (`hub:NAME`, `hub:cN`, `hub:cN#SEQ`, the hub's administrator and its
+  commands), checks a sender's session and handle, and keeps a name's
+  last fetch with its key so that a fetch asked again answers the same
+  messages without marking them. The routes that use it come in part H2b,
+  in the same release; the local service's texts and behaviour do not
+  change.
 
 ### Upgrade notes
 
-- The messages store moves from schema 8 to 9, one way: the `names`
-  table is rebuilt so that a row may belong to the hub's registry. A
-  release before this one refuses a store of schema 9 as newer than it
-  knows. The way back is the state copy the installer makes before an
+- The messages store moves from schema 8 to 10, one way: step 9
+  rebuilds the `names` table so that a row may belong to the hub's
+  registry, and step 10 adds a claim's handle digest and its last fetch
+  to `claims`, empty on a machine's own store. A release before this one
+  refuses a store of schema 9 or 10 as newer than it knows. The way back is the state copy the installer makes before an
   upgrade. The step runs where `messages/messages.db` is opened, as
   before, and for a hub's `messages/hub.db` at the first request for a
   hub name; a hub that never registers one has no `hub.db`.

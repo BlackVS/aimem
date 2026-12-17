@@ -40,7 +40,7 @@ import (
 const timeLayout = "2006-01-02T15:04:05.000000Z"
 
 // schemaVersion is the version of messages.db this binary writes.
-const schemaVersion = 9
+const schemaVersion = 10
 
 // Dir is the directory of the store under the state root.
 func Dir(root string) string { return filepath.Join(root, "messages") }
@@ -65,7 +65,9 @@ type Store struct {
 	// registry is the registry whose rows this store holds: RegistryLocal
 	// or RegistryHub. A row of the other registry is never read as a name.
 	registry string
-	clock    func() time.Time
+	// reg is the registry as this store spells it in its texts.
+	reg   Reg
+	clock func() time.Time
 	// fault, set only by this package's tests, fails a write at a named
 	// step inside its transaction, to prove that the write leaves the last
 	// complete state.
@@ -127,7 +129,7 @@ func openStore(root, file, registry string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	s := &Store{db: db, registry: registry, unbounded: liftBounds.Load()}
+	s := &Store{db: db, registry: registry, reg: Reg(registry), unbounded: liftBounds.Load()}
 	if c := testClock.Load(); c != nil {
 		s.clock = *c
 	}
@@ -364,6 +366,11 @@ func (s *Store) migrateTx(ctx context.Context, conn *sql.Conn) error {
 	}
 	if v < 9 {
 		if err := migrate9(tx); err != nil {
+			return err
+		}
+	}
+	if v < 10 {
+		if err := migrate10(tx); err != nil {
 			return err
 		}
 	}

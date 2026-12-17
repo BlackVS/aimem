@@ -613,7 +613,7 @@ func TestRepeatHeaderFromOneQuery(t *testing.T) {
 		Text: "the text of the reply", ReplyRequired: true, Important: true, ReplyBy: "2026-12-31T18:00:00Z"})
 	deliver(t, s, "b", PointPrompt)
 	conv, seq := convNum(reply), reply.Seq
-	whole, err := message(s.db, conv, seq, false)
+	whole, err := message(s.db, LocalReg, conv, seq, false)
 	if err != nil {
 		t.Fatal(err)
 	}

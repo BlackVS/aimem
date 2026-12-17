@@ -82,9 +82,9 @@ type Hold struct {
 	ReleasedAt   string `json:"released_at,omitempty"`
 }
 
-func holdReason(conv int64, bound string, limit int) string {
-	return fmt.Sprintf("%s is held: the bound %s (%d) was reached; the operator releases it with `aimem conversations release %s`",
-		ConversationAddress(conv), bound, limit, ConversationAddress(conv))
+func holdReason(reg Reg, conv int64, bound string, limit int) string {
+	return fmt.Sprintf("%s is held: the bound %s (%d) was reached; %s",
+		reg.Conv(conv), bound, limit, reg.releaseHint(conv))
 }
 
 // openHold is the conversation's hold that is not released, if any.
@@ -222,8 +222,8 @@ VALUES(?,?,?,?,?,?,?,1,?,'','',0)`, conv, b.Name, b.Kind, key, b.Limit, from, no
 	if err := tx.QueryRow(`SELECT next_seq FROM conversations WHERE num = ?`, conv).Scan(&seq); err != nil {
 		return err
 	}
-	text := fmt.Sprintf("This conversation is held: %s reached the bound %s (%d). Every send to it is refused until the operator releases it with `aimem conversations release %s`. Reading is not held. Do not answer this notice.",
-		Address(from), b.Name, b.Limit, ConversationAddress(conv))
+	text := fmt.Sprintf("This conversation is held: %s reached the bound %s (%d). Every send to it is refused until %s. Reading is not held. Do not answer this notice.",
+		s.reg.Name(from), b.Name, b.Limit, s.reg.releaseHint(conv))
 	if _, err := tx.Exec(`INSERT INTO messages(conv, seq, id, sender, to_all, subject, body, reply_to, important, reply_required, reply_by, refs, retry_key, content_digest, at, depth)
 VALUES(?,?,?,?,1,?,?,0,1,0,'','[]',?,'',?,0)`, conv, seq, uuidv7.New(), ServiceSender, "conversation held", text, holdNoticeKey(id), now); err != nil {
 		return err
@@ -263,7 +263,7 @@ func (s *Store) countRefused(tx *sql.Tx, id int64, from string) error {
 // each name whose send the hold refused, and that is still a participant,
 // gets the notice of the release.
 func (s *Store) Release(addr, actor string) (Hold, error) {
-	num, err := ParseConversation(addr)
+	num, err := s.reg.ParseConv(addr)
 	if err != nil {
 		return Hold{}, err
 	}
@@ -277,7 +277,7 @@ func (s *Store) Release(addr, actor string) (Hold, error) {
 			return err
 		}
 		if id == 0 {
-			return refuse("not_found", "%s is not held", ConversationAddress(num))
+			return refuse("not_found", "%s is not held", s.reg.Conv(num))
 		}
 		var kind, key string
 		if err := tx.QueryRow(`SELECT kind, key FROM holds WHERE id = ?`, id).Scan(&kind, &key); err != nil {
@@ -300,7 +300,7 @@ WHERE conv = ? AND seq = (SELECT seq FROM messages WHERE conv = ? AND sender = ?
 		if err := releaseNotice(tx, now, num, id); err != nil {
 			return err
 		}
-		out, err = scanHold(tx.QueryRow(`SELECT `+holdColumns+` FROM holds WHERE id = ?`, id))
+		out, err = scanHold(s.reg, tx.QueryRow(`SELECT `+holdColumns+` FROM holds WHERE id = ?`, id))
 		return err
 	})
 	return out, err
@@ -316,7 +316,7 @@ func (s *Store) Held() ([]Hold, error) {
 		}
 		defer rows.Close()
 		for rows.Next() {
-			h, err := scanHold(rows)
+			h, err := scanHold(s.reg, rows)
 			if err != nil {
 				return err
 			}
@@ -329,14 +329,14 @@ func (s *Store) Held() ([]Hold, error) {
 
 const holdColumns = `conv, bound, lim, by_name, held_at, refused, last_refused, released_at`
 
-func scanHold(r scanner) (Hold, error) {
+func scanHold(reg Reg, r scanner) (Hold, error) {
 	var h Hold
 	var conv int64
 	if err := r.Scan(&conv, &h.Bound, &h.Limit, &h.By, &h.HeldAt, &h.Refused, &h.LastRefused, &h.ReleasedAt); err != nil {
 		return Hold{}, err
 	}
-	h.Conversation = ConversationAddress(conv)
-	h.By = Address(h.By)
+	h.Conversation = reg.Conv(conv)
+	h.By = reg.Name(h.By)
 	return h, nil
 }
 
