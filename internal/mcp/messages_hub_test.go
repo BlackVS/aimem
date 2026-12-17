@@ -191,7 +191,13 @@ func TestHubMessageTools(t *testing.T) {
 	t.Run("X6: a failed hub lookup is the hub group's line", func(t *testing.T) {
 		m, fake := newHubMessaging(t)
 		s := m.hubAgent(true)
-		if err := os.WriteFile(msgstore.HubBindingPath(m.root, s.local.dir), []byte("{not json"), 0o600); err != nil {
+		// The binding file as saved: its name comes from the checkout's
+		// canonical path, which a short temp dir (8.3 on Windows) differs from.
+		files, _ := filepath.Glob(filepath.Join(m.root, "names", "bindings", "*.hub.json"))
+		if len(files) != 1 {
+			t.Fatalf("hub binding files: %v", files)
+		}
+		if err := os.WriteFile(files[0], []byte("{not json"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		text, isErr := call(t, s, "find", map[string]any{"status": "unread"})
