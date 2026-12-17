@@ -302,8 +302,17 @@ func (s *Server) hubListHolds(w http.ResponseWriter, r *http.Request, by msgstor
 	s.ok(w, h)
 }
 
+// hubReleaseConversation ends one hold, named by its number in the body,
+// so the same request again after a lost answer never ends a newer hold.
 func (s *Server) hubReleaseConversation(w http.ResponseWriter, r *http.Request, by msgstore.HubActor) {
 	if !s.hubConversationsAdminOnly(w, by) {
+		return
+	}
+	var req struct {
+		Hold int64 `json:"hold"`
+	}
+	if err := decodeHubName(w, r, &req); err != nil {
+		s.nameError(w, err)
 		return
 	}
 	db, ok := s.hubNameStore(w, false)
@@ -314,7 +323,7 @@ func (s *Server) hubReleaseConversation(w http.ResponseWriter, r *http.Request, 
 		s.unknownHubConversation(w, r.PathValue("conv"))
 		return
 	}
-	h, err := db.HubReleaseHold(r.PathValue("conv"), by)
+	h, err := db.HubReleaseHold(r.PathValue("conv"), req.Hold, by)
 	if err != nil {
 		s.nameError(w, err)
 		return

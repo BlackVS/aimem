@@ -63,6 +63,8 @@ currently 29); a binary refuses a database newer than it understands.
   and removes a name and releases a held conversation (`aimem
   conversations hub list|show|add|remove|held|release`, with `--hub` and
   `--admin-token-file`), recorded with the administrator's credential. A
+  release names the hold by the number `held` shows (`--hold N`), so the
+  same command again after a lost answer never ends a newer hold. A
   session's claim and fetch through the hub on the agent's machine come
   in part H3 (docs/MESSAGES.md, "Hub conversations").
 

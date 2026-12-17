@@ -253,6 +253,11 @@ func hubBase(raw string) (string, error) {
 func (c *hubNamesClient) hubCall(method, path string, body any, want int, out any) error {
 	status, data, err := c.do(method, path, body)
 	if err != nil {
+		// A command that does not use the answer's body takes a success
+		// status it received as the outcome, also when the body was cut.
+		if out == nil && status == want {
+			return nil
+		}
 		return err
 	}
 	noRoutes := errNoHubChannel

@@ -35,10 +35,13 @@ administrator's. They never print a message's text.
                           with --with-history
   remove CONV NAME        take a name out; it is refused both the send and
                           the read at its next call
-  held                    the hub conversations on hold, with the bound
-                          that held each and the sends refused since
-  release CONV            end a conversation's hold; the count that held
-                          it starts again from now
+  held                    the hub conversations on hold, with each hold's
+                          number, the bound that held it and the sends
+                          refused since
+  release CONV --hold N   end the hold numbered N, as held shows it; the
+                          count that held it starts again from now. Only
+                          that hold is ended: the same command again never
+                          ends a hold that came after it
 `
 
 // errNoHubConversations is a hub of a release without the hub's
@@ -60,6 +63,7 @@ func conversationsHub(args []string, env namesEnv) error {
 	caFile := fs.String("hub-ca-file", "", "")
 	pin := fs.String("hub-pin", "", "")
 	history := fs.Bool("with-history", false, "")
+	hold := fs.Int64("hold", 0, "")
 	pos, err := parseNames(fs, rest)
 	if err != nil {
 		return err
@@ -73,6 +77,9 @@ func conversationsHub(args []string, env namesEnv) error {
 	}
 	if set["with-history"] && cmd != "add" {
 		return fmt.Errorf("conversations hub %s does not take --with-history", cmd)
+	}
+	if set["hold"] && cmd != "release" {
+		return fmt.Errorf("conversations hub %s does not take --hold", cmd)
 	}
 	if len(pos) != want {
 		switch want {
@@ -95,6 +102,11 @@ func conversationsHub(args []string, env namesEnv) error {
 		if name, err = msgstore.HubReg.ParseName(pos[1]); err != nil {
 			return err
 		}
+	}
+	// The number is never looked up here: a command repeated after a lost
+	// answer would then end the hold that came after the one it meant.
+	if cmd == "release" && *hold <= 0 {
+		return errors.New("give the number of the hold to release with --hold N; `aimem conversations hub held` shows it")
 	}
 	if *tokenFile == "" {
 		return fmt.Errorf("conversations hub %s is the hub administrator's: give --hub https://HOST:PORT and --admin-token-file PATH", cmd)
@@ -138,10 +150,10 @@ func conversationsHub(args []string, env namesEnv) error {
 		return c.heldConversations(env)
 	case "release":
 		var h msgstore.Hold
-		if err := c.hubCall(http.MethodPost, path+"/release", nil, http.StatusOK, &h); err != nil {
+		if err := c.hubCall(http.MethodPost, path+"/release", map[string]int64{"hold": *hold}, http.StatusOK, &h); err != nil {
 			return err
 		}
-		fmt.Fprintf(env.out, "released %s, held at the bound %s (%d) since %s; sends refused while held: %d\n", h.Conversation, h.Bound, h.Limit, h.HeldAt, h.Refused)
+		fmt.Fprintf(env.out, "released the hold %d of %s, held at the bound %s (%d) since %s; sends refused while held: %d\n", h.Number, h.Conversation, h.Bound, h.Limit, h.HeldAt, h.Refused)
 		fmt.Fprintln(env.out, hubReleaseNext)
 		return nil
 	}
@@ -181,5 +193,10 @@ func (c *hubNamesClient) heldConversations(env namesEnv) error {
 		fmt.Fprintln(env.out, "no hub conversation is held")
 		return nil
 	}
-	return printHolds(env, out)
+	tw := tabwriter.NewWriter(env.out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "HOLD\tCONVERSATION\tBOUND\tREACHED BY\tHELD AT\tREFUSED\tLAST REFUSED")
+	for _, h := range out {
+		fmt.Fprintf(tw, "%d\t%s\t%s (%d)\t%s\t%s\t%d\t%s\n", h.Number, h.Conversation, h.Bound, h.Limit, h.By, h.HeldAt, h.Refused, h.LastRefused)
+	}
+	return tw.Flush()
 }

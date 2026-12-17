@@ -12009,11 +12009,11 @@
     "/v1/hub/holds": {
       "get": {
         "summary": "The hub's held conversations",
-        "description": "The hub's administrator only: a hub user's token is refused with admin_only before any lookup. A hub that never registered a hub name has no store, creates none and answers as for a conversation that does not exist. Every conversation on hold now, the oldest hold first. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "description": "The hub's administrator only: a hub user's token is refused with admin_only before any lookup. A hub that never registered a hub name has no store, creates none and answers as for a conversation that does not exist. Every conversation on hold now, the oldest hold first, each with its hold's number (hold), which a release names. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
         "x-role": "writer",
         "responses": {
           "200": {
-            "description": "[{conversation (hub:cN), bound, limit, by (hub:NAME), held_at, refused, last_refused?, released_at?}]"
+            "description": "[{conversation (hub:cN), bound, limit, by (hub:NAME), held_at, refused, last_refused?, released_at?, hold}]"
           },
           "403": {
             "description": "tls_required, a refused credential, or admin_only"
@@ -12024,14 +12024,14 @@
     "/v1/hub/conversations/{conv}/release": {
       "post": {
         "summary": "Release a held hub conversation",
-        "description": "The hub's administrator only: a hub user's token is refused with admin_only before any lookup. A hub that never registered a hub name has no store, creates none and answers as for a conversation that does not exist. The count that held it starts again from now; each name whose send the hold refused, and that is still a participant, is sent the service's notice of the release. Recorded with the administrator's credential (admin LABEL). A conversation that is not held is refused, and the first release's record stands. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "description": "The hub's administrator only: a hub user's token is refused with admin_only before any lookup. A hub that never registered a hub name has no store, creates none and answers as for a conversation that does not exist. The count that held it starts again from now; each name whose send the hold refused, and that is still a participant, is sent the service's notice of the release. Recorded with the administrator's credential (admin LABEL). Body {hold}, required: the number of the hold to end, as GET /v1/hub/holds lists it. Only that hold is ended, compared inside the release's transaction, so the same request again never ends a newer hold: a hold already released is refused with 404 saying when it was released, and the first release's record stands; a hold of another conversation and a number that does not exist are refused with 404 as no open hold; a body without a number above 0 is refused with 400. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
         "x-role": "writer",
         "responses": {
           "200": {
-            "description": "{conversation (hub:cN), bound, limit, by (hub:NAME), held_at, refused, last_refused?, released_at?}"
+            "description": "{conversation (hub:cN), bound, limit, by (hub:NAME), held_at, refused, last_refused?, released_at?, hold}"
           },
           "400": {
-            "description": "an invalid conversation address"
+            "description": "an invalid conversation address, or a body without the hold's number"
           },
           "403": {
             "description": "tls_required, a refused credential, or admin_only"

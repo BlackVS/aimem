@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -61,7 +62,7 @@ func hubMessageRoutesFor(h map[string]string) [][3]string {
 		{"POST", "/v1/hub/conversations/c1/participants", `{"name":"w3"}`},
 		{"DELETE", "/v1/hub/conversations/c1/participants/w2", ""},
 		{"GET", "/v1/hub/holds", ""},
-		{"POST", "/v1/hub/conversations/c1/release", ""},
+		{"POST", "/v1/hub/conversations/c1/release", `{"hold":1}`},
 	}
 }
 
@@ -159,7 +160,7 @@ func TestHubMessagesCredentialsByAction(t *testing.T) {
 					// The release of a conversation that is not held reaches
 					// the store and is refused there.
 					if strings.HasSuffix(rt[1], "/release") {
-						if r.status != 404 || !strings.Contains(string(r.body), "hub:c1 is not held") {
+						if r.status != 404 || !strings.Contains(string(r.body), "hub:c1 has no open hold 1") {
 							t.Fatalf("got %d %s", r.status, r.body)
 						}
 						return
@@ -311,22 +312,37 @@ func TestHubMessagesOverTLS(t *testing.T) {
 			held = errors.New(errorText(r.body))
 		}
 	}
-	if held == nil || !strings.Contains(held.Error(), "the hub's administrator releases it with `aimem conversations hub release hub:c1`") {
+	if held == nil || !strings.Contains(held.Error(), "the hub's administrator releases it with `aimem conversations hub release hub:c1 --hold N`, N from `aimem conversations hub held`") {
 		t.Fatalf("no hold: %v", held)
 	}
 	var holds []msgstore.Hold
 	json.Unmarshal(g.mustDo(t, "GET", "/v1/hub/holds", g.env, "", 200), &holds)
-	if len(holds) != 1 || holds[0].Conversation != "hub:c1" || holds[0].By != "hub:w1" {
+	if len(holds) != 1 || holds[0].Conversation != "hub:c1" || holds[0].By != "hub:w1" || holds[0].Number == 0 {
 		t.Fatalf("holds: %+v", holds)
 	}
-	if r := g.do(t, "POST", "/v1/hub/conversations/c1/release", g.alice, ""); r.status != 403 || r.code() != "admin_only" {
+	firstHold := holds[0].Number
+	if strings.Contains(held.Error(), fmt.Sprintf("--hold %d", firstHold)) {
+		t.Fatalf("an agent's text shows the hold's number: %v", held)
+	}
+	release := func(n int64) string { return fmt.Sprintf(`{"hold":%d}`, n) }
+	if r := g.do(t, "POST", "/v1/hub/conversations/c1/release", g.alice, release(firstHold)); r.status != 403 || r.code() != "admin_only" {
 		t.Fatalf("an owner's release: %d %s", r.status, r.body)
+	}
+	for _, body := range []string{"", `{}`, `{"hold":0}`, `{"hold":"1"}`, `{"hold":1,"x":1}`} {
+		if r := g.do(t, "POST", "/v1/hub/conversations/c1/release", g.env, body); r.status != 400 {
+			t.Fatalf("release with %q: %d %s", body, r.status, r.body)
+		}
 	}
 	mu.Lock()
 	now = now.Add(time.Second)
 	mu.Unlock()
-	g.mustDo(t, "POST", "/v1/hub/conversations/c1/release", g.env, "", 200)
-	if r := g.do(t, "POST", "/v1/hub/conversations/c1/release", g.env, ""); r.status != 404 || errorText(r.body) != "hub:c1 is not held" {
+	var released msgstore.Hold
+	json.Unmarshal(g.mustDo(t, "POST", "/v1/hub/conversations/c1/release", g.env, release(firstHold), 200), &released)
+	if released.Number != firstHold || released.ReleasedAt == "" {
+		t.Fatalf("the release: %+v", released)
+	}
+	alreadyReleased := fmt.Sprintf("the hold %d of hub:c1 is not held: it was released at ", firstHold)
+	if r := g.do(t, "POST", "/v1/hub/conversations/c1/release", g.env, release(firstHold)); r.status != 404 || !strings.HasPrefix(errorText(r.body), alreadyReleased) {
 		t.Fatalf("a second release: %d %s", r.status, r.body)
 	}
 	var notice msgstore.Delivery
@@ -334,6 +350,38 @@ func TestHubMessagesOverTLS(t *testing.T) {
 	if !strings.Contains(notice.Text, "This conversation is released") || strings.Contains(notice.Text, "local:") {
 		t.Fatalf("the release's notice: %q", notice.Text)
 	}
+	// The first release again after a new hold at another bound: refused
+	// as released, and the new hold stays open with one notice of a release.
+	var reheld error
+	for i := 0; i < 8 && reheld == nil; i++ {
+		r := g.do(t, "POST", "/v1/hub/messages", g.alice, agentBody("w1", h["w1"], `"conversation":"hub:c1","to":["w2"],"subject":"more","text":"t","idempotency_key":"more-`+string(rune('a'+i))+`"`))
+		if r.status == 409 {
+			reheld = errors.New(errorText(r.body))
+		}
+	}
+	holds = nil
+	json.Unmarshal(g.mustDo(t, "GET", "/v1/hub/holds", g.env, "", 200), &holds)
+	if reheld == nil || len(holds) != 1 || holds[0].Number == firstHold {
+		t.Fatalf("no new hold: %v %+v", reheld, holds)
+	}
+	secondHold := holds[0].Number
+	if r := g.do(t, "POST", "/v1/hub/conversations/c1/release", g.env, release(firstHold)); r.status != 404 || !strings.HasPrefix(errorText(r.body), alreadyReleased) {
+		t.Fatalf("the first release again: %d %s", r.status, r.body)
+	}
+	holds = nil
+	json.Unmarshal(g.mustDo(t, "GET", "/v1/hub/holds", g.env, "", 200), &holds)
+	if len(holds) != 1 || holds[0].Number != secondHold {
+		t.Fatalf("the new hold after the repeated release: %+v", holds)
+	}
+	var notices msgstore.Delivery
+	json.Unmarshal(g.mustDo(t, "POST", "/v1/hub/messages/deliver", g.alice, agentBody("w1", h["w1"], `"fetch_key":"f-w1-again","point":"prompt"`), 200), &notices)
+	if strings.Contains(notices.Text, "This conversation is released") {
+		t.Fatalf("a second notice of a release: %q", notices.Text)
+	}
+	g.mustDo(t, "POST", "/v1/hub/conversations/c1/release", g.env, release(secondHold), 200)
+	mu.Lock()
+	now = now.Add(2 * time.Hour)
+	mu.Unlock()
 	g.mustDo(t, "POST", "/v1/hub/messages", g.alice, agentBody("w1", h["w1"], `"conversation":"hub:c1","to":["w2"],"subject":"after","text":"t","idempotency_key":"after"`), 200)
 
 	logs := g.logs.String()

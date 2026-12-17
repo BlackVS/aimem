@@ -1,6 +1,7 @@
 package msgstore
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -270,8 +271,7 @@ func TestHubActorRecorded(t *testing.T) {
 	if _, err := s.HubRemove("hub:c1", "c", hubAdmin); err != nil {
 		t.Fatal(err)
 	}
-	holdC1(t, s, h)
-	hd, err := s.HubReleaseHold("hub:c1", hubAdmin)
+	hd, err := s.HubReleaseHold("hub:c1", holdC1(t, s, h), hubAdmin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,8 +298,9 @@ func TestHubActorRecorded(t *testing.T) {
 }
 
 // holdC1 holds hub:c1 at the pair's bound (4 a minute): seven sends of a
-// to b in one minute of the store's clock, the fifth held.
-func holdC1(t *testing.T, s *Store, h map[string]string) {
+// to b in one minute of the store's clock, the fifth held. It answers the
+// hold's number.
+func holdC1(t *testing.T, s *Store, h map[string]string) int64 {
 	t.Helper()
 	s.unbounded = false
 	defer func() { s.unbounded = true }()
@@ -310,9 +311,11 @@ func holdC1(t *testing.T, s *Store, h map[string]string) {
 	if refusalKind(last) != "on_hold" {
 		t.Fatalf("the seventh send: %v", last)
 	}
-	if held, err := s.Held(); err != nil || len(held) != 1 || held[0].Conversation != "hub:c1" || held[0].By != "hub:a" {
+	held, err := s.Held()
+	if err != nil || len(held) != 1 || held[0].Conversation != "hub:c1" || held[0].By != "hub:a" || held[0].Number == 0 {
 		t.Fatalf("held: %+v, %v", held, err)
 	}
+	return held[0].Number
 }
 
 // TestHubHoldAndRelease holds section 5 of comment 909 with the row added
@@ -321,31 +324,31 @@ func holdC1(t *testing.T, s *Store, h map[string]string) {
 // it counted from the release.
 func TestHubHoldAndRelease(t *testing.T) {
 	s, h, now := hubOwnersAt(t)
-	holdC1(t, s, h)
+	n := holdC1(t, s, h)
 	_, err := s.HubSend("a", "hs-a", h["a"], hubOwner, SendRequest{Conversation: "hub:c1", To: []string{"b"}, Subject: "while held", Text: "t", IdempotencyKey: "held-1"})
-	if refusalKind(err) != "on_hold" || !strings.Contains(err.Error(), "the hub's administrator releases it with `aimem conversations hub release hub:c1`") || strings.Contains(err.Error(), "local") {
+	if refusalKind(err) != "on_hold" || !strings.Contains(err.Error(), "the hub's administrator releases it with `aimem conversations hub release hub:c1 --hold N`, N from `aimem conversations hub held`") || strings.Contains(err.Error(), "local") || strings.Contains(err.Error(), fmt.Sprintf("--hold %d", n)) {
 		t.Fatalf("while held: %v", err)
 	}
 	d, err := s.HubDeliver("b", "hs-b", h["b"], hubOwner, DeliverRequest{Point: PointPrompt}, "f-held")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(d.Text, "aimem conversations hub release hub:c1") != 1 || strings.Contains(d.Text, "local:") || strings.Contains(d.Text, "this machine") {
+	if strings.Count(d.Text, "aimem conversations hub release hub:c1 --hold N") != 1 || strings.Contains(d.Text, fmt.Sprintf("--hold %d", n)) || strings.Contains(d.Text, "local:") || strings.Contains(d.Text, "this machine") {
 		t.Fatalf("the hold's notice: %q", d.Text)
 	}
 	// A second on: a message stored in the release's own microsecond counts.
 	*now = now.Add(time.Second)
-	if _, err := s.HubReleaseHold("hub:c1", hubAdmin); err != nil {
+	if _, err := s.HubReleaseHold("hub:c1", n, hubAdmin); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.HubReleaseHold("hub:c1", hubAdmin); refusalKind(err) != "not_found" || err.Error() != "hub:c1 is not held" {
+	if _, err := s.HubReleaseHold("hub:c1", n, hubAdmin); refusalKind(err) != "not_found" || !strings.HasPrefix(err.Error(), fmt.Sprintf("the hold %d of hub:c1 is not held: it was released at ", n)) {
 		t.Fatalf("a second release: %v", err)
 	}
 	var count int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM holds WHERE conv = 1 AND released_by = 'admin env'`).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("release records: %d, %v", count, err)
 	}
-	if _, err := s.HubReleaseHold("hub:c9", hubAdmin); refusalKind(err) != "not_found" || err.Error() != "no conversation hub:c9" {
+	if _, err := s.HubReleaseHold("hub:c9", n, hubAdmin); refusalKind(err) != "not_found" || err.Error() != "no conversation hub:c9" {
 		t.Fatalf("a conversation that does not exist: %v", err)
 	}
 	// a's sends were refused while held: the release's notice reaches it,
@@ -379,4 +382,105 @@ func TestHubHoldAndRelease(t *testing.T) {
 			t.Fatalf("a hold for a new conversation: %+v", held)
 		}
 	})
+}
+
+// TestHubReleaseBoundToItsHold is the external review's return 1 on #500:
+// the same release again, after a lost answer, with a new hold at another
+// bound in between. The new hold stays open, its count is not started
+// again, and there is one notice of a release. A hold of another
+// conversation, a number that does not exist and no number are refused,
+// and no hold is touched.
+func TestHubReleaseBoundToItsHold(t *testing.T) {
+	s, h, now := hubOwnersAt(t)
+	first := holdC1(t, s, h)
+	*now = now.Add(time.Second)
+	if _, err := s.HubReleaseHold("hub:c1", first, hubAdmin); err != nil {
+		t.Fatal(err)
+	}
+	// In the same minute a sends on: the pair's count started again at the
+	// release, the sender's did not, so a's sends reach the sender's bound.
+	s.unbounded = false
+	var last error
+	for i := 0; i < 6 && refusalKind(last) != "on_hold"; i++ {
+		_, last = s.HubSend("a", "hs-a", h["a"], hubOwner, SendRequest{Conversation: "hub:c1", To: []string{"b"}, Subject: fmt.Sprintf("more %d", i), Text: "t", IdempotencyKey: fmt.Sprintf("more-%d", i)})
+	}
+	s.unbounded = true
+	held, err := s.Held()
+	if err != nil || len(held) != 1 || held[0].Number == first || held[0].Bound != "sender per minute" {
+		t.Fatalf("the new hold: %+v, %v (last send: %v)", held, err, last)
+	}
+	second := held[0].Number
+	starts := func() int {
+		var n int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM count_starts WHERE kind = (SELECT kind FROM holds WHERE id = ?)`, second).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := starts()
+	// The first release again: refused, saying the first release stands.
+	_, err = s.HubReleaseHold("hub:c1", first, hubAdmin)
+	if refusalKind(err) != "not_found" || !strings.HasPrefix(err.Error(), fmt.Sprintf("the hold %d of hub:c1 is not held: it was released at ", first)) {
+		t.Fatalf("the first release again: %v", err)
+	}
+	if _, err := s.HubSend("b", "hs-b", h["b"], hubOwner, SendRequest{Conversation: "hub:c1", To: []string{"a"}, Subject: "while held", Text: "t", IdempotencyKey: "b-held"}); refusalKind(err) != "on_hold" {
+		t.Fatalf("a send while the new hold is open: %v", err)
+	}
+	if held, _ := s.Held(); len(held) != 1 || held[0].Number != second || held[0].ReleasedAt != "" {
+		t.Fatalf("the new hold after the repeated release: %+v", held)
+	}
+	if after := starts(); after != before {
+		t.Fatalf("the new hold's count started again: %d to %d", before, after)
+	}
+	var notices int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE conv = 1 AND sender = ? AND retry_key LIKE 'release-%'`, ServiceSender).Scan(&notices); err != nil || notices != 1 {
+		t.Fatalf("notices of a release: %d, %v", notices, err)
+	}
+	// Another conversation, a number that does not exist, no number.
+	if _, err := s.HubSend("a", "hs-a", h["a"], hubOwner, SendRequest{To: []string{"b"}, Subject: "c2", Text: "t", IdempotencyKey: "c2"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.HubReleaseHold("hub:c2", second, hubAdmin); refusalKind(err) != "not_found" || err.Error() != fmt.Sprintf("hub:c2 has no open hold %d", second) {
+		t.Fatalf("a hold of another conversation: %v", err)
+	}
+	if _, err := s.HubReleaseHold("hub:c1", 999, hubAdmin); refusalKind(err) != "not_found" || err.Error() != "hub:c1 has no open hold 999" {
+		t.Fatalf("a number that does not exist: %v", err)
+	}
+	for _, n := range []int64{0, -1} {
+		if _, err := s.HubReleaseHold("hub:c1", n, hubAdmin); refusalKind(err) != "invalid" || err.Error() != "give the number of the hold to release; `aimem conversations hub held` shows it" {
+			t.Fatalf("number %d: %v", n, err)
+		}
+	}
+	if held, _ := s.Held(); len(held) != 1 || held[0].Number != second {
+		t.Fatalf("a refusal touched a hold: %+v", held)
+	}
+	// The new hold's own release ends it.
+	if hd, err := s.HubReleaseHold("hub:c1", second, hubAdmin); err != nil || hd.Number != second || hd.ReleasedAt == "" {
+		t.Fatalf("the new hold's release: %+v, %v", hd, err)
+	}
+}
+
+// TestLocalHoldHasNoNumber: the number is the hub's. A local listing and a
+// local release leave it out of their JSON, so the local answers stay byte
+// for byte.
+func TestLocalHoldHasNoNumber(t *testing.T) {
+	s, now := bounded(t, "a", "b")
+	send(t, s, "a", SendRequest{To: []string{"b"}, Subject: "open", Text: "t"})
+	for i := range 3 {
+		send(t, s, "a", SendRequest{Conversation: "local:c1", To: []string{"b"}, Subject: fmt.Sprint(i), Text: "t"})
+	}
+	_, err := trySend(s, "a", SendRequest{Conversation: "local:c1", To: []string{"b"}, Subject: "fifth", Text: "t"})
+	mustRefuse(t, err, "on_hold")
+	h := held(t, s)
+	*now = now.Add(time.Second)
+	r, err := s.Release("local:c1", "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []Hold{h[0], r} {
+		raw, _ := json.Marshal(v)
+		if v.Number != 0 || strings.Contains(string(raw), `"hold"`) {
+			t.Fatalf("a local hold: %s", raw)
+		}
+	}
 }

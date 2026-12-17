@@ -287,6 +287,8 @@ func conversationsHeld(args []string, env namesEnv) error {
 	return printHolds(env, out)
 }
 
+// printHolds is the local listing of holds. The hub's listing
+// (heldConversations) adds each hold's number.
 func printHolds(env namesEnv, out []msgstore.Hold) error {
 	tw := tabwriter.NewWriter(env.out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "CONVERSATION\tBOUND\tREACHED BY\tHELD AT\tREFUSED\tLAST REFUSED")

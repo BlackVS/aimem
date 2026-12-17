@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -118,23 +119,47 @@ func TestConversationsHubCommands(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		send(fmt.Sprintf("burst %d", i), fmt.Sprintf("burst-%d", i))
 	}
+	var first string
 	for i := 0; i < 2; i++ {
-		if out := g.conversationsAdminOK(t, "held"); !strings.Contains(out, "hub:c1") || !strings.Contains(out, "pair per minute (4)") || !strings.Contains(out, "hub:w1") {
+		out := g.conversationsAdminOK(t, "held")
+		if !strings.HasPrefix(out, "HOLD  CONVERSATION") || !strings.Contains(out, "hub:c1") || !strings.Contains(out, "pair per minute (4)") || !strings.Contains(out, "hub:w1") {
 			t.Fatalf("held %d: %q", i, out)
 		}
+		first = heldNumber(t, out)
 	}
 	mu.Lock()
 	now = now.Add(time.Second)
 	mu.Unlock()
-	out := g.conversationsAdminOK(t, "release", "hub:c1")
-	if !strings.HasPrefix(out, "released hub:c1, held at the bound pair per minute (4)") || !strings.Contains(out, hubReleaseNext) {
+	out := g.conversationsAdminOK(t, "release", "hub:c1", "--hold", first)
+	if !strings.HasPrefix(out, "released the hold "+first+" of hub:c1, held at the bound pair per minute (4)") || !strings.Contains(out, hubReleaseNext) {
 		t.Fatalf("release: %q", out)
 	}
-	if _, err := g.conversationsAdmin(t, "release", "hub:c1"); err == nil || !strings.Contains(err.Error(), "hub:c1 is not held") {
+	released := "the hold " + first + " of hub:c1 is not held: it was released at "
+	if _, err := g.conversationsAdmin(t, "release", "hub:c1", "--hold", first); err == nil || !strings.Contains(err.Error(), released) {
 		t.Fatalf("release again: %v", err)
 	}
 	if out := g.conversationsAdminOK(t, "held"); out != "no hub conversation is held\n" {
 		t.Fatalf("held after the release: %q", out)
+	}
+	// The same command again after a new hold at another bound: refused as
+	// released, and the new hold stays open.
+	for i := 0; i < 8; i++ {
+		if send(fmt.Sprintf("more %d", i), fmt.Sprintf("more-%d", i)) == 409 {
+			break
+		}
+	}
+	second := heldNumber(t, g.conversationsAdminOK(t, "held"))
+	if second == first {
+		t.Fatalf("no new hold: %s", second)
+	}
+	if _, err := g.conversationsAdmin(t, "release", "hub:c1", "--hold", first); err == nil || !strings.Contains(err.Error(), released) {
+		t.Fatalf("the first release again: %v", err)
+	}
+	if got := heldNumber(t, g.conversationsAdminOK(t, "held")); got != second {
+		t.Fatalf("the new hold after the repeated release: %s", got)
+	}
+	if out := g.conversationsAdminOK(t, "release", "hub:c1", "--hold", second); !strings.HasPrefix(out, "released the hold "+second+" of hub:c1") {
+		t.Fatalf("the new hold's release: %q", out)
 	}
 	for _, o := range g.outputs {
 		if strings.Contains(o, "a text no command prints") || strings.Contains(o, "local:") || strings.Contains(o, "this machine") || strings.Contains(o, "aimem conversations release") {
@@ -159,6 +184,9 @@ func TestConversationsHubRefusesBeforeAnyRequest(t *testing.T) {
 		"no conversation": {[]string{"hub", "release"}, "give one conversation, such as hub:c1"},
 		"history":         {[]string{"hub", "remove", "c1", "w1", "--with-history"}, "does not take --with-history"},
 		"arguments":       {[]string{"hub", "held", "c1"}, "conversations hub held takes no arguments"},
+		"no hold":         {[]string{"hub", "release", "c1"}, "give the number of the hold to release with --hold N; `aimem conversations hub held` shows it"},
+		"hold zero":       {[]string{"hub", "release", "c1", "--hold", "0"}, "give the number of the hold to release with --hold N"},
+		"hold elsewhere":  {[]string{"hub", "held", "--hold", "1"}, "conversations hub held does not take --hold"},
 	} {
 		err := runConversations(c.args, env)
 		if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), "local:cN") {
@@ -181,7 +209,7 @@ func TestConversationsHubOnAnOlderHub(t *testing.T) {
 		})
 	}
 	g := newHubNamesRig(t, older)
-	for _, args := range [][]string{{"list"}, {"show", "hub:c1"}, {"add", "hub:c1", "w1"}, {"remove", "hub:c1", "w1"}, {"held"}, {"release", "hub:c1"}} {
+	for _, args := range [][]string{{"list"}, {"show", "hub:c1"}, {"add", "hub:c1", "w1"}, {"remove", "hub:c1", "w1"}, {"held"}, {"release", "hub:c1", "--hold", "1"}} {
 		if _, err := g.conversationsAdmin(t, args...); err == nil || err.Error() != errNoHubConversations.Error() {
 			t.Errorf("%v: %v", args, err)
 		}
@@ -236,6 +264,68 @@ func TestConversationsHubLargeAnswer(t *testing.T) {
 		t.Fatalf("add: %q", out)
 	}
 	// The change was made: a second add is refused as a participant's.
+	if _, err := g.conversationsAdmin(t, "add", "hub:c1", "w3"); err == nil || !strings.Contains(err.Error(), "hub:w3 is already a participant of hub:c1") {
+		t.Fatalf("add again: %v", err)
+	}
+	if out := g.conversationsAdminOK(t, "remove", "hub:c1", "w3"); out != "removed hub:w3 from hub:c1; its next send or read there is refused\n" {
+		t.Fatalf("remove: %q", out)
+	}
+	if _, err := g.conversationsAdmin(t, "remove", "hub:c1", "w3"); err == nil || !strings.Contains(err.Error(), "hub:w3 is not a participant of hub:c1") {
+		t.Fatalf("remove again: %v", err)
+	}
+}
+
+// heldNumber is the number of the one hold the hub's held lists.
+func heldNumber(t *testing.T, out string) string {
+	t.Helper()
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("held lists %d lines: %q", len(lines), out)
+	}
+	return strings.Fields(lines[1])[0]
+}
+
+// TestConversationsHubInterruptedAnswer: the hub answers add and remove
+// with a success status and a body that is cut before its end. The change
+// is made, and the commands, which do not use the body, report it.
+func TestConversationsHubInterruptedAnswer(t *testing.T) {
+	cut := func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !strings.Contains(r.URL.Path, "/participants") {
+				h.ServeHTTP(w, r)
+				return
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, r)
+			body := rec.Body.Bytes()
+			if rec.Code == http.StatusOK {
+				// The length promised is longer than the body sent: the
+				// connection ends inside the body.
+				w.Header().Set("Content-Length", strconv.Itoa(len(body)+64))
+			}
+			w.WriteHeader(rec.Code)
+			w.Write(body)
+		})
+	}
+	g := newHubNamesRig(t, cut)
+	handles := map[string]string{}
+	for _, n := range []string{"w1", "w2", "w3"} {
+		g.adminOK(t, "register", n, "--owner", "Alice", "--client", "codex", "--role", "r")
+		g.ownerOK(t, "key", n)
+		key := readKey(t, g.defaultKey(t, "h1", g.ts.URL, n))
+		var c msgstore.Name
+		if st := g.hubPost(t, "/v1/hub/names/"+n+"/claim", g.alice, map[string]any{"key": key, "session": "s-" + n}, &c); st != 200 {
+			t.Fatalf("claim %s: %d", n, st)
+		}
+		handles[n] = c.Handle
+	}
+	if st := g.hubPost(t, "/v1/hub/messages", g.alice, map[string]any{"name": "w1", "session": "s-w1", "handle": handles["w1"],
+		"to": []string{"w2"}, "subject": "s", "text": "t", "idempotency_key": "k"}, nil); st != 200 {
+		t.Fatalf("send: %d", st)
+	}
+	if out := g.conversationsAdminOK(t, "add", "hub:c1", "w3"); out != "added hub:w3 to hub:c1; it reads from the next message\n" {
+		t.Fatalf("add: %q", out)
+	}
 	if _, err := g.conversationsAdmin(t, "add", "hub:c1", "w3"); err == nil || !strings.Contains(err.Error(), "hub:w3 is already a participant of hub:c1") {
 		t.Fatalf("add again: %v", err)
 	}

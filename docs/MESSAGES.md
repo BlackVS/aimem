@@ -2005,17 +2005,37 @@ TLS URL and the admin credential's file, as `aimem names hub` does:
     aimem conversations hub add hub:c1 hub:w3 --with-history --hub https://hub.example.test:8443 --admin-token-file admin.token
     aimem conversations hub remove hub:c1 hub:w3 --hub https://hub.example.test:8443 --admin-token-file admin.token
     aimem conversations hub held --hub https://hub.example.test:8443 --admin-token-file admin.token
-    aimem conversations hub release hub:c1 --hub https://hub.example.test:8443 --admin-token-file admin.token
+    aimem conversations hub release hub:c1 --hold 1 --hub https://hub.example.test:8443 --admin-token-file admin.token
 
 None of them prints a message's text. The bounds are the local service's
 start values, counted on the hub's messages only. When
 a send reaches one, the conversation is held, and the refusal and the
-notice name `aimem conversations hub release`. Only the administrator
-releases a hub conversation; the count that held it starts again from
-the release, and each name whose send the hold refused, and that is
-still a participant, is sent the hub's notice of the release, which its
-session reads at its next fetch. A conversation that is not held is
-refused as "not held", and the first release's record stands.
+notice name `aimem conversations hub release` and send the administrator
+to `aimem conversations hub held`, which lists each hold with its number.
+The agents' texts do not show the number: the numbers of holds run over
+all hub users. Only the administrator releases a hub conversation, and
+the release names the hold by its number (`--hold N`, required). The
+count that held it starts again from the release, and each name whose
+send the hold refused, and that is still a participant, is sent the
+hub's notice of the release, which its session reads at its next fetch.
+
+The same command again, for example after its answer was lost, never
+ends another hold. A hold that was already released is refused with "the
+hold N of hub:cN is not held: it was released at TIME", so the first
+release's record stands and a person who repeats the command learns that
+it worked. A conversation that was held again since, at another bound,
+stays held until its own hold is released. A hold of another
+conversation and a number that does not exist are refused as "hub:cN has
+no open hold N".
+
+`add` and `remove` repeated after a change in between act on the state
+the administrator sees then: `add` after the name was removed admits it
+again, from the next message or with `--with-history`, and `remove` after
+it was admitted again removes it again. Each is one row of the
+admission record that `show` lists, with the administrator's credential;
+nothing changes that `show` does not list. Where the answer of a
+successful `add` or `remove` is cut, or larger than the command reads,
+the success status is the outcome: these commands do not use the body.
 
 The routes are `POST /v1/hub/messages`, `/v1/hub/messages/deliver` and
 `/v1/hub/messages/find` for a session, and `/v1/hub/conversations`,
