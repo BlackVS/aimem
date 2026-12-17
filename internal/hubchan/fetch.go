@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"aimem/internal/msgstore"
@@ -87,13 +88,17 @@ func (r *pointRun) give(text string) {
 	}
 }
 
-// offer gives a line when the client shows one at this point and it fits
-// in what is left, and reports whether it was given. Every line passes
-// here. It is counted with the separator of a text, the hook's separator
-// before the first line, which is one character more than the one between
-// two lines.
+// offer gives a line when the client shows one at this point, it fits in
+// what is left, and the hook still waits for the answer (ask.Deadline, the
+// clock check settle has for a text), and reports whether it was given.
+// Every line passes here. It is counted with the separator of a text, the
+// hook's separator before the first line, which is one character more than
+// the one between two lines.
 func (r *pointRun) offer(l string) bool {
 	if l == "" || r.quiet || r.used+r.sep()+r.size(l) > msgstore.DeliveryLimit {
+		return false
+	}
+	if !r.ask.Deadline.IsZero() && !time.Now().Before(r.ask.Deadline) {
 		return false
 	}
 	r.used += r.sep() + r.size(l)

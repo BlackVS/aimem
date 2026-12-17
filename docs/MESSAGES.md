@@ -2121,10 +2121,16 @@ Then a session in the checkout:
   the session's next prompt or end of a turn. A claim the hub refused is
   claimed again only by a session's start, so two sessions never take the
   name from each other in turns. A line is given only where the client
-  shows it and where it fits in what is left of the hook's output; a
-  line due at the end of a turn, at OpenCode's ask before a model
-  request, or where the output is full is given at a later prompt
-  instead.
+  shows it, where it fits in what is left of the hook's output, and
+  while the hook still waits for the answer; only then is it recorded as
+  given. The line of a lost claim held back at the end of a turn, at
+  OpenCode's ask before a model request, or by a full or late output is
+  given at a later prompt, and a refusal that still stands gives its
+  line at the next point it refuses. Two lines of a start are the
+  exceptions: the line that a claim file could not be read belongs to
+  the start that replaced it, and is logged instead when that start has
+  no room; the line that the name is held by another session is given at
+  a start only, at each start.
 - **At its end** (Claude Code's `SessionEnd`) the service releases the
   claim, also one whose claim was refused for a reason that says nothing
   of it, such as a token that was refused. The service forgets a session
@@ -2194,8 +2200,9 @@ The service keeps the claim in `<state root>/names/hub/HUB-ID/NAME.claim`,
 beside the name's default key file and readable by its owner only: the
 session, its client process, the handle, the state (held, wanted, lost or
 ending), the lines already given, and the last fetch: its key, point,
-turn and state, and the session and handle it was made under. A file that cannot be read is replaced at the
-next start, which says so once.
+turn and state, and the session and handle it was made under. A file
+that cannot be read is replaced at the next start, which says so when
+its output has room.
 
 Codex runs no delivery hook at a session's end, so a Codex session does
 not release its hub name: a later Codex session takes it over only once

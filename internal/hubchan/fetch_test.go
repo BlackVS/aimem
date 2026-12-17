@@ -582,3 +582,39 @@ func TestFetchRefusedAtAStop(t *testing.T) {
 		}
 	})
 }
+
+// A line is given only while the hook still waits for the answer (return 2
+// of #504): once ask.Deadline has passed, offer gives none and say marks
+// none, the clock check settle has for a text.
+func TestNoLineAfterTheDeadline(t *testing.T) {
+	passed := time.Now().Add(-time.Second)
+	t.Run("a lost claim's line waits for a prompt in time, then is given once", func(t *testing.T) {
+		w := newWorld(t, "")
+		w.setFile(&claimFile{Session: sessA, State: stateLost, Lost: "not_holder"})
+		if a := w.ask(msgstore.HubPointAsk{Session: sessA, Point: PointPrompt, Deadline: passed}); a.Line != "" || w.file().said("not_holder") {
+			t.Fatalf("past the deadline: %q", a.Line)
+		}
+		if a := w.ask(msgstore.HubPointAsk{Session: sessA, Point: PointPrompt}); !strings.Contains(a.Line, "no longer holds") || !w.file().said("not_holder") {
+			t.Fatalf("in time: %q", a.Line)
+		}
+		if a := w.ask(msgstore.HubPointAsk{Session: sessA, Point: PointPrompt}); a.Line != "" {
+			t.Fatalf("given twice: %q", a.Line)
+		}
+	})
+	t.Run("a start past the deadline writes wanted and gives no line; the next prompt claims", func(t *testing.T) {
+		w := newWorld(t, "")
+		w.hub.set(routeClaim, refused(403, "disabled", "x"))
+		if a := w.ask(msgstore.HubPointAsk{Session: sessA, Point: PointStart, Deadline: passed}); a.Line != "" || a.Text != "" {
+			t.Fatalf("past the deadline: %+v", a)
+		}
+		f := w.file()
+		if f == nil || f.State != stateWanted || len(f.Said) != 0 {
+			t.Fatalf("the file: %+v", f)
+		}
+		w.hub.set(routeClaim, claimed(handleA))
+		w.ask(msgstore.HubPointAsk{Session: sessA, Point: PointPrompt})
+		if f := w.file(); f.State != stateHeld || f.Handle != handleA {
+			t.Fatalf("the next prompt did not claim: %+v", f)
+		}
+	})
+}

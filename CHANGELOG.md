@@ -33,8 +33,11 @@ currently 29); a binary refuses a database newer than it understands.
   left of the same hook output, under the opening line `aimem: messages
   from other agents through the hub.`; at the end of a turn they refuse
   the stop once. A fetch whose answer was lost is asked again first at
-  the next point, also after a restart, and no message is marked as
-  shown unless it was. The hub's fetch takes an optional `limit` for the
+  the next point, also after a restart. A message is marked as shown
+  only when it was handed to the hook in time; messages whose lost answer
+  no longer fits when asked again are named by one line that points to
+  `find`, whose status `unanswered` lists those that ask for a reply.
+  The hub's fetch takes an optional `limit` for the
   room left; a hub of 0.25.0 refuses it before marking anything, and its
   messages then come at a point where the machine has none to give. The
   journal's readers of Claude Code and OpenCode know the hub's opening
