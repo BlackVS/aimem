@@ -2216,9 +2216,15 @@ turn and state, and the session and handle it was made under. A file
 that cannot be read is replaced at the next start, which says so when
 its output has room.
 
-Codex runs no delivery hook at a session's end, so a Codex session does
-not release its hub name: a later Codex session takes it over only once
-the earlier one's client process is gone, as with a local name.
+Codex and OpenCode run no delivery hook at a session's end, so their
+sessions do not release a hub name. aimem records no client process for
+either: Codex runs its hooks from its shared app server, and OpenCode's
+plugin runs `aimem deliver` from OpenCode's own program, and only Claude
+Code's program (or Node running it) is recorded. Such a claim can never
+read as gone, so a later session does not take the name over by itself:
+its start gets the line that the name is held by another session, which
+names `aimem names hub key` for the owner to end the claim, and its
+prompts send nothing. A resume of the same session keeps its claim.
 
 The local routes are `POST /v1/hub-channel/points/{point}`, <!-- doc-check: skip -->
 `/v1/hub-channel/messages` and `/v1/hub-channel/messages/find`, on the <!-- doc-check: skip -->
