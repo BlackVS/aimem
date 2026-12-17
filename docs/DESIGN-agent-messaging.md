@@ -191,6 +191,20 @@ version.
 A wide `all` (section 4.3) needs no join: it is an announcement to registered agents, not a
 conversation they enter.
 
+On the hub, until rights between owners come (H4), the names of a conversation belong to one hub user
+(part H2b, the frozen table of task 01a27f57). A conversation belongs to the owner of the name that
+created it by a send; no name is deleted and no owner changes, so that holds also when every name was
+removed. To a sender a name of another owner is a name that is not registered, marked `undeliverable`
+as locally, and a conversation of another owner answers as one that does not exist. The admission is
+the hub administrator's, as the release of a hold is (section 6): a name of another owner is refused,
+and an admission, a removal and a release record the administrator's credential, not the local
+operator. A hub release names the hold it ends by its number, which only the administrator's listing
+shows, so the same request again after a lost answer never ends a newer hold. The numbers of conversations run over all owners of a hub, an exception the owner of the
+project accepted on 2026-12-17: from the gaps between the numbers of its own conversations a hub user
+can tell that other owners have conversations, and about how many, and nothing else. Whose they are,
+their names and their messages stay undisclosed, and a number that is not the user's own answers as
+one that does not exist.
+
 ### 4.3 Message
 
 | Field | Rule |

@@ -80,6 +80,10 @@ type Hold struct {
 	Refused      int64  `json:"refused"`
 	LastRefused  string `json:"last_refused,omitempty"`
 	ReleasedAt   string `json:"released_at,omitempty"`
+	// Number is the hold's number, in the hub's answers only: the
+	// administrator's release names it, so a repeated release never takes
+	// a newer hold. The local answers leave it out.
+	Number int64 `json:"hold,omitempty"`
 }
 
 func holdReason(reg Reg, conv int64, bound string, limit int) string {
@@ -263,6 +267,14 @@ func (s *Store) countRefused(tx *sql.Tx, id int64, from string) error {
 // each name whose send the hold refused, and that is still a participant,
 // gets the notice of the release.
 func (s *Store) Release(addr, actor string) (Hold, error) {
+	return s.release(addr, actor, 0)
+}
+
+// release ends the conversation's open hold. With a number (the hub's), it
+// ends only that hold, compared inside the release's own transaction: a
+// hold already released, a hold of another conversation and a number that
+// does not exist are refused as not held, and no other hold is touched.
+func (s *Store) release(addr, actor string, number int64) (Hold, error) {
 	num, err := s.reg.ParseConv(addr)
 	if err != nil {
 		return Hold{}, err
@@ -275,6 +287,18 @@ func (s *Store) Release(addr, actor string) (Hold, error) {
 		id, _, _, err := openHold(tx, num)
 		if err != nil {
 			return err
+		}
+		if number != 0 && id != number {
+			var conv int64
+			var releasedAt string
+			err := tx.QueryRow(`SELECT conv, released_at FROM holds WHERE id = ?`, number).Scan(&conv, &releasedAt)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if err == nil && conv == num && releasedAt != "" {
+				return refuse("not_found", "the hold %d of %s is not held: it was released at %s", number, s.reg.Conv(num), releasedAt)
+			}
+			return refuse("not_found", "%s has no open hold %d", s.reg.Conv(num), number)
 		}
 		if id == 0 {
 			return refuse("not_found", "%s is not held", s.reg.Conv(num))
@@ -306,6 +330,20 @@ WHERE conv = ? AND seq = (SELECT seq FROM messages WHERE conv = ? AND sender = ?
 	return out, err
 }
 
+// HubReleaseHold is Release on the hub, the administrator's (the server's
+// rule), recorded with the administrator's credential. It names the hold
+// it ends, so the same request again, after a lost answer, never ends a
+// hold that came after it.
+func (s *Store) HubReleaseHold(addr string, number int64, by HubActor) (Hold, error) {
+	if err := s.hubOnly(); err != nil {
+		return Hold{}, err
+	}
+	if number <= 0 {
+		return Hold{}, refuse("invalid", "give the number of the hold to release; `aimem conversations hub held` shows it")
+	}
+	return s.release(addr, by.record(), number)
+}
+
 // Held is every conversation on hold now, the oldest hold first.
 func (s *Store) Held() ([]Hold, error) {
 	out := []Hold{}
@@ -327,13 +365,16 @@ func (s *Store) Held() ([]Hold, error) {
 	return out, err
 }
 
-const holdColumns = `conv, bound, lim, by_name, held_at, refused, last_refused, released_at`
+const holdColumns = `conv, bound, lim, by_name, held_at, refused, last_refused, released_at, id`
 
 func scanHold(reg Reg, r scanner) (Hold, error) {
 	var h Hold
-	var conv int64
-	if err := r.Scan(&conv, &h.Bound, &h.Limit, &h.By, &h.HeldAt, &h.Refused, &h.LastRefused, &h.ReleasedAt); err != nil {
+	var conv, id int64
+	if err := r.Scan(&conv, &h.Bound, &h.Limit, &h.By, &h.HeldAt, &h.Refused, &h.LastRefused, &h.ReleasedAt, &id); err != nil {
 		return Hold{}, err
+	}
+	if reg == HubReg {
+		h.Number = id
 	}
 	h.Conversation = reg.Conv(conv)
 	h.By = reg.Name(h.By)

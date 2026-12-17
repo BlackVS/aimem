@@ -144,6 +144,7 @@ var ordinaryRoutes = func() map[string]bool {
 	m["POST /v1/identity/proofs"] = true     // identity.v1 proof receipt: the handler requires a live user-scoped token and TLS
 	maps.Copy(m, roleRoutes)                 // the caller's own team roles and takings (teamroles.go)
 	maps.Copy(m, hubNameOrdinaryRoutes)      // the hub's registry of hub names: the handler requires TLS and decides each credential (hubnames.go)
+	maps.Copy(m, hubMessageOrdinaryRoutes)   // the hub's conversations: the handler requires TLS and decides each credential (hubmessages.go)
 	return m
 }()
 

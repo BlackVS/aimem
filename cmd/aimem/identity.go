@@ -837,6 +837,10 @@ func hubTLSConfig(pem []byte, pin string) (*tls.Config, error) {
 	return cfg, nil
 }
 
+// hubAnswerLimit is the most of an answer the hub's administrator's
+// commands read.
+const hubAnswerLimit = 1 << 20
+
 // errIdentityTransport marks a request whose outcome the hub never reported.
 var errIdentityTransport = errors.New("no answer from the hub")
 
@@ -863,7 +867,7 @@ func (c *identityClient) do(method, path string, body any) (int, []byte, error) 
 		return 0, nil, fmt.Errorf("%w: %v", errIdentityTransport, c.scrub(err.Error()))
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, hubAnswerLimit))
 	if err != nil {
 		return resp.StatusCode, nil, fmt.Errorf("%w: reading the answer: %v", errIdentityTransport, c.scrub(err.Error()))
 	}

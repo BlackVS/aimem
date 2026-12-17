@@ -80,6 +80,9 @@ type hubNamesClient struct {
 	admin bool
 	// hub is the configured hub's name, for the owner's credential.
 	hub string
+	// noRoutes is the answer for a hub without the command's routes
+	// (errNoHubChannel when nil).
+	noRoutes error
 }
 
 func namesHub(args []string, env namesEnv) error {
@@ -193,7 +196,7 @@ func hubOneName(pos []string) (string, error) {
 		}
 		name = rest
 	}
-	if err := msgstore.ValidName(name); err != nil {
+	if err := msgstore.HubReg.ValidName(name); err != nil {
 		return "", err
 	}
 	return name, nil
@@ -250,7 +253,16 @@ func hubBase(raw string) (string, error) {
 func (c *hubNamesClient) hubCall(method, path string, body any, want int, out any) error {
 	status, data, err := c.do(method, path, body)
 	if err != nil {
+		// A command that does not use the answer's body takes a success
+		// status it received as the outcome, also when the body was cut.
+		if out == nil && status == want {
+			return nil
+		}
 		return err
+	}
+	noRoutes := errNoHubChannel
+	if c.noRoutes != nil {
+		noRoutes = c.noRoutes
 	}
 	if status != want {
 		var e struct {
@@ -260,9 +272,9 @@ func (c *hubNamesClient) hubCall(method, path string, body any, want int, out an
 		decoded := json.Unmarshal(data, &e) == nil
 		switch {
 		case status == http.StatusNotFound && (!decoded || e.Error == ""):
-			return errNoHubChannel
+			return noRoutes
 		case status == http.StatusForbidden && decoded && e.Error == "ordinary token is not authorized for this endpoint":
-			return errNoHubChannel
+			return noRoutes
 		case decoded && e.Error != "":
 			msg := e.Error
 			if len(msg) > 300 {
@@ -274,6 +286,9 @@ func (c *hubNamesClient) hubCall(method, path string, body any, want int, out an
 	}
 	if out != nil {
 		if err := json.Unmarshal(data, out); err != nil {
+			if len(data) >= hubAnswerLimit {
+				return fmt.Errorf("the hub's answer is larger than the %d MiB this command reads", hubAnswerLimit>>20)
+			}
 			return fmt.Errorf("unreadable answer from the hub: %w", err)
 		}
 	}

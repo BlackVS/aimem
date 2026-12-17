@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -48,7 +49,7 @@ func claimHub(t *testing.T, s *Store, names ...string) map[string]string {
 // (comment 905, rows T1 to T13): the registry, the service that knows it,
 // who releases and admits, the delivery's opening and its sender. The
 // foreign registry a scenario's refusals quote is the other one.
-var hubSpelling = strings.NewReplacer(
+var hubSpelling = spelling{strings.NewReplacer(
 	`"hub:`, `"local:`,
 	`registry "hub"`, `registry "local"`,
 	"local:", "hub:",
@@ -58,7 +59,17 @@ var hubSpelling = strings.NewReplacer(
 	"the operator adds a name with `aimem conversations add`", "the hub's administrator adds a name with `aimem conversations hub add`",
 	DeliveryOpening, HubDeliveryOpening,
 	"delivered by aimem's local service.", "delivered by the hub.",
-)
+)}
+
+// spelling is the replacer, then the hub's release command, which names
+// the hold by its number (the external review's return 1 on #500).
+type spelling struct{ r *strings.Replacer }
+
+var hubReleaseCommand = regexp.MustCompile("`aimem conversations hub release (hub:c[0-9]+)`")
+
+func (p spelling) Replace(s string) string {
+	return hubReleaseCommand.ReplaceAllString(p.r.Replace(s), "`aimem conversations hub release $1 --hold N`, N from `aimem conversations hub held`")
+}
 
 // TestHubTextsSpeakForTheHub runs the local golden's scenario on a hub
 // store, through the hub's calls with each session's handle. Every text is
@@ -144,7 +155,7 @@ func TestHubTextsSpeakForTheHub(t *testing.T) {
 			t.Fatalf("a hub text holds %q: %q", bad, scan[max(0, i-80):min(len(scan), i+80)])
 		}
 	}
-	for _, need := range []string{"hub:a", "hub:c1#1", HubDeliveryOpening, "`aimem conversations hub release hub:c2`", "`aimem conversations hub add`", `this hub knows only "hub" conversations`, `this hub knows only "hub" names`, "(hub:c12)"} {
+	for _, need := range []string{"hub:a", "hub:c1#1", HubDeliveryOpening, "`aimem conversations hub release hub:c2 --hold N`, N from `aimem conversations hub held`", "`aimem conversations hub add`", `this hub knows only "hub" conversations`, `this hub knows only "hub" names`, "(hub:c12)"} {
 		if !strings.Contains(got, need) {
 			t.Fatalf("no hub text holds %q", need)
 		}
