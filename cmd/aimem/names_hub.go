@@ -10,8 +10,6 @@ package main
 // key, and no command sends one: a claim is the session's (part H3).
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -25,7 +23,6 @@ import (
 	"text/tabwriter"
 
 	"aimem/internal/adapter"
-	"aimem/internal/ident"
 	"aimem/internal/msgstore"
 	"aimem/internal/privatefile"
 )
@@ -235,14 +232,12 @@ func ownerHubClient(env namesEnv, hub string) (*hubNamesClient, error) {
 	return &hubNamesClient{identityClient: &identityClient{base: base, token: h.TaskToken, http: client}, hub: hub}, nil
 }
 
-// hubBase is the base URL the owner's commands send to: https and the
-// configured URL's host, in lower case, with its port when it has one.
+// hubBase is the base URL the owner's commands send to (msgstore.HubBase).
 func hubBase(raw string) (string, error) {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return "", err
+	if b := msgstore.HubBase(raw); b != "" {
+		return b, nil
 	}
-	return "https://" + strings.ToLower(u.Host), nil
+	return "", fmt.Errorf("the configured hub's URL %s cannot be read", msgstore.Quote(raw))
 }
 
 // hubCall is identityClient.call with the hub names routes' one special
@@ -317,30 +312,20 @@ func (c *hubNamesClient) setState(env namesEnv, name, state string) error {
 	return nil
 }
 
-// hubKeysDir is the directory of the hub names' default key files, beside
-// the local names' keys and apart from them.
-func hubKeysDir(root string) string { return filepath.Join(msgstore.KeysDir(root), "hub") }
-
-// windowsDevices are the names Windows takes for devices in any directory.
-var windowsDevices = map[string]bool{"con": true, "prn": true, "aux": true, "nul": true,
-	"com1": true, "com2": true, "com3": true, "com4": true, "com5": true, "com6": true, "com7": true, "com8": true, "com9": true,
-	"lpt1": true, "lpt2": true, "lpt3": true, "lpt4": true, "lpt5": true, "lpt6": true, "lpt7": true, "lpt8": true, "lpt9": true}
+// hubKeysDir is the directory of the hub names' files (msgstore.HubKeysDir).
+func hubKeysDir(root string) string { return msgstore.HubKeysDir(root) }
 
 // hubDefaultKeyFile is the default key file of the hub name name on the
-// configured hub hub, which the commands reach at base (hubBase):
-// <state root>/names/hub/HUB-ID/NAME.key, ID being the first 12 hex digits
-// of base's SHA-256. The folder names the hub itself, not only the entry: an
-// entry removed and added again for another hub has another folder, so the
-// first hub's key file is never this one. One name on two hubs has two
-// files. A hub's name is lowercase letters, digits and dashes (aimem hub
-// add); one that is not, or that Windows takes for a device, is no path
-// part, and the command asks for --key-file instead.
+// configured hub hub, which the commands reach at base:
+// msgstore.HubDir's NAME.key. One name on two hubs has two files. A hub
+// whose name is no path part has none, and the command asks for --key-file
+// instead.
 func hubDefaultKeyFile(root, hub, base, name string) (string, error) {
-	if _, err := ident.GroupProject(hub); err != nil || windowsDevices[hub] {
-		return "", fmt.Errorf("the configured hub's name %s cannot be part of a file path, so this hub name has no default key file: give one with --key-file PATH", msgstore.Quote(hub))
+	dir, err := msgstore.HubDir(root, hub, base)
+	if err != nil {
+		return "", fmt.Errorf("%v, so this hub name has no default key file: give one with --key-file PATH", err)
 	}
-	sum := sha256.Sum256([]byte(base))
-	return filepath.Join(hubKeysDir(root), hub+"-"+hex.EncodeToString(sum[:6]), name+".key"), nil
+	return filepath.Join(dir, name+".key"), nil
 }
 
 // hubKeyFile is the key file a key command writes: the given one, absolute,
@@ -400,13 +385,9 @@ func hubKeyPlace(env namesEnv, name, path, def string) error {
 	return nil
 }
 
-// hubKeyHeader is the first line of a hub name's key file: whose key the
-// file holds, the hub name and the address of its hub as the owner's
-// commands reach it (hubBase). The key follows on its own line. A local
-// command reads a key file as one word, so it refuses this file.
-func hubKeyHeader(name, base string) string {
-	return "aimem-hub-name-key-file hub:" + name + " " + base
-}
+// hubKeyHeader is the first line of a hub name's key file
+// (msgstore.HubKeyHeader).
+func hubKeyHeader(name, base string) string { return msgstore.HubKeyHeader(name, base) }
 
 // hubKeyDestination refuses, before a key is made or anything is sent, a
 // file at path that a key set for name must not replace: anything but

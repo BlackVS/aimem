@@ -13,6 +13,29 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Added
+
+- **A session on a hub name** (the hub channel's part H3a,
+  docs/MESSAGES.md, "A session on a hub name"). `aimem names bind
+  hub:NAME` binds a checkout to a hub name. The machine's local service
+  claims the name on the hub at each session's start, completes a claim
+  that got no answer at the session's next prompt, and releases it at the
+  session's end. The tools `send` and `find` go through the hub for
+  `hub:` addresses, and `find` without an address answers in two groups,
+  the machine's and the hub's. The service alone reads the owner's hub
+  user token, the name's key and the claim's handle; none of them is in a
+  hook's output, a tool's answer or the log. Messages do not yet arrive
+  by themselves: a session reads them with `find`. A checkout without a
+  hub name behaves as before, and an aimem of an earlier release does not
+  read the new binding file.
+
+### Fixed
+
+- The 0.25.0 notes said that a hub behind a proxy which terminates TLS
+  refuses the hub channel's routes. Only a proxy that ends TLS and
+  forwards plain HTTP to the hub is refused; a proxy that opens its own
+  TLS connection to the hub's TLS listener is not.
+
 ## [0.25.0] — 2026-12-17
 
 The hub channel's first three parts: a hub's registry of hub names (H1),

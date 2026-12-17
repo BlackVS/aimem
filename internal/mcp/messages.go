@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -32,7 +33,8 @@ const (
 	// a facade that can list send; it is conditional, so it is true also
 	// for a session of a checkout without a name.
 	serverInstructions = "aimem connects this session to other agents on this machine. When a name is registered for this checkout, " +
-		"a person registered it so that the session holding it exchanges messages with them, through the tools send and find. " + msgstore.ReplyRule
+		"a person registered it so that the session holding it exchanges messages with them, through the tools send and find. " +
+		"Addresses written hub: (hub:NAME, hub:cN) go through the hub to agents on other machines; others stay on this machine. " + msgstore.ReplyRule
 )
 
 // messageToolDefs have a budget of their own, 3,000 bytes: a session with a
@@ -46,11 +48,11 @@ var messageToolDefs = []map[string]any{
 			" Retry with the same idempotency_key and content. Unreachable recipients come first in the result.",
 		"inputSchema": objSchema(map[string]any{
 			"to": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
-				"description": `names (local:arch), or ["all"]: the other participants`},
+				"description": `names (local:arch, hub:arch), or ["all"]: the other participants`},
 			"subject":         prop("string", "one line"),
 			"text":            prop("string", "at most 6000 characters"),
 			"idempotency_key": prop("string", "unique per message; reused only for its retry"),
-			"conversation":    prop("string", "local:cN"),
+			"conversation":    prop("string", "local:cN, hub:cN"),
 			"reply_to":        prop("integer", "the seq this answers"),
 			"important":       prop("boolean", "important"),
 			"reply_required":  prop("boolean", "an answer is asked"),
@@ -64,7 +66,7 @@ var messageToolDefs = []map[string]any{
 			"Reading a message sent to you marks it read. Without message or seq it searches by the filters: " +
 			"ten rows, newest first, no text, nothing marked read. " + messageData,
 		"inputSchema": objSchema(map[string]any{
-			"message":      prop("string", "local:cN#SEQ"),
+			"message":      prop("string", "local:cN#SEQ, hub:cN#SEQ"),
 			"conversation": prop("string", "local:cN, with seq; else a filter"),
 			"seq":          prop("integer", "the message's number"),
 			"thread":       prop("boolean", "with its thread"),
@@ -89,18 +91,14 @@ func (s *srv) offersMessages() bool {
 	return s.local != nil && s.team == nil && !s.tasksOnly
 }
 
-// sessionName is the name this session acts under and the session id its
-// client gives, or why there is none. meta is the call's _meta (nil for
-// tools/list).
+// sessionName is the local name this session acts under and the session
+// id its client gives, or why there is none. meta is the call's _meta (nil
+// for tools/list).
 func (s *srv) sessionName(meta map[string]any) (name, session string, err error) {
 	if !s.offersMessages() {
 		return "", "", errors.New("messages are offered only to a session of a checkout on this machine")
 	}
-	getenv := s.getenv
-	if getenv == nil {
-		getenv = os.Getenv
-	}
-	id, err := msgstore.Resolve(s.local.root, s.local.dir, "", "", getenv)
+	id, err := msgstore.Resolve(s.local.root, s.local.dir, "", "", s.env())
 	if err != nil {
 		return "", "", err
 	}
@@ -111,16 +109,49 @@ func (s *srv) sessionName(meta map[string]any) (name, session string, err error)
 	if !msgstore.HasSessionSource(n.Client) {
 		return "", "", fmt.Errorf("the name %s is registered for the client %s, whose session this version cannot identify yet", msgstore.Address(id.Name), n.Client)
 	}
-	return id.Name, msgstore.Session(n.Client, getenv, meta), nil
+	return id.Name, msgstore.Session(n.Client, s.env(), meta), nil
 }
 
-// messageTools are the tools/list entries for this session: none when no
-// name resolves.
-func (s *srv) messageTools() []map[string]any {
-	if _, _, err := s.sessionName(nil); err != nil {
-		return nil
+func (s *srv) env() func(string) string {
+	if s.getenv == nil {
+		return os.Getenv
 	}
-	return messageToolDefs
+	return s.getenv
+}
+
+// hubSession is the checkout's hub name binding and the session id its
+// client gives, or why there is none. The binding names no secret: the
+// service reads the key and the token itself.
+func (s *srv) hubSession(meta map[string]any) (*msgstore.HubBinding, string, error) {
+	if !s.offersMessages() {
+		return nil, "", errors.New("messages are offered only to a session of a checkout on this machine")
+	}
+	b, err := msgstore.FindHubBinding(s.local.root, s.local.dir)
+	if err != nil {
+		return nil, "", err
+	}
+	if b == nil {
+		return nil, "", errNoHubName
+	}
+	if !msgstore.HasSessionSource(b.Client) {
+		return nil, "", fmt.Errorf("the hub name %s is registered for the client %s, whose session this version cannot identify yet", msgstore.HubReg.Name(b.Name), b.Client)
+	}
+	return b, msgstore.Session(b.Client, s.env(), meta), nil
+}
+
+// errNoHubName: the checkout is bound to no hub name.
+var errNoHubName = errors.New("this checkout is bound to no hub name: an operator binds one with `aimem names bind hub:NAME`")
+
+// messageTools are the tools/list entries for this session: none when
+// neither a local name nor a hub name resolves.
+func (s *srv) messageTools() []map[string]any {
+	if _, _, err := s.sessionName(nil); err == nil {
+		return messageToolDefs
+	}
+	if _, _, err := s.hubSession(nil); err == nil {
+		return messageToolDefs
+	}
+	return nil
 }
 
 // refusalCap is the largest refusal the two message tools print, in
@@ -151,10 +182,6 @@ func capRefusal(err error) error {
 }
 
 func (s *srv) messageCall(name string, args json.RawMessage, meta map[string]any) (string, error) {
-	as, session, err := s.sessionName(meta)
-	if err != nil {
-		return "", fmt.Errorf("%s is not available: %w", name, err)
-	}
 	var fields map[string]json.RawMessage
 	if len(args) > 0 && string(args) != "null" {
 		if err := json.Unmarshal(args, &fields); err != nil {
@@ -164,22 +191,180 @@ func (s *srv) messageCall(name string, args json.RawMessage, meta map[string]any
 	if fields == nil {
 		fields = map[string]json.RawMessage{}
 	}
-	for _, k := range []string{"name", "session"} {
-		if _, ok := fields[k]; ok {
-			return "", fmt.Errorf("%s is not an argument: the service takes the name and the session from this session's claim", k)
+	// Every argument is one of the tool's own, spelled exactly: the
+	// routing below reads the names as written, while the service's
+	// decoder would match another spelling (any case, and the characters
+	// Unicode folds to ASCII letters) to a field of its own.
+	own := toolArgs(name)
+	for k := range fields {
+		if own[k] {
+			continue
+		}
+		for _, svc := range []string{"name", "session", "checkout", "handle"} {
+			if strings.EqualFold(k, svc) {
+				return "", fmt.Errorf("%s is not an argument: the service takes the name and the session from this session's claim", svc)
+			}
+		}
+		if r := []rune(k); len(r) > 40 {
+			k = string(r[:40]) + "…"
+		}
+		return "", fmt.Errorf("%q is not an argument of %s; its arguments are spelled as its schema gives them", k, name)
+	}
+	ch, err := channelOf(name, fields)
+	if err != nil {
+		return "", err
+	}
+	local := func() (string, error) {
+		as, session, err := s.sessionName(meta)
+		if err != nil {
+			if _, _, herr := s.hubSession(meta); herr == nil && errors.Is(err, msgstore.ErrNoName) {
+				return "", fmt.Errorf("%s is not available on this machine's channel: this checkout is bound to a hub name only, so write a hub address (hub:NAME, hub:cN, hub:cN#SEQ)", name)
+			}
+			return "", fmt.Errorf("%s is not available: %w", name, err)
+		}
+		f := copyFields(fields)
+		f["name"], _ = json.Marshal(as)
+		f["session"], _ = json.Marshal(session)
+		return s.messagePost(name, "/v1/messages", f)
+	}
+	hub := func() (string, error) {
+		_, session, err := s.hubSession(meta)
+		if err != nil {
+			return "", fmt.Errorf("%s is not available through the hub: %w", name, err)
+		}
+		f := copyFields(fields)
+		dir, err := filepath.Abs(s.local.dir)
+		if err != nil {
+			return "", err
+		}
+		f["checkout"], _ = json.Marshal(dir)
+		f["session"], _ = json.Marshal(session)
+		return s.messagePost(name, "/v1/hub-channel/messages", f)
+	}
+	switch ch {
+	case channelLocal:
+		return local()
+	case channelHub:
+		return hub()
+	}
+	// A find without an address: the rows of each channel this session
+	// has, local then hub, each in its own group with its own next page.
+	// A channel without a name of this checkout has no group. A lookup
+	// that failed is not an absent name: its group is the failure's line.
+	_, _, lerr := s.sessionName(meta)
+	_, _, herr := s.hubSession(meta)
+	switch {
+	case errors.Is(herr, errNoHubName):
+		return local()
+	case errors.Is(lerr, msgstore.ErrNoName):
+		return hub()
+	}
+	// Each group stands alone: a refusal of one is its group's line, and
+	// the call fails only when both are refused.
+	lt, lerr := local()
+	ht, herr := hub()
+	if lerr != nil && herr != nil {
+		return "", fmt.Errorf("%w; through the hub: %w", lerr, herr)
+	}
+	if lerr != nil {
+		lt = "This machine's messages are not listed: " + lerr.Error()
+	}
+	if herr != nil {
+		ht = "The hub's messages are not listed: " + herr.Error()
+	}
+	return "Messages on this machine:\n\n" + lt + "\n\nMessages through the hub:\n\n" + ht, nil
+}
+
+// The channels a call goes through.
+const (
+	channelLocal = "local"
+	channelHub   = "hub"
+	channelBoth  = ""
+)
+
+// addressFields are the arguments that name a channel by their prefix.
+var addressFields = map[string][]string{
+	"send": {"conversation"},
+	"find": {"message", "conversation", "after", "from", "to"},
+}
+
+// channelOf is the channel a call names by its addresses: hub when they
+// say hub:, local when any says local: or has no registry (as an address
+// without one always meant), both for a find that names none. A call that
+// names both is refused: one call goes through one channel.
+func channelOf(tool string, fields map[string]json.RawMessage) (string, error) {
+	var addrs []string
+	for _, k := range addressFields[tool] {
+		var v string
+		if json.Unmarshal(fields[k], &v) == nil && v != "" {
+			addrs = append(addrs, v)
 		}
 	}
-	fields["name"], _ = json.Marshal(as)
-	fields["session"], _ = json.Marshal(session)
+	if tool == "send" {
+		var to []string
+		if json.Unmarshal(fields["to"], &to) == nil {
+			for _, t := range to {
+				if t != "all" {
+					addrs = append(addrs, t)
+				}
+			}
+		}
+	}
+	hub, local := false, false
+	for _, a := range addrs {
+		if strings.HasPrefix(a, "hub:") {
+			hub = true
+		} else {
+			local = true
+		}
+	}
+	switch {
+	case hub && local:
+		return "", errors.New("one call goes through one channel: its addresses are all hub: ones or all local ones")
+	case hub:
+		return channelHub, nil
+	case local || tool == "send":
+		return channelLocal, nil
+	}
+	return channelBoth, nil
+}
+
+// toolArgs are the argument names of the message tool, from its schema.
+func toolArgs(tool string) map[string]bool {
+	out := map[string]bool{}
+	for _, d := range messageToolDefs {
+		if d["name"] != tool {
+			continue
+		}
+		schema, _ := d["inputSchema"].(map[string]any)
+		props, _ := schema["properties"].(map[string]any)
+		for k := range props {
+			out[k] = true
+		}
+	}
+	return out
+}
+
+func copyFields(f map[string]json.RawMessage) map[string]json.RawMessage {
+	out := make(map[string]json.RawMessage, len(f)+2)
+	for k, v := range f {
+		out[k] = v
+	}
+	return out
+}
+
+// messagePost sends a send or a find to the service at base (the local
+// channel's route, or the hub channel's) and renders its answer.
+func (s *srv) messagePost(name, base string, fields map[string]json.RawMessage) (string, error) {
 	if name == "send" {
 		var m msgstore.Message
-		if err := s.post("/v1/messages", fields, &m); err != nil {
+		if err := s.post(base, fields, &m); err != nil {
 			return "", err
 		}
 		return sentText(m), nil
 	}
 	var out msgstore.Thread
-	if err := s.post("/v1/messages/find", fields, &out); err != nil {
+	if err := s.post(base+"/find", fields, &out); err != nil {
 		return "", err
 	}
 	if out.Search {
@@ -323,7 +508,7 @@ func threadNotice(th msgstore.Thread, rows int, short bool) string {
 
 // messageRow is a message of a thread shown without its text or statuses.
 func messageRow(m msgstore.Message) string {
-	row := fmt.Sprintf("%s from %s at %s", m.Address, msgstore.Address(m.From), m.At)
+	row := fmt.Sprintf("%s from %s at %s", m.Address, m.NameIn(m.From), m.At)
 	if m.ReplyTo > 0 {
 		row += fmt.Sprintf(", in reply to #%d", m.ReplyTo)
 	}
@@ -334,13 +519,13 @@ func messageRow(m msgstore.Message) string {
 func sentText(m msgstore.Message) string {
 	var b strings.Builder
 	for _, r := range m.Undeliverable() {
-		fmt.Fprintf(&b, "undeliverable: %s: %s\n", msgstore.Address(r.Name), r.Reason)
+		fmt.Fprintf(&b, "undeliverable: %s: %s\n", m.NameIn(r.Name), r.Reason)
 	}
 	verb := "sent"
 	if m.Repeated {
 		verb = "already sent with this idempotency_key, not stored again:"
 	}
-	fmt.Fprintf(&b, "%s %s from %s\n", verb, m.Address, msgstore.Address(m.From))
+	fmt.Fprintf(&b, "%s %s from %s\n", verb, m.Address, m.NameIn(m.From))
 	b.WriteString(msgstore.StatusLine(m))
 	return b.String()
 }

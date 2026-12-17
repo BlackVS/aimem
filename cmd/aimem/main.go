@@ -34,6 +34,7 @@ import (
 	"aimem/internal/confine"
 	"aimem/internal/curate"
 	"aimem/internal/embed"
+	"aimem/internal/hubchan"
 	"aimem/internal/ident"
 	"aimem/internal/llmrate"
 	"aimem/internal/mcp"
@@ -441,7 +442,7 @@ func serve() error {
 		return err
 	}
 	defer reg.Close()
-	srv := server.New(reg, log).WithLogRing(ring)
+	srv := server.New(reg, log).WithLogRing(ring).WithHubChannel(hubchan.New(root, log))
 	defer srv.Close()
 	// Per-project task enablement: projects that already hold tasks are
 	// switched on once (the key is only ever written where unset, so a

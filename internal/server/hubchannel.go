@@ -1,0 +1,129 @@
+package server
+
+// The local routes of the hub channel (docs/MESSAGES.md, "A session on a
+// hub name"). They are served on the local socket only, as the local
+// names' routes are (names.go): the hooks and the MCP server of this
+// machine name the checkout and the session, and the service reads the
+// checkout's hub binding, the name's key, the hub's token and the claim's
+// handle itself (HubChannel). None of the three is ever in an answer.
+
+import (
+	"net/http"
+	"time"
+
+	"aimem/internal/msgstore"
+)
+
+// HubChannel is the service's client of the hub channel, which cmd/aimem
+// gives it (internal/hubchan): this package does not read the configured
+// hubs.
+type HubChannel interface {
+	Point(checkout, session string, pid int64, point string, deadline time.Time) string
+	Send(checkout, session string, req msgstore.SendRequest) (msgstore.Message, error)
+	Find(checkout, session string, req msgstore.FindRequest) (msgstore.Thread, error)
+}
+
+// WithHubChannel gives the service its hub channel; without one the
+// routes answer that this service has none.
+func (s *Server) WithHubChannel(h HubChannel) *Server { s.hub = h; return s }
+
+const hubChannelPrefix = "/v1/hub-channel"
+
+func (s *Server) hubChannelRoutes() []Route {
+	return []Route{
+		{"POST", hubChannelPrefix + "/points/{point}", s.hubChannelPoint, false},
+		{"POST", hubChannelPrefix + "/messages", s.hubChannelSend, false},
+		{"POST", hubChannelPrefix + "/messages/find", s.hubChannelFind, false},
+	}
+}
+
+// hubPoints are the points a hook asks the hub channel at.
+var hubPoints = map[string]bool{msgstore.PointStart: true, msgstore.PointPrompt: true, msgstore.PointStop: true, "end": true}
+
+func (s *Server) noHubChannel(w http.ResponseWriter) bool {
+	if s.hub == nil {
+		s.nameError(w, &msgstore.Refusal{Kind: "not_found", Reason: "this service has no hub channel"})
+		return true
+	}
+	return false
+}
+
+// hubChannelPoint is a hook's ask at a point: the line to give, or none.
+func (s *Server) hubChannelPoint(w http.ResponseWriter, r *http.Request) {
+	if s.noHubChannel(w) {
+		return
+	}
+	point := r.PathValue("point")
+	if !hubPoints[point] {
+		s.nameError(w, &msgstore.Refusal{Kind: "invalid", Reason: "no such point"})
+		return
+	}
+	var req struct {
+		Checkout string `json:"checkout"`
+		Session  string `json:"session"`
+		PID      int64  `json:"pid"`
+		Deadline string `json:"deadline"`
+	}
+	if err := decodeName(w, r, &req); err != nil {
+		s.nameError(w, err)
+		return
+	}
+	var deadline time.Time
+	if req.Deadline != "" {
+		d, err := time.Parse(time.RFC3339Nano, req.Deadline)
+		if err != nil {
+			s.nameError(w, &msgstore.Refusal{Kind: "invalid", Reason: "deadline is not an RFC 3339 time"})
+			return
+		}
+		deadline = d
+	}
+	s.ok(w, map[string]string{"line": s.hub.Point(req.Checkout, req.Session, req.PID, point, deadline)})
+}
+
+// hubChannelCall reads a tool call's body into v: the checkout and the
+// session, and the tool's own fields, none unknown and none of reserved,
+// as the local routes read theirs (a send's fields the service sets; none
+// for a find, whose filters include status).
+func hubChannelCall(w http.ResponseWriter, r *http.Request, v any, reserved []string) (string, string, error) {
+	f, err := decodeCall(w, r, v, reserved, "checkout", "session")
+	if err != nil {
+		return "", "", err
+	}
+	return f["checkout"], f["session"], nil
+}
+
+func (s *Server) hubChannelSend(w http.ResponseWriter, r *http.Request) {
+	if s.noHubChannel(w) {
+		return
+	}
+	var req msgstore.SendRequest
+	checkout, session, err := hubChannelCall(w, r, &req, ServiceSetFields)
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	m, err := s.hub.Send(checkout, session, req)
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	s.ok(w, m)
+}
+
+func (s *Server) hubChannelFind(w http.ResponseWriter, r *http.Request) {
+	if s.noHubChannel(w) {
+		return
+	}
+	var req msgstore.FindRequest
+	checkout, session, err := hubChannelCall(w, r, &req, nil)
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	th, err := s.hub.Find(checkout, session, req)
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	s.ok(w, th)
+}
