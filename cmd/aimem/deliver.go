@@ -223,7 +223,10 @@ func hubAtPoint(env deliverEnv, ask hubAsk) <-chan msgstore.HubPointAnswer {
 		return out
 	}
 	req := map[string]any{"checkout": dir, "session": ask.session, "deadline": ask.by.UTC().Format(time.RFC3339Nano)}
-	if ask.point == msgstore.PointStart && env.client != nil {
+	// The client's process at every point: a later point may do what a
+	// start that did not arrive does, and its file then names the process
+	// a later session's start checks.
+	if env.client != nil {
 		if p, ok := env.client(); ok {
 			req["pid"] = p.PID
 		}

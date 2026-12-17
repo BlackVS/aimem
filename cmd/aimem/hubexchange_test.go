@@ -268,3 +268,66 @@ func TestHubSettledFetchNamesFind(t *testing.T) {
 
 // fetchPathForTest is the hub's fetch route.
 const fetchPathForTest = "/v1/hub/messages/deliver"
+
+// TestHubStartThatNeverArrived (return 3 of #504): a session's start whose
+// hub ask never reaches the service is completed by its next prompt, which
+// claims the name and brings its message. Once with a local delivery that
+// takes the hook's whole time, so the hub ask is sent after the hook
+// stopped waiting and is lost with the hook's process, and once with a
+// local service that answers nothing at the start.
+func TestHubStartThatNeverArrived(t *testing.T) {
+	for _, c := range []string{"slow local delivery", "no local service"} {
+		t.Run(c, func(t *testing.T) {
+			g := newHubNamesRig(t, nil)
+			g.adminOK(t, "register", "w1", "--owner", "Alice", "--client", "claude-code", "--role", "a worker")
+			g.adminOK(t, "register", "w2", "--owner", "Alice", "--client", "codex", "--role", "a reviewer")
+			o := g.otherRoot(t)
+			a := newMachine(t, g, "w1", false)
+			b := newMachine(t, o, "w2", true)
+			b.hook("SessionStart", "s-b", map[string]any{"source": "startup"})
+
+			deadline := time.Now().Add(300 * time.Millisecond)
+			call := func(method, path string, body any) (int, []byte, error) {
+				switch {
+				case c == "no local service":
+					return 0, nil, errSocketUnreachable
+				case path == "/v1/messages/deliver":
+					// The local delivery answers only after the hook's time.
+					time.Sleep(time.Until(deadline) + 50*time.Millisecond)
+					return 200, []byte(`{"text":""}`), nil
+				case strings.HasPrefix(path, "/v1/hub-channel/points/"):
+					// Sent past the hook's time, if at all: the hook's
+					// process has ended, and the request with it.
+					return 0, nil, errSocketUnreachable
+				}
+				return a.call(method, path, body)
+			}
+			writeKey(t, msgstore.DefaultKeyFile(a.w.root, "loc"), "k")
+			getenv := func(k string) string {
+				if k == msgstore.NameEnv && c == "slow local delivery" {
+					return "loc"
+				}
+				return a.w.env[k]
+			}
+			raw, _ := json.Marshal(map[string]any{"hook_event_name": "SessionStart", "session_id": "s-a", "source": "startup", "cwd": a.w.checkout})
+			runDeliver(deliverEnv{call: call, root: a.w.root, dir: a.w.checkout, getenv: getenv, client: a.w.client,
+				in: bytes.NewReader(raw), out: &bytes.Buffer{}, deadline: deadline, releaseBy: deadline})
+			sendBody := func(key string) map[string]any {
+				return map[string]any{"checkout": a.w.checkout, "session": "s-a", "to": []string{"hub:w2"}, "subject": "s", "text": "t", "idempotency_key": key}
+			}
+			if code, data, _ := a.call(http.MethodPost, "/v1/hub-channel/messages", sendBody("before")); code == 200 || !strings.Contains(string(data), "its next prompt claims it") {
+				t.Fatalf("a send before the prompt: %d %s", code, data)
+			}
+
+			b.send(t, "s-b", map[string]any{"to": []string{"hub:w1"}, "subject": "after the start", "text": "Are you there?", "idempotency_key": "late"})
+			ctx := hookContext(t, a.hook("UserPromptSubmit", "s-a", map[string]any{"prompt": "go"}), "UserPromptSubmit")
+			if !strings.Contains(ctx, "| Are you there?") {
+				t.Fatalf("the prompt did not bring the message: %q", ctx)
+			}
+			if code, data, _ := a.call(http.MethodPost, "/v1/hub-channel/messages", sendBody("after")); code != 200 {
+				t.Fatalf("a send after the prompt: %d %s", code, data)
+			}
+
+		})
+	}
+}

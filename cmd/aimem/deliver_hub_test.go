@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"aimem/internal/msgstore"
+	"aimem/internal/procid"
 )
 
 // TestDeliverHookWithTheHub: the hook asks the hub channel after the local
@@ -126,4 +127,33 @@ func TestDeliverHookWithTheHub(t *testing.T) {
 			t.Fatal("a stop with stop_hook_active asked the hub channel")
 		}
 	})
+}
+
+// The hook sends the client's process at every point of a checkout with a
+// hub binding (return 3 of #504): a later point may do what a start that
+// did not arrive does, and the file it writes then names the process.
+func TestDeliverHookSendsTheProcessAtEveryPoint(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	if _, _, err := msgstore.SaveHubBinding(root, dir, msgstore.HubBinding{Hub: "h", Base: "https://hub.test", Name: "w1", KeyFile: "/k", Client: "claude-code"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []string{"SessionStart", "UserPromptSubmit", "Stop"} {
+		var asked map[string]any
+		call := func(method, path string, body any) (int, []byte, error) {
+			if strings.HasPrefix(path, "/v1/hub-channel/points/") {
+				raw, _ := json.Marshal(body)
+				json.Unmarshal(raw, &asked)
+			}
+			return 200, []byte(`{}`), nil
+		}
+		env := deliverEnv{call: call, root: root, dir: dir, getenv: func(string) string { return "" },
+			client: func() (procid.Process, bool) { return procid.Process{PID: 4242}, true },
+			in:     strings.NewReader(`{"hook_event_name":"` + event + `","session_id":"S"}`), out: &bytes.Buffer{}, deadline: time.Now().Add(time.Minute)}
+		if err := runDeliver(env); err != nil {
+			t.Fatal(err)
+		}
+		if asked["pid"] != float64(4242) {
+			t.Fatalf("%s: the ask %v", event, asked)
+		}
+	}
 }

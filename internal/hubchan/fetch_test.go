@@ -618,3 +618,90 @@ func TestNoLineAfterTheDeadline(t *testing.T) {
 		}
 	})
 }
+
+// A start that never arrived is completed by the session's next prompt or
+// end of a turn (return 3 of #504), by the claim file: the point does what
+// the start does when no file is there, when another session's end began
+// or its process is gone, or when this session's own file is ending. A
+// file of a session whose process is alive or unknown, and a file that
+// cannot be read, are left to a start.
+func TestALaterPointDoesWhatTheStartDid(t *testing.T) {
+	other := func(state string, pid int64) *claimFile {
+		return &claimFile{Session: sessB, Process: claimProcess{PID: pid, Start: "s", Exe: "claude"}, Handle: handleB, State: state}
+	}
+	rows := []struct {
+		label  string
+		file   *claimFile
+		gone   bool
+		raw    string // written as the file when set
+		starts bool
+	}{
+		{"none", nil, false, "", true},
+		{"another session, ending", other(stateEnding, 50), false, "", true},
+		{"another session, its process gone", other(stateHeld, 50), true, "", true},
+		{"another session lost, its process gone", other(stateLost, 50), true, "", true},
+		{"this session, ending", &claimFile{Session: sessA, State: stateEnding, Said: []string{"x"}}, false, "", true},
+		{"another session alive, held", other(stateHeld, 51), false, "", false},
+		{"another session alive, wanted", other(stateWanted, 51), false, "", false},
+		{"another session alive, lost", other(stateLost, 51), false, "", false},
+		{"another session unknown, held", other(stateHeld, 0), false, "", false},
+		{"cannot be read", nil, false, "{not json", false},
+	}
+	for _, point := range []string{PointPrompt, PointStop} {
+		for _, row := range rows {
+			t.Run(point+"/"+row.label, func(t *testing.T) {
+				w := newWorld(t, "")
+				w.procs[51] = procid.Alive
+				if row.gone {
+					w.procs[50] = procid.Gone
+				}
+				switch {
+				case row.raw != "":
+					writePrivate(t, w.claim, row.raw)
+				case row.file != nil:
+					w.setFile(row.file)
+				}
+				w.hub.set(routeGet, holder(sessB))
+				w.hub.set(routeClaim, claimed(handleA))
+				w.hub.set(routeFetch, delivered(hubText, false))
+				a := w.ask(msgstore.HubPointAsk{Session: sessA, PID: 77, Point: point})
+				claims := len(w.hub.requests(routeClaim))
+				if row.starts != (claims == 1) {
+					t.Fatalf("claims: %d", claims)
+				}
+				if !row.starts {
+					if n := len(w.hub.all()); n != 0 {
+						t.Fatalf("%d requests to the hub", n)
+					}
+					return
+				}
+				f := w.file()
+				if f.Session != sessA || f.State != stateHeld || f.Process.PID != 77 {
+					t.Fatalf("the file: %+v", f)
+				}
+				if a.Text != hubText {
+					t.Fatalf("no fetch after the claim: %+v", a)
+				}
+				// The take-over list names the earlier session whose end
+				// began or whose process is gone.
+				if row.file != nil && row.file.Session == sessB {
+					if b := w.hub.requests(routeClaim)[0].body; b["take_over"] != true {
+						t.Fatalf("no take-over of %s: %v", sessB, b)
+					}
+				}
+			})
+		}
+	}
+	t.Run("this session's own held, wanted and lost files are as before", func(t *testing.T) {
+		for _, state := range []string{stateHeld, stateWanted, stateLost} {
+			w := newWorld(t, "")
+			w.setFile(&claimFile{Session: sessA, State: state, Handle: map[bool]string{true: handleA}[state == stateHeld], Lost: map[bool]string{true: "disabled"}[state == stateLost]})
+			w.hub.set(routeClaim, claimed(handleA))
+			w.ask(msgstore.HubPointAsk{Session: sessA, PID: 77, Point: PointPrompt})
+			want := map[string]int{stateHeld: 0, stateWanted: 1, stateLost: 0}[state]
+			if n := len(w.hub.requests(routeClaim)); n != want {
+				t.Fatalf("%s: %d claims, want %d", state, n, want)
+			}
+		}
+	})
+}

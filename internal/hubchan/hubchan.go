@@ -352,7 +352,8 @@ func (c *Channel) start(ctx context.Context, t *target, r *pointRun) {
 		// nobody, or this session, that session holds nothing and this one
 		// takes the file. Any other holder, a refusal or no answer leaves
 		// the file as it is and sends no claim; with no answer nothing
-		// changed on the hub, and this session claims at its next start.
+		// changed on the hub, and this session claims at its next start
+		// (a later point leaves a live or unknown session's file to it).
 		line, free := c.holderFree(ctx, t, session)
 		if !free {
 			r.offer(line) // given at each start, never marked
@@ -426,6 +427,12 @@ func takeOverList(list []string, add, self string) []string {
 // output nobody reads (the end of a turn) gives no line and marks none said.
 func (c *Channel) later(ctx context.Context, t *target, r *pointRun) {
 	f, err := readClaim(t.claim)
+	if c.startsLater(f, err, r.ask.Session) {
+		// This session's start did not arrive, and nobody else uses the
+		// name: the point does what the start does (return 3 of #504).
+		c.start(ctx, t, r)
+		return
+	}
 	if err != nil || f == nil || f.Session != r.ask.Session {
 		return
 	}
@@ -436,6 +443,26 @@ func (c *Channel) later(ctx context.Context, t *target, r *pointRun) {
 		}
 	}
 	c.advance(ctx, t, f, r)
+}
+
+// startsLater reports a claim file that shows this session's start did
+// not arrive while nobody else uses the name, so a prompt or the end of a
+// turn does what the start does: no file; a file of another session whose
+// end began or whose client process is gone; this session's own file in
+// ending (a resume whose start did not arrive). A file of another session
+// whose process is alive or unknown, and a file that cannot be read, are
+// left to a start, which alone asks the hub for the holder or replaces the
+// file.
+func (c *Channel) startsLater(f *claimFile, err error, session string) bool {
+	switch {
+	case err != nil:
+		return false
+	case f == nil:
+		return true
+	case f.Session == session:
+		return f.State == stateEnding
+	}
+	return f.State == stateEnding || c.check(f.Process.proc()) == procid.Gone
 }
 
 // claim sends the claim of f's session and records its outcome in the

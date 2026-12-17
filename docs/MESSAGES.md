@@ -2116,6 +2116,18 @@ Then a session in the checkout:
   and every claim made with the old key, and the next start claims it.
   The session that holds the name keeps it: a start that is refused
   changes nothing of its claim.
+- **A start that never reached the service** (the local service was
+  restarting, or its lock or the machine's own delivery took the hook's
+  whole time) is done by the session's next prompt or end of a turn,
+  from the claim file: when there is none, when it is another session's
+  whose end began or whose client process is gone, or when it is this
+  session's own in its end (a resume whose start was lost), the point
+  does what the start does, then its own delivery. A file of another
+  session whose process is alive or unknown is left to a start, which
+  alone asks the hub for the holder, and a file that cannot be read to
+  the start that replaces it. So a session already running when its
+  checkout is bound claims the name at its next prompt. The hook sends
+  the client's process at every point for this.
 - **A claim that got no answer** (the hub did not answer within two
   seconds, or less when the hook's own time is shorter) is completed at
   the session's next prompt or end of a turn. A claim the hub refused is

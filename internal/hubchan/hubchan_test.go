@@ -72,6 +72,13 @@ func (h *fakeHub) requests(route string) []got {
 	return out
 }
 
+// all is every request the hub got.
+func (h *fakeHub) all() []got {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]got(nil), h.got...)
+}
+
 func (h *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	route := r.Method + " " + r.URL.Path
 	raw, _ := io.ReadAll(r.Body)

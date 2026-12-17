@@ -64,7 +64,7 @@ func (c *Channel) toolCall(checkout, session, path string, send bool, req any, o
 	}
 	f, rerr := readClaim(t.claim)
 	unlock()
-	if why := holds(t, f, rerr, session); why != nil {
+	if why := holds(t, f, rerr, session, c.startsLater(f, rerr, session)); why != nil {
 		return why
 	}
 	body := map[string]json.RawMessage{}
@@ -95,9 +95,12 @@ func (c *Channel) toolCall(checkout, session, path string, send bool, req any, o
 }
 
 // holds refuses a tool call of a session that holds no claim of the hub
-// name, always with its reason.
-func holds(t *target, f *claimFile, rerr error, session string) error {
+// name, always with its reason; later is startsLater's answer, so the
+// reason names the point that claims next.
+func holds(t *target, f *claimFile, rerr error, session string, later bool) error {
 	switch {
+	case later:
+		return refusal("not_holder", "this session holds no claim of %s; its next prompt claims it", t.addr())
 	case rerr == nil && f != nil && f.Session != session && (f.State == stateHeld || f.State == stateWanted):
 		return refusal("held", "%s", toolReason("held", t.addr()))
 	case rerr != nil, f == nil, f.Session != session, f.State == stateEnding:
