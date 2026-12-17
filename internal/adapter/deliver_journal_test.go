@@ -31,6 +31,14 @@ func TestDeliveredTextIsNotAPrompt(t *testing.T) {
 		wantReply string
 	}{
 		{
+			// A refused stop that brings only the hub's delivery (or the
+			// line that settled a fetch, which opens the same way).
+			name: "refused stop from the hub",
+			lines: []string{user("fix the build", false), assistant("a1", "done"),
+				user(stopFeedback+"\n"+msgstore.HubDeliveryOpening+"\nMessages for hub:w1 were fetched and are not shown here", true), assistant("a2", "read them")},
+			wantUser: "fix the build", wantReply: "read them",
+		},
+		{
 			// The refused stop's reason arrives as a user turn (isMeta, a
 			// string): the turn it starts is still the person's request.
 			name: "refused stop",

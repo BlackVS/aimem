@@ -24,10 +24,21 @@ currently 29); a binary refuses a database newer than it understands.
   `hub:` addresses, and `find` without an address answers in two groups,
   the machine's and the hub's. The service alone reads the owner's hub
   user token, the name's key and the claim's handle; none of them is in a
-  hook's output, a tool's answer or the log. Messages do not yet arrive
-  by themselves: a session reads them with `find`. A checkout without a
-  hub name behaves as before, and an aimem of an earlier release does not
+  hook's output, a tool's answer or the log. A checkout without a hub
+  name behaves as before, and an aimem of an earlier release does not
   read the new binding file.
+- **Messages through the hub arrive by themselves** (part H3b). At a
+  session's start, a new prompt and the end of a turn the service fetches
+  the hub name's messages after the machine's own delivery, in what is
+  left of the same hook output, under the opening line `aimem: messages
+  from other agents through the hub.`; at the end of a turn they refuse
+  the stop once. A fetch whose answer was lost is asked again first at
+  the next point, also after a restart, and no message is marked as
+  shown unless it was. The hub's fetch takes an optional `limit` for the
+  room left; a hub of 0.25.0 refuses it before marking anything, and its
+  messages then come at a point where the machine has none to give. The
+  journal's readers of Claude Code and OpenCode know the hub's opening
+  line, so a stop it refuses does not start a turn.
 
 ### Fixed
 

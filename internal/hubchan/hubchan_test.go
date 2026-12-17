@@ -44,6 +44,8 @@ type fakeHub struct {
 	mu      sync.Mutex
 	replies map[string][]reply // by "METHOD path", consumed in order; the last repeats
 	got     []got
+	// arrived, when set, runs as each request arrives, before its answer.
+	arrived func(route string)
 }
 
 type got struct {
@@ -87,7 +89,11 @@ func (h *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		rep, h.replies[route] = rs[0], rs[1:]
 	}
+	arrived := h.arrived
 	h.mu.Unlock()
+	if arrived != nil {
+		arrived(route)
+	}
 	if rep.hang {
 		// The body is read above, so the server sees the client go.
 		<-r.Context().Done()
@@ -106,7 +112,16 @@ const (
 	routeRelease = "POST /v1/hub/names/w1/release"
 	routeSend    = "POST /v1/hub/messages"
 	routeFind    = "POST /v1/hub/messages/find"
+	routeFetch   = "POST /v1/hub/messages/deliver"
 )
+
+// delivered is a fetch's answer with text; empty is one with nothing.
+func delivered(text string, refuse bool) reply {
+	b, _ := json.Marshal(msgstore.Delivery{Text: text, Refuse: refuse})
+	return reply{status: 200, body: string(b)}
+}
+
+var empty = reply{status: 200, body: `{}`}
 
 func claimed(handle string) reply {
 	return reply{status: 200, body: `{"name":"w1","address":"hub:w1","handle":"` + handle + `"}`}
@@ -135,7 +150,8 @@ type world struct {
 
 func newWorld(t *testing.T, keyFile string) *world {
 	t.Helper()
-	h := &fakeHub{replies: map[string][]reply{}}
+	// A fetch finds nothing unless a test sets its answer.
+	h := &fakeHub{replies: map[string][]reply{routeFetch: {empty}}}
 	srv := httptest.NewTLSServer(h)
 	t.Cleanup(srv.Close)
 	root := t.TempDir()
@@ -188,19 +204,32 @@ func writePrivate(t *testing.T, path, content string) {
 	f.Close()
 }
 
-// point asks at a point with a deadline far enough for a hub that answers.
+// point asks at a point with a deadline far enough for a hub that answers,
+// and gives the claim's line.
 func (w *world) point(session string, pid int64, point string) string {
 	w.t.Helper()
-	line := w.ch.Point(w.checkout, session, pid, point, time.Now().Add(time.Minute))
-	noSecret(w.t, "a point's line", line)
-	return line
+	return w.ask(msgstore.HubPointAsk{Session: session, PID: pid, Point: point}).Line
+}
+
+// ask asks at a point with the fields given; the checkout and a deadline a
+// minute away are set here unless given.
+func (w *world) ask(a msgstore.HubPointAsk) msgstore.HubPointAnswer {
+	w.t.Helper()
+	a.Checkout = w.checkout
+	if a.Deadline.IsZero() {
+		a.Deadline = time.Now().Add(time.Minute)
+	}
+	out := w.ch.Point(a)
+	noSecret(w.t, "a point's line", out.Line)
+	noSecret(w.t, "a point's text", out.Text)
+	return out
 }
 
 // pointPast asks at a point whose hook deadline has already passed: a hub
 // that has not answered counts as none, without waiting on any clock.
 func (w *world) pointPast(session string, point string) string {
 	w.t.Helper()
-	return w.ch.Point(w.checkout, session, 7, point, time.Now().Add(-time.Second))
+	return w.ch.Point(msgstore.HubPointAsk{Checkout: w.checkout, Session: session, PID: 7, Point: point, Deadline: time.Now().Add(-time.Second)}).Line
 }
 
 func (w *world) file() *claimFile {

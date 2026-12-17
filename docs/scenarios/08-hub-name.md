@@ -4,10 +4,12 @@ This card is the operator's path of [MESSAGES.md](../MESSAGES.md), "A
 session on a hub name": the hub's administrator registers a hub name for a
 hub user, the owner sets its key on the agent's machine with the hub user
 token stored there, and the checkout is bound to the name. A session in
-that checkout then claims the name and sends and finds messages through
-the hub; the suite has no standard input to drive a session's hooks, so
-the claim itself is covered by the tests of `cmd/aimem`
-(`TestHubChannelEndToEnd`), as is the refusal of one name bound in both
+that checkout then claims the name, gets its messages at its delivery
+points and sends and finds messages through the hub; the suite has no
+standard input to drive a session's hooks, so the claim and the delivery
+are covered by the tests of `cmd/aimem` (`TestHubChannelEndToEnd`, and
+`TestHubChannelExchange` with two state roots and the hook forms of
+Claude Code and Codex), as is the refusal of one name bound in both
 registries, since a card's step expects a command to succeed. This card
 covers every other command an operator types.
 

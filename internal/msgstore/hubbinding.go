@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"aimem/internal/ident"
 	"aimem/internal/privatefile"
@@ -232,3 +233,33 @@ func ReadHubKey(path, name, base string) (string, error) {
 // NameIn is how a message's text names a participant of its conversation:
 // with the registry of the message's address.
 func (m Message) NameIn(name string) string { return regOf(m.Address).Name(name) }
+
+// HubPointAsk is a hook's ask of the local service's hub channel at a
+// point of a session (docs/MESSAGES.md, "A session on a hub name"). The
+// hook names the checkout and the session; the service reads the binding,
+// the key, the token and the claim itself.
+type HubPointAsk struct {
+	Checkout string
+	Session  string
+	// PID is the client process, at a start.
+	PID   int64
+	Point string
+	// Turn is the OpenCode plugin's label of its ask, as DeliverRequest's.
+	Turn string
+	// BeforeRunes and BeforeBytes are the size of the text the hook puts
+	// before the hub's in the same output, in both measures: the service
+	// counts it in the measure of the hub name's client.
+	BeforeRunes, BeforeBytes int
+	// Deadline is when the service stops: nothing is settled past it.
+	Deadline time.Time
+}
+
+// HubPointAnswer is what the hub channel gives a hook at a point: the
+// delivery's text (messages from the hub, or the line that settled a fetch
+// in their place), whether it refuses the end of a turn, and one line of
+// the claim's own, which never refuses one.
+type HubPointAnswer struct {
+	Text   string `json:"text,omitempty"`
+	Refuse bool   `json:"refuse,omitempty"`
+	Line   string `json:"line"`
+}

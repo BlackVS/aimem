@@ -18,7 +18,7 @@ import (
 // gives it (internal/hubchan): this package does not read the configured
 // hubs.
 type HubChannel interface {
-	Point(checkout, session string, pid int64, point string, deadline time.Time) string
+	Point(ask msgstore.HubPointAsk) msgstore.HubPointAnswer
 	Send(checkout, session string, req msgstore.SendRequest) (msgstore.Message, error)
 	Find(checkout, session string, req msgstore.FindRequest) (msgstore.Thread, error)
 }
@@ -48,7 +48,12 @@ func (s *Server) noHubChannel(w http.ResponseWriter) bool {
 	return false
 }
 
-// hubChannelPoint is a hook's ask at a point: the line to give, or none.
+// hubChannelPoint is a hook's ask at a point: the delivery's text, whether
+// it refuses the end of a turn, and the claim's line. before_runes and
+// before_bytes are the size of the hook's text that comes before the
+// hub's. Every released hook that asks this route reads all three (the
+// route came with them); a hook that read only the line would lose the
+// text the service settled for it.
 func (s *Server) hubChannelPoint(w http.ResponseWriter, r *http.Request) {
 	if s.noHubChannel(w) {
 		return
@@ -63,6 +68,9 @@ func (s *Server) hubChannelPoint(w http.ResponseWriter, r *http.Request) {
 		Session  string `json:"session"`
 		PID      int64  `json:"pid"`
 		Deadline string `json:"deadline"`
+		Turn     string `json:"turn"`
+		Runes    int    `json:"before_runes"`
+		Bytes    int    `json:"before_bytes"`
 	}
 	if err := decodeName(w, r, &req); err != nil {
 		s.nameError(w, err)
@@ -77,7 +85,16 @@ func (s *Server) hubChannelPoint(w http.ResponseWriter, r *http.Request) {
 		}
 		deadline = d
 	}
-	s.ok(w, map[string]string{"line": s.hub.Point(req.Checkout, req.Session, req.PID, point, deadline)})
+	switch {
+	case req.Turn != "" && req.Turn != msgstore.TurnPrompt && req.Turn != msgstore.TurnContext:
+		s.nameError(w, &msgstore.Refusal{Kind: "invalid", Reason: "turn is prompt or context"})
+		return
+	case req.Runes < 0 || req.Bytes < 0 || req.Runes > msgstore.DeliveryLimit*4 || req.Bytes > msgstore.DeliveryLimit*4:
+		s.nameError(w, &msgstore.Refusal{Kind: "invalid", Reason: "before_runes and before_bytes are the size of a hook's text"})
+		return
+	}
+	s.ok(w, s.hub.Point(msgstore.HubPointAsk{Checkout: req.Checkout, Session: req.Session, PID: req.PID, Point: point,
+		Turn: req.Turn, BeforeRunes: req.Runes, BeforeBytes: req.Bytes, Deadline: deadline}))
 }
 
 // hubChannelCall reads a tool call's body into v: the checkout and the

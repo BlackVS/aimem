@@ -249,7 +249,8 @@ const stopFeedback = "Stop hook feedback:"
 
 // isDelivery reports a user turn that carries the message delivery's
 // refused stop: the client's stop-feedback line, a line break, and the
-// delivery's fixed first line as the whole next line. Its text is another
+// fixed first line of a delivery from this machine or from the hub as the
+// whole next line. Its text is another
 // agent's message, never the person's request, so it does not start a
 // turn. A person's own prompt is skipped only when its first two lines are
 // both lines exactly. The text a delivery puts in at a session's start or
@@ -257,9 +258,11 @@ const stopFeedback = "Stop hook feedback:"
 // context as an attachment, not a user turn.
 func isDelivery(text string) bool {
 	for _, br := range []string{"\n", "\r\n"} {
-		rest, ok := strings.CutPrefix(text, stopFeedback+br+msgstore.DeliveryOpening)
-		if ok && (rest == "" || strings.HasPrefix(rest, "\n") || strings.HasPrefix(rest, "\r\n")) {
-			return true
+		for _, opening := range []string{msgstore.DeliveryOpening, msgstore.HubDeliveryOpening} {
+			rest, ok := strings.CutPrefix(text, stopFeedback+br+opening)
+			if ok && (rest == "" || strings.HasPrefix(rest, "\n") || strings.HasPrefix(rest, "\r\n")) {
+				return true
+			}
 		}
 	}
 	return false

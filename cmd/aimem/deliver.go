@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+	"unicode/utf8"
 
 	"aimem/internal/adapter"
 	"aimem/internal/msgstore"
@@ -125,7 +126,7 @@ func runDeliver(env deliverEnv) error {
 		env.dir = in.Cwd
 	}
 	if in.Event == "SessionEnd" {
-		hub := hubAtPoint(env, in.Session, hubPointEnd, env.releaseBy)
+		hub := hubAtPoint(env, hubAsk{session: in.Session, point: hubPointEnd, by: env.releaseBy, wait: env.releaseBy})
 		releaseAtEnd(env, in.Session)
 		<-hub
 		return nil
@@ -147,15 +148,27 @@ func runDeliver(env deliverEnv) error {
 	if point != msgstore.PointStop && (in.AimemPoint == msgstore.TurnPrompt || in.AimemPoint == msgstore.TurnContext) {
 		turn = in.AimemPoint
 	}
-	hub := hubAtPoint(env, in.Session, point, env.deadline.Add(-deliverMargin))
 	text, refuse, asked := deliverText(env, in.Session, point, turn, turnMark(in, point, marks))
-	if line := <-hub; line != "" && point != msgstore.PointStop {
-		// The hub channel's line after the local delivery; none at the end
-		// of a turn, where any text would refuse the stop.
+	// The hub channel after the local delivery, so its fetch knows the room
+	// the local text leaves in the one output. It settles nothing after
+	// the commit time, and the hook waits for it to its own deadline.
+	h := <-hubAtPoint(env, hubAsk{session: in.Session, point: point, turn: turn, before: text,
+		by: env.deadline.Add(-deliverMargin), wait: env.deadline})
+	if h.Text != "" {
 		if text != "" {
 			text += "\n\n"
 		}
-		text += line
+		text += h.Text
+		refuse = refuse || h.Refuse
+	}
+	if h.Line != "" && point != msgstore.PointStop {
+		// The claim's line after the deliveries; none at the end of a
+		// turn, where it would refuse the stop: the service gives it at
+		// the next prompt.
+		if text != "" {
+			text += "\n\n"
+		}
+		text += h.Line
 	}
 	blocked := point == msgstore.PointStop && text != "" && refuse
 	if marks {
@@ -183,52 +196,66 @@ func runDeliver(env deliverEnv) error {
 // hubPointEnd is the hub channel's point at a session's end.
 const hubPointEnd = "end"
 
+// hubAsk is one ask of the hub channel: by is when the service stops,
+// wait when the hook stops waiting for its answer. before is the text the
+// hook puts before the hub's.
+type hubAsk struct {
+	session, point, turn, before string
+	by, wait                     time.Time
+}
+
 // hubAtPoint asks the local service's hub channel at a point of the
 // session, when the checkout is bound to a hub name: it claims the name at
-// the start, completes a claim that got no answer at a later point, and
-// releases it at the end. The service reads the binding, the key and the
-// token; the hook names only the checkout and the session. The channel
-// gives the one line to print, or none; it is closed by `by` at the latest.
-func hubAtPoint(env deliverEnv, session, point string, by time.Time) <-chan string {
-	out := make(chan string, 1)
+// the start, fetches its messages at each delivery point, completes a
+// claim that got no answer at a later point, and releases it at the end.
+// The service reads the binding, the key and the token; the hook names
+// only the checkout and the session. The channel gives the answer, or the
+// empty one once ask.wait has passed.
+func hubAtPoint(env deliverEnv, ask hubAsk) <-chan msgstore.HubPointAnswer {
+	out := make(chan msgstore.HubPointAnswer, 1)
 	dir, err := filepath.Abs(env.dir)
-	if err != nil || msgstore.ValidSession(session) != nil {
-		out <- ""
+	if err != nil || msgstore.ValidSession(ask.session) != nil {
+		out <- msgstore.HubPointAnswer{}
 		return out
 	}
 	if b, err := msgstore.FindHubBinding(env.root, dir); err == nil && b == nil {
-		out <- "" // no hub name here: nothing to ask
+		out <- msgstore.HubPointAnswer{} // no hub name here: nothing to ask
 		return out
 	}
-	req := map[string]any{"checkout": dir, "session": session, "deadline": by.UTC().Format(time.RFC3339Nano)}
-	if point == msgstore.PointStart && env.client != nil {
+	req := map[string]any{"checkout": dir, "session": ask.session, "deadline": ask.by.UTC().Format(time.RFC3339Nano)}
+	if ask.point == msgstore.PointStart && env.client != nil {
 		if p, ok := env.client(); ok {
 			req["pid"] = p.PID
 		}
 	}
-	done := make(chan string, 1)
+	if ask.turn != "" {
+		req["turn"] = ask.turn
+	}
+	if ask.before != "" {
+		req["before_runes"] = utf8.RuneCountInString(ask.before)
+		req["before_bytes"] = len(ask.before)
+	}
+	done := make(chan msgstore.HubPointAnswer, 1)
 	go func() {
-		code, data, err := env.call(http.MethodPost, "/v1/hub-channel/points/"+point, req)
-		var a struct {
-			Line string `json:"line"`
-		}
+		code, data, err := env.call(http.MethodPost, "/v1/hub-channel/points/"+ask.point, req)
+		var a msgstore.HubPointAnswer
 		if err != nil || code != http.StatusOK || json.Unmarshal(data, &a) != nil {
-			done <- "" // an older service, or none running: nothing
+			done <- msgstore.HubPointAnswer{} // an older service, or none running: nothing
 			return
 		}
-		done <- a.Line
+		done <- a
 	}()
 	go func() {
-		wait := time.Until(by)
+		wait := time.Until(ask.wait)
 		if wait <= 0 {
-			out <- ""
+			out <- msgstore.HubPointAnswer{}
 			return
 		}
 		select {
-		case l := <-done:
-			out <- l
+		case a := <-done:
+			out <- a
 		case <-time.After(wait):
-			out <- ""
+			out <- msgstore.HubPointAnswer{}
 		}
 	}()
 	return out

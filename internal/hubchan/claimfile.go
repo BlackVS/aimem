@@ -45,16 +45,28 @@ func (p claimProcess) proc() procid.Process {
 	return procid.Process{PID: p.PID, Start: p.Start, Exe: p.Exe}
 }
 
-// fetchState is the delivery's fetch under a key (part H3b): written as
-// pending before the fetch is sent, done once its answer was handed on.
-// This part writes none; the format holds it so that H3b changes no
-// released format.
+// fetchState is the delivery's last fetch under its key: written as
+// pending before the first request is sent, and done once its answer was
+// handed on or the fetch was settled otherwise (fetch.go). Session and
+// Handle are the claim it was made under, which a repeat needs: a start
+// that takes over another session's file carries that session's pending
+// fetch with them.
 type fetchState struct {
-	Key   string `json:"key,omitempty"`
-	Point string `json:"point,omitempty"`
-	Turn  string `json:"turn,omitempty"`
-	State string `json:"state,omitempty"`
+	Key     string `json:"key,omitempty"`
+	Point   string `json:"point,omitempty"`
+	Turn    string `json:"turn,omitempty"`
+	State   string `json:"state,omitempty"`
+	Session string `json:"session,omitempty"`
+	Handle  string `json:"handle,omitempty"`
 }
+
+// The states of a fetch.
+const (
+	fetchPending = "pending"
+	fetchDone    = "done"
+)
+
+func (f fetchState) pending() bool { return f.State == fetchPending }
 
 // claimFile is one hub name's claim on this machine. Only the local
 // service reads and writes it, under the name's lock.

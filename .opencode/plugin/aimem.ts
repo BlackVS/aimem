@@ -344,16 +344,19 @@ const DELIVER_TIMEOUT_MS = 10_000
 // less the 500 ms it keeps for the service's commit, is spent. A run that
 // printed nothing after this long gave up; it did not find an empty inbox.
 const DELIVER_GAVE_UP_MS = 6_500
-// DELIVERY_OPENING is the first line of every delivery
-// (msgstore.DeliveryOpening).
+// DELIVERY_OPENING is the first line of every delivery from this machine
+// (msgstore.DeliveryOpening), HUB_DELIVERY_OPENING of one from the hub
+// (msgstore.HubDeliveryOpening), which comes first when this machine has
+// none to give.
 const DELIVERY_OPENING = "aimem: messages from other agents on this machine."
+const HUB_DELIVERY_OPENING = "aimem: messages from other agents through the hub."
 
 type DeliverAnswer = { ok: boolean; text: string; refuse: boolean; missing?: boolean }
 
 // isDelivery reports a text that carries messages, as opposed to the one
 // line saying why a session gets none.
 function isDelivery(text: string): boolean {
-  return text === DELIVERY_OPENING || text.startsWith(DELIVERY_OPENING + "\n")
+  return [DELIVERY_OPENING, HUB_DELIVERY_OPENING].some((o) => text === o || text.startsWith(o + "\n"))
 }
 
 // askDeliver runs `aimem deliver`, the Claude Code hook, with that hook's
