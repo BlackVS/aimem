@@ -13,6 +13,14 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+## [0.27.0] — 2026-12-18
+
+The hub channel's part H4: rights between the names of different hub
+users, the reply path, and a directory of the names a session may write
+to. The messages store moves from schema 10 to 11, one way, on the hub
+and on every machine; read the upgrade notes before upgrading. The
+project stores stay at 29 and the access store at 13.
+
 ### Added
 
 - **Rights between owners** (the hub channel's part H4, docs/MESSAGES.md,
@@ -36,13 +44,41 @@ currently 29); a binary refuses a database newer than it understands.
 
 ### Upgrade notes
 
-- The messages store moves from schema 10 to 11, one way: it gains the
-  table of rights, and its name history gains the events `allowed` and
-  `disallowed`. A binary of 0.26.0 refuses a store at 11. To go back,
-  stop the service, put back the copy of the state root taken before the
-  upgrade, and run the 0.26.0 binary on it; this holds for a hub's
-  `hub.db` and for a machine's `messages.db` alike. Rights given after
-  the upgrade are lost on the way back.
+- **The messages store moves from schema 10 to 11, one way, on the hub
+  and on every machine.** The hub's `messages/hub.db` moves the first
+  time the hub's service opens it after the upgrade, and a machine's
+  `messages/messages.db` the first time its service opens it. The move
+  adds the table of rights and the history events `allowed` and
+  `disallowed`; nothing else changes and no command is needed.
+- **The way back is the installer's state copy.** The one-liner copies
+  the state root to `<state root>.backup-<UTC time>` before the new
+  binary first opens it, and keeps the newest two copies. To go back to
+  0.26.0, stop the service, put that copy back in place of the state
+  root, and run the 0.26.0 one-liner or binary on it. Whatever the
+  service wrote after the upgrade is lost on the way back, not only the
+  rights: the messages, and the changes to the project stores and the
+  access store, are as they were in the copy.
+- **A 0.26.0 binary on a store at 11 starts, but its messages do not
+  work.** The service comes up and `aimem health` answers ok, because the
+  messages store is opened at first use, so the installer's check after
+  a swap does not catch it. Then every messaging call is
+  refused: on the hub, the hub's names, conversations and the hub
+  channel answer "the hub names store is unavailable"; on a machine,
+  `aimem names`, `send` and `find` answer "the messages store is
+  unavailable". The service's log names the reason: "the messages
+  database has schema 11, newer than this binary's 10". Put the state
+  copy back, as above, instead of running 0.26.0 on the moved store.
+- **Upgrade the hubs before clients use rights.** The rights live on the
+  hub, and the hub alone applies them to a send. A client of this
+  release against a 0.26.0 hub gets, for `aimem names hub allow`,
+  `disallow` and `rights`, "this hub's release has no rights between
+  owners: upgrade the hub to a release with them", and for `find` with
+  `names`, "the hub's release lists no names: upgrade the hub to a
+  release with the directory"; everything else works as with 0.26.0. A
+  0.26.0 client keeps working against a hub of this release, and the
+  hub applies its rule to that client's sends.
+- Upgrade every aimem on a machine together: the service, the hooks and
+  the MCP server are one binary.
 
 ## [0.26.0] — 2026-12-18
 
