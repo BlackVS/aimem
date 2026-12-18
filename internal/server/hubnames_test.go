@@ -101,6 +101,10 @@ func hubRoutes() [][3]string {
 		{"DELETE", "/v1/hub/names/w1/key", ""},
 		{"POST", "/v1/hub/names/w1/claim", `{"key":"` + hubNameKey + `","session":"s1"}`},
 		{"POST", "/v1/hub/names/w1/release", `{"key":"` + hubNameKey + `","session":"s1"}`},
+		{"GET", "/v1/hub/rights", ""},
+		{"GET", "/v1/hub/names/w1/rights", ""},
+		{"PUT", "/v1/hub/names/w1/rights/x", ""},
+		{"DELETE", "/v1/hub/names/w1/rights/x", ""},
 	}
 }
 
@@ -145,6 +149,12 @@ func TestHubNamesReadsCreateNothing(t *testing.T) {
 		}
 		r := g.do(t, rt[0], rt[1], bearer, rt[2])
 		want := 404
+		if rt[1] == "/v1/hub/rights" {
+			want = 200
+			if !strings.Contains(string(r.body), `"rights":[]`) {
+				t.Errorf("rights on a fresh root: %s", r.body)
+			}
+		}
 		if rt[1] == "/v1/hub/names" {
 			want = 200
 			if !strings.Contains(string(r.body), `"names":[]`) {
@@ -180,6 +190,11 @@ func TestHubNamesCredentialsByAction(t *testing.T) {
 		"DELETE /v1/hub/names/w1/key":   {"admin": true, "owner": true},
 		"POST /v1/hub/names/w1/claim":   {"owner": true},
 		"POST /v1/hub/names/w1/release": {"owner": true},
+		// The rights between owners (H4, Table 1 of the task's comment 924).
+		"GET /v1/hub/rights":               {"admin": true, "owner": true, "other": true},
+		"GET /v1/hub/names/w1/rights":      {"admin": true, "owner": true},
+		"PUT /v1/hub/names/w1/rights/x":    {"owner": true},
+		"DELETE /v1/hub/names/w1/rights/x": {"admin": true, "owner": true},
 	}
 	for _, rt := range hubRoutes() {
 		key := rt[0] + " " + rt[1]
@@ -208,6 +223,9 @@ func TestHubNamesCredentialsByAction(t *testing.T) {
 					}
 					if c.label == "other" && rt[1] == "/v1/hub/names" && !strings.Contains(string(r.body), `"names":[]`) {
 						t.Fatalf("another user listed a name: %s", r.body)
+					}
+					if c.label == "other" && rt[1] == "/v1/hub/rights" && !strings.Contains(string(r.body), `"rights":[]`) {
+						t.Fatalf("another user listed a right: %s", r.body)
 					}
 					return
 				}

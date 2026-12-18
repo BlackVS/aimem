@@ -145,6 +145,7 @@ var ordinaryRoutes = func() map[string]bool {
 	maps.Copy(m, roleRoutes)                 // the caller's own team roles and takings (teamroles.go)
 	maps.Copy(m, hubNameOrdinaryRoutes)      // the hub's registry of hub names: the handler requires TLS and decides each credential (hubnames.go)
 	maps.Copy(m, hubMessageOrdinaryRoutes)   // the hub's conversations: the handler requires TLS and decides each credential (hubmessages.go)
+	maps.Copy(m, hubRightOrdinaryRoutes)     // the rights between owners and a session's directory: the handler requires TLS and decides each credential (hubrights.go)
 	return m
 }()
 

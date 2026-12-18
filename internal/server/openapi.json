@@ -12041,6 +12041,100 @@
           }
         }
       }
+    },
+    "/v1/hub/rights": {
+      "get": {
+        "summary": "List the rights between owners",
+        "description": "A hub user's token lists the rights on the names it owns; the administrator lists every right. A right reads: sender may write to name, a name of another owner. It says nothing of the sender: not whether it is registered, nor whose it is. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "x-role": "writer",
+        "responses": {
+          "200": {
+            "description": "{rights: [{name (hub:NAME), sender (hub:SENDER), given_at}]}"
+          },
+          "403": {
+            "description": "tls_required, or a refused credential"
+          }
+        }
+      }
+    },
+    "/v1/hub/names/{name}/rights": {
+      "get": {
+        "summary": "List the rights on a hub name",
+        "description": "The name's owner or the hub's administrator. Another hub user gets the answer for a name that is not there. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "x-role": "writer",
+        "responses": {
+          "200": {
+            "description": "{rights: [{name (hub:NAME), sender (hub:SENDER), given_at}]}"
+          },
+          "403": {
+            "description": "tls_required, or a refused credential"
+          },
+          "404": {
+            "description": "no such name for this caller"
+          }
+        }
+      }
+    },
+    "/v1/hub/names/{name}/rights/{sender}": {
+      "put": {
+        "summary": "Give a right to write to a hub name",
+        "description": "The name's owner only: sender (NAME or hub:NAME) may then write to name. The answer is the same whether sender is registered and whoever owns it, and a right that stands is given again with the same answer, so a rerun after a lost answer completes the call. The administrator is refused with owner_only before anything is read. No body. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "x-role": "writer",
+        "responses": {
+          "200": {
+            "description": "{name (hub:NAME), sender (hub:SENDER), given_at}"
+          },
+          "400": {
+            "description": "a name that is not well formed, or a right to the name itself"
+          },
+          "403": {
+            "description": "tls_required, a refused credential, or owner_only"
+          },
+          "404": {
+            "description": "no such name for this caller"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Withdraw a right to write to a hub name",
+        "description": "The name's owner or the hub's administrator. A right that does not stand answers the same, so a rerun completes the call. What was sent under the right stays. No body. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "x-role": "writer",
+        "responses": {
+          "200": {
+            "description": "{name, sender, withdrawn: true}"
+          },
+          "400": {
+            "description": "a name that is not well formed"
+          },
+          "403": {
+            "description": "tls_required, or a refused credential"
+          },
+          "404": {
+            "description": "no such name for this caller"
+          }
+        }
+      }
+    },
+    "/v1/hub/messages/directory": {
+      "post": {
+        "summary": "A session's directory of the names it may write to",
+        "description": "A session that holds the hub name, with its owner's token: the body names the hub name (hub:NAME or NAME), the session and the claim's handle (handle). The administrator is refused with owner_only before the body is read; a session that does not prove the live claim gets one not_holder answer. The answer lists the other names of the name's owner, each with its address, its role and whether it is enabled, and nothing else of a name. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "x-role": "writer",
+        "responses": {
+          "200": {
+            "description": "{names: [{address, role, enabled}]}"
+          },
+          "400": {
+            "description": "a malformed body"
+          },
+          "403": {
+            "description": "tls_required, a refused credential, owner_only, or not_holder"
+          },
+          "404": {
+            "description": "no such name for this caller"
+          }
+        }
+      }
     }
   }
 }

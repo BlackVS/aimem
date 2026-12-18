@@ -32,6 +32,26 @@ func (c *Channel) Find(checkout, session string, req msgstore.FindRequest) (msgs
 	return th, err
 }
 
+// Directory is the names the hub name may write to, for the session that
+// holds its claim: each with its address, its role and whether it is
+// enabled, as the hub answers them.
+func (c *Channel) Directory(checkout, session string) ([]msgstore.DirEntry, error) {
+	var out struct {
+		Names []msgstore.DirEntry `json:"names"`
+	}
+	err := c.toolCall(checkout, session, "/v1/hub/messages/directory", false, struct{}{}, &out)
+	var r *msgstore.Refusal
+	if errors.As(err, &r) && r.Kind == "no_channel" {
+		// The session holds its claim, so the hub has the channel: a hub
+		// of 0.26.0 or earlier, which has no directory.
+		return nil, refusal("no_channel", "the hub's release lists no names: upgrade the hub to a release with the directory")
+	}
+	if out.Names == nil {
+		out.Names = []msgstore.DirEntry{}
+	}
+	return out.Names, err
+}
+
 // ErrUnbound is the refusal of a tool call in a checkout bound to no hub
 // name.
 var ErrUnbound = refusal("unbound", "this checkout is bound to no hub name: an operator binds one with `aimem names bind hub:NAME`")

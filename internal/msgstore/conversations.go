@@ -396,20 +396,22 @@ func openConversation(tx *sql.Tx, reg Reg, addr, name string) (int64, admission,
 	} else if err != nil {
 		return 0, admission{}, err
 	}
+	a, err := admissionOf(tx, num, name)
+	if err != nil {
+		return 0, admission{}, err
+	}
 	if reg == HubReg {
 		// On the hub a conversation of another owner answers as one that
-		// does not exist, byte for byte.
+		// does not exist, byte for byte, unless the name is admitted to it
+		// now (the reply path, H4): a removal is the newest row of its
+		// admissions, and a send that did not complete left none.
 		same, err := sameOwner(tx, reg, num, name)
 		if err != nil {
 			return 0, admission{}, err
 		}
-		if !same {
+		if !same && !a.admitted {
 			return 0, admission{}, refuse("not_found", "no conversation %s", reg.Conv(num))
 		}
-	}
-	a, err := admissionOf(tx, num, name)
-	if err != nil {
-		return 0, admission{}, err
 	}
 	if !a.admitted {
 		return 0, admission{}, refuse("not_admitted", "%s is not a participant of %s; %s", reg.Name(name), reg.Conv(num), reg.addHint())
@@ -571,21 +573,34 @@ func (s *Store) send(from string, h holder, req SendRequest) (Message, error) {
 		var rcpts []rcpt
 		var admitNew []string
 		reached := 0
-		fromOwner := ""
+		fromOwner, ownerOfConv := "", ""
+		newOwners := map[string]bool{}
 		if s.registry == RegistryHub {
 			f, err := s.get(tx, from)
 			if err != nil {
 				return err
 			}
 			fromOwner = f.Owner
+			ownerOfConv = fromOwner
+			if req.Conversation != "" {
+				if ownerOfConv, err = convOwner(tx, s.reg, conv); err != nil {
+					return err
+				}
+			}
+			newOwners[fromOwner] = true
 		}
 		for _, n := range names {
 			r := rcpt{name: n, status: "accepted"}
 			nm, err := s.get(tx, n)
-			if err == nil && s.registry == RegistryHub && nm.Owner != fromOwner {
+			if err == nil && s.registry == RegistryHub && nm.Owner != fromOwner && nm.Owner != ownerOfConv {
 				// On the hub a name of another owner is one that is not
-				// registered, in a new conversation and in an existing one.
-				err = refuse("not_found", "no name %s is registered", n)
+				// registered, unless its owner gave the sender the right to
+				// write to it (H4). A reply to the conversation's owner
+				// needs none: the conversation's owner opened it.
+				var ok bool
+				if ok, err = hasRight(tx, n, from); err == nil && !ok {
+					err = refuse("not_found", "no name %s is registered", n)
+				}
 			}
 			var ref *Refusal
 			switch {
@@ -598,6 +613,9 @@ func (s *Store) send(from string, h holder, req SendRequest) (Message, error) {
 			default:
 				if req.Conversation == "" {
 					admitNew = append(admitNew, n)
+					if s.registry == RegistryHub {
+						newOwners[nm.Owner] = true
+					}
 				}
 				reached++
 				if nm.State != "active" {
@@ -605,6 +623,10 @@ func (s *Store) send(from string, h holder, req SendRequest) (Message, error) {
 				}
 			}
 			rcpts = append(rcpts, r)
+		}
+		if len(newOwners) > 2 {
+			// At most two hub users (the owner's decision on P2, H4).
+			return refuse("invalid", "a new hub conversation's names belong to at most two hub users; send to these recipients in separate conversations")
 		}
 		if reached == 0 {
 			why := make([]string, 0, len(rcpts))
@@ -1124,8 +1146,10 @@ func (s *Store) Admit(addr, name string, history bool) (Conversation, error) {
 
 // HubAdmit is Admit on the hub, the administrator's (the server's rule),
 // recorded with the administrator's credential. A name of another owner
-// than the conversation's is refused, naming the reason: only the
-// administrator reaches it, so the reason discloses nothing.
+// than the conversation's is admitted only under its owner's right to the
+// conversation's creator, and never as a third hub user's (H4). A refusal
+// names its reason: only the administrator reaches it, so the reason
+// discloses nothing.
 func (s *Store) HubAdmit(addr, name string, history bool, by HubActor) (Conversation, error) {
 	if err := s.hubOnly(); err != nil {
 		return Conversation{}, err
@@ -1147,16 +1171,13 @@ func (s *Store) admitName(addr, name string, history bool, actor string) (Conver
 		if err != nil {
 			return err
 		}
-		if _, err := s.get(tx, name); err != nil {
+		nm, err := s.get(tx, name)
+		if err != nil {
 			return err
 		}
 		if s.registry == RegistryHub {
-			same, err := sameOwner(tx, s.reg, num, name)
-			if err != nil {
+			if err := s.hubAdmitRule(tx, num, c.Address, nm); err != nil {
 				return err
-			}
-			if !same {
-				return refuse("invalid", "the name %s belongs to another owner than %s's; in this release the names of a hub conversation belong to one hub user", s.reg.Name(name), c.Address)
 			}
 		}
 		a, err := admissionOf(tx, num, name)
@@ -1233,4 +1254,46 @@ func (s *Store) read(fn func(tx *sql.Tx) error) error {
 	}
 	defer tx.Rollback()
 	return fn(tx)
+}
+
+// hubAdmitRule is the administrator's admit of nm to a hub conversation
+// (H4): a name of the conversation's owner is admitted as before; a name
+// of another owner needs that owner's right to the conversation's creator,
+// and a conversation holds the names of at most two hub users, counted
+// over the owner and the names admitted now.
+func (s *Store) hubAdmitRule(tx *sql.Tx, num int64, addr string, nm Name) error {
+	owner, err := convOwner(tx, s.reg, num)
+	if err != nil {
+		return err
+	}
+	if nm.Owner == owner {
+		return nil
+	}
+	owners := map[string]bool{owner: true}
+	current, err := participants(tx, num)
+	if err != nil {
+		return err
+	}
+	for _, p := range current {
+		pn, err := s.get(tx, p)
+		if err != nil {
+			return err
+		}
+		owners[pn.Owner] = true
+	}
+	if !owners[nm.Owner] && len(owners) >= 2 {
+		return refuse("invalid", "a hub conversation's names belong to at most two hub users, and %s would add a third to %s", s.reg.Name(nm.Name), addr)
+	}
+	var creator string
+	if err := tx.QueryRow(`SELECT creator FROM conversations WHERE num = ?`, num).Scan(&creator); err != nil {
+		return err
+	}
+	ok, err := hasRight(tx, nm.Name, creator)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return refuse("invalid", "the name %s belongs to another hub user than %s's, and its owner gave %s no right to write to it", s.reg.Name(nm.Name), addr, s.reg.Name(creator))
+	}
+	return nil
 }

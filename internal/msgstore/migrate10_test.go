@@ -86,11 +86,11 @@ func TestMigrate10StopBeforeCommitLeavesVersion9(t *testing.T) {
 	}
 }
 
-// The step is one-way: a binary of schema 9 reads a version 10 file as
-// newer and refuses it. The check is the store's own, so this holds the
-// version number it compares.
-func TestMigrate10IsOneWay(t *testing.T) {
-	if schemaVersion != 10 {
+// Each step is one-way: a binary reads a file of a later version as newer
+// and refuses it. The check is the store's own, so this holds the version
+// number it compares.
+func TestMigrateIsOneWay(t *testing.T) {
+	if schemaVersion != 11 {
 		t.Fatalf("schemaVersion %d", schemaVersion)
 	}
 	root, _ := version9Hub(t)
@@ -98,11 +98,11 @@ func TestMigrate10IsOneWay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec(`PRAGMA user_version = 11`); err != nil {
+	if _, err := s.db.Exec(`PRAGMA user_version = 12`); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
-	if _, err := OpenHub(root); err == nil || !strings.Contains(err.Error(), "newer than this binary's 10") {
+	if _, err := OpenHub(root); err == nil || !strings.Contains(err.Error(), "has schema 12, newer than this binary's 11") {
 		t.Fatalf("a newer file: %v", err)
 	}
 }

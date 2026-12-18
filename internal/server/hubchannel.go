@@ -21,6 +21,7 @@ type HubChannel interface {
 	Point(ask msgstore.HubPointAsk) msgstore.HubPointAnswer
 	Send(checkout, session string, req msgstore.SendRequest) (msgstore.Message, error)
 	Find(checkout, session string, req msgstore.FindRequest) (msgstore.Thread, error)
+	Directory(checkout, session string) ([]msgstore.DirEntry, error)
 }
 
 // WithHubChannel gives the service its hub channel; without one the
@@ -34,6 +35,7 @@ func (s *Server) hubChannelRoutes() []Route {
 		{"POST", hubChannelPrefix + "/points/{point}", s.hubChannelPoint, false},
 		{"POST", hubChannelPrefix + "/messages", s.hubChannelSend, false},
 		{"POST", hubChannelPrefix + "/messages/find", s.hubChannelFind, false},
+		{"POST", hubChannelPrefix + "/directory", s.hubChannelDirectory, false},
 	}
 }
 
@@ -143,4 +145,24 @@ func (s *Server) hubChannelFind(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.ok(w, th)
+}
+
+// hubChannelDirectory is a session's directory through the hub: the names
+// its hub name may write to.
+func (s *Server) hubChannelDirectory(w http.ResponseWriter, r *http.Request) {
+	if s.noHubChannel(w) {
+		return
+	}
+	var req struct{}
+	checkout, session, err := hubChannelCall(w, r, &req, nil)
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	d, err := s.hub.Directory(checkout, session)
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	s.ok(w, map[string]any{"names": d})
 }

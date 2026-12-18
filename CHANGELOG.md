@@ -13,6 +13,36 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Added
+
+- **Rights between owners** (the hub channel's part H4, docs/MESSAGES.md,
+  "Rights between owners"). The owner of a hub name gives another
+  owner's name the right to write to it with `aimem names hub allow NAME
+  --from SENDER`, withdraws it with `aimem names hub disallow`, and lists
+  the rights on their names with `aimem names hub rights`. Under a right
+  the sender starts a conversation with the name, and the name replies
+  inside a conversation the other side opened without a right of its own.
+  Without one, another owner's name still answers as a name that is not
+  registered, byte for byte. A hub conversation holds the names of at
+  most two hub users: a new conversation of three is refused whole, and
+  the administrator admits another owner's name only under its owner's
+  right to the conversation's creator and never as a third. The hub's
+  administrator lists and withdraws rights but does not give one. A right
+  is kept by the names it joins: it may name a sender that is not
+  registered yet, and it stays when an owner is removed. The tool `find`
+  takes `names` alone and answers the names the session may write to,
+  each with its address, its role and whether it is enabled.
+
+### Upgrade notes
+
+- The messages store moves from schema 10 to 11, one way: it gains the
+  table of rights, and its name history gains the events `allowed` and
+  `disallowed`. A binary of 0.26.0 refuses a store at 11. To go back,
+  stop the service, put back the copy of the state root taken before the
+  upgrade, and run the 0.26.0 binary on it; this holds for a hub's
+  `hub.db` and for a machine's `messages.db` alike. Rights given after
+  the upgrade are lost on the way back.
+
 ## [0.26.0] — 2026-12-18
 
 The hub channel's part H3: a session on a machine claims its hub name,
@@ -74,7 +104,8 @@ same state root.
   0.25.0 does not read either, so going back leaves the hub name unused
   on that machine, and the machine's own names work as before. A claim
   the machine held on the hub stays there until it ends as any claim
-  does (a release, a take-over, the key set again, or a disable).
+  does (a release, a take-over, the key set again, the key revoked, or
+  a disable).
 - A client of this release against a hub of 0.25.0: the claim, `send`
   and `find` work, since the hub's routes are those of 0.25.0. Only the
   fetch's new `limit` is refused there, before anything is marked, so a
