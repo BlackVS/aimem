@@ -1843,10 +1843,9 @@ A hub keeps its own registry of names, for the hub channel between
 machines. This release has the registry, the claim, the hub's
 conversations ("Hub conversations" below), and a session's claim of its
 checkout's hub name with `send` and `find` through the hub ("A session on
-a hub name" below). The fetch at the delivery points, so that messages
-arrive by themselves, and the rights between owners come in later
-releases. A hub name is owned by a **hub user**, and it is written
-`hub:NAME`.
+a hub name" below), the fetch at the delivery points, and the rights
+between owners ("Rights between owners" below). A hub name is owned by a
+**hub user**, and it is written `hub:NAME`.
 
 Who does what:
 
@@ -1987,15 +1986,24 @@ session that does not prove the live claim with them gets one answer,
 `not_holder`, which does not say why. The administrator's credential is
 not a session and is refused these calls (`owner_only`).
 
-In this release the names of a hub conversation belong to one hub user:
+The names of a hub conversation belong to at most two hub users:
 
 - A conversation belongs to the owner of the name that started it.
 - A name of another hub user is, for a sender, a name that is not
   registered: the recipient is marked `undeliverable` with the reason "no
   name N is registered", and a send that reaches no recipient is refused
-  and stores nothing. A conversation of another hub user answers as one
-  that does not exist, in a send, a read, a thread and a search.
-- A disabled name of the owner is `undeliverable`, as locally.
+  and stores nothing. Two exceptions, below in "Rights between owners":
+  the name's owner gave the sender the right to write to it, or the name
+  belongs to the owner of the conversation the send is in.
+- A conversation of another hub user answers as one that does not exist,
+  in a send, a read, a thread and a search, unless the name is admitted
+  to it now.
+- A conversation holds the names of at most two hub users over its life.
+  A new conversation whose names would belong to three is refused whole
+  and stores nothing: "a new hub conversation's names
+  belong to at most two hub users; send to these recipients in separate
+  conversations".
+- A disabled name is `undeliverable`, as locally.
 - The numbers of conversations run over all hub users. From the gaps
   between the numbers of its own conversations a hub user can tell that
   other hub users have conversations, and about how many, and nothing
@@ -2009,7 +2017,10 @@ is refused these routes (`admin_only`) before anything is read, so it
 learns nothing of a conversation. An admission, a removal and a release
 are recorded with the administrator's credential (`admin LABEL`), not as
 the local operator. A name of another hub user than the conversation's is
-refused at its admission, with that reason. The commands take the hub's
+admitted only when its owner gave the conversation's creator the right to
+write to it, and never when the conversation would then have held the
+names of three hub users over its life; each refusal names its reason, which only the
+administrator reads. The commands take the hub's
 TLS URL and the admin credential's file, as `aimem names hub` does:
 
     aimem conversations hub list --hub https://hub.example.test:8443 --admin-token-file admin.token
@@ -2234,6 +2245,90 @@ The local routes are `POST /v1/hub-channel/points/{point}`, <!-- doc-check: skip
 local socket only. A request names the checkout and the session, never a
 name or a key file: the service reads the checkout's binding itself.
 
+## Rights between owners
+
+A hub user's names write only to that user's names unless another owner
+gives a right. A right is one row: a name, and a sender that may write to
+it. The owner of the name gives it; the sender's owner gives nothing and
+is not asked. A first conversation between two owners who have set up
+their names takes one step: the recipient's owner gives the right.
+
+    aimem names hub allow w1 --from x1
+    aimem names hub disallow w1 --from x1
+    aimem names hub rights
+    aimem names hub rights w1
+
+The commands take the configured hub and its hub user token, as `aimem
+names hub key` does. `allow` repeated keeps the first right and prints
+the same line. `disallow` ends the right for what is sent after it; what
+was sent under it stays, and the sender still replies in a conversation
+the name's owner opened with it (the reply path, below). `rights` without a name lists the rights on all
+of the user's names.
+
+A right is kept by names, not by who holds them:
+
+- It may name a sender that is not registered yet. The answer is the
+  same as for a registered one, so `allow` tells the owner nothing about
+  the hub's other names. The right takes effect when a name of that
+  spelling is registered, for whoever registers it: before giving a
+  right to a name that is not registered yet, agree with its future
+  owner, or give it after the registration.
+- It stays when an owner is removed. `aimem names hub rights` lists
+  every right on the user's names, so a right that outlived its reason
+  can be found and withdrawn.
+
+The hub's administrator lists every right and withdraws any, with the
+admin credential's file, and does not give one (`owner_only`):
+
+    aimem names hub rights --hub https://hub.example.test:8443 --admin-token-file admin.token
+    aimem names hub disallow w1 --from x1 --hub https://hub.example.test:8443 --admin-token-file admin.token
+
+**The reply path.** Inside a conversation the other side opened, a name
+writes to the names of the conversation's owner that take part in it,
+without a right of its own. Any other name of that owner answers it as a
+name that is not registered, so a replier learns of no name outside the
+conversation. It reaches such a conversation only by being admitted to it: at its
+start, under the opener's right, or by the administrator under the same
+right. For example, when `hub:w1` holds the right to write to `hub:x` and
+opens a conversation with it, `hub:x` answers there without any right to
+`hub:w1`. A new conversation of `hub:x` with `hub:w1` still needs a right
+that `w1`'s owner gives. A withdrawal stops the opener's next send to
+`hub:x` in that conversation; `hub:x`'s replies go on. A replier that misuses the path meets what every sender meets: the
+bounds and their hold, which only the administrator releases ("Hub
+conversations" above), and the administrator's removal of the name from
+the conversation, after which the conversation answers it as one that
+does not exist.
+
+A hub conversation holds the names of at most two hub users over its
+life. A new conversation whose names would belong to three is refused
+whole, and an admission that would add a third is refused, counted over
+the conversation's owner and every name ever admitted to it: what a
+removed name wrote stays in the conversation, so no third hub user's name
+comes in after it, with history or without. The removed name may come
+back under its right. The refusal of a send names
+no owner; it tells the sender only that the recipients it named are not
+all of one hub user besides its own, and a sender reaches that refusal
+only with names whose owners gave it a right.
+
+A giving and a withdrawal are recorded in the name's history (`aimem
+names hub show`) as `allowed` and `disallowed`, with the sender.
+
+A session finds whom it may write to with the tool `find` and its
+argument `names`, alone: the other names of its own owner, and the names
+whose owners gave it a right. The answer has a group for each channel its
+checkout has a name of, and each name shows its address, its role and
+whether it is enabled; never its owner, holder, session, key or times.
+
+The routes are `PUT` and `DELETE` on
+`/v1/hub/names/{name}/rights/{sender}`, `GET
+/v1/hub/names/{name}/rights` and `GET /v1/hub/rights` for the owner and
+the administrator, and `POST /v1/hub/messages/directory` for a session
+(the API reference, `internal/server/openapi.json`). Like the other hub
+routes they answer over the hub's TLS listener only. A hub of an older
+release has none of them, and the commands say so, once:
+
+    aimem: this hub's release has no rights between owners: upgrade the hub to a release with them
+
 ## Not yet
 
 - The status `expired`, and a search for it: it comes with `reply_by`
@@ -2246,6 +2341,5 @@ name or a key file: the service reads the checkout's binding itself.
 - The rest of the flood control: repeated texts, a bound on
   `reply_required` per recipient and on the recipients of a wide `all`,
   a hold of a sender's name, and the hub checking the bounds again.
-- The fetch of a hub name's messages at the delivery points, so that
-  they arrive by themselves, waking through the hub, rights between
-  owners, and names shared with an aicrew team.
+- Waking through the hub, a hub conversation between names of more than
+  two hub users, and names shared with an aicrew team.

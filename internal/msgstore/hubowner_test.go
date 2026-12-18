@@ -211,13 +211,14 @@ func TestHubConversationOfAnotherOwner(t *testing.T) {
 
 // TestHubAdmitByOwner holds section 3 of comment 909 with point (a) of
 // comment 910: the owner of a conversation is its creator's owner, also
-// when every name was removed; another owner's name is refused, naming the
-// reason; a name never registered is refused as unknown.
+// when every name was removed; another owner's name without its owner's
+// right is refused, naming the reason (H4); a name never registered is
+// refused as unknown.
 func TestHubAdmitByOwner(t *testing.T) {
 	s, _ := hubOwners(t)
 	keyedHub(t, s, "c")
 	if _, err := s.HubAdmit("hub:c1", "x", false, hubAdmin); refusalKind(err) != "invalid" ||
-		err.Error() != "the name hub:x belongs to another owner than hub:c1's; in this release the names of a hub conversation belong to one hub user" {
+		err.Error() != "the name hub:x belongs to another hub user than hub:c1's, and its owner gave hub:a no right to write to it" {
 		t.Fatalf("another owner's name: %v", err)
 	}
 	if _, err := s.HubAdmit("hub:c1", "nobody", false, hubAdmin); refusalKind(err) != "not_found" || err.Error() != "no name nobody is registered" {
@@ -238,7 +239,7 @@ func TestHubAdmitByOwner(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.HubAdmit("hub:c1", "x", false, hubAdmin); refusalKind(err) != "invalid" || !strings.Contains(err.Error(), "belongs to another owner") {
+	if _, err := s.HubAdmit("hub:c1", "x", false, hubAdmin); refusalKind(err) != "invalid" || !strings.Contains(err.Error(), "belongs to another hub user") {
 		t.Fatalf("every name removed, then another owner's: %v", err)
 	}
 	c, err = s.HubAdmit("hub:c1", "b", false, hubAdmin)

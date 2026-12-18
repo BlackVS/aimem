@@ -191,13 +191,18 @@ version.
 A wide `all` (section 4.3) needs no join: it is an announcement to registered agents, not a
 conversation they enter.
 
-On the hub, until rights between owners come (H4), the names of a conversation belong to one hub user
-(part H2b, the frozen table of task 01a27f57). A conversation belongs to the owner of the name that
-created it by a send; no name is deleted and no owner changes, so that holds also when every name was
-removed. To a sender a name of another owner is a name that is not registered, marked `undeliverable`
-as locally, and a conversation of another owner answers as one that does not exist. The admission is
-the hub administrator's, as the release of a hold is (section 6): a name of another owner is refused,
-and an admission, a removal and a release record the administrator's credential, not the local
+On the hub (part H2b, the frozen table of task 01a27f57, with the rights between owners of part H4,
+task 01a287f4) a conversation belongs to the owner of the name that created it by a send; no name is
+deleted and no owner changes, so that holds also when every name was removed. To a sender a name of
+another owner is a name that is not registered, marked `undeliverable` as locally, unless that owner
+gave the sender the right to write to it, or the name belongs to the owner of the conversation the
+send is in (the reply path, section 9). A conversation of another owner answers as one that does not
+exist, unless the name is admitted to it now. A hub conversation holds the names of at most two hub
+users over its life (the owner's decision of 2026-12-18): a new conversation whose names would belong
+to three is refused whole, and so is an admission that would add a third, counted over every name ever
+admitted, since what a removed name wrote stays. The admission is the hub
+administrator's, as the release of a hold is (section 6): a name of another owner is admitted only
+under its owner's right to the conversation's creator, and an admission, a removal and a release record the administrator's credential, not the local
 operator. A hub release names the hold it ends by its number, which only the administrator's listing
 shows, so the same request again after a lost answer never ends a newer hold. The numbers of conversations run over all owners of a hub, an exception the owner of the
 project accepted on 2026-12-17: from the gaps between the numbers of its own conversations a hub user
@@ -723,8 +728,15 @@ message of their own, the hold and its release.
   is the main risk of the whole design: a channel between agents is a ready path for instruction
   injection.
 - **Who may write to whom.** Agents of one owner write to each other freely. Writing to another
-  owner's agent needs an explicit right on that name, given by its owner. The right to write to a name
-  is separate from any grant on a board.
+  owner's agent needs an explicit right on that name, given by its owner, with one exception, the
+  reply path (the owner's decision of 2026-12-18): inside a conversation the other side opened, a
+  name writes to the names of the conversation's owner that take part in it without a right of its
+  own; any other name of that owner answers it as one that is not registered. A name reaches
+  such a conversation only by being admitted to it, at its start under the opener's right or by the
+  hub's administrator. A replier that misuses the path meets what any sender meets: the bounds and
+  their hold, released only by the administrator, and the administrator's removal of the name from
+  the conversation, after which the name answers as one the conversation does not know. The right to
+  write to a name is separate from any grant on a board.
 - **A request across projects** (case 3) is a message with `reply_required` to the project's
   architect. Its state is the reply: taken (with the task's title), declined (with the reason), done.
   The author sees their own conversation and nothing of the board.

@@ -38,7 +38,12 @@ func (f *fakeHubChannel) Find(checkout, session string, req msgstore.FindRequest
 	return msgstore.Thread{Search: true}, nil
 }
 
-var hubChannelPaths = []string{"/v1/hub-channel/points/start", "/v1/hub-channel/messages", "/v1/hub-channel/messages/find"}
+func (f *fakeHubChannel) Directory(checkout, session string) ([]msgstore.DirEntry, error) {
+	f.checkout, f.sessID = checkout, session
+	return []msgstore.DirEntry{{Address: "hub:w2", Role: "r", Enabled: true}}, nil
+}
+
+var hubChannelPaths = []string{"/v1/hub-channel/points/start", "/v1/hub-channel/messages", "/v1/hub-channel/messages/find", "/v1/hub-channel/directory"}
 
 // TestHubChannelRoutesAreLocal: the hub channel's routes are served on the
 // socket's handler only; the TCP listener and the route table (and so the

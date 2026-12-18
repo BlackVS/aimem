@@ -129,6 +129,7 @@ const (
 	routeRelease = "POST /v1/hub/names/w1/release"
 	routeSend    = "POST /v1/hub/messages"
 	routeFind    = "POST /v1/hub/messages/find"
+	routeDir     = "POST /v1/hub/messages/directory"
 	routeFetch   = "POST /v1/hub/messages/deliver"
 )
 
@@ -650,6 +651,24 @@ func TestTools(t *testing.T) {
 			t.Fatal("no refusal")
 		}
 		noSecret(t, "a refusal", err.Error())
+	})
+	t.Run("directory: the hub's names, with name, session and handle added", func(t *testing.T) {
+		w := newWorld(t, "")
+		w.setFile(&claimFile{Session: sessA, Handle: handleA, State: stateHeld})
+		w.hub.set(routeDir, reply{status: 200, body: `{"names":[{"address":"hub:w2","role":"r","enabled":true}]}`})
+		d, err := w.ch.Directory(w.checkout, sessA)
+		if err != nil || len(d) != 1 || d[0] != (msgstore.DirEntry{Address: "hub:w2", Role: "r", Enabled: true}) {
+			t.Fatalf("%+v %v", d, err)
+		}
+		r := w.hub.requests(routeDir)[0]
+		if r.body["name"] != "w1" || r.body["session"] != sessA || r.body["handle"] != handleA || len(r.body) != 3 {
+			t.Fatalf("%+v", r.body)
+		}
+		// A hub of 0.26.0 has no directory route: its gate's 404.
+		w.hub.set(routeDir, reply{status: 404, body: "404 page not found\n"})
+		if _, err := w.ch.Directory(w.checkout, sessA); err == nil || err.Error() != "the hub's release lists no names: upgrade the hub to a release with the directory" {
+			t.Fatalf("an older hub: %v", err)
+		}
 	})
 	t.Run("unbound", func(t *testing.T) {
 		w := newWorld(t, "")

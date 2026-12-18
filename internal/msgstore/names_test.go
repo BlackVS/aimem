@@ -31,8 +31,13 @@ func open(t *testing.T) (*Store, string) {
 // stays, which an older version's rows meet.
 // rollBack8 undoes migrate8: the reason of a wake's record and the names
 // a hold refused.
-// rollBack10 undoes migrate10: a claim's handle digest and its kept fetch.
-const rollBack10 = `ALTER TABLE claims DROP COLUMN handle_digest; ALTER TABLE claims DROP COLUMN fetch_key; ALTER TABLE claims DROP COLUMN fetch_generation; ALTER TABLE claims DROP COLUMN fetch_point; ALTER TABLE claims DROP COLUMN fetch_items; `
+// rollBack11 undoes migrate11's rights table; the wider CHECK of
+// name_events stays, as rollBack7 leaves it.
+const rollBack11 = `DROP TABLE rights; `
+
+// rollBack10 undoes migrate10, and migrate11 above it: a claim's handle
+// digest and its kept fetch.
+const rollBack10 = rollBack11 + `ALTER TABLE claims DROP COLUMN handle_digest; ALTER TABLE claims DROP COLUMN fetch_key; ALTER TABLE claims DROP COLUMN fetch_generation; ALTER TABLE claims DROP COLUMN fetch_point; ALTER TABLE claims DROP COLUMN fetch_items; `
 
 const rollBack8 = rollBack10 + `DROP TABLE hold_refused; ALTER TABLE wakes DROP COLUMN reason; `
 

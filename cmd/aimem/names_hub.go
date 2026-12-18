@@ -59,7 +59,18 @@ and its stored hub user token (` + "`aimem hub task-token`" + `):
                           when it is this name's on this hub. Prints the
                           path, never the key
 
+  allow NAME --from SENDER
+                          give the hub name SENDER, of another owner, the
+                          right to write to your name NAME. The answer is
+                          the same whether SENDER is registered: give it
+                          only to a name its owner told you of. A right is
+                          to the name, whoever is registered as it
+
 Either credential:
+  disallow NAME --from SENDER
+                          withdraw SENDER's right to write to NAME; what
+                          was sent under it stays
+  rights [NAME]           the rights on NAME, or on every name you may read
   list                    the hub names you may read: every one for the
                           administrator, your own for a hub user
   show NAME               one hub name and its history
@@ -100,6 +111,7 @@ func namesHub(args []string, env namesEnv) error {
 	client := fs.String("client", "", "")
 	role := fs.String("role", "", "")
 	keyFile := fs.String("key-file", "", "")
+	from := fs.String("from", "", "")
 	pos, err := parseNames(fs, rest)
 	if err != nil {
 		return err
@@ -114,23 +126,39 @@ func namesHub(args []string, env namesEnv) error {
 		"list":       nil,
 		"show":       nil,
 		"revoke-key": nil,
+		"allow":      {"from"},
+		"disallow":   {"from"},
+		"rights":     nil,
 	}
 	extra, known := allowed[cmd]
 	if !known {
 		return fmt.Errorf("unknown names hub command %q (aimem names hub help)", cmd)
 	}
-	for _, f := range []string{"owner", "client", "role", "key-file"} {
+	for _, f := range []string{"owner", "client", "role", "key-file", "from"} {
 		if set[f] && !containsString(extra, f) {
 			return fmt.Errorf("names hub %s does not take --%s", cmd, f)
 		}
 	}
-	var name string
-	if cmd != "list" {
+	var name, sender string
+	switch {
+	case cmd == "list" && len(pos) != 0:
+		return errors.New("names hub list takes no NAME")
+	case cmd == "rights" && len(pos) == 0:
+	case cmd != "list":
 		if name, err = hubOneName(pos); err != nil {
 			return err
 		}
-	} else if len(pos) != 0 {
-		return errors.New("names hub list takes no NAME")
+	}
+	if cmd == "allow" || cmd == "disallow" {
+		if *from == "" {
+			return fmt.Errorf("names hub %s needs --from SENDER: the hub name the right is for", cmd)
+		}
+		if sender, err = hubOneName([]string{*from}); err != nil {
+			return fmt.Errorf("--from: %w", err)
+		}
+		if sender == name {
+			return errors.New("a name does not need a right to itself")
+		}
 	}
 	adminCmd := cmd == "register" || cmd == "disable" || cmd == "enable"
 	switch {
@@ -138,6 +166,8 @@ func namesHub(args []string, env namesEnv) error {
 		return fmt.Errorf("names hub %s is the hub administrator's: give --hub https://HOST:PORT and --admin-token-file PATH", cmd)
 	case cmd == "key" && *tokenFile != "":
 		return errors.New("names hub key is the owner's: it uses the hub user token stored for a configured hub, never the admin credential")
+	case cmd == "allow" && *tokenFile != "":
+		return errors.New("names hub allow is the owner's: the hub's administrator does not give a right; it uses the hub user token stored for a configured hub")
 	}
 	var c *hubNamesClient
 	if *tokenFile != "" {
@@ -167,6 +197,12 @@ func namesHub(args []string, env namesEnv) error {
 		return c.show(env, name)
 	case "revoke-key":
 		return c.revoke(env, name)
+	case "allow":
+		return c.allow(env, name, sender)
+	case "disallow":
+		return c.disallow(env, name, sender)
+	case "rights":
+		return c.rights(env, name)
 	}
 	return nil
 }
@@ -517,4 +553,51 @@ func (c *hubNamesClient) show(env namesEnv, name string) error {
 		fmt.Fprintln(env.out, line)
 	}
 	return nil
+}
+
+// errNoHubRights is a hub of a release without the rights between owners.
+var errNoHubRights = errors.New("this hub's release has no rights between owners: upgrade the hub to a release with them")
+
+func (c *hubNamesClient) allow(env namesEnv, name, sender string) error {
+	c.noRoutes = errNoHubRights
+	var r msgstore.Right
+	if err := c.hubCall(http.MethodPut, hubNamePath(name, "/rights/"+url.PathEscape(sender)), nil, http.StatusOK, &r); err != nil {
+		return err
+	}
+	fmt.Fprintf(env.out, "%s may write to %s (given %s)\nThe right is to the name, whoever is registered as it; withdraw it with `aimem names hub disallow %s --from %s`.\n", r.Sender, r.Name, r.GivenAt, name, sender)
+	return nil
+}
+
+func (c *hubNamesClient) disallow(env namesEnv, name, sender string) error {
+	c.noRoutes = errNoHubRights
+	if err := c.hubCall(http.MethodDelete, hubNamePath(name, "/rights/"+url.PathEscape(sender)), nil, http.StatusOK, nil); err != nil {
+		return err
+	}
+	sender, name = msgstore.HubReg.Address(sender), msgstore.HubReg.Address(name)
+	fmt.Fprintf(env.out, "the right of %s to write to %s is withdrawn; what was sent under it stays, and %s still replies in a conversation %s's owner opened with it\n", sender, name, sender, name)
+	return nil
+}
+
+func (c *hubNamesClient) rights(env namesEnv, name string) error {
+	c.noRoutes = errNoHubRights
+	path := "/v1/hub/rights"
+	if name != "" {
+		path = hubNamePath(name, "/rights")
+	}
+	var out struct {
+		Rights []msgstore.Right `json:"rights"`
+	}
+	if err := c.hubCall(http.MethodGet, path, nil, http.StatusOK, &out); err != nil {
+		return err
+	}
+	if len(out.Rights) == 0 {
+		fmt.Fprintln(env.out, "no rights")
+		return nil
+	}
+	tw := tabwriter.NewWriter(env.out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "NAME\tMAY BE WRITTEN TO BY\tGIVEN")
+	for _, r := range out.Rights {
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", r.Name, r.Sender, r.GivenAt)
+	}
+	return tw.Flush()
 }

@@ -40,6 +40,15 @@ func (r Reg) where() string {
 // Name is how a tool shows a name: the registry, a colon and the name.
 func (r Reg) Name(name string) string { return string(r) + ":" + name }
 
+// Address is how a tool shows a name given in either spelling, bare or
+// with this registry's prefix; a value it cannot parse is shown as given.
+func (r Reg) Address(given string) string {
+	if name, err := r.ParseName(given); err == nil {
+		return r.Name(name)
+	}
+	return given
+}
+
 // Conv is how a tool shows a conversation: REGISTRY:cN.
 func (r Reg) Conv(num int64) string { return fmt.Sprintf("%s:c%d", string(r), num) }
 
