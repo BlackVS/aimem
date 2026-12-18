@@ -18,12 +18,13 @@ type fakeHubChannel struct {
 	checkout, sessID string
 	deadline         time.Time
 	pid              int64
+	ask              msgstore.HubPointAsk
 }
 
-func (f *fakeHubChannel) Point(checkout, session string, pid int64, point string, deadline time.Time) string {
-	f.point = append(f.point, point)
-	f.checkout, f.sessID, f.pid, f.deadline = checkout, session, pid, deadline
-	return "the line"
+func (f *fakeHubChannel) Point(ask msgstore.HubPointAsk) msgstore.HubPointAnswer {
+	f.point = append(f.point, ask.Point)
+	f.checkout, f.sessID, f.pid, f.deadline, f.ask = ask.Checkout, ask.Session, ask.PID, ask.Deadline, ask
+	return msgstore.HubPointAnswer{Text: "the text", Refuse: true, Line: "the line"}
 }
 
 func (f *fakeHubChannel) Send(checkout, session string, req msgstore.SendRequest) (msgstore.Message, error) {
@@ -75,10 +76,20 @@ func TestHubChannelRoutes(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"line":"the line"`) || f.checkout != "/c" || f.sessID != "s" || f.pid != 7 || f.deadline.IsZero() {
 		t.Fatalf("a point: %d %s %+v", w.Code, w.Body, f)
 	}
+	// H3b's fields: the turn and the size of the text before the hub's,
+	// and the answer's text and refusal of a stop.
+	w = req(t, local, http.MethodPost, "/v1/hub-channel/points/prompt", `{"checkout":"/c","session":"s","turn":"context","before_runes":5,"before_bytes":7}`)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"text":"the text","refuse":true`) || f.ask.Turn != "context" || f.ask.BeforeRunes != 5 || f.ask.BeforeBytes != 7 || f.ask.Point != "prompt" {
+		t.Fatalf("a point with H3b's fields: %d %s %+v", w.Code, w.Body, f.ask)
+	}
 	for _, bad := range []struct{ path, body string }{
 		{"/v1/hub-channel/points/other", `{"checkout":"/c","session":"s"}`},
 		{"/v1/hub-channel/points/start", `{"checkout":"/c","session":"s","key_file":"/k"}`},
 		{"/v1/hub-channel/points/start", `{"checkout":"/c","session":"s","deadline":"soon"}`},
+		{"/v1/hub-channel/points/prompt", `{"checkout":"/c","session":"s","turn":"later"}`},
+		{"/v1/hub-channel/points/prompt", `{"checkout":"/c","session":"s","before_runes":-1}`},
+		{"/v1/hub-channel/points/prompt", `{"checkout":"/c","session":"s","before_bytes":"7"}`},
+		{"/v1/hub-channel/points/prompt", `{"checkout":"/c","session":"s","limit":100}`},
 		{"/v1/hub-channel/messages", `{"checkout":"/c","session":"s","from":"w9","subject":"x","text":"y","idempotency_key":"k"}`},
 		{"/v1/hub-channel/messages", `{"checkout":"/c","session":"s","key_file":"/k","subject":"x","text":"y","idempotency_key":"k"}`},
 		{"/v1/hub-channel/messages/find", `{"checkout":"/c","session":"s","hub":"other"}`},

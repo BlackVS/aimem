@@ -10,7 +10,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"aimem/internal/msgstore"
 	"aimem/internal/server"
@@ -29,7 +28,9 @@ type hubChannelFake struct {
 	session  string
 }
 
-func (f *hubChannelFake) Point(string, string, int64, string, time.Time) string { return "" }
+func (f *hubChannelFake) Point(msgstore.HubPointAsk) msgstore.HubPointAnswer {
+	return msgstore.HubPointAnswer{}
+}
 
 func (f *hubChannelFake) Send(checkout, session string, req msgstore.SendRequest) (msgstore.Message, error) {
 	f.mu.Lock()

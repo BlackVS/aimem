@@ -238,6 +238,11 @@ func TestHubMessagesOverTLS(t *testing.T) {
 		t.Fatalf("a send to another owner's name alone: %d %s", alone.status, alone.body)
 	}
 
+	// A given limit of 0 is refused before anything is marked (return 1
+	// of #504, B2): the fetch below still reads both messages.
+	if r := g.do(t, "POST", "/v1/hub/messages/deliver", g.alice, agentBody("w2", h["w2"], `"fetch_key":"f0","point":"prompt","limit":0`)); r.status != 400 || !strings.Contains(errorText(r.body), "limit is from") {
+		t.Fatalf("a fetch with limit 0: %d %s", r.status, r.body)
+	}
 	fetch := agentBody("w2", h["w2"], `"fetch_key":"f1","point":"prompt"`)
 	first := g.mustDo(t, "POST", "/v1/hub/messages/deliver", g.alice, fetch, 200)
 	again := g.mustDo(t, "POST", "/v1/hub/messages/deliver", g.alice, fetch, 200)
@@ -247,6 +252,8 @@ func TestHubMessagesOverTLS(t *testing.T) {
 	if strings.Join(d1.Read, " ") != "hub:c1#1 hub:c1#2" || strings.Join(d2.Read, " ") != strings.Join(d1.Read, " ") || !strings.Contains(d1.Text, "through the hub") {
 		t.Fatalf("a fetch and its repeat: %+v / %+v", d1, d2)
 	}
+	// A JSON null is no limit.
+	g.mustDo(t, "POST", "/v1/hub/messages/deliver", g.alice, agentBody("w2", h["w2"], `"fetch_key":"f-null","point":"prompt","limit":null`), 200)
 	for field, value := range map[string]string{"deadline": `"2026-12-17T09:00:00Z"`, "mark": `"running"`} {
 		r := g.do(t, "POST", "/v1/hub/messages/deliver", g.alice, agentBody("w2", h["w2"], `"fetch_key":"f2","point":"prompt","`+field+`":`+value))
 		if r.status != 400 || !strings.Contains(errorText(r.body), "the hub's fetch takes no "+field) {

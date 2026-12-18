@@ -344,16 +344,29 @@ const DELIVER_TIMEOUT_MS = 10_000
 // less the 500 ms it keeps for the service's commit, is spent. A run that
 // printed nothing after this long gave up; it did not find an empty inbox.
 const DELIVER_GAVE_UP_MS = 6_500
-// DELIVERY_OPENING is the first line of every delivery
-// (msgstore.DeliveryOpening).
+// DELIVERY_OPENING is the first line of every delivery from this machine
+// (msgstore.DeliveryOpening), HUB_DELIVERY_OPENING of one from the hub
+// (msgstore.HubDeliveryOpening), which comes first when this machine has
+// none to give.
 const DELIVERY_OPENING = "aimem: messages from other agents on this machine."
+const HUB_DELIVERY_OPENING = "aimem: messages from other agents through the hub."
 
 type DeliverAnswer = { ok: boolean; text: string; refuse: boolean; missing?: boolean }
 
 // isDelivery reports a text that carries messages, as opposed to the one
 // line saying why a session gets none.
 function isDelivery(text: string): boolean {
-  return text === DELIVERY_OPENING || text.startsWith(DELIVERY_OPENING + "\n")
+  return [DELIVERY_OPENING, HUB_DELIVERY_OPENING].some((o) => text === o || text.startsWith(o + "\n"))
+}
+
+// carriesDelivery reports a text with a delivery anywhere in it: an
+// opening that starts the text, or stands as a whole line after a blank
+// line, as the hub's does behind the local channel's line. A message's own
+// text cannot imitate one: each of its lines begins with "| ". Only the
+// context hook asks this; the prompt hook (reclaim) and the waiter (arm)
+// keep isDelivery's meaning, that the session acted as its name.
+function carriesDelivery(text: string): boolean {
+  return isDelivery(text) || [DELIVERY_OPENING, HUB_DELIVERY_OPENING].some((o) => text.includes("\n\n" + o + "\n") || text.endsWith("\n\n" + o))
 }
 
 // askDeliver runs `aimem deliver`, the Claude Code hook, with that hook's
@@ -1405,7 +1418,7 @@ async function setupV2(ctx: any) {
       // ask nothing more is asked in this turn.
       if (canDeliver && !quiet.has(sid)) {
         const a = await ask(sid, "context")
-        if (a.text && (a.start || isDelivery(a.text))) {
+        if (a.text && (a.start || carriesDelivery(a.text))) {
           await putIn(sid, a.text)
         }
       }

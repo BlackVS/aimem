@@ -65,6 +65,22 @@ type DeliverRequest struct {
 	// service's reading of it when a waiter asks (MarkRunning, MarkIdle,
 	// or "" for nothing). The store does not keep it.
 	Mark string `json:"mark,omitempty"`
+	// Limit is the hub's fetch only: the most a new fetch's text may
+	// take, in the client's measure, when it is lower than DeliveryLimit.
+	// The client sends it when another text comes before the fetch's in
+	// the same hook output. A repeat of a kept fetch ignores it: the kept
+	// fetch is its key, its claim and its point. A pointer keeps whether
+	// the field was given: a given 0 is refused like any value out of
+	// range, and a JSON null is the same as no field.
+	Limit *int `json:"limit,omitempty"`
+}
+
+// MinDeliveryLimit is the lowest Limit a fetch may give: room for the
+// delivery's opening and a count line, in the client's measure. A lower
+// one is refused before anything is marked.
+func MinDeliveryLimit(reg Reg, name string, req DeliverRequest, client string) int {
+	size := deliveryMeasure(client)
+	return size(deliveryHead(reg, name, req)) + 2 + size(countLine(reg, 999999, name))
 }
 
 // The marks of a session's turn: a delivery point's (DeliverRequest.Mark)
@@ -143,6 +159,9 @@ func (w waiting) order() int {
 // a line, delivered for a message only counted. A message put in whole is
 // never put in again, and a line is given once.
 func (s *Store) Deliver(name, session string, req DeliverRequest) (Delivery, error) {
+	if req.Limit != nil {
+		return Delivery{}, refuse("invalid", "limit is given only to the hub's fetch")
+	}
 	return s.deliver(name, holder{session: session}, req, "")
 }
 
@@ -207,7 +226,14 @@ func (s *Store) deliver(name string, h holder, req DeliverRequest, key string) (
 		if err := tx.QueryRow(`SELECT client FROM names WHERE name = ? AND registry = ?`, name, s.registry).Scan(&client); err != nil {
 			return err
 		}
-		if out, err = s.compose(tx, name, req, client, repeats, ws); err != nil {
+		limit := DeliveryLimit
+		if req.Limit != nil {
+			if low := MinDeliveryLimit(s.reg, name, req, client); *req.Limit < low || *req.Limit > DeliveryLimit {
+				return refuse("invalid", "limit is from %d to %d for this fetch", low, DeliveryLimit)
+			}
+			limit = *req.Limit
+		}
+		if out, err = s.compose(tx, name, req, client, limit, repeats, ws); err != nil {
 			return err
 		}
 		if key != "" {
@@ -271,11 +297,12 @@ ORDER BY m.at, m.conv, m.seq`, name)
 	return out, nil
 }
 
-// compose builds the delivery within DeliveryLimit, counted by size, and
+// compose builds the delivery within limit (DeliveryLimit, or a hub
+// fetch's lower Limit), counted by size, and
 // sets the statuses. At the end of a turn the messages brought back come
 // first: each is a few header lines, and a new message that then finds no
 // room for its text goes out as its line or is counted, as always.
-func (s *Store) compose(tx *sql.Tx, name string, req DeliverRequest, client string, repeats []Message, ws []waiting) (Delivery, error) {
+func (s *Store) compose(tx *sql.Tx, name string, req DeliverRequest, client string, limit int, repeats []Message, ws []waiting) (Delivery, error) {
 	point, size := req.Point, deliveryMeasure(client)
 	var picked []waiting
 	for _, w := range ws {
@@ -288,13 +315,13 @@ func (s *Store) compose(tx *sql.Tx, name string, req DeliverRequest, client stri
 	sort.SliceStable(picked, func(i, j int) bool { return picked[i].order() < picked[j].order() })
 	// Without a count line the whole budget is the messages'. Only when
 	// something is counted is room kept for that line, at its largest.
-	plan, err := planned(tx, s.reg, name, req, repeats, picked, 0, size)
+	plan, err := planned(tx, s.reg, name, req, repeats, picked, limit, size)
 	if err != nil {
 		return Delivery{}, err
 	}
 	if len(plan.set["delivered"]) > 0 {
 		reserve := 2 + size(countLine(s.reg, len(picked), name))
-		if plan, err = planned(tx, s.reg, name, req, repeats, picked, reserve, size); err != nil {
+		if plan, err = planned(tx, s.reg, name, req, repeats, picked, limit-reserve, size); err != nil {
 			return Delivery{}, err
 		}
 	}
@@ -311,16 +338,16 @@ type deliveryPlan struct {
 }
 
 // planned fits the messages brought back, then the picked messages, into
-// DeliveryLimit less reserve, in their order: a message brought back as its
+// room0 (the delivery's limit less a count line's reserve), in their order: a message brought back as its
 // header where it fits, else not at all (its mark is gone either way, and
 // find with status unanswered lists it); a picked one whole where its text
 // fits, else as its line, else counted. size counts every piece, the head
 // and the separators included.
-func planned(tx *sql.Tx, reg Reg, name string, req DeliverRequest, repeats []Message, picked []waiting, reserve int, size func(string) int) (deliveryPlan, error) {
+func planned(tx *sql.Tx, reg Reg, name string, req DeliverRequest, repeats []Message, picked []waiting, room0 int, size func(string) int) (deliveryPlan, error) {
 	var parts []string
 	used := size(deliveryHead(reg, name, req))
 	room := func(text string) bool {
-		return used+2+size(text) <= DeliveryLimit-reserve
+		return used+2+size(text) <= room0
 	}
 	add := func(text string) {
 		parts = append(parts, text)

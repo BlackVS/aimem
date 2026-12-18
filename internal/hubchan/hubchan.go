@@ -260,45 +260,58 @@ func boundFor(deadline time.Time, bound time.Duration) (context.Context, context
 	return context.WithDeadline(context.Background(), by)
 }
 
-// Point is what a hook asks at a point of a session: a claim at its start,
-// a claim again at a later point where the start's got no answer, the
-// release at its end. It returns at most one line for the session; the
-// hook prints none at the end of a turn. deadline is the hook's: nothing
-// is sent past it.
-func (c *Channel) Point(checkout, session string, pid int64, point string, deadline time.Time) string {
-	if msgstore.ValidSession(session) != nil {
-		return ""
+// Point is what a hook asks at a point of a session: at its start the
+// claim, at each delivery point the fetch of its messages (fetch.go), a
+// claim again at a later point where the start's got no answer, the
+// release at its end. It returns the delivery's text, whether it refuses
+// the end of a turn, and the claim's lines, which never refuse one and are
+// held at the end of a turn. Nothing is settled past ask.Deadline.
+func (c *Channel) Point(ask msgstore.HubPointAsk) msgstore.HubPointAnswer {
+	if msgstore.ValidSession(ask.Session) != nil {
+		return msgstore.HubPointAnswer{}
 	}
-	t, err := c.resolve(checkout)
+	t, err := c.resolve(ask.Checkout)
 	if err != nil {
-		if errors.Is(err, errUnbound) || point != PointStart {
-			return ""
+		if errors.Is(err, errUnbound) || ask.Point != PointStart {
+			return msgstore.HubPointAnswer{}
 		}
-		return lineFor("binding", "")
+		// The client is not known without the binding: the line is
+		// measured against the larger of the two sizes before it.
+		l := lineFor("binding", "")
+		before := max(ask.BeforeRunes, ask.BeforeBytes)
+		if before > 0 {
+			before += 2
+		}
+		if before+len(l) > msgstore.DeliveryLimit {
+			return msgstore.HubPointAnswer{}
+		}
+		return msgstore.HubPointAnswer{Line: l}
 	}
-	ctx, cancel := boundFor(deadline, PointBound)
+	ctx, cancel := boundFor(ask.Deadline, PointBound)
 	defer cancel()
 	unlock, ok := c.lock(ctx, t.lockID)
 	if !ok {
-		return ""
+		return msgstore.HubPointAnswer{}
 	}
 	defer unlock()
-	switch point {
+	r := newRun(t, ask)
+	switch ask.Point {
 	case PointStart:
-		return c.start(ctx, t, session, pid)
+		c.start(ctx, t, r)
 	case PointPrompt, PointStop:
-		return c.later(ctx, t, session, point == PointStop)
+		c.later(ctx, t, r)
 	case PointEnd:
-		c.end(ctx, t, session)
+		c.end(ctx, t, ask.Session)
 	}
-	return ""
+	return msgstore.HubPointAnswer{Text: strings.Join(r.texts, "\n\n"), Refuse: r.refuse, Line: strings.Join(r.lines, "\n")}
 }
 
 // start claims the name for a session at its start (C1, R2, R3). The
 // take-over list of an earlier session of this checkout is carried on,
 // with that session added when its claim may still stand on the hub and
 // nobody uses it (its end began, or its client process is gone).
-func (c *Channel) start(ctx context.Context, t *target, session string, pid int64) string {
+func (c *Channel) start(ctx context.Context, t *target, r *pointRun) {
+	session, pid := r.ask.Session, r.ask.PID
 	removeTemps(t.claim)
 	old, err := readClaim(t.claim)
 	f := &claimFile{Session: session, State: stateWanted}
@@ -307,10 +320,13 @@ func (c *Channel) start(ctx context.Context, t *target, session string, pid int6
 			f.Process = claimProcess{PID: p.PID, Start: p.Start, Exe: p.Exe}
 		}
 	}
-	var lines []string
 	if err != nil {
-		f.Said = append(f.Said, "unreadable")
-		lines = append(lines, lineFor("unreadable", t.addr()))
+		// This start replaces the file, so the line belongs to it alone:
+		// without room it is logged and dropped.
+		r.say(f, "unreadable", t.addr())
+		if !f.said("unreadable") {
+			c.log.Warn("hub claim file unreadable; replaced", "name", t.addr())
+		}
 	}
 	switch {
 	case old == nil:
@@ -336,24 +352,27 @@ func (c *Channel) start(ctx context.Context, t *target, session string, pid int6
 		// nobody, or this session, that session holds nothing and this one
 		// takes the file. Any other holder, a refusal or no answer leaves
 		// the file as it is and sends no claim; with no answer nothing
-		// changed on the hub, and this session claims at its next start.
+		// changed on the hub, and this session claims at its next start
+		// (a later point leaves a live or unknown session's file to it).
 		line, free := c.holderFree(ctx, t, session)
 		if !free {
-			if line != "" {
-				lines = append(lines, line)
-			}
-			return strings.Join(lines, "\n")
+			r.offer(line) // given at each start, never marked
+			return
 		}
 		f.TakeOverFrom = takeOverList(old.TakeOverFrom, "", session)
 	}
+	// Whenever the start writes over a file, a pending fetch in it is
+	// carried, with the session and the handle it was made under: it is
+	// repeated before this session's claim, which would forget it on the
+	// hub.
+	if old != nil && old.Fetch.pending() {
+		f.Fetch = old.Fetch
+	}
 	if werr := writeClaim(t.claim, f); werr != nil {
 		c.log.Warn("hub claim file not written", "name", t.addr())
-		return strings.Join(lines, "\n")
+		return
 	}
-	if l := c.claim(ctx, t, f, false); l != "" {
-		lines = append(lines, l)
-	}
-	return strings.Join(lines, "\n")
+	c.advance(ctx, t, f, r)
 }
 
 // holderFree reads the name's holder on the hub for a start beside a
@@ -406,49 +425,72 @@ func takeOverList(list []string, add, self string) []string {
 // and got no answer for is sent again; a lost claim's line that was not
 // given yet is given at a prompt, without a request. quiet: a point whose
 // output nobody reads (the end of a turn) gives no line and marks none said.
-func (c *Channel) later(ctx context.Context, t *target, session string, quiet bool) string {
+func (c *Channel) later(ctx context.Context, t *target, r *pointRun) {
 	f, err := readClaim(t.claim)
-	if err != nil || f == nil || f.Session != session {
-		return ""
+	if startsLater(f, err) {
+		// This session's start did not arrive, and nobody else uses the
+		// name: the point does what the start does (return 3 of #504).
+		c.start(ctx, t, r)
+		return
 	}
-	switch {
-	case f.State == stateLost:
-		if quiet || f.Lost == "" || f.said(f.Lost) {
-			return ""
+	if err != nil || f == nil || f.Session != r.ask.Session {
+		return
+	}
+	if f.State == stateLost && f.Lost != "" && !f.said(f.Lost) {
+		// A lost claim's line waits in the file until a point gives it.
+		if r.say(f, f.Lost, t.addr()); f.said(f.Lost) {
+			writeClaim(t.claim, f)
 		}
-		f.Said = append(f.Said, f.Lost)
-		writeClaim(t.claim, f)
-		return lineFor(f.Lost, t.addr())
-	case f.State == stateWanted && f.NoChannelAt == "":
-		return c.claim(ctx, t, f, quiet)
 	}
-	return ""
+	c.advance(ctx, t, f, r)
+}
+
+// startsLater reports a claim file that shows this session's start did
+// not arrive while nobody else uses the name, so a prompt or the end of a
+// turn does what the start does: no file, or a file in ending, another
+// session's or this session's own (a resume whose start did not arrive).
+// Any other file of another session, its client process gone included, and
+// a file that cannot be read, are left to a start: a gone process proves
+// nothing about a holder that resumed under a new one and has not yet
+// written it (return 4 of #504).
+func startsLater(f *claimFile, err error) bool {
+	switch {
+	case err != nil:
+		return false
+	case f == nil:
+		return true
+	}
+	return f.State == stateEnding
 }
 
 // claim sends the claim of f's session and records its outcome in the
 // claim file. It returns the line to give, once per session for each.
-func (c *Channel) claim(ctx context.Context, t *target, f *claimFile, quiet bool) string {
+func (c *Channel) claim(ctx context.Context, t *target, f *claimFile, r *pointRun) {
 	if p := t.hubProblem(); p != "" {
-		return c.lose(t, f, p, quiet)
+		c.lose(t, f, p, r)
+		return
 	}
 	key, err := msgstore.ReadHubKey(t.b.KeyFile, t.b.Name, t.b.Base)
 	if err != nil {
-		return c.lose(t, f, "key_file", quiet)
+		c.lose(t, f, "key_file", r)
+		return
 	}
 	takeOver := false
 	if len(f.TakeOverFrom) > 0 {
 		a := c.call(ctx, t, http.MethodGet, hubPath(t.b.Name, ""), nil)
 		switch {
 		case a.none:
-			return "" // still wanted: the next point reads the holder again
+			return // still wanted: the next point reads the holder again
 		case a.old:
-			return c.noChannel(t, f, quiet)
+			c.noChannel(t, f, r)
+			return
 		case a.code != "":
-			return c.lose(t, f, a.code, quiet)
+			c.lose(t, f, a.code, r)
+			return
 		}
 		var n msgstore.Name
 		if json.Unmarshal(a.body, &n) != nil {
-			return ""
+			return
 		}
 		takeOver = n.Holder != "" && slices.Contains(f.TakeOverFrom, n.Holder)
 		if !takeOver {
@@ -460,47 +502,44 @@ func (c *Channel) claim(ctx context.Context, t *target, f *claimFile, quiet bool
 	switch {
 	case a.none:
 		writeClaim(t.claim, f)
-		return ""
+		return
 	case a.old:
-		return c.noChannel(t, f, quiet)
+		c.noChannel(t, f, r)
+		return
 	case a.code != "":
-		return c.lose(t, f, a.code, quiet)
+		c.lose(t, f, a.code, r)
+		return
 	}
 	var n msgstore.Name
 	if json.Unmarshal(a.body, &n) != nil || !strings.HasPrefix(n.Handle, msgstore.HandlePrefix) {
-		return "" // an answer without a handle is no answer: still wanted
+		return // an answer without a handle is no answer: still wanted
 	}
 	f.State, f.Handle, f.TakeOverFrom, f.Lost = stateHeld, n.Handle, nil, ""
 	if err := writeClaim(t.claim, f); err != nil {
 		c.log.Warn("hub claim file not written", "name", t.addr())
-		return ""
+		return
 	}
 	c.log.Info("hub name claimed", "name", t.addr(), "taken_over", takeOver)
-	return ""
 }
 
 // lose records a claim the hub refused (or one that cannot be sent) and
-// gives its line once; at a quiet point the line waits for the next
-// prompt. The take-over list stays: the refusal settles none of it.
-func (c *Channel) lose(t *target, f *claimFile, code string, quiet bool) string {
+// gives its line once; where the point does not show it, or it does not
+// fit, the line waits in the file for a later point (later). The take-over
+// list stays: the refusal settles none of it.
+func (c *Channel) lose(t *target, f *claimFile, code string, r *pointRun) {
 	f.State, f.Handle, f.Lost = stateLost, "", code
-	line := ""
-	if !quiet && !f.said(code) {
-		f.Said = append(f.Said, code)
-		line = lineFor(code, t.addr())
-	}
+	r.say(f, code, t.addr())
 	c.log.Info("hub name not claimed", "name", t.addr(), "code", safeCode(code))
 	if err := writeClaim(t.claim, f); err != nil {
 		c.log.Warn("hub claim file not written", "name", t.addr())
 	}
-	return line
 }
 
 // noChannel records a hub of a release without the hub channel: the
 // session's later points call it no more. The line is given once.
-func (c *Channel) noChannel(t *target, f *claimFile, quiet bool) string {
+func (c *Channel) noChannel(t *target, f *claimFile, r *pointRun) {
 	f.NoChannelAt = time.Now().UTC().Format(time.RFC3339)
-	return c.lose(t, f, "no_channel", quiet)
+	c.lose(t, f, "no_channel", r)
 }
 
 // releasedCode is the code end gives a release the hub granted, for
@@ -545,6 +584,13 @@ func proves(call, code string) bool {
 func (c *Channel) end(ctx context.Context, t *target, session string) {
 	f, err := readClaim(t.claim)
 	if err != nil || f == nil || f.Session != session {
+		return
+	}
+	if f.Fetch.pending() {
+		// A release would end the claim the pending fetch was made under,
+		// and with it the fetch's repeat: the next start repeats it.
+		f.State = stateEnding
+		writeClaim(t.claim, f)
 		return
 	}
 	settled := len(f.TakeOverFrom) == 0

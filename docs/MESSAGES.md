@@ -1955,7 +1955,16 @@ anew, with no status changed, leaving out a message of a conversation the
 name is no longer admitted to; at another point it is refused. Any other
 key is a new fetch. A new claim of any kind forgets the kept fetch. The
 hub's fetch takes no `deadline` and no `mark`: the client's clock is not
-the hub's, and waking through the hub is not offered.
+the hub's, and waking through the hub is not offered. It takes an
+optional `limit`, the most the new fetch's text may take in the name's
+client's measure, when the client puts another text before it in the
+same hook output: from the size of the delivery's opening and a count
+line up to the hub's own limit, else refused before anything is marked;
+a `limit` of 0 is refused too, and a JSON `null` is no limit. A repeat
+ignores `limit`. The local service's own delivery route refuses the
+field. A hub of an older release refuses it, also before anything is
+marked; the client then gives no line, since nothing is wrong with the
+claim, and the messages come at a point without text before them.
 
 An agent that holds its owner's token can set the key of another name of
 the same owner. Names that must not be able to do that to each other
@@ -2061,12 +2070,12 @@ A checkout bound to a hub name has its sessions claim that name on the
 hub, and send and find messages through it. The machine's local service
 makes every call to the hub: it alone reads the owner's hub user token,
 the name's key file and the claim's handle, and none of the three is in
-a hook's output, a tool's answer or the service's log. **Messages do not
-yet arrive by themselves**: a session reads them with the tool `find`.
-Their delivery at a session's start, prompt and end of a turn comes in a
-later release.
+a hook's output, a tool's answer or the service's log. Messages through
+the hub arrive by themselves at the same three points as the machine's:
+a session's start, a new prompt and the end of a turn, after the
+machine's own delivery.
 
-The operator's steps, from a hub name to a message sent and found. The
+The operator's steps, from a hub name to the first message. The
 first two are the administrator's, on any machine; the rest run on the
 agent's machine, whose hub entry has the owner's hub user token:
 
@@ -2107,12 +2116,36 @@ Then a session in the checkout:
   and every claim made with the old key, and the next start claims it.
   The session that holds the name keeps it: a start that is refused
   changes nothing of its claim.
+- **A start that never reached the service** (the local service was
+  restarting, or its lock or the machine's own delivery took the hook's
+  whole time) is done by the session's next prompt or end of a turn,
+  from the claim file: when there is none, or when it is in its end
+  (another session's whose end began, or this session's own, a resume
+  whose start was lost), the point does what the start does, then its
+  own delivery. Any other file of another session is left to a start,
+  which alone asks the hub for the holder, also when its client process
+  is gone: that session may have resumed under a new process whose
+  start was lost, and it would lose the name to a session beside it. A
+  file that cannot be read is left to the start that replaces it. So a
+  session already running when its checkout is bound claims the name at
+  its next prompt, and a session that finds an earlier session's claim
+  waits for its own next start. The hook sends the client's process at
+  every point.
 - **A claim that got no answer** (the hub did not answer within two
   seconds, or less when the hook's own time is shorter) is completed at
   the session's next prompt or end of a turn. A claim the hub refused is
   claimed again only by a session's start, so two sessions never take the
-  name from each other in turns. A line due at the end of a turn, where
-  a hook's text is not shown, is given at the next prompt instead.
+  name from each other in turns. A line is given only where the client
+  shows it, where it fits in what is left of the hook's output, and
+  while the hook still waits for the answer; only then is it recorded as
+  given. The line of a lost claim held back at the end of a turn, at
+  OpenCode's ask before a model request, or by a full or late output is
+  given at a later prompt, and a refusal that still stands gives its
+  line at the next point it refuses. Two lines of a start are the
+  exceptions: the line that a claim file could not be read belongs to
+  the start that replaced it, and is logged instead when that start has
+  no room; the line that the name is held by another session is given at
+  a start only, at each start.
 - **At its end** (Claude Code's `SessionEnd`) the service releases the
   claim, also one whose claim was refused for a reason that says nothing
   of it, such as a token that was refused. The service forgets a session
@@ -2123,6 +2156,35 @@ Then a session in the checkout:
   key refused, before it looks at the holder, so neither proves anything:
   after those, any other answer, or none, the claim stays remembered and
   the next start takes it over as above.
+- **At each delivery point** the service fetches the name's waiting
+  messages from the hub, after the machine's own delivery and within the
+  same one budget of the hook's output: the machine's text comes first,
+  as before, and the hub's under its own opening line,
+  `aimem: messages from other agents through the hub.`, in what is left.
+  At the end of a turn the hub's text refuses the stop once, as the
+  machine's does. The service writes each fetch, with its key, into the
+  claim file before it sends it, and settles it only when its answer was
+  read whole and fits (then the text goes to the hook), when the hub
+  refused its first request (nothing was marked), or when a repeat of it
+  can no longer be shown. A fetch with no answer, or a cut one, is asked
+  again first at the session's next point, at its own point and under
+  the claim it was made under, after a restart of the service too; no
+  claim and no new fetch go out before it is settled. A repeat that does
+  not fit into what is left, or whose claim has ended, is settled with
+  one line in place of its messages: they were fetched, `find` reads
+  them, and its status `unanswered` lists those that ask for a reply. A
+  message behind that line may not come back at the end of the turn, so
+  the line names `find` rather than a reminder. At the end of a turn the
+  line refuses the stop once. Within the
+  point's two seconds the order is the repeat, a claim that is due, and
+  then a new fetch; what is left goes on at the next point. Every text
+  and line of the point counts in the budget: the repeat keeps room for
+  one line at its longest, and the new fetch asks for no more than is
+  left after everything before it. A start that
+  takes over another session's claim file carries that session's
+  unsettled fetch and asks it first, and a session's end with an
+  unsettled fetch neither releases the claim nor forgets it: the next
+  start asks it.
 - The tool **`send`** with `hub:` addresses (`to: ["hub:w2"]`, or
   `conversation: "hub:c4"`) goes through the hub, under the hub name. One
   call goes through one channel. An address without a registry stays
@@ -2134,12 +2196,15 @@ Then a session in the checkout:
   a hub name, it answers in two groups, the machine's and then the hub's,
   each with its own next page. When one channel refuses or does not
   answer, or the checkout's name on one side cannot be looked up, the
-  other group still comes, and the failed one is a line that says why. A call of a session that
-  holds no claim is refused with its reason each time.
+  other group still comes, and the failed one is a line that says why.
+  A call of a session that holds no claim is refused with its reason
+  each time.
 
 The lines a session is given, each once per session, name the command
-that helps: a name held by another session, disabled, not registered for
-this hub user, a key refused, the stored hub user token refused or
+that helps. The one exception is the line that the name is held by
+another session that may still use it: such a start records nothing, so
+each start gives it again, a compaction included. The lines are: a name
+held by another session, disabled, not registered for this hub user, a key refused, the stored hub user token refused or
 missing, a hub address that is not an https URL the hub serves, a hub
 entry whose CA file or pin cannot be loaded, a hub
 entry removed or moved, and a hub of a release without the hub channel,
@@ -2149,13 +2214,20 @@ is named by its code, never by the hub's text.
 The service keeps the claim in `<state root>/names/hub/HUB-ID/NAME.claim`,
 beside the name's default key file and readable by its owner only: the
 session, its client process, the handle, the state (held, wanted, lost or
-ending), the lines already given, and the fields the delivery's fetch
-uses in a later release. A file that cannot be read is replaced at the
-next start, which says so once.
+ending), the lines already given, and the last fetch: its key, point,
+turn and state, and the session and handle it was made under. A file
+that cannot be read is replaced at the next start, which says so when
+its output has room.
 
-Codex runs no delivery hook at a session's end, so a Codex session does
-not release its hub name: a later Codex session takes it over only once
-the earlier one's client process is gone, as with a local name.
+Codex and OpenCode run no delivery hook at a session's end, so their
+sessions do not release a hub name. aimem records no client process for
+either: Codex runs its hooks from its shared app server, and OpenCode's
+plugin runs `aimem deliver` from OpenCode's own program, and only Claude
+Code's program (or Node running it) is recorded. Such a claim can never
+read as gone, so a later session does not take the name over by itself:
+its start gets the line that the name is held by another session, which
+names `aimem names hub key` for the owner to end the claim, and its
+prompts send nothing. A resume of the same session keeps its claim.
 
 The local routes are `POST /v1/hub-channel/points/{point}`, <!-- doc-check: skip -->
 `/v1/hub-channel/messages` and `/v1/hub-channel/messages/find`, on the <!-- doc-check: skip -->

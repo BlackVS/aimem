@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // hubPair is a hub store with a and b claimed by "hs-a" and "hs-b", a's
@@ -421,6 +422,47 @@ func TestHubFetchKey(t *testing.T) {
 			}
 		}
 	}
+
+	t.Run("limit: a new fetch within it, a repeat ignores it, a bad one refused", func(t *testing.T) {
+		again(t)
+		var first Message
+		for i := range 3 {
+			m := send(SendRequest{Conversation: "hub:c1", To: []string{"b"}, Subject: fmt.Sprintf("lim-%d", i), Text: strings.Repeat("words ", 300)})
+			if i == 0 {
+				first = m
+			}
+		}
+		low := MinDeliveryLimit(HubReg, "b", DeliverRequest{Point: PointPrompt}, "claude-code")
+		for _, bad := range []int{0, -1, low - 1, DeliveryLimit + 1} {
+			_, err := s.HubDeliver("b", sess, h["b"], hubOwner, DeliverRequest{Point: PointPrompt, Limit: &bad}, "lim-bad")
+			if refusalKind(err) != "invalid" || !strings.Contains(err.Error(), "limit is from") {
+				t.Fatalf("limit %d: %v", bad, err)
+			}
+		}
+		if keptKey(t, s, "b") == "lim-bad" || recipientStatus(t, s, 1, first.Seq, "b") != "accepted" {
+			t.Fatal("a refused limit marked or kept something")
+		}
+		limit := low + 2000
+		d, err := s.HubDeliver("b", sess, h["b"], hubOwner, DeliverRequest{Point: PointPrompt, Limit: &limit}, "lim-1")
+		if err != nil || d.Text == "" || utf8.RuneCountInString(d.Text) > limit || len(d.Counted) == 0 {
+			t.Fatalf("a fetch within its limit: %d runes of %d, %v, counted %v", utf8.RuneCountInString(d.Text), limit, err, d.Counted)
+		}
+		// The repeat ignores limit, whatever its value.
+		under, zero := low-1, 0
+		r, err := s.HubDeliver("b", sess, h["b"], hubOwner, DeliverRequest{Point: PointPrompt, Limit: &under}, "lim-1")
+		if err != nil || withoutStatuses(r.Text) != withoutStatuses(d.Text) {
+			t.Fatalf("a repeat with another limit: %v\n%s\n---\n%s", err, d.Text, r.Text)
+		}
+		if r, err := s.HubDeliver("b", sess, h["b"], hubOwner, DeliverRequest{Point: PointPrompt, Limit: &zero}, "lim-1"); err != nil || withoutStatuses(r.Text) != withoutStatuses(d.Text) {
+			t.Fatalf("a repeat with limit 0: %v", err)
+		}
+		// The local route takes no limit.
+		for _, l := range []int{limit, 0} {
+			if _, err := s.Deliver("b", sess, DeliverRequest{Point: PointPrompt, Limit: &l}); refusalKind(err) != "invalid" {
+				t.Fatalf("a local delivery with limit %d: %v", l, err)
+			}
+		}
+	})
 
 	t.Run("the same key: the same messages, marked once", func(t *testing.T) {
 		again(t)
