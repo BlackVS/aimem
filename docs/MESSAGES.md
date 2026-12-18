@@ -382,6 +382,8 @@ sends, measured on codex-cli 0.171.0 and on the desktop app's
 | It still runs | none | refused: the name is held by another session |
 | `codex exec` or `codex exec resume` ends by itself (measured on 0.171.0; 0.178.0-alpha.5's `exec` needs a signed-in Codex) | yes | claims the name |
 | A thread is archived in the app server | yes, for that thread | claims the name |
+| The interactive `codex` ends with `/quit`, its threads run in Codex's shared app-server daemon (as on the install measured, codex-cli 0.172.0, whose first interactive start began the daemon) | yes, about a minute after `/quit` | refused until then; after it, claims the name |
+| The interactive `codex --no-daemon` ends with `/quit` (measured on 0.172.0) | yes, within seconds | claims the name |
 | The app server exits cleanly (its stdin closes) | yes, for every thread it has loaded, an unsubscribed one included | claims the name |
 | A thread is unsubscribed, or a chat is closed without being archived | none | refused until a person frees the name |
 | Codex is killed (the process, or the machine) | none | refused until a person frees the name |
@@ -389,9 +391,15 @@ sends, measured on codex-cli 0.171.0 and on the desktop app's
 | The local service does not answer the hook | yes, but lost | refused until a person frees the name |
 | The hub does not answer the hub's release | yes | the claim file stays `ending`; the next start takes the name once the hub answers |
 
-What the desktop app sends when a person closes or deletes a chat in its
-window or quits the app, and what the interactive `codex` command sends at
-its exit, was not measured: each needs a signed-in Codex.
+After `/quit` in the interactive `codex`, the daemon keeps the thread for
+about a minute before it ends it (61 seconds, measured twice on codex-cli
+0.172.0 with a hub name; at once with `--no-daemon`). A session started in
+the same checkout within that minute gets the line that the name is held.
+For a hub name it takes the name at its next prompt after the release; for
+a local name only at its next start. Not measured: a killed interactive
+`codex`, the daemon's `stop` or `restart` with threads loaded, and what the
+desktop app sends when a person closes or deletes a chat in its window or
+quits the app.
 
 The command that frees a held name, run in the checkout:
 
