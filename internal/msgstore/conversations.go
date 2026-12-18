@@ -592,11 +592,13 @@ func (s *Store) send(from string, h holder, req SendRequest) (Message, error) {
 		for _, n := range names {
 			r := rcpt{name: n, status: "accepted"}
 			nm, err := s.get(tx, n)
-			if err == nil && s.registry == RegistryHub && nm.Owner != fromOwner && nm.Owner != ownerOfConv {
+			if err == nil && s.registry == RegistryHub && nm.Owner != fromOwner && (nm.Owner != ownerOfConv || !slices.Contains(current, n)) {
 				// On the hub a name of another owner is one that is not
 				// registered, unless its owner gave the sender the right to
-				// write to it (H4). A reply to the conversation's owner
-				// needs none: the conversation's owner opened it.
+				// write to it (H4). A reply to a participant of the
+				// conversation's owner needs none: that owner opened it. A
+				// name of that owner outside the conversation answers as one
+				// never registered, so a replier learns of no other name.
 				var ok bool
 				if ok, err = hasRight(tx, n, from); err == nil && !ok {
 					err = refuse("not_found", "no name %s is registered", n)
@@ -1259,8 +1261,8 @@ func (s *Store) read(fn func(tx *sql.Tx) error) error {
 // hubAdmitRule is the administrator's admit of nm to a hub conversation
 // (H4): a name of the conversation's owner is admitted as before; a name
 // of another owner needs that owner's right to the conversation's creator,
-// and a conversation holds the names of at most two hub users, counted
-// over the owner and the names admitted now.
+// and a conversation holds the names of at most two hub users over its
+// life, counted over its owner and every name ever admitted to it.
 func (s *Store) hubAdmitRule(tx *sql.Tx, num int64, addr string, nm Name) error {
 	owner, err := convOwner(tx, s.reg, num)
 	if err != nil {
@@ -1269,17 +1271,23 @@ func (s *Store) hubAdmitRule(tx *sql.Tx, num int64, addr string, nm Name) error 
 	if nm.Owner == owner {
 		return nil
 	}
+	// Over the conversation's life: the owner of every name ever
+	// admitted, a removed one included, since what it wrote stays.
 	owners := map[string]bool{owner: true}
-	current, err := participants(tx, num)
+	rows, err := tx.Query(`SELECT DISTINCT n.owner FROM admissions a JOIN names n ON n.name = a.name AND n.registry = ? WHERE a.conv = ?`, string(s.registry), num)
 	if err != nil {
 		return err
 	}
-	for _, p := range current {
-		pn, err := s.get(tx, p)
-		if err != nil {
+	defer rows.Close()
+	for rows.Next() {
+		var o string
+		if err := rows.Scan(&o); err != nil {
 			return err
 		}
-		owners[pn.Owner] = true
+		owners[o] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
 	}
 	if !owners[nm.Owner] && len(owners) >= 2 {
 		return refuse("invalid", "a hub conversation's names belong to at most two hub users, and %s would add a third to %s", s.reg.Name(nm.Name), addr)

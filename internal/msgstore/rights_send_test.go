@@ -298,16 +298,85 @@ func TestAdmitRule(t *testing.T) {
 	if _, err := s.HubAdmit("hub:c1", "z", false, hubAdmin); err == nil || err.Error() != "a hub conversation's names belong to at most two hub users, and hub:z would add a third to hub:c1" {
 		t.Fatalf("a third hub user: %v", err)
 	}
-	// With x removed the conversation holds one hub user again, and z,
-	// under its right, may come in.
+	// Over the conversation's life (found by the architect's break-it, F2):
+	// with x removed, what x wrote stays, so z of a third hub user is
+	// refused still, with history and without; x comes back under its right.
 	if _, err := s.HubRemove("hub:c1", "x", hubAdmin); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.HubAdmit("hub:c1", "z", false, hubAdmin); err != nil {
-		t.Fatalf("z after x's removal: %v", err)
+	for _, history := range []bool{true, false} {
+		if _, err := s.HubAdmit("hub:c1", "z", history, hubAdmin); err == nil || !strings.Contains(err.Error(), "would add a third") {
+			t.Fatalf("z after x's removal (history %v): %v", history, err)
+		}
 	}
-	if _, err := s.HubAdmit("hub:c1", "x", false, hubAdmin); err == nil || !strings.Contains(err.Error(), "would add a third") {
-		t.Fatalf("x back beside z: %v", err)
+	if _, err := s.HubAdmit("hub:c1", "x", false, hubAdmin); err != nil {
+		t.Fatalf("x back under its right: %v", err)
+	}
+}
+
+// F2 of the architect's break-it: a third hub user never reads another
+// owner's text through a remove and an admit with history.
+func TestThirdOwnerNeverReadsTheSecond(t *testing.T) {
+	s, h := hubOwners(t)
+	if _, err := s.HubRegister("z", "codex", "a third owner's agent", hubThird.UserID, hubAdmin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.HubAllow("x", "a", hubOther); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.HubAllow("z", "a", hubThird); err != nil {
+		t.Fatal(err)
+	}
+	m, err := sendToX(s, h, "open")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.HubSend("x", "hs-x", h["x"], hubOther, SendRequest{Conversation: m.Conversation, ReplyTo: m.Seq, Subject: "re", Text: "SECRET-OF-X", IdempotencyKey: "r"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.HubRemove(m.Conversation, "x", hubAdmin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.HubAdmit(m.Conversation, "z", true, hubAdmin); err == nil || !strings.Contains(err.Error(), "would add a third") {
+		t.Fatalf("z with history: %v", err)
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM admissions WHERE name = 'z'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("z has %d admission rows (%v)", n, err)
+	}
+}
+
+// F1 of the architect's break-it: a replier learns of no name of the
+// opener's owner outside the conversation. To b (registered, not a
+// participant) the replier gets the bytes of a name never registered,
+// alone and beside a reachable recipient.
+func TestReplierLearnsNoOtherName(t *testing.T) {
+	s, h := hubOwners(t)
+	if _, err := s.HubAllow("x", "a", hubOther); err != nil {
+		t.Fatal(err)
+	}
+	m, err := sendToX(s, h, "open")
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(key string, to ...string) (Message, error) {
+		return s.HubSend("x", "hs-x", h["x"], hubOther, SendRequest{Conversation: m.Conversation, To: to, Subject: "s", Text: "t", IdempotencyKey: key})
+	}
+	_, alone := send("b", "b")
+	_, never := send("nobody", "nobody")
+	if alone == nil || never == nil || alone.Error() != strings.ReplaceAll(never.Error(), "nobody", "b") {
+		t.Fatalf("alone:\n%v\n%v", alone, never)
+	}
+	mb, err := send("ab", "a", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mn, err := send("an", "a", "nobody")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mb.Recipients[1].Reason != strings.ReplaceAll(mn.Recipients[1].Reason, "nobody", "b") || mb.Recipients[1].Status != mn.Recipients[1].Status {
+		t.Fatalf("beside a: %+v / %+v", mb.Recipients, mn.Recipients)
 	}
 }
 

@@ -24,9 +24,10 @@ currently 29); a binary refuses a database newer than it understands.
   inside a conversation the other side opened without a right of its own.
   Without one, another owner's name still answers as a name that is not
   registered, byte for byte. A hub conversation holds the names of at
-  most two hub users: a new conversation of three is refused whole, and
-  the administrator admits another owner's name only under its owner's
-  right to the conversation's creator and never as a third. The hub's
+  most two hub users over its life: a new conversation of three is
+  refused whole, and the administrator admits another owner's name only
+  under its owner's right to the conversation's creator and never as a
+  third, also after a removal. The hub's
   administrator lists and withdraws rights but does not give one. A right
   is kept by the names it joins: it may name a sender that is not
   registered yet, and it stays when an owner is removed. The tool `find`

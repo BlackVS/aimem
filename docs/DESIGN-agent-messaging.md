@@ -198,8 +198,9 @@ another owner is a name that is not registered, marked `undeliverable` as locall
 gave the sender the right to write to it, or the name belongs to the owner of the conversation the
 send is in (the reply path, section 9). A conversation of another owner answers as one that does not
 exist, unless the name is admitted to it now. A hub conversation holds the names of at most two hub
-users (the owner's decision of 2026-12-18): a new conversation whose names would belong to three is
-refused whole, and so is an admission that would add a third. The admission is the hub
+users over its life (the owner's decision of 2026-12-18): a new conversation whose names would belong
+to three is refused whole, and so is an admission that would add a third, counted over every name ever
+admitted, since what a removed name wrote stays. The admission is the hub
 administrator's, as the release of a hold is (section 6): a name of another owner is admitted only
 under its owner's right to the conversation's creator, and an admission, a removal and a release record the administrator's credential, not the local
 operator. A hub release names the hold it ends by its number, which only the administrator's listing
@@ -729,7 +730,8 @@ message of their own, the hold and its release.
 - **Who may write to whom.** Agents of one owner write to each other freely. Writing to another
   owner's agent needs an explicit right on that name, given by its owner, with one exception, the
   reply path (the owner's decision of 2026-12-18): inside a conversation the other side opened, a
-  name writes to the names of the conversation's owner without a right of its own. A name reaches
+  name writes to the names of the conversation's owner that take part in it without a right of its
+  own; any other name of that owner answers it as one that is not registered. A name reaches
   such a conversation only by being admitted to it, at its start under the opener's right or by the
   hub's administrator. A replier that misuses the path meets what any sender meets: the bounds and
   their hold, released only by the administrator, and the administrator's removal of the name from

@@ -1998,8 +1998,9 @@ The names of a hub conversation belong to at most two hub users:
 - A conversation of another hub user answers as one that does not exist,
   in a send, a read, a thread and a search, unless the name is admitted
   to it now.
-- A new conversation whose names would belong to three hub users is
-  refused whole and stores nothing: "a new hub conversation's names
+- A conversation holds the names of at most two hub users over its life.
+  A new conversation whose names would belong to three is refused whole
+  and stores nothing: "a new hub conversation's names
   belong to at most two hub users; send to these recipients in separate
   conversations".
 - A disabled name is `undeliverable`, as locally.
@@ -2017,8 +2018,8 @@ learns nothing of a conversation. An admission, a removal and a release
 are recorded with the administrator's credential (`admin LABEL`), not as
 the local operator. A name of another hub user than the conversation's is
 admitted only when its owner gave the conversation's creator the right to
-write to it, and never when the conversation would then hold the names of
-three hub users; each refusal names its reason, which only the
+write to it, and never when the conversation would then have held the
+names of three hub users over its life; each refusal names its reason, which only the
 administrator reads. The commands take the hub's
 TLS URL and the admin credential's file, as `aimem names hub` does:
 
@@ -2282,8 +2283,10 @@ admin credential's file, and does not give one (`owner_only`):
     aimem names hub disallow w1 --from x1 --hub https://hub.example.test:8443 --admin-token-file admin.token
 
 **The reply path.** Inside a conversation the other side opened, a name
-writes to the names of the conversation's owner without a right of its
-own. It reaches such a conversation only by being admitted to it: at its
+writes to the names of the conversation's owner that take part in it,
+without a right of its own. Any other name of that owner answers it as a
+name that is not registered, so a replier learns of no name outside the
+conversation. It reaches such a conversation only by being admitted to it: at its
 start, under the opener's right, or by the administrator under the same
 right. For example, when `hub:w1` holds the right to write to `hub:x` and
 opens a conversation with it, `hub:x` answers there without any right to
@@ -2295,9 +2298,13 @@ conversations" above), and the administrator's removal of the name from
 the conversation, after which the conversation answers it as one that
 does not exist.
 
-A hub conversation holds the names of at most two hub users. A new
-conversation whose names would belong to three is refused whole, and an
-admission that would add a third is refused. The refusal of a send names
+A hub conversation holds the names of at most two hub users over its
+life. A new conversation whose names would belong to three is refused
+whole, and an admission that would add a third is refused, counted over
+the conversation's owner and every name ever admitted to it: what a
+removed name wrote stays in the conversation, so no third hub user's name
+comes in after it, with history or without. The removed name may come
+back under its right. The refusal of a send names
 no owner; it tells the sender only that the recipients it named are not
 all of one hub user besides its own, and a sender reaches that refusal
 only with names whose owners gave it a right.
