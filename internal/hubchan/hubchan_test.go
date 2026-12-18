@@ -36,6 +36,9 @@ type reply struct {
 	body   string
 	// hang holds the answer until the request's context ends.
 	hang bool
+	// drop closes the connection after the request arrived, without an
+	// answer: no answer, without waiting on any clock.
+	drop bool
 }
 
 // fakeHub answers each hub route with what a test sets, and records the
@@ -100,6 +103,13 @@ func (h *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.mu.Unlock()
 	if arrived != nil {
 		arrived(route)
+	}
+	if rep.drop {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			conn.Close()
+		}
+		return
 	}
 	if rep.hang {
 		// The body is read above, so the server sees the client go.
@@ -657,7 +667,9 @@ func TestPointBound(t *testing.T) {
 	if d, ok := ctx.Deadline(); !ok || time.Until(d) > PointBound {
 		t.Fatalf("no deadline within the bound: %v", d)
 	}
-	early := time.Now().Add(100 * time.Millisecond)
+	// A deadline already past is earlier than any bound, however long
+	// the run took to get here.
+	early := time.Now().Add(-time.Second)
 	ctx2, cancel2 := boundFor(early, PointBound)
 	defer cancel2()
 	if d, _ := ctx2.Deadline(); !d.Equal(early) {
