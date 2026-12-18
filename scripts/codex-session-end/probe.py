@@ -16,11 +16,13 @@ turn early but still runs the lifecycle hooks.
                                   archive, unsubscribe, close, kill,
                                   archive-resume, close-resume
 
-CODEX is the path of the codex binary to probe. The scratch home and the
-log are made under the directory given by PROBE_DIR (default: a new
-temporary directory), which is kept for reading afterwards.
+CODEX is the path of the codex binary to probe. Each run makes a new
+directory of its own, under PROBE_DIR when that is set and else under the
+system's temporary directory, and puts the scratch home, the checkout and
+the log inside it. It removes nothing, and the directory is kept for
+reading afterwards.
 """
-import json, os, shutil, subprocess, sys, tempfile, threading, time
+import json, os, subprocess, sys, tempfile, threading, time
 
 EVENTS = ["SessionStart", "SessionEnd", "Stop", "SubagentStart", "SubagentStop", "UserPromptSubmit",
           "PreToolUse", "PostToolUse", "PreCompact", "PostCompact", "PermissionRequest", "Interrupt"]
@@ -92,11 +94,10 @@ def hook(log):
 
 
 def setup():
-    base = os.environ.get("PROBE_DIR") or tempfile.mkdtemp(prefix="codex-session-end-")
+    base = os.path.abspath(tempfile.mkdtemp(prefix="codex-session-end-", dir=os.environ.get("PROBE_DIR") or None))
     home, chk, log = os.path.join(base, "codex-home"), os.path.join(base, "checkout"), os.path.join(base, "hooks.log")
-    shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
-    os.makedirs(chk, exist_ok=True)
+    os.makedirs(chk)
     subprocess.run(["git", "init", "-q", chk])
     me = os.path.abspath(__file__).replace("\\", "/")
     parts = [sys.executable.replace("\\", "/"), me, "hook", log.replace("\\", "/")]
@@ -179,6 +180,16 @@ class Server:
             say(f"{method}: {json.dumps(r)[:200] if r else 'no reply'}")
         return r
 
+    def step(s, method, params, done):
+        # The line says what was done only when the call succeeded; after a
+        # failed call the hooks that follow measure nothing about it.
+        r = s.call(method, params)
+        if r is None or "error" in r:
+            say(f"{method} FAILED: the hooks below do not measure it")
+            return False
+        say(done)
+        return True
+
     def trust(s):
         # The scratch hooks are trusted the way the app trusts them: the
         # current hash of each, written into the scratch home's config.
@@ -210,18 +221,15 @@ def server_run(codex, env, chk, mode):
     for tid in ids:
         s.turn(tid)
     if mode in ("archive", "archive-resume"):
-        s.call("thread/archive", {"threadId": ids[0]})
-        time.sleep(4)
-        say("archived thread 0")
-        if mode == "archive-resume":
-            s.call("thread/unarchive", {"threadId": ids[0]})
-            s.call("thread/resume", {"threadId": ids[0]})
-            say("unarchived and resumed thread 0")
+        archived = s.step("thread/archive", {"threadId": ids[0]}, "archived thread 0")
+        if archived:
+            time.sleep(4)
+        if mode == "archive-resume" and archived and s.step("thread/unarchive", {"threadId": ids[0]}, "unarchived thread 0") \
+                and s.step("thread/resume", {"threadId": ids[0]}, "resumed thread 0"):
             s.turn(ids[0])
     if mode == "unsubscribe":
-        s.call("thread/unsubscribe", {"threadId": ids[0]})
-        time.sleep(4)
-        say("unsubscribed thread 0")
+        if s.step("thread/unsubscribe", {"threadId": ids[0]}, "unsubscribed thread 0"):
+            time.sleep(4)
     if mode == "kill":
         stop(s.p)
         s.p.wait(20)
@@ -230,9 +238,8 @@ def server_run(codex, env, chk, mode):
     s.close()
     if mode == "close-resume":
         s = Server(codex, env, chk)
-        s.call("thread/resume", {"threadId": ids[0]})
-        say("resumed thread 0 in a new server")
-        s.turn(ids[0])
+        if s.step("thread/resume", {"threadId": ids[0]}, "resumed thread 0 in a new server"):
+            s.turn(ids[0])
         s.close()
 
 

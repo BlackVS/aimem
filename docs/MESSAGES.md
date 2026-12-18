@@ -385,7 +385,7 @@ sends, measured on codex-cli 0.171.0 and on the desktop app's
 | The interactive `codex` ends with `/quit`, its threads run in Codex's shared app-server daemon (as on the install measured, codex-cli 0.172.0, whose first interactive start began the daemon) | yes, about a minute after `/quit` | refused until then; after it, claims the name |
 | The interactive `codex --no-daemon` ends with `/quit` (measured on 0.172.0) | yes, within seconds | claims the name |
 | The app server exits cleanly (its stdin closes) | yes, for every thread it has loaded, an unsubscribed one included | claims the name |
-| A thread is unsubscribed, or a chat is closed without being archived | none | refused until a person frees the name |
+| A thread is unsubscribed in the app server | none at the unsubscribe | refused until the app server exits cleanly (the row above) or a person frees the name |
 | Codex is killed (the process, or the machine) | none | refused until a person frees the name |
 | The `SessionEnd` entry is missing (an install older than this release) or not yet trusted: Codex runs a new entry only after a person trusts it | none | refused until a person frees the name |
 | The local service does not answer the hook | yes, but lost | refused until a person frees the name |
