@@ -45,9 +45,11 @@ func TestNamesHubRights(t *testing.T) {
 	if n := g.requests.Load() - before; n != 0 {
 		t.Fatalf("the administrator's allow sent %d requests", n)
 	}
-	out = g.adminOK(t, "disallow", "w1", "--from", "nobody")
-	if !strings.Contains(out, "hub:nobody may not write to hub:w1") {
-		t.Fatalf("disallow printed %q", out)
+	for _, from := range []string{"nobody", "hub:nobody"} {
+		out = g.adminOK(t, "disallow", "w1", "--from", from)
+		if !strings.Contains(out, "the right of hub:nobody to write to hub:w1 is withdrawn") || !strings.Contains(out, "hub:nobody still replies in a conversation hub:w1's owner opened with it") {
+			t.Fatalf("disallow --from %s printed %q", from, out)
+		}
 	}
 	g.ownerOK(t, "disallow", "w1", "--from", "nobody")
 

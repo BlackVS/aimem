@@ -478,12 +478,12 @@ func (s *Store) send(from string, h holder, req SendRequest) (Message, error) {
 			if stored != digest {
 				return refuse("exists", "the idempotency_key %q was used for another message by %s; a retry sends the same content, a new message takes a new key", req.IdempotencyKey, s.reg.Name(from))
 			}
-			// A retry reads the stored message: a name removed since is refused it,
-			// and a name added again reads only from its new admission, as any read.
-			if a, err := admissionOf(tx, conv, from); err != nil {
+			// A retry reads the stored message: a name removed since is refused it
+			// by the gate of any send (on the hub, a conversation of another
+			// owner answers as one that does not exist), and a name added again
+			// reads only from its new admission, as any read.
+			if _, a, err := openConversation(tx, s.reg, s.reg.Conv(conv), from); err != nil {
 				return err
-			} else if !a.admitted {
-				return refuse("not_admitted", "%s is not a participant of %s; %s", s.reg.Name(from), s.reg.Conv(conv), s.reg.addHint())
 			} else if seq < a.fromSeq {
 				return refuse("not_found", "no message %s for %s", s.reg.Msg(conv, seq), s.reg.Name(from))
 			}

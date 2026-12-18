@@ -165,6 +165,42 @@ func TestReplyGate(t *testing.T) {
 			t.Fatalf("a search without a conversation: %+v %v", th, err)
 		}
 	})
+	// The external review's blocker of return 1: a retry of a reply
+	// accepted before the removal, with the same key and content, answers
+	// as a conversation that does not exist, byte for byte.
+	t.Run("a retry of a reply accepted before the removal", func(t *testing.T) {
+		s, h := hubOwners(t)
+		if _, err := s.HubAllow("x", "a", hubOther); err != nil {
+			t.Fatal(err)
+		}
+		m, err := sendToX(s, h, "open")
+		if err != nil {
+			t.Fatal(err)
+		}
+		send := func(conv, key string) error {
+			_, err := s.HubSend("x", "hs-x", h["x"], hubOther, SendRequest{Conversation: conv, ReplyTo: 1, Subject: "re", Text: "the reply", IdempotencyKey: key})
+			return err
+		}
+		reply := func(conv string) error { return send(conv, "r1") }
+		if err := reply(m.Conversation); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.HubRemove(m.Conversation, "x", hubAdmin); err != nil {
+			t.Fatal(err)
+		}
+		got, want := reply(m.Conversation), send("hub:c99", "fresh")
+		if refusalKind(got) != "not_found" || want == nil || got.Error() != strings.ReplaceAll(want.Error(), "hub:c99", m.Conversation) {
+			t.Fatalf("the retry: %v; a conversation that does not exist: %v", got, want)
+		}
+		// Admitted again, the retry reads its message from the new
+		// admission only, as before H4.
+		if _, err := s.HubAdmit(m.Conversation, "x", false, hubAdmin); err != nil {
+			t.Fatal(err)
+		}
+		if err := reply(m.Conversation); refusalKind(err) != "not_found" || !strings.Contains(err.Error(), "no message") {
+			t.Fatalf("the retry after the admit: %v", err)
+		}
+	})
 	t.Run("never admitted", func(t *testing.T) {
 		s, h := hubOwners(t)
 		m, err := s.HubSend("a", "hs-a", h["a"], hubOwner, SendRequest{To: []string{"b", "x"}, Subject: "s", Text: "t", IdempotencyKey: "open"})

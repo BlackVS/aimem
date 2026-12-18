@@ -573,7 +573,8 @@ func (c *hubNamesClient) disallow(env namesEnv, name, sender string) error {
 	if err := c.hubCall(http.MethodDelete, hubNamePath(name, "/rights/"+url.PathEscape(sender)), nil, http.StatusOK, nil); err != nil {
 		return err
 	}
-	fmt.Fprintf(env.out, "%s may not write to %s; what was sent under the right stays\n", msgstore.HubReg.Name(sender), msgstore.HubReg.Name(name))
+	sender, name = msgstore.HubReg.Address(sender), msgstore.HubReg.Address(name)
+	fmt.Fprintf(env.out, "the right of %s to write to %s is withdrawn; what was sent under it stays, and %s still replies in a conversation %s's owner opened with it\n", sender, name, sender, name)
 	return nil
 }
 

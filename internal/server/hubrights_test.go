@@ -74,8 +74,14 @@ func TestHubRightsOverTLS(t *testing.T) {
 	if len(list.Rights) != 2 {
 		t.Fatalf("rights on w1: %+v", list.Rights)
 	}
-	for range 2 {
-		g.mustDo(t, "DELETE", "/v1/hub/names/w1/rights/x1", g.alice, "", 200)
+	// Both spellings of the names answer the same addresses (the external
+	// review of return 1: hub:x1 was shown as hub:hub:x1).
+	for _, path := range []string{"/v1/hub/names/w1/rights/x1", "/v1/hub/names/w1/rights/hub:x1"} {
+		var gone struct{ Name, Sender string }
+		json.Unmarshal(g.mustDo(t, "DELETE", path, g.alice, "", 200), &gone)
+		if gone.Name != "hub:w1" || gone.Sender != "hub:x1" {
+			t.Fatalf("DELETE %s answered %+v", path, gone)
+		}
 	}
 	json.Unmarshal(g.mustDo(t, "GET", "/v1/hub/rights", g.env, "", 200), &list)
 	if len(list.Rights) != 1 || list.Rights[0].Sender != "hub:nobody" {

@@ -2261,7 +2261,8 @@ their names takes one step: the recipient's owner gives the right.
 The commands take the configured hub and its hub user token, as `aimem
 names hub key` does. `allow` repeated keeps the first right and prints
 the same line. `disallow` ends the right for what is sent after it; what
-was sent under it stays. `rights` without a name lists the rights on all
+was sent under it stays, and the sender still replies in a conversation
+the name's owner opened with it (the reply path, below). `rights` without a name lists the rights on all
 of the user's names.
 
 A right is kept by names, not by who holds them:

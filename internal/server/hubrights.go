@@ -71,8 +71,9 @@ func (s *Server) disallowHubRight(w http.ResponseWriter, r *http.Request, by msg
 		s.nameError(w, err)
 		return
 	}
+	name, sender = msgstore.HubReg.Address(name), msgstore.HubReg.Address(sender)
 	s.log.Info("hub right withdrawn", "name", name, "sender", sender)
-	s.ok(w, map[string]any{"name": msgstore.HubReg.Name(name), "sender": msgstore.HubReg.Name(sender), "withdrawn": true})
+	s.ok(w, map[string]any{"name": name, "sender": sender, "withdrawn": true})
 }
 
 func (s *Server) listHubRights(w http.ResponseWriter, r *http.Request, by msgstore.HubActor) {

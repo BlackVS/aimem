@@ -236,6 +236,22 @@ func TestRightsReadFailureIsAnError(t *testing.T) {
 	}
 }
 
+// The directory with a live claim on a store whose rights cannot be read
+// is an error, never a shorter list (the external review of return 1: no
+// test reached it).
+func TestDirectoryReadFailureIsAnError(t *testing.T) {
+	s, h := hubOwners(t)
+	if d, err := s.HubDirectory("a", "hs-a", h["a"], hubOwner); err != nil || len(d) == 0 {
+		t.Fatalf("the directory before: %+v %v", d, err)
+	}
+	if _, err := s.db.Exec(`DROP TABLE rights`); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := s.HubDirectory("a", "hs-a", h["a"], hubOwner); err == nil {
+		t.Fatalf("a failed read answered %+v", d)
+	}
+}
+
 // The directory's own-owner part (A2 of comment 925): the other names of
 // the session's owner, each by its address, role and whether it is enabled,
 // and nothing of another owner's. Only the session that holds the name
