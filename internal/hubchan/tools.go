@@ -64,7 +64,7 @@ func (c *Channel) toolCall(checkout, session, path string, send bool, req any, o
 	}
 	f, rerr := readClaim(t.claim)
 	unlock()
-	if why := holds(t, f, rerr, session, c.startsLater(f, rerr, session)); why != nil {
+	if why := holds(t, f, rerr, session, startsLater(f, rerr)); why != nil {
 		return why
 	}
 	body := map[string]json.RawMessage{}

@@ -35,12 +35,13 @@ currently 29); a binary refuses a database newer than it understands.
   the stop once. A fetch whose answer was lost is asked again first at
   the next point, also after a restart, and a start whose ask never
   reached the service is done by the session's next prompt or end of a
-  turn, unless another live session uses the name. A message is marked
-  as shown only when it was handed to the hook in time; messages whose
-  lost answer no longer fits when asked again are named by one line that
-  points to `find`, whose status `unanswered` lists those that ask for a
-  reply. The hub's fetch takes an optional `limit` for the room left; a
-  hub of 0.25.0 refuses it before marking anything, and its
+  turn when the machine has no claim of the name, or only one whose
+  session's end began; any other claim waits for a start. A message is
+  marked as shown only when it was handed to the hook in time; messages
+  whose lost answer no longer fits when asked again are named by one line
+  that points to `find`, whose status `unanswered` lists those that ask
+  for a reply. The hub's fetch takes an optional `limit` for the room
+  left; a hub of 0.25.0 refuses it before marking anything, and its
   messages then come at a point where the machine has none to give. The
   journal's readers of Claude Code and OpenCode know the hub's opening
   line, so a stop it refuses does not start a turn.

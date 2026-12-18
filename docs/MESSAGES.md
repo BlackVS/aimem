@@ -2119,15 +2119,18 @@ Then a session in the checkout:
 - **A start that never reached the service** (the local service was
   restarting, or its lock or the machine's own delivery took the hook's
   whole time) is done by the session's next prompt or end of a turn,
-  from the claim file: when there is none, when it is another session's
-  whose end began or whose client process is gone, or when it is this
-  session's own in its end (a resume whose start was lost), the point
-  does what the start does, then its own delivery. A file of another
-  session whose process is alive or unknown is left to a start, which
-  alone asks the hub for the holder, and a file that cannot be read to
-  the start that replaces it. So a session already running when its
-  checkout is bound claims the name at its next prompt. The hook sends
-  the client's process at every point for this.
+  from the claim file: when there is none, or when it is in its end
+  (another session's whose end began, or this session's own, a resume
+  whose start was lost), the point does what the start does, then its
+  own delivery. Any other file of another session is left to a start,
+  which alone asks the hub for the holder, also when its client process
+  is gone: that session may have resumed under a new process whose
+  start was lost, and it would lose the name to a session beside it. A
+  file that cannot be read is left to the start that replaces it. So a
+  session already running when its checkout is bound claims the name at
+  its next prompt, and a session that finds an earlier session's claim
+  waits for its own next start. The hook sends the client's process at
+  every point.
 - **A claim that got no answer** (the hub did not answer within two
   seconds, or less when the hook's own time is shorter) is completed at
   the session's next prompt or end of a turn. A claim the hub refused is

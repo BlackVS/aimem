@@ -621,10 +621,10 @@ func TestNoLineAfterTheDeadline(t *testing.T) {
 
 // A start that never arrived is completed by the session's next prompt or
 // end of a turn (return 3 of #504), by the claim file: the point does what
-// the start does when no file is there, when another session's end began
-// or its process is gone, or when this session's own file is ending. A
-// file of a session whose process is alive or unknown, and a file that
-// cannot be read, are left to a start.
+// the start does when no file is there, or when the file is ending, another
+// session's or this session's own. Any other file of another session, its
+// process gone included (return 4), and a file that cannot be read, are
+// left to a start.
 func TestALaterPointDoesWhatTheStartDid(t *testing.T) {
 	other := func(state string, pid int64) *claimFile {
 		return &claimFile{Session: sessB, Process: claimProcess{PID: pid, Start: "s", Exe: "claude"}, Handle: handleB, State: state}
@@ -638,8 +638,8 @@ func TestALaterPointDoesWhatTheStartDid(t *testing.T) {
 	}{
 		{"none", nil, false, "", true},
 		{"another session, ending", other(stateEnding, 50), false, "", true},
-		{"another session, its process gone", other(stateHeld, 50), true, "", true},
-		{"another session lost, its process gone", other(stateLost, 50), true, "", true},
+		{"another session, its process gone", other(stateHeld, 50), true, "", false},
+		{"another session lost, its process gone", other(stateLost, 50), true, "", false},
 		{"this session, ending", &claimFile{Session: sessA, State: stateEnding, Said: []string{"x"}}, false, "", true},
 		{"another session alive, held", other(stateHeld, 51), false, "", false},
 		{"another session alive, wanted", other(stateWanted, 51), false, "", false},
@@ -683,7 +683,7 @@ func TestALaterPointDoesWhatTheStartDid(t *testing.T) {
 					t.Fatalf("no fetch after the claim: %+v", a)
 				}
 				// The take-over list names the earlier session whose end
-				// began or whose process is gone.
+				// began.
 				if row.file != nil && row.file.Session == sessB {
 					if b := w.hub.requests(routeClaim)[0].body; b["take_over"] != true {
 						t.Fatalf("no take-over of %s: %v", sessB, b)
@@ -704,4 +704,43 @@ func TestALaterPointDoesWhatTheStartDid(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A guest's prompt beside a holder's held file whose recorded process is
+// gone (return 4 of #504): the holder may have resumed under a new process
+// whose start was lost, so the guest leaves the file alone and sends
+// nothing to the hub, whether the holder prompts first or the guest does.
+func TestAGuestLeavesAHeldFileWithAGoneProcess(t *testing.T) {
+	for _, holderFirst := range []bool{true, false} {
+		t.Run(map[bool]string{true: "the holder prompts first", false: "the guest prompts first"}[holderFirst], func(t *testing.T) {
+			w := newWorld(t, "")
+			w.procs[50] = procid.Gone
+			held := &claimFile{Session: sessB, Process: claimProcess{PID: 50, Start: "s", Exe: "claude"}, Handle: handleB, State: stateHeld}
+			w.setFile(held)
+			w.hub.set(routeGet, holder(sessB))
+			w.hub.set(routeClaim, claimed(handleA))
+			w.hub.set(routeFetch, delivered(hubText, false))
+			guest := func() {
+				before := len(w.hub.all())
+				w.ask(msgstore.HubPointAsk{Session: sessA, PID: 88, Point: PointPrompt})
+				if n := len(w.hub.all()) - before; n != 0 {
+					t.Fatalf("the guest sent %d requests to the hub", n)
+				}
+				if f := w.file(); f.Session != sessB || f.State != stateHeld {
+					t.Fatalf("the guest changed the holder's file: %+v", f)
+				}
+			}
+			if !holderFirst {
+				guest()
+			}
+			a := w.ask(msgstore.HubPointAsk{Session: sessB, PID: 77, Point: PointPrompt})
+			if a.Text != hubText {
+				t.Fatalf("the holder's prompt: %+v", a)
+			}
+			guest()
+			if n := len(w.hub.requests(routeClaim)); n != 0 {
+				t.Fatalf("%d claims", n)
+			}
+		})
+	}
 }

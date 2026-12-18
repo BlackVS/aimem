@@ -427,7 +427,7 @@ func takeOverList(list []string, add, self string) []string {
 // output nobody reads (the end of a turn) gives no line and marks none said.
 func (c *Channel) later(ctx context.Context, t *target, r *pointRun) {
 	f, err := readClaim(t.claim)
-	if c.startsLater(f, err, r.ask.Session) {
+	if startsLater(f, err) {
 		// This session's start did not arrive, and nobody else uses the
 		// name: the point does what the start does (return 3 of #504).
 		c.start(ctx, t, r)
@@ -447,22 +447,20 @@ func (c *Channel) later(ctx context.Context, t *target, r *pointRun) {
 
 // startsLater reports a claim file that shows this session's start did
 // not arrive while nobody else uses the name, so a prompt or the end of a
-// turn does what the start does: no file; a file of another session whose
-// end began or whose client process is gone; this session's own file in
-// ending (a resume whose start did not arrive). A file of another session
-// whose process is alive or unknown, and a file that cannot be read, are
-// left to a start, which alone asks the hub for the holder or replaces the
-// file.
-func (c *Channel) startsLater(f *claimFile, err error, session string) bool {
+// turn does what the start does: no file, or a file in ending, another
+// session's or this session's own (a resume whose start did not arrive).
+// Any other file of another session, its client process gone included, and
+// a file that cannot be read, are left to a start: a gone process proves
+// nothing about a holder that resumed under a new one and has not yet
+// written it (return 4 of #504).
+func startsLater(f *claimFile, err error) bool {
 	switch {
 	case err != nil:
 		return false
 	case f == nil:
 		return true
-	case f.Session == session:
-		return f.State == stateEnding
 	}
-	return f.State == stateEnding || c.check(f.Process.proc()) == procid.Gone
+	return f.State == stateEnding
 }
 
 // claim sends the claim of f's session and records its outcome in the
