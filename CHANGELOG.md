@@ -22,9 +22,11 @@ currently 29); a binary refuses a database newer than it understands.
   ran at a Codex session's end, and every later session in the checkout
   was refused as held until a person took the name over. Only that event
   frees a name: aimem reads no Codex process, since the app server holds
-  every thread of the desktop app in one process. A killed Codex, an
-  unsubscribed thread and a chat closed without an archive leave the name
-  held, and the document names the command that frees it. A session that
+  every thread of the desktop app in one process. A killed Codex leaves
+  the name held until a person frees it, and an unsubscribed thread holds
+  it until the app server exits cleanly or a person frees it; the document
+  names the command that frees a held name, and lists what the desktop
+  app sends when a chat is closed as not measured. A session that
   is resumed gets its name back at its start, or the line that another
   session holds it.
 
