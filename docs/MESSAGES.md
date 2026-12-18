@@ -223,8 +223,9 @@ in the directory bound to that name, or give `--key-file`.
 A session **claims** its name at its start, with the key, for its client's
 session id. For Claude Code the delivery hook (below) claims the
 checkout's name at every session start, never with `--take-over`, and
-releases it at the session's end; the command is for a take-over and for
-other clients.
+releases it at the session's end; Codex's hooks do the same (see "Codex:
+the end of a session"). The command is for a take-over and for other
+clients.
 
 - Without the right key, the claim is refused.
 - One live session holds a name at a time. A claim while another session
@@ -358,6 +359,69 @@ claim gets this answer from `send` and `find`:
 ```
 error: this session does not act as local:NAME: the name NAME is not claimed; a session claims it at its start with `aimem names claim`
 ```
+
+**Codex: the end of a session.** aimem's `SessionEnd` hook runs the
+delivery command when Codex ends a session, and the release is the one a
+Claude Code session's end makes: for a local name the service releases the
+claim only when that session id holds it, and for a hub name the hub
+channel sends the hub's release (see "When a claim ends" above and "A
+session on a hub name" below). Codex limits a `SessionEnd` hook to 3
+seconds, and the installer's entry asks for exactly that.
+
+Only that event frees a name. aimem records no client process for a Codex
+session: the app server, which the desktop app runs, holds every thread
+of its window in one process, so a process that lives says nothing about
+one session, and a hook cannot tell which mode it runs in. Where Codex
+sends no `SessionEnd`, the name stays held until a person frees it, and the
+next session in the checkout is told that the name is held. What Codex
+sends, measured on codex-cli 0.171.0 and on the desktop app's
+0.178.0-alpha.5 (`scripts/codex-session-end/probe.py` repeats it):
+
+| How the earlier session ends | `SessionEnd` | The next session's start |
+| --- | --- | --- |
+| It still runs | none | refused: the name is held by another session |
+| `codex exec` or `codex exec resume` ends by itself (measured on 0.171.0; 0.178.0-alpha.5's `exec` needs a signed-in Codex) | yes | claims the name |
+| A thread is archived in the app server | yes, for that thread | claims the name |
+| The interactive `codex` ends with `/quit`, its threads run in Codex's shared app-server daemon (as on the install measured, codex-cli 0.172.0, whose first interactive start began the daemon) | yes, about a minute after `/quit` | refused until then; after it, claims the name |
+| The interactive `codex --no-daemon` ends with `/quit` (measured on 0.172.0) | yes, within seconds | claims the name |
+| The app server exits cleanly (its stdin closes) | yes, for every thread it has loaded, an unsubscribed one included | claims the name |
+| A thread is unsubscribed in the app server | none at the unsubscribe | refused until the app server exits cleanly (the row above) or a person frees the name |
+| Codex is killed (the process, or the machine) | none | refused until a person frees the name |
+| The `SessionEnd` entry is missing (an install older than this release) or not yet trusted: Codex runs a new entry only after a person trusts it | none | refused until a person frees the name |
+| The local service does not answer the hook | yes, but lost | refused until a person frees the name |
+| The hub does not answer the hub's release | yes | the claim file stays `ending`; the next start takes the name once the hub answers |
+
+After `/quit` in the interactive `codex`, the daemon keeps the thread for
+about a minute before it ends it (61 seconds, measured twice on codex-cli
+0.172.0 with a hub name; at once with `--no-daemon`). A session started in
+the same checkout within that minute gets the line that the name is held.
+For a hub name it takes the name at its next prompt after the release; for
+a local name only at its next start. Not measured: a killed interactive
+`codex`, the daemon's `stop` or `restart` with threads loaded, and what the
+desktop app sends when a person closes or deletes a chat in its window or
+quits the app.
+
+The command that frees a held name, run in the checkout:
+
+- a local name: `aimem names claim --session <thread id> --take-over`,
+  where the thread id is the new session's;
+- a hub name: `aimem names hub key NAME`, run by its owner. It ends the
+  claim on the hub and sets a new key, which every later claim of the name
+  needs. `aimem names claim` takes no hub name.
+
+A session that goes on after its end gets its name back. Codex sends a
+`SessionStart` with source `resume` and the session's own id before the
+first prompt of a resumed thread: after `thread/archive` and a resume,
+after an app server's exit and a resume in a new one, and (on 0.171.0)
+at `codex exec resume`. That start takes the claim back when the name is free ("takes
+back the claim it released"), and when another session claimed it
+meanwhile, the session gets the line that the name is held. A thread
+resumed without a new turn runs no hook and asks nothing.
+
+When the earlier session's `SessionEnd` comes only after the next
+session's start was refused, the name is free from then on. A hub name
+reaches the refused session at its next prompt or turn end; a local name
+only at its next start, since a Codex prompt does not claim.
 
 A call without a usable id (none, not a string, or not an id the service
 accepts) is refused as a session that does not hold the name.

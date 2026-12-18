@@ -13,6 +13,29 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A Codex session's end frees its name** (docs/MESSAGES.md, "Codex: the
+  end of a session"). The installers now add `aimem deliver` to Codex's
+  `SessionEnd` hook, so a session's end releases its claim of a local name
+  and of a hub name, as a Claude Code session's end does. Before, nothing
+  ran at a Codex session's end, and every later session in the checkout
+  was refused as held until a person took the name over. Only that event
+  frees a name: aimem reads no Codex process, since the app server holds
+  every thread of the desktop app in one process. A killed Codex leaves
+  the name held until a person frees it, and an unsubscribed thread holds
+  it until the app server exits cleanly or a person frees it; the document
+  names the command that frees a held name, and lists what the desktop
+  app sends when a chat is closed as not measured. A session that
+  is resumed gets its name back at its start, or the line that another
+  session holds it.
+
+### Upgrade notes
+
+- **Run the installer again, then trust the new hook.** The `SessionEnd`
+  entry is added by the installer, and Codex runs a new hook only after a
+  person trusts it: until then a Codex session's end still frees nothing.
+
 ## [0.27.0] — 2026-12-18
 
 The hub channel's part H4: rights between the names of different hub
