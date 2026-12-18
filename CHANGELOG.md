@@ -13,6 +13,15 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+## [0.26.0] — 2026-12-18
+
+The hub channel's part H3: a session on a machine claims its hub name,
+sends and finds through the hub, and gets the hub name's messages at its
+delivery points as it gets the machine's own. No store schema moves: the
+messages store stays at 10, the project stores at 29 and the access
+store at 13, so the way back to v0.25.0 is the v0.25.0 binary on the
+same state root.
+
 ### Added
 
 - **A session on a hub name** (the hub channel's part H3a,
@@ -52,6 +61,27 @@ currently 29); a binary refuses a database newer than it understands.
   refuses the hub channel's routes. Only a proxy that ends TLS and
   forwards plain HTTP to the hub is refused; a proxy that opens its own
   TLS connection to the hub's TLS listener is not.
+
+### Upgrade notes
+
+- No store moves, and nothing runs before or after the upgrade. Upgrade
+  every aimem on a machine together: the service, the hooks and the MCP
+  server are one binary. A checkout without a hub name behaves as
+  before.
+- New files on an agent's machine: a checkout bound with `aimem names
+  bind hub:NAME` gets a hub binding file beside its local one, and the
+  service keeps a claim file for each hub name it claims. An aimem of
+  0.25.0 does not read either, so going back leaves the hub name unused
+  on that machine, and the machine's own names work as before. A claim
+  the machine held on the hub stays there until it ends as any claim
+  does (a release, a take-over, the key set again, or a disable).
+- A client of this release against a hub of 0.25.0: the claim, `send`
+  and `find` work, since the hub's routes are those of 0.25.0. Only the
+  fetch's new `limit` is refused there, before anything is marked, so a
+  hub name's messages wait for a point where the machine has none of its
+  own to give. Upgrade the hubs first.
+- A client of 0.25.0 against a hub of this release changes nothing: the
+  hub's routes answer as before, and `limit` is optional.
 
 ## [0.25.0] — 2026-12-17
 
