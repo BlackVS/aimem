@@ -506,14 +506,14 @@ function Add-AgentHook($file, $event, $cmd, $status, $marker, $matcher = '') {
 function Test-ExactHook($entry, $cmd) {
   return [bool](@($entry.hooks | Where-Object { $_ -and "$($_.command)" -ceq $cmd }).Count)
 }
-function Add-ExactAgentHook($file, $event, $cmd, $status) {
+function Add-ExactAgentHook($file, $event, $cmd, $status, $timeout = 10) {
   $s = Read-Json $file
   if (-not $s.PSObject.Properties['hooks']) { $s | Add-Member hooks ([pscustomobject]@{}) }
   if (-not $s.hooks.PSObject.Properties[$event]) { $s.hooks | Add-Member $event @() }
   foreach ($entry in @($s.hooks.$event)) { if (Test-ExactHook $entry $cmd) { return } }
-  $entry = [pscustomobject]@{
-    hooks = @([pscustomobject]@{ type = 'command'; command = $cmd; timeout = 10; statusMessage = $status })
-  }
+  $hook = [pscustomobject]@{ type = 'command'; command = $cmd; timeout = $timeout }
+  if ($status) { $hook | Add-Member statusMessage $status }
+  $entry = [pscustomobject]@{ hooks = @($hook) }
   $s.hooks.$event = @($s.hooks.$event) + ,$entry
   Write-Json $file $s
 }
@@ -664,6 +664,11 @@ function Install-User {
   Add-ExactAgentHook $codexHooks 'SessionStart'     $CodexDeliverCmd 'Checking messages from other agents'
   Add-ExactAgentHook $codexHooks 'UserPromptSubmit' $CodexDeliverCmd 'Checking messages from other agents'
   Add-ExactAgentHook $codexHooks 'Stop'             $CodexDeliverCmd 'Checking messages from other agents'
+  # Codex clamps a SessionEnd hook to 3 s (and lists a larger timeout as
+  # an issue on its hooks page), so the entry asks for exactly that. It
+  # releases the session's claim of the name at its end (docs/MESSAGES.md,
+  # "Codex: claiming the name").
+  Add-ExactAgentHook $codexHooks 'SessionEnd'       $CodexDeliverCmd '' 3
   # MCP recall facade: Codex registers MCP servers globally in
   # ~/.codex/config.toml. Prefer the official CLI writer; the guarded
   # TOML append is the fallback BOTH when codex is off PATH and when
