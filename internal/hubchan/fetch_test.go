@@ -70,7 +70,7 @@ func TestFetchFirstRequest(t *testing.T) {
 		label string
 		r     reply
 	}{
-		{"no answer", reply{hang: true}},
+		{"no answer", reply{drop: true}},
 		{"a 5xx", reply{status: 503, body: "down"}},
 		{"an unreadable success", reply{status: 200, body: "{not json"}},
 		{"larger than asked", delivered(strings.Repeat("x", msgstore.DeliveryLimit+1), false)},
@@ -80,15 +80,15 @@ func TestFetchFirstRequest(t *testing.T) {
 			w.held(fetchState{})
 			w.hub.set(routeFetch, c.r)
 			ask := msgstore.HubPointAsk{Session: sessA, Point: PointPrompt}
-			if c.r.hang {
-				ask.Deadline = time.Now().Add(100 * time.Millisecond)
-			}
 			if a := w.ask(ask); a.Text != "" || a.Line != "" {
 				t.Fatalf("%+v", a)
 			}
 			f := w.file()
 			if !f.Fetch.pending() || f.Fetch.Session != sessA || f.Fetch.Handle != handleA || f.Fetch.Key == "" {
 				t.Fatalf("the fetch after %s: %+v", c.label, f.Fetch)
+			}
+			if n := len(w.hub.requests(routeFetch)); n != 1 {
+				t.Fatalf("the hub got %d fetches", n)
 			}
 		})
 	}
@@ -293,7 +293,8 @@ func TestFetchOrderAndLimit(t *testing.T) {
 		w := newWorld(t, "")
 		w.setFile(&claimFile{Session: sessA, State: stateWanted, Fetch: pendingOf(sessA, handleA, PointPrompt)})
 		w.hub.set(routeFetch, reply{hang: true})
-		w.ask(msgstore.HubPointAsk{Session: sessA, Point: PointPrompt, Deadline: time.Now().Add(100 * time.Millisecond)})
+		// The hook's deadline has passed: the bound has ended, on no clock.
+		w.ask(msgstore.HubPointAsk{Session: sessA, Point: PointPrompt, Deadline: time.Now().Add(-time.Second)})
 		if len(w.hub.requests(routeClaim)) != 0 || !w.file().Fetch.pending() {
 			t.Fatal("the claim went out after the bound ended")
 		}

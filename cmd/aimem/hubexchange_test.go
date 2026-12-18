@@ -286,14 +286,18 @@ func TestHubStartThatNeverArrived(t *testing.T) {
 			b := newMachine(t, o, "w2", true)
 			b.hook("SessionStart", "s-b", map[string]any{"source": "startup"})
 
-			deadline := time.Now().Add(300 * time.Millisecond)
+			// The hook's time has already passed when it runs, so the outcome
+			// does not depend on how fast the run gets here.
+			deadline := time.Now().Add(-time.Second)
+			ended := make(chan struct{})
+			t.Cleanup(func() { close(ended) })
 			call := func(method, path string, body any) (int, []byte, error) {
 				switch {
 				case c == "no local service":
 					return 0, nil, errSocketUnreachable
 				case path == "/v1/messages/deliver":
 					// The local delivery answers only after the hook's time.
-					time.Sleep(time.Until(deadline) + 50*time.Millisecond)
+					<-ended
 					return 200, []byte(`{"text":""}`), nil
 				case strings.HasPrefix(path, "/v1/hub-channel/points/"):
 					// Sent past the hook's time, if at all: the hook's
