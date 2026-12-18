@@ -558,7 +558,7 @@ EOF
   # Codex clamps a SessionEnd hook to 3 s (and lists a larger timeout as
   # an issue on its hooks page), so the entries ask for exactly that. The
   # delivery's entry releases the session's claim of the name at its end
-  # (docs/MESSAGES.md, "Codex: claiming the name").
+  # (docs/MESSAGES.md, "Codex: the end of a session").
   add_exact_agent_hook "$codex_hooks" SessionEnd       "$CODEX_DELIVER_CMD" "" 3
   add_exact_agent_hook "$codex_hooks" SessionEnd       "$CODEX_WAITER_CMD" "" 3
   # MCP recall facade: Codex registers MCP servers globally in

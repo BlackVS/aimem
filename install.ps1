@@ -667,7 +667,7 @@ function Install-User {
   # Codex clamps a SessionEnd hook to 3 s (and lists a larger timeout as
   # an issue on its hooks page), so the entry asks for exactly that. It
   # releases the session's claim of the name at its end (docs/MESSAGES.md,
-  # "Codex: claiming the name").
+  # "Codex: the end of a session").
   Add-ExactAgentHook $codexHooks 'SessionEnd'       $CodexDeliverCmd '' 3
   # MCP recall facade: Codex registers MCP servers globally in
   # ~/.codex/config.toml. Prefer the official CLI writer; the guarded
