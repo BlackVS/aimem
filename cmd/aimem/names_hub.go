@@ -513,11 +513,28 @@ func (c *hubNamesClient) list(env namesEnv) error {
 		return nil
 	}
 	tw := tabwriter.NewWriter(env.out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ADDRESS\tOWNER\tCLIENT\tSTATE\tKEY\tCLAIM")
+	fmt.Fprintln(tw, "ADDRESS\tOWNER\tCLIENT\tSTATE\tKEY\tCLAIM\tORIGIN")
 	for _, n := range out.Names {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", n.Address, n.Owner, n.Client, n.State, hubKeyState(n), claimState(n))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", n.Address, n.Owner, n.Client, n.State, hubKeyState(n), claimState(n), hubOrigin(n))
 	}
 	return tw.Flush()
+}
+
+// hubOrigin is where a hub name came from as the directory shows it: the
+// operator's register, a team service's member (with the team's current
+// name), or a retired team service. A hub of an earlier release sends no
+// origin: its names are all the operator's.
+func hubOrigin(n msgstore.Name) string {
+	switch n.Origin {
+	case msgstore.OriginTeam:
+		if n.Team == "" {
+			return "team"
+		}
+		return "team " + n.Team
+	case msgstore.OriginRetired:
+		return "team (retired)"
+	}
+	return "operator"
 }
 
 // hubKeyState is a hub name's key as a listing shows it: none before its
@@ -543,7 +560,7 @@ func (c *hubNamesClient) show(env namesEnv, name string) error {
 	if err := c.hubCall(http.MethodGet, hubNamePath(name, "/events"), nil, http.StatusOK, &ev); err != nil {
 		return err
 	}
-	fmt.Fprintf(env.out, "%s\n  owner:   %s\n  client:  %s\n  role:    %s\n  state:   %s\n  key:     %s\n  claim:   %s\n", n.Address, n.Owner, n.Client, n.Role, n.State, hubKeyState(n), claimState(n))
+	fmt.Fprintf(env.out, "%s\n  owner:   %s\n  client:  %s\n  role:    %s\n  state:   %s\n  key:     %s\n  claim:   %s\n  origin:  %s\n", n.Address, n.Owner, n.Client, n.Role, n.State, hubKeyState(n), claimState(n), hubOrigin(n))
 	fmt.Fprintln(env.out, "history:")
 	for _, e := range ev.Events {
 		line := fmt.Sprintf("  %s  %s  %s", e.At, e.Action, e.Actor)

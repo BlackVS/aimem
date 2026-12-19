@@ -45,7 +45,7 @@ const identityUsage = `usage: aimem identity peer list                          
        aimem identity cred list SERVICE                            [hub flags]
        aimem identity cred issue|rotate SERVICE --expires 90d|RFC3339 --output FILE|-
                                  [--operation OP[,OP...]]  (OP: identity.redeem|reservation.read|team.register|
-                                  team.read|board.read|task.read|review.read)  [hub flags]
+                                  team.read|board.read|task.read|review.read|team.names)  [hub flags]
        aimem identity cred operations --peer SERVICE --credential ID --operation OP[,OP...] [hub flags]
        aimem identity cred revoke --peer SERVICE --credential ID   [hub flags]
        aimem identity team list SERVICE                            [hub flags]
@@ -140,8 +140,10 @@ read-only reservation scope; team.register, with which aicrewd names its own
 teams; team.read, with which aicrewd reads its own teams' grants,
 repositories and process pins; board.read, with which aicrewd reads the task
 state changes of its teams' granted projects; task.read, with which aicrewd
-reads one task's text in those projects; or review.read, with which it reads
-the review records of one team. One credential may list all of them. At
+reads one task's text in those projects; review.read, with which it reads
+the review records of one team; or team.names, with which aicrewd registers
+the hub name of each member of its own teams, disables it and gives the
+rights to write to it. One credential may list all of them. At
 most two active credentials of a peer list any one operation. cred rotate
 replaces the one active credential whose list is the given list. cred
 operations replaces the list of an active credential and leaves its bearer
@@ -530,7 +532,7 @@ func identityNewForm(cmd string, slots []string, ent map[string]string, extra []
 var identityHubFlags = map[string]bool{"hub": true, "admin-token-file": true, "hub-ca-file": true, "hub-pin": true}
 
 // identityOperations are the operations a peer credential can be issued for.
-var identityOperations = []string{"identity.redeem", "reservation.read", "team.register", "team.read", "board.read", "task.read", "review.read"}
+var identityOperations = []string{"identity.redeem", "reservation.read", "team.register", "team.read", "board.read", "task.read", "review.read", "team.names"}
 
 // parseOperationList reads --operation: one name or a comma list, each name
 // exactly as the hub spells it, none twice. It returns the list in the

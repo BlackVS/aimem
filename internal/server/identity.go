@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"aimem/internal/access"
+	"aimem/internal/msgstore"
 	"aimem/internal/uuidv7"
 )
 
@@ -83,6 +84,15 @@ var identityRefusals = map[string]struct {
 	"invalid_cursor":             {400, false, "The board cursor is malformed or was issued to another peer.", "Read the feed with the cursor this hub last returned to this peer, or without one."},
 	"cursor_ahead":               {409, false, "The board cursor is past this hub's board feed; the hub's state was restored or replaced.", "Reconcile the board by reading its tasks, then read the feed without a cursor."},
 	"task_not_found":             {404, false, "No such task in a project granted to this peer's teams.", "Check the project and task ID against the board feed, and the team's grant on the hub."},
+	// team.names (section 10.2 of docs/DESIGN-agent-messaging.md).
+	"redemption_unknown": {403, false, "No redemption of this peer with this ID is inside the redemption window.", "Redeem the member's identity proof again, then ensure the name within 15 minutes."},
+	"user_disabled":      {403, false, "The hub user the redemption proved is disabled.", "The operator re-enables the hub user; the peer does not."},
+	"owner_mismatch":     {409, false, "The proof's user is not this name's owner.", "A name's owner never changes: the member proves its identity as the name's owner."},
+	"name_taken":         {409, false, "The hub name is registered with another origin.", "Choose another label for the member."},
+	"name_invalid":       {400, false, "A hub name this request forms or names is not valid.", "Correct the label, the client, the role or the sender; a team name that cannot form a name is renamed in aicrew."},
+	"name_disabled":      {403, false, "The hub name is disabled by the hub's administrator.", "The operator enables the name on the hub; the peer does not."},
+	"name_inactive":      {409, false, "The hub name is disabled; a right is given only to an active name.", "Ensure the member's name, then give the right."},
+	"name_not_found":     {404, false, "This peer has no hub name for this member.", "Ensure the member's name first."},
 }
 
 func (s *Server) identityRefuse(w http.ResponseWriter, code string) {
@@ -110,7 +120,11 @@ func (s *Server) identityRefuseIn(w http.ResponseWriter, code, mode, correlation
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(ref.status)
-	json.NewEncoder(w).Encode(identityRefusalBody{Code: code, Message: ref.message, ActiveMode: mode, DeniedAction: rc.Action,
+	message := ref.message
+	if rc.Message != "" {
+		message = rc.Message
+	}
+	json.NewEncoder(w).Encode(identityRefusalBody{Code: code, Message: message, ActiveMode: mode, DeniedAction: rc.Action,
 		ActiveRole: rc.Role, Retryable: ref.retryable, NextAction: nextActionFor(code, rc, next), CorrelationID: correlationID})
 }
 
@@ -128,7 +142,8 @@ func identityTLS(r *http.Request) bool {
 var identityWireMux = func() *http.ServeMux {
 	m := http.NewServeMux()
 	for _, p := range []string{identityProofPattern, identityRedeemPattern, readReceiptByProofPattern, readReceiptByKeyPattern, readHoldPattern,
-		teamRegisterPattern, teamReadAllPattern, teamReadOnePattern, teamRoleHoldersPattern, boardReadPattern, taskReadPattern, reviewFeedPattern, reviewTaskPattern} {
+		teamRegisterPattern, teamReadAllPattern, teamReadOnePattern, teamRoleHoldersPattern, boardReadPattern, taskReadPattern, reviewFeedPattern, reviewTaskPattern,
+		teamNameEnsurePattern, teamNameDisablePattern, teamNameAllowPattern, teamNameDisallowPattern} {
 		m.HandleFunc(p, func(http.ResponseWriter, *http.Request) {})
 	}
 	return m
@@ -175,6 +190,8 @@ func identityWireRoute(r *http.Request) string {
 		return "task_read"
 	case reviewFeedPattern, reviewTaskPattern:
 		return "review_read"
+	case teamNameEnsurePattern, teamNameDisablePattern, teamNameAllowPattern, teamNameDisallowPattern:
+		return "team_names"
 	}
 	return ""
 }
@@ -186,7 +203,8 @@ var gateAuthHook func(*http.Request)
 // identityUnauthenticated is the envelope code for a wire request whose bearer
 // is missing, unknown, or not the kind of credential the route requires.
 var identityUnauthenticated = map[string]string{"proof": "invalid_credential", "redeem": "peer_unauthenticated", "read": "peer_unauthenticated",
-	"team_register": "peer_unauthenticated", "team_read": "peer_unauthenticated", "board_read": "peer_unauthenticated", "task_read": "peer_unauthenticated", "review_read": "peer_unauthenticated"}
+	"team_register": "peer_unauthenticated", "team_read": "peer_unauthenticated", "board_read": "peer_unauthenticated", "task_read": "peer_unauthenticated", "review_read": "peer_unauthenticated",
+	"team_names": "peer_unauthenticated"}
 
 // peerWireOperations is the whole surface of a peer credential: the operation
 // each peer wire route needs. A credential reaches a route only when that
@@ -195,7 +213,7 @@ var identityUnauthenticated = map[string]string{"proof": "invalid_credential", "
 var peerWireOperations = map[string]string{"redeem": access.PeerOperationRedeem, "read": access.PeerOperationReservationRead,
 	"team_register": access.PeerOperationTeamRegister, "team_read": access.PeerOperationTeamRead,
 	"board_read": access.PeerOperationBoardRead, "task_read": access.PeerOperationTaskRead,
-	"review_read": access.PeerOperationReviewRead}
+	"review_read": access.PeerOperationReviewRead, "team_names": access.PeerOperationTeamNames}
 
 // peerRouteOperation names the operation the request's peer route needs, or
 // "" for any other request.
@@ -515,7 +533,29 @@ func (s *Server) retireIdentityPeer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	service := r.PathValue("service_id")
-	retired, err := db.RetireIdentityPeer(accessActor(r), service)
+	// The peer's hub names are retired first, in the store of hub names: a stop
+	// between the two stores leaves them disabled and of a retired origin
+	// while the peer stands, and a repeated retirement completes it.
+	names := 0
+	err := db.PeerRetirable(service)
+	if err == nil {
+		var hub *msgstore.Store
+		var ok bool
+		if hub, ok = s.hubNameStore(w, false); !ok {
+			return
+		}
+		if hub != nil {
+			if names, err = hub.HubRetireOrigin(service, msgstore.HubActor{Admin: true, Label: accessActor(r)}); err != nil {
+				s.log.Error("retire the peer's hub names", "service", service, "err", err)
+				s.fail(w, http.StatusInternalServerError, fmt.Errorf("cannot retire identity peer"))
+				return
+			}
+		}
+	}
+	var retired access.PeerRetirement
+	if err == nil {
+		retired, err = db.RetireIdentityPeer(accessActor(r), service)
+	}
 	switch {
 	case errors.Is(err, access.ErrPeerUnknown):
 		s.fail(w, http.StatusNotFound, fmt.Errorf("unknown identity peer"))
@@ -527,7 +567,7 @@ func (s *Server) retireIdentityPeer(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusInternalServerError, fmt.Errorf("cannot retire identity peer"))
 		return
 	}
-	s.ok(w, map[string]any{"service_id": service, "retired": retired})
+	s.ok(w, map[string]any{"service_id": service, "retired": retired, "names_retired": names})
 }
 
 func (s *Server) listPeerCredentials(w http.ResponseWriter, r *http.Request) {

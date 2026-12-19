@@ -2901,7 +2901,7 @@
     "/v1/identity/peers/{service_id}/retirement": {
       "post": {
         "summary": "Retire a disabled identity peer",
-        "description": "Removes a disabled peer and everything keyed by its service ID, in one transaction: its credentials, its team profiles with their grants, its proof receipts and its redemptions, then the peer itself. The service ID and the team UUIDs it held can then be registered again, by peer register and team.register. A receipt redeemed under the retired peer reads as unknown, so members prove again on their next join. One audit row lists the counts; the audit history is kept. An enabled peer is refused. Requires TLS terminated by this hub: plain HTTP, a TLS-terminating proxy and the unix socket are refused with tls_required, and forwarded headers never count. Not exposed as an MCP tool.",
+        "description": "Removes a disabled peer and everything keyed by its service ID, in one transaction: its credentials, its team profiles with their grants, its proof receipts and its redemptions, then the peer itself. The service ID and the team UUIDs it held can then be registered again, by peer register and team.register. A receipt redeemed under the retired peer reads as unknown, so members prove again on their next join. Before that transaction, the hub names the peer's team.names registered are marked of a retired origin and disabled, their claims ended (docs/DESIGN-agent-messaging.md section 10.2): no later peer, also one registered again under the same service ID, matches them, and a retirement stopped between the two is completed by repeating it. One audit row lists the counts; the audit history is kept. An enabled peer is refused. Requires TLS terminated by this hub: plain HTTP, a TLS-terminating proxy and the unix socket are refused with tls_required, and forwarded headers never count. Not exposed as an MCP tool.",
         "x-role": "admin",
         "x-requires-tls": true,
         "parameters": [
@@ -2916,7 +2916,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Retired: {service_id, retired: {credentials, team_profiles, team_grants, receipts, redemptions}}, the counts removed"
+            "description": "Retired: {service_id, retired: {credentials, team_profiles, team_grants, receipts, redemptions}, names_retired}, the counts removed and the number of hub names retired"
           },
           "403": {
             "description": "Refusal envelope {code, message, retryable, next_action, correlation_id}; never contains a secret"
@@ -2999,7 +2999,8 @@
                         "team.read",
                         "board.read",
                         "task.read",
-                        "review.read"
+                        "review.read",
+                        "team.names"
                       ]
                     },
                     "description": "The operations the credential permits; it reaches only the routes of these. Names are matched exactly; an empty list, an unknown or repeated name is refused with 400. null is as absent. Given together with an operation that carries a value, 400."
@@ -3014,7 +3015,8 @@
                       "team.read",
                       "board.read",
                       "task.read",
-                      "review.read"
+                      "review.read",
+                      "team.names"
                     ],
                     "description": "The older form: a list of one. An empty string is as absent. When both forms carry a value (a non-empty operation and a list in operations, an empty list included), 400; with neither, identity.redeem."
                   }
@@ -3139,7 +3141,8 @@
                         "team.read",
                         "board.read",
                         "task.read",
-                        "review.read"
+                        "review.read",
+                        "team.names"
                       ]
                     },
                     "description": "The new list; names are matched exactly."
@@ -11644,6 +11647,362 @@
           },
           "404": {
             "description": "not_found or task_not_found"
+          },
+          "429": {
+            "description": "rate_limited"
+          }
+        }
+      }
+    },
+    "/v1/identity/peers/{service_id}/team-names/{team_id}/members/{agent_id}": {
+      "put": {
+        "summary": "identity.v1 team.names: aicrewd ensures the hub name of one member of its own team",
+        "description": "identity.v1 team.names (docs/DESIGN-agent-messaging.md section 10.2): only an aimem_peer_ credential issued for team.names, for the path's service, may call this; every other credential is refused with peer_forbidden. The member's name is keyed by its membership: the service, the agent UUID and the team UUID (each team and agent ID in lowercase canonical form, else invalid_request). The first ensure of a membership registers <label>.<team name> (the team name as team.register recorded it, lowercased; the label as given), owned by the hub user that redemption_id proved: a redemption by this service, inside the 15-minute redemption window, of a user who is not disabled. A later ensure answers the membership's name and reads neither the label nor the team name, and enables it when the peer disabled it. The owner never changes. Refusals: invalid_request (malformed IDs or body, or no redemption_id), not_found (a team this service has not registered), profile_disabled, redemption_unknown (403: unknown, another service's, or older than the window), user_disabled (403), owner_mismatch (409: the proof's user is not the name's owner; names neither user), name_taken (409: the hub name the request forms is registered with another origin; the message names only that name), name_invalid (400: the label, the client or the role, with the rule's text), name_disabled (403: the hub's administrator disabled the name; only the administrator enables it). Audited as team.names.ensure, never with the redemption ID; the name's history records the act as peer <service_id>. Requires TLS terminated by this hub (plain HTTP, a TLS-terminating proxy and the unix socket are refused with tls_required) and X-Aimem-Identity-Version: 1. Bounded with the read scope at 60 calls per minute per credential (rate_limited). Not exposed as an MCP tool.",
+        "x-role": "writer",
+        "x-identity-auth": "peer",
+        "x-requires-tls": true,
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Aimem-Identity-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "redemption_id",
+                  "label",
+                  "client"
+                ],
+                "properties": {
+                  "redemption_id": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+                  },
+                  "client": {
+                    "type": "string",
+                    "enum": [
+                      "claude-code",
+                      "codex",
+                      "opencode"
+                    ]
+                  },
+                  "role": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "name, address, state, origin_team, origin_agent and created; never a key, a digest, a claim or a holder"
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version or name_invalid"
+          },
+          "401": {
+            "description": "peer_unauthenticated"
+          },
+          "403": {
+            "description": "tls_required, peer_forbidden, profile_disabled, redemption_unknown, user_disabled or name_disabled"
+          },
+          "404": {
+            "description": "not_found"
+          },
+          "409": {
+            "description": "owner_mismatch or name_taken"
+          },
+          "429": {
+            "description": "rate_limited"
+          }
+        }
+      }
+    },
+    "/v1/identity/peers/{service_id}/team-names/{team_id}/members/{agent_id}/disable": {
+      "post": {
+        "summary": "identity.v1 team.names: aicrewd disables the hub name of one member of its own team",
+        "description": "identity.v1 team.names: only an aimem_peer_ credential issued for team.names, for the path's service, may call this; every other credential is refused with peer_forbidden. The member's name is keyed by its membership: the service, the agent UUID and the team UUID (each team and agent ID in lowercase canonical form, else invalid_request). Disables the membership's name and ends its live claim; idempotent, and accepted with a disabled profile. A name the hub's administrator disabled stays the administrator's. A name of operator origin, another service's, a retired origin's and no such membership all answer name_not_found alike. Audited as team.names.disable. Requires TLS terminated by this hub (plain HTTP, a TLS-terminating proxy and the unix socket are refused with tls_required) and X-Aimem-Identity-Version: 1. Bounded with the read scope at 60 calls per minute per credential (rate_limited). Not exposed as an MCP tool.",
+        "x-role": "writer",
+        "x-identity-auth": "peer",
+        "x-requires-tls": true,
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Aimem-Identity-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "name, address, state, origin_team, origin_agent and created; never a key, a digest, a claim or a holder"
+          },
+          "400": {
+            "description": "invalid_request or unsupported_version"
+          },
+          "401": {
+            "description": "peer_unauthenticated"
+          },
+          "403": {
+            "description": "tls_required or peer_forbidden"
+          },
+          "404": {
+            "description": "name_not_found"
+          },
+          "429": {
+            "description": "rate_limited"
+          }
+        }
+      }
+    },
+    "/v1/identity/peers/{service_id}/team-names/{team_id}/members/{agent_id}/rights/{sender}": {
+      "put": {
+        "summary": "identity.v1 team.names: aicrewd gives a sender the right to write to a member's hub name",
+        "description": "identity.v1 team.names: only an aimem_peer_ credential issued for team.names, for the path's service, may call this; every other credential is refused with peer_forbidden. The member's name is keyed by its membership: the service, the agent UUID and the team UUID (each team and agent ID in lowercase canonical form, else invalid_request). Gives the sender (a hub name, bare or hub:NAME) the right to write to the membership's name: only to an active name (name_inactive, 409, otherwise) of a team whose profile is enabled (profile_disabled). Idempotent; the answer is the same whether the sender is registered. Audited as team.names.allow. Requires TLS terminated by this hub (plain HTTP, a TLS-terminating proxy and the unix socket are refused with tls_required) and X-Aimem-Identity-Version: 1. Bounded with the read scope at 60 calls per minute per credential (rate_limited). Not exposed as an MCP tool.",
+        "x-role": "writer",
+        "x-identity-auth": "peer",
+        "x-requires-tls": true,
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sender",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Aimem-Identity-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "name, sender and given_at"
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version or name_invalid"
+          },
+          "401": {
+            "description": "peer_unauthenticated"
+          },
+          "403": {
+            "description": "tls_required, peer_forbidden or profile_disabled"
+          },
+          "404": {
+            "description": "not_found or name_not_found"
+          },
+          "409": {
+            "description": "name_inactive"
+          },
+          "429": {
+            "description": "rate_limited"
+          }
+        }
+      },
+      "delete": {
+        "summary": "identity.v1 team.names: aicrewd withdraws a sender's right to write to a member's hub name",
+        "description": "identity.v1 team.names: only an aimem_peer_ credential issued for team.names, for the path's service, may call this; every other credential is refused with peer_forbidden. The member's name is keyed by its membership: the service, the agent UUID and the team UUID (each team and agent ID in lowercase canonical form, else invalid_request). Withdraws the sender's right to write to the membership's name, in any state of the name and of the profile; withdrawing a right that is not there changes nothing. Audited as team.names.disallow. Requires TLS terminated by this hub (plain HTTP, a TLS-terminating proxy and the unix socket are refused with tls_required) and X-Aimem-Identity-Version: 1. Bounded with the read scope at 60 calls per minute per credential (rate_limited). Not exposed as an MCP tool.",
+        "x-role": "writer",
+        "x-identity-auth": "peer",
+        "x-requires-tls": true,
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sender",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Aimem-Identity-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "withdrawn"
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version or name_invalid"
+          },
+          "401": {
+            "description": "peer_unauthenticated"
+          },
+          "403": {
+            "description": "tls_required or peer_forbidden"
+          },
+          "404": {
+            "description": "name_not_found"
           },
           "429": {
             "description": "rate_limited"

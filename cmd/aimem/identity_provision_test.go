@@ -340,12 +340,15 @@ func TestIdentityOperationsMatchTheStore(t *testing.T) {
 	if !slices.Equal(provisionOperations, access.PeerOperations) {
 		t.Errorf("provision issues %v, the hub issues %v", provisionOperations, access.PeerOperations)
 	}
+	// team.names came after provision stopped writing a file per
+	// operation, so no earlier file of it exists to name.
 	var legacy []string
 	for _, f := range legacyProvisionFiles {
 		legacy = append(legacy, f.operation)
 	}
-	if !sameOperationSet(legacy, access.PeerOperations) {
-		t.Errorf("provision names the per-operation files of %v, the hub issues %v", legacy, access.PeerOperations)
+	older := slices.DeleteFunc(slices.Clone(access.PeerOperations), func(op string) bool { return op == access.PeerOperationTeamNames })
+	if !sameOperationSet(legacy, older) {
+		t.Errorf("provision names the per-operation files of %v, the hub's operations before team.names are %v", legacy, older)
 	}
 }
 

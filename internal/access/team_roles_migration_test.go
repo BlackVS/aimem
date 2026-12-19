@@ -52,7 +52,7 @@ func TestAccessSchema11AddsRolesAndKeepsRows(t *testing.T) {
 			t.Fatal(err)
 		}
 		var version int
-		if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != accessSchema || accessSchema != 13 {
+		if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != accessSchema || accessSchema != 14 {
 			t.Fatalf("schema version %d: %v", version, err)
 		}
 		after, err := s.Snapshot()

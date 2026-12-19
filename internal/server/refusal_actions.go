@@ -15,6 +15,9 @@ import (
 type refusalContext struct {
 	Action string // the denied operation
 	Role   string // the caller's verified team role; "" outside team mode
+	// Message replaces the code's own message, for a refusal whose text
+	// names only what the hub formed from this request.
+	Message string
 }
 
 type nextActionKey struct{ code, role, action string }

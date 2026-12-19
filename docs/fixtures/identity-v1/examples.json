@@ -201,6 +201,14 @@
     {"case": "board_read_foreign_cursor", "operation": "board_read", "code": "invalid_cursor", "http_status": 400, "retryable": false, "next_action": "Read the feed with the cursor this hub last returned to this peer, or without one."},
     {"case": "task_read_not_granted", "operation": "task_read", "code": "task_not_found", "http_status": 404, "retryable": false, "next_action": "Check the project and task ID against the board feed, and the team's grant on the hub."},
     {"case": "board_read_cursor_past_feed", "operation": "board_read", "code": "cursor_ahead", "http_status": 409, "retryable": false, "next_action": "Reconcile the board by reading its tasks, then read the feed without a cursor."},
-    {"case": "team_triage_held_task", "operation": "team_request", "code": "task_held", "http_status": 409, "retryable": false, "next_action": "Triage after the hold is released, or after the attempt is withdrawn; never edit a held task."}
+    {"case": "team_triage_held_task", "operation": "team_request", "code": "task_held", "http_status": 409, "retryable": false, "next_action": "Triage after the hold is released, or after the attempt is withdrawn; never edit a held task."},
+    {"case": "team_names_redemption_outside_window", "operation": "team_names", "code": "redemption_unknown", "http_status": 403, "retryable": false, "next_action": "Redeem the member's identity proof again, then ensure the name within 15 minutes."},
+    {"case": "team_names_user_disabled", "operation": "team_names", "code": "user_disabled", "http_status": 403, "retryable": false, "next_action": "The operator re-enables the hub user; the peer does not."},
+    {"case": "team_names_rebind_other_user", "operation": "team_names", "code": "owner_mismatch", "http_status": 409, "retryable": false, "next_action": "A name's owner never changes: the member proves its identity as the name's owner."},
+    {"case": "team_names_name_of_another_origin", "operation": "team_names", "code": "name_taken", "http_status": 409, "retryable": false, "next_action": "Choose another label for the member."},
+    {"case": "team_names_label_uppercase", "operation": "team_names", "code": "name_invalid", "http_status": 400, "retryable": false, "next_action": "Correct the label, the client, the role or the sender; a team name that cannot form a name is renamed in aicrew."},
+    {"case": "team_names_disabled_by_administrator", "operation": "team_names", "code": "name_disabled", "http_status": 403, "retryable": false, "next_action": "The operator enables the name on the hub; the peer does not."},
+    {"case": "team_names_right_to_disabled_name", "operation": "team_names", "code": "name_inactive", "http_status": 409, "retryable": false, "next_action": "Ensure the member's name, then give the right."},
+    {"case": "team_names_no_such_member", "operation": "team_names", "code": "name_not_found", "http_status": 404, "retryable": false, "next_action": "Ensure the member's name first."}
   ]
 }

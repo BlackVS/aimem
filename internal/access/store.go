@@ -114,7 +114,7 @@ func OpenExisting(root string) (*Store, error) {
 }
 
 // accessSchema is the access database version this binary writes.
-const accessSchema = 13
+const accessSchema = 14
 
 // MigrateGate, when set, is asked before an existing access database is
 // moved from an older version to this binary's; a non-nil answer is
@@ -517,6 +517,25 @@ CREATE TABLE identity_peer_credential_operations(
 INSERT INTO identity_peer_credential_operations(credential_id,operation) SELECT id,operation FROM peer_ops_12;
 DROP TABLE peer_ops_12;
 PRAGMA user_version=13;`); err != nil {
+			return err
+		}
+		version = 13
+	}
+	if version == 13 {
+		// A credential can carry team.names: SQLite cannot change a CHECK,
+		// so the lists' table is rebuilt with its rows under the wider one.
+		// Nothing refers to it, so the rebuild deletes no other row.
+		if _, err := tx.Exec(`
+CREATE TABLE identity_peer_credential_operations_v14(
+ credential_id TEXT NOT NULL REFERENCES identity_peer_credentials(id) ON DELETE CASCADE,
+ operation TEXT NOT NULL
+  CHECK(operation IN ('identity.redeem','reservation.read','team.register','team.read','board.read','task.read','review.read','team.names')),
+ PRIMARY KEY(credential_id,operation)
+) WITHOUT ROWID;
+INSERT INTO identity_peer_credential_operations_v14(credential_id,operation) SELECT credential_id,operation FROM identity_peer_credential_operations;
+DROP TABLE identity_peer_credential_operations;
+ALTER TABLE identity_peer_credential_operations_v14 RENAME TO identity_peer_credential_operations;
+PRAGMA user_version=14;`); err != nil {
 			return err
 		}
 	}

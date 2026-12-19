@@ -138,9 +138,23 @@ VALUES(?,?,?,?,'','',?,'active','',0,?,?)`, name, RegistryHub, owner, client, ro
 // and the role. The hub checks them before it opens or creates its store,
 // so a register refused for them creates nothing.
 func CheckHubRegister(name, client, role string) error {
+	return checkHubName(name, client, role, true)
+}
+
+// checkHubName is CheckHubRegister with the role optional: a team member's
+// name may have none, since aicrew may not name one.
+func checkHubName(name, client, role string, roleRequired bool) error {
 	if err := HubReg.ValidName(name); err != nil {
 		return err
 	}
+	return checkClient(client, role, roleRequired)
+}
+
+// checkClientRole is a team member's client and role: the client one of
+// Clients, the role optional.
+func checkClientRole(client, role string) error { return checkClient(client, role, false) }
+
+func checkClient(client, role string, roleRequired bool) error {
 	known := false
 	for _, c := range Clients {
 		known = known || client == c
@@ -148,7 +162,7 @@ func CheckHubRegister(name, client, role string) error {
 	if !known {
 		return refuse("invalid", "the client is one of %s", strings.Join(Clients, ", "))
 	}
-	return validLine("role", role, 200, true)
+	return validLine("role", role, 200, roleRequired)
 }
 
 // hubRow reads what a hub call decides on, inside tx: the owner, the state
@@ -191,8 +205,27 @@ func (s *Store) HubSetState(name, state string, by HubActor) (Name, error) {
 		if !mayAct(by, owner, true) || !by.Admin {
 			return errHubUnknown(name)
 		}
+		// The administrator's disable is recorded as the administrator's,
+		// also over a peer's: a peer's ensure never enables such a name.
+		// The administrator's enable enables a name whoever disabled it.
+		var disabledBy string
+		if err := tx.QueryRow(`SELECT disabled_by FROM names WHERE name = ? AND registry = ?`, name, s.registry).Scan(&disabledBy); err != nil {
+			return err
+		}
+		if cur == state && state == "disabled" && disabledBy != "admin" {
+			if _, err := tx.Exec(`UPDATE names SET disabled_by = 'admin', updated_at = ? WHERE name = ? AND registry = ?`, s.now(), name, s.registry); err != nil {
+				return err
+			}
+			if err := s.event(tx, name, by.record(), "disabled", "over the peer's disable"); err != nil {
+				return err
+			}
+		}
 		if cur != state {
-			if _, err := tx.Exec(`UPDATE names SET state = ?, updated_at = ? WHERE name = ? AND registry = ?`, state, s.now(), name, s.registry); err != nil {
+			newBy := ""
+			if state == "disabled" {
+				newBy = "admin"
+			}
+			if _, err := tx.Exec(`UPDATE names SET state = ?, disabled_by = ?, updated_at = ? WHERE name = ? AND registry = ?`, state, newBy, s.now(), name, s.registry); err != nil {
 				return err
 			}
 			if err := s.step("state"); err != nil {

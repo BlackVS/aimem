@@ -125,6 +125,18 @@ type Name struct {
 	ReleasedAt string `json:"released_at,omitempty"`
 	CreatedAt  string `json:"created_at"`
 	UpdatedAt  string `json:"updated_at"`
+	// Origin is where a hub name came from: operator, team or retired
+	// (section 10.2 of docs/DESIGN-agent-messaging.md). OriginTeam and
+	// OriginAgent name the membership of a name of team origin; the
+	// service is the hub's, never sent. Team is the team's name as the
+	// directory shows it, set by the hub's server at the time of reading.
+	Origin        string `json:"origin,omitempty"`
+	OriginService string `json:"-"`
+	OriginAgent   string `json:"origin_agent,omitempty"`
+	OriginTeam    string `json:"origin_team,omitempty"`
+	Team          string `json:"team,omitempty"`
+	// DisabledBy says who disabled a disabled hub name: peer or admin.
+	DisabledBy string `json:"disabled_by,omitempty"`
 }
 
 // Event is one record of a name's history.
@@ -207,7 +219,7 @@ func (s *Store) write(fn func(tx *sql.Tx) error) error {
 	return tx.Commit()
 }
 
-const nameColumns = `n.name, n.registry, n.owner, n.client, n.host, n.checkout, n.role, n.state, n.key_digest != '', n.key_generation, c.holder, c.generation, c.claimed_at, c.holder_pid, c.holder_exe, c.released_by, c.released_at, n.created_at, n.updated_at`
+const nameColumns = `n.name, n.registry, n.owner, n.client, n.host, n.checkout, n.role, n.state, n.key_digest != '', n.key_generation, c.holder, c.generation, c.claimed_at, c.holder_pid, c.holder_exe, c.released_by, c.released_at, n.created_at, n.updated_at, n.origin, n.origin_service, n.origin_agent, n.origin_team, n.disabled_by`
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -222,10 +234,13 @@ func scanName(r scanner) (Name, error) {
 	var pid int64
 	var exe string
 	if err := r.Scan(&n.Name, &n.Registry, &n.Owner, &n.Client, &n.Host, &n.Checkout, &n.Role, &n.State, &n.HasKey,
-		&n.KeyGeneration, &n.Holder, &n.Claim, &n.ClaimedAt, &pid, &exe, &n.ReleasedBy, &n.ReleasedAt, &n.CreatedAt, &n.UpdatedAt); err != nil {
+		&n.KeyGeneration, &n.Holder, &n.Claim, &n.ClaimedAt, &pid, &exe, &n.ReleasedBy, &n.ReleasedAt, &n.CreatedAt, &n.UpdatedAt, &n.Origin, &n.OriginService, &n.OriginAgent, &n.OriginTeam, &n.DisabledBy); err != nil {
 		return Name{}, err
 	}
 	n.Address = n.Registry + ":" + n.Name
+	if n.Registry != RegistryHub {
+		n.Origin, n.DisabledBy = "", ""
+	}
 	if n.Holder == "" {
 		n.ClaimedAt = ""
 	} else if pid > 0 {

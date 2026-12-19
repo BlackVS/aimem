@@ -342,7 +342,13 @@ func TestProvisionRowEveryOperationFull(t *testing.T) {
 	credsBefore := g.credsOf(t, "aicrew-example")
 	filesBefore := readDirNames(t, dir)
 	_, err := g.provision(t, "aicrew-example", dir)
-	if err == nil || !strings.Contains(err.Error(), "already has two active credentials for "+strings.Join(provisionOperations, ", ")+", the most the hub allows") ||
+	// The full operations are those of the earlier files: team.names has
+	// none, so one of its credentials is still allowed.
+	var full []string
+	for _, f := range legacyProvisionFiles {
+		full = append(full, f.operation)
+	}
+	if err == nil || !strings.Contains(err.Error(), "already has two active credentials for "+strings.Join(full, ", ")+", the most the hub allows") ||
 		!strings.Contains(err.Error(), "nothing changed") || !strings.Contains(err.Error(), "--credential "+undelivered[0]) {
 		t.Fatalf("rerun with every operation full: %v", err)
 	}

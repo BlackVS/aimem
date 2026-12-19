@@ -62,7 +62,7 @@ PRAGMA user_version=11;`); err != nil {
 			t.Fatal(err)
 		}
 		var version int
-		if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 13 || accessSchema != 13 {
+		if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != accessSchema || accessSchema != 14 {
 			t.Fatalf("schema version %d: %v", version, err)
 		}
 		for _, c := range creds {

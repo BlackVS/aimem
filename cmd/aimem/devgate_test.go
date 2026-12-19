@@ -482,13 +482,24 @@ CREATE INDEX name_events_by_name ON name_events(name, id);
 `
 
 // undoMessagesTo takes a messages database (messages.db or hub.db) back to
-// version 10 (0.26.0's), 9 (H1's) or 8 (0.24.0's). The test URI turns no
+// version 11, 10 (0.26.0's), 9 (H1's) or 8 (0.24.0's). The test URI turns no
 // foreign keys on, as the rebuild of step 9 needs.
 var undoMessagesTo = map[int]string{
-	10: undoMessagesStep11 + `PRAGMA user_version = 10`,
-	9:  undoMessagesStep11 + undoMessagesStep10 + `PRAGMA user_version = 9`,
-	8:  undoMessagesStep11 + undoMessagesStep10 + undoMessagesStep9,
+	11: undoMessagesStep12 + `PRAGMA user_version = 11`,
+	10: undoMessagesStep12 + undoMessagesStep11 + `PRAGMA user_version = 10`,
+	9:  undoMessagesStep12 + undoMessagesStep11 + undoMessagesStep10 + `PRAGMA user_version = 9`,
+	8:  undoMessagesStep12 + undoMessagesStep11 + undoMessagesStep10 + undoMessagesStep9,
 }
+
+// undoMessagesStep12 takes a version 12 messages database back to version
+// 11: a hub name's origin and who disabled it.
+const undoMessagesStep12 = `DROP INDEX names_team_membership;
+ALTER TABLE names DROP COLUMN origin;
+ALTER TABLE names DROP COLUMN origin_service;
+ALTER TABLE names DROP COLUMN origin_agent;
+ALTER TABLE names DROP COLUMN origin_team;
+ALTER TABLE names DROP COLUMN disabled_by;
+`
 
 // undoMessagesStep9 takes a version 9 messages database back to version 8:
 // names rebuilt with the check of one registry.
@@ -515,8 +526,8 @@ PRAGMA user_version = 8`
 // older version to.
 func olderMessagesRoot(t *testing.T, to int) (string, string) {
 	t.Helper()
-	if msgstore.Schema != 11 {
-		t.Fatalf("the fixture undoes step 11; update it for schema %d", msgstore.Schema)
+	if msgstore.Schema != 12 {
+		t.Fatalf("the fixture undoes step 12; update it for schema %d", msgstore.Schema)
 	}
 	root := t.TempDir()
 	m, err := msgstore.Open(root)
@@ -613,7 +624,7 @@ func startServe(t *testing.T, env []string, sock string) {
 // and migrates it when AIMEM_DEV_MIGRATE names the root; a release build
 // migrates it as before.
 func TestDevBuildRefusesMessagesMigration(t *testing.T) {
-	for _, from := range []int{8, 9, 10} {
+	for _, from := range []int{8, 9, 10, 11} {
 		root, path := olderMessagesRoot(t, from)
 		sock := shortSocket(t)
 		before := rootSnapshot(t, root)
@@ -650,6 +661,8 @@ func TestDevBuildRefusesMessagesMigration(t *testing.T) {
 		{"release from 9", "v9.9.9", false, 9},
 		{"AIMEM_DEV_MIGRATE from 10", "dev", true, 10},
 		{"release from 10", "v9.9.9", false, 10},
+		{"AIMEM_DEV_MIGRATE from 11", "dev", true, 11},
+		{"release from 11", "v9.9.9", false, 11},
 	} {
 		root, path := olderMessagesRoot(t, c.from)
 		sock := shortSocket(t)
@@ -673,7 +686,7 @@ func TestDevBuildRefusesMessagesMigration(t *testing.T) {
 // listens, the open refuses it too, and AIMEM_DEV_MIGRATE lets serve start.
 // The file migrates at its first open (the first hub names request).
 func TestDevBuildRefusesHubNamesMigration(t *testing.T) {
-	for _, from := range []int{8, 9, 10} {
+	for _, from := range []int{8, 9, 10, 11} {
 		root, path := olderHubNamesRoot(t, from)
 		sock := shortSocket(t)
 		before := rootSnapshot(t, root)
