@@ -9,11 +9,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"aimem/internal/hubchan"
 	"aimem/internal/msgstore"
 	"aimem/internal/procid"
 	"aimem/internal/server"
@@ -55,7 +55,7 @@ func newMachine(t *testing.T, g *hubNamesRig, name string, codex bool) *machine 
 	}
 	logBuf := &syncBuffer{}
 	log := slog.New(slog.NewJSONHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	srv := server.New(reg, log).WithHubChannel(hubchan.New(g.root, log))
+	srv := server.New(reg, log).WithHubChannel(newTestHubChannel(g.root, log))
 	t.Cleanup(func() { srv.Close(); reg.Close() })
 	m := &machine{call: handlerCall(srv.LocalHandler()), log: logBuf}
 	m.w = &namesWorld{t: t, root: g.root, checkout: t.TempDir(), env: map[string]string{}, log: logBuf, srv: srv,
@@ -291,12 +291,17 @@ func TestHubStartThatNeverArrived(t *testing.T) {
 			deadline := time.Now().Add(-time.Second)
 			ended := make(chan struct{})
 			t.Cleanup(func() { close(ended) })
+			// reached is closed when the local delivery is asked: the hook
+			// has claimed the local name, and its delivery is held.
+			reached := make(chan struct{})
+			var once sync.Once
 			call := func(method, path string, body any) (int, []byte, error) {
 				switch {
 				case c == "no local service":
 					return 0, nil, errSocketUnreachable
 				case path == "/v1/messages/deliver":
 					// The local delivery answers only after the hook's time.
+					once.Do(func() { close(reached) })
 					<-ended
 					return 200, []byte(`{"text":""}`), nil
 				case strings.HasPrefix(path, "/v1/hub-channel/points/"):
@@ -306,7 +311,13 @@ func TestHubStartThatNeverArrived(t *testing.T) {
 				}
 				return a.call(method, path, body)
 			}
-			writeKey(t, msgstore.DefaultKeyFile(a.w.root, "loc"), "k")
+			if c == "slow local delivery" {
+				var out bytes.Buffer
+				if err := runNames([]string{"register", "loc", "--client", "claude-code", "--role", "a local name"},
+					namesEnv{call: a.call, root: a.w.root, dir: a.w.checkout, getenv: func(string) string { return "" }, out: &out}); err != nil {
+					t.Fatalf("register loc: %v %s", err, out.String())
+				}
+			}
 			getenv := func(k string) string {
 				if k == msgstore.NameEnv && c == "slow local delivery" {
 					return "loc"
@@ -316,6 +327,10 @@ func TestHubStartThatNeverArrived(t *testing.T) {
 			raw, _ := json.Marshal(map[string]any{"hook_event_name": "SessionStart", "session_id": "s-a", "source": "startup", "cwd": a.w.checkout})
 			runDeliver(deliverEnv{call: call, root: a.w.root, dir: a.w.checkout, getenv: getenv, client: a.w.client,
 				in: bytes.NewReader(raw), out: &bytes.Buffer{}, deadline: deadline, releaseBy: deadline})
+			if c == "slow local delivery" {
+				// The hook has returned while its local delivery is held.
+				<-reached
+			}
 			sendBody := func(key string) map[string]any {
 				return map[string]any{"checkout": a.w.checkout, "session": "s-a", "to": []string{"hub:w2"}, "subject": "s", "text": "t", "idempotency_key": key}
 			}
