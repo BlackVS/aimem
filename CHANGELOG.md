@@ -15,6 +15,16 @@ currently 29); a binary refuses a database newer than it understands.
 
 ### Added
 
+- **A team conversation gets its member's hub messages** (docs/MESSAGES.md,
+  "A team conversation"; docs/DESIGN-agent-messaging.md, section 10.2,
+  answer 6). In an aicrew team conversation, `aimem deliver` now delivers
+  the messages of the hub name bound to the member's home, and the MCP
+  server offers `send` and `find` for that name only, with the message
+  instructions. Both use only the local service of the home's state root
+  (`AIMEM_STATE_DIR`, through `<AIMEM_STATE_DIR>/aimem.sock`); an
+  `AIMEM_SOCKET` that names another socket is refused. A local name is
+  never used in a team conversation, and the waiters, knowledge capture
+  and the failure recall stay off.
 - **aicrewd registers its members' hub names** (docs/DESIGN-agent-messaging.md,
   section 10.2). A new peer operation, `team.names`, lets the team service
   ensure the hub name of one member of its own team, disable it, and give
