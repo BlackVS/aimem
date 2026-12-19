@@ -48,9 +48,7 @@ func TestDeliverInATeamConversation(t *testing.T) {
 			t.Run(b.label+"/"+p.label, func(t *testing.T) {
 				root, dir := t.TempDir(), t.TempDir()
 				if b.hub {
-					if _, _, err := msgstore.SaveHubBinding(root, dir, msgstore.HubBinding{Hub: "h", Base: "https://hub.test", Name: "w1", KeyFile: "/k", Client: "claude-code"}); err != nil {
-						t.Fatal(err)
-					}
+					bindTestHub(t, root, dir)
 				}
 				if b.name {
 					writeKey(t, msgstore.DefaultKeyFile(root, "arch"), "k")
@@ -175,9 +173,7 @@ func TestTeamDeliveryReachesOnlyTheHomesService(t *testing.T) {
 	homeGot := unixListener(t, filepath.Join(home, teamsession.SocketName), answer)
 	otherGot := unixListener(t, filepath.Join(other, teamsession.SocketName), answer)
 	dir := t.TempDir()
-	if _, _, err := msgstore.SaveHubBinding(home, dir, msgstore.HubBinding{Hub: "h", Base: "https://hub.test", Name: "w1", KeyFile: "/k", Client: "claude-code"}); err != nil {
-		t.Fatal(err)
-	}
+	bindTestHub(t, home, dir)
 	run := func(vars map[string]string) (string, bool) {
 		getenv := func(k string) string {
 			if k == "CLAUDE_PROJECT_DIR" {
@@ -221,9 +217,7 @@ func TestTeamDeliveryReachesOnlyTheHomesService(t *testing.T) {
 // and asks no service, and the waiter returns before it reads its input.
 func TestWaitersStayOffInATeamConversation(t *testing.T) {
 	home, dir := shortDir(t), t.TempDir()
-	if _, _, err := msgstore.SaveHubBinding(home, dir, msgstore.HubBinding{Hub: "h", Base: "https://hub.test", Name: "w1", KeyFile: "/k", Client: "claude-code"}); err != nil {
-		t.Fatal(err)
-	}
+	bindTestHub(t, home, dir)
 	t.Setenv(teamsession.EnvVar, filepath.Join(home, "session.json"))
 	t.Setenv(teamsession.StateDirVar, home)
 	waited := false
@@ -261,5 +255,19 @@ func TestDeliverCmdTeamBranch(t *testing.T) {
 	t.Setenv(teamsession.EnvVar, "")
 	if teamsession.Active() {
 		t.Fatal("an empty AIMEM_TEAM_SESSION is a team conversation")
+	}
+}
+
+// bindTestHub binds dir to hub:w1 under root, with a key path the platform
+// counts as absolute, and fails unless the binding then resolves: a cell of
+// a bound hub name must not pass on a binding that does not load.
+func bindTestHub(t *testing.T, root, dir string) {
+	t.Helper()
+	key := filepath.Join(t.TempDir(), "w1.key")
+	if _, _, err := msgstore.SaveHubBinding(root, dir, msgstore.HubBinding{Hub: "h", Base: "https://hub.test", Name: "w1", KeyFile: key, Client: "claude-code"}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := msgstore.FindHubBinding(root, dir); err != nil || b == nil || b.Name != "w1" {
+		t.Fatalf("the binding does not resolve: %+v %v", b, err)
 	}
 }

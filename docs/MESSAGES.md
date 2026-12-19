@@ -2373,12 +2373,26 @@ the member's home (docs/DESIGN-agent-messaging.md, section 10.2, answer
   recorded, the start leaves the name to the hub's holder: it says the
   name is held by another session, delivers nothing, and `send` and
   `find` are refused. Revoking the name's key ends that claim.
-- **When the check cannot be made.** A binding that cannot be read gives
-  nothing at a point; for the tools, it gives no tools and a refusal that
-  names the command that binds again. A service that does not answer
-  within the hook's deadline gives nothing at that point, and a fetch
-  left without an answer is settled as "A session on a hub name" says.
-  For the tools, it gives the service's refusal, and nothing is sent.
+- **A binding that cannot be read.** The turn's start prints the hub
+  channel's line: the binding cannot be read, and `aimem names bind
+  hub:NAME` binds the checkout again. Nothing is delivered. The server
+  lists neither `send` nor `find` and sends no instructions, and a call
+  refuses with the same cause, naming the checkout.
+- **A moved hub.** The hub entry the binding names now has another
+  address, and the checkout was not bound again. The binding still reads,
+  so the server lists `send` and `find` and sends the instructions. The
+  service refuses the claim, so the turn's start prints the line that the
+  bound hub's entry now names another address, with the command that
+  binds again. A call refuses with that cause, and nothing is sent to
+  either hub.
+- **What a line or a refusal carries.** The cause and the command that
+  binds again. It never repeats the binding's content, the key file's
+  path, a token or a hub's address.
+- **A service that does not answer.** At a point, the hook's wait ends at
+  its deadline and prints nothing, and a fetch left without an answer is
+  settled as "A session on a hub name" says. For `send`, the hub may have
+  stored the message before the answer was lost: repeat the call with the
+  same `idempotency_key` and unchanged content, and the hub stores it once.
 
 ## Rights between owners
 
