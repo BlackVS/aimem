@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"aimem/internal/hubchan"
 	"aimem/internal/msgstore"
@@ -25,9 +26,23 @@ import (
 // on the same state root, with the hub channel.
 type hubChannelWorld struct {
 	*hubNamesRig
-	w *namesWorld
+	w  *namesWorld
+	ch *hubchan.Channel
 	// answers holds every hook output and route answer, for the scan.
 	answers []string
+}
+
+// testPointBound is the bound of a point's hub calls in these tests: the
+// hook's whole time (hookCall), so a hub call on a loaded runner is never
+// cut short at PointBound. TestHubChannelHubWithoutAnswer sets the bound
+// itself.
+const testPointBound = time.Minute
+
+// newTestHubChannel is the hub channel of a test's local service.
+func newTestHubChannel(root string, log *slog.Logger) *hubchan.Channel {
+	ch := hubchan.New(root, log)
+	ch.SetPointBound(testPointBound)
+	return ch
 }
 
 func newHubChannelWorld(t *testing.T) *hubChannelWorld {
@@ -52,7 +67,8 @@ func newHubChannelWorldWrapped(t *testing.T, wrap func(http.Handler) http.Handle
 	}
 	logBuf := &syncBuffer{}
 	log := slog.New(slog.NewJSONHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	srv := server.New(reg, log).WithHubChannel(hubchan.New(root, log))
+	ch := newTestHubChannel(root, log)
+	srv := server.New(reg, log).WithHubChannel(ch)
 	httpSrv, ln, err := srv.ListenAndServe(root)
 	if err != nil {
 		t.Fatal(err)
@@ -63,7 +79,7 @@ func newHubChannelWorldWrapped(t *testing.T, wrap func(http.Handler) http.Handle
 			p, st := procid.Lookup(int64(os.Getpid()))
 			return p, st == procid.Alive
 		}}
-	return &hubChannelWorld{hubNamesRig: g, w: w}
+	return &hubChannelWorld{hubNamesRig: g, w: w, ch: ch}
 }
 
 // bind runs `aimem names bind` in dir.
@@ -321,6 +337,9 @@ func TestHubChannelHubWithoutAnswer(t *testing.T) {
 	if _, err := h.bind(t, c, "hub:w1"); err != nil {
 		t.Fatal(err)
 	}
+	// The start at the product's bound: the hub holds the claim until the
+	// service gives up on it, however long the bound.
+	h.ch.SetPointBound(hubchan.PointBound)
 	hang.Store(true)
 	if out := h.hook(t, c, "SessionStart", "s1"); out != "" {
 		t.Fatalf("%q", out)
@@ -329,6 +348,7 @@ func TestHubChannelHubWithoutAnswer(t *testing.T) {
 		t.Fatalf("%v", f)
 	}
 	hang.Store(false)
+	h.ch.SetPointBound(testPointBound)
 	h.hook(t, c, "UserPromptSubmit", "s1")
 	if f := h.claimFile(t, "w1"); f == nil || f["state"] != "held" {
 		t.Fatalf("the prompt did not complete the claim: %v", f)

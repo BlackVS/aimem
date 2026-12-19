@@ -694,6 +694,15 @@ func TestPointBound(t *testing.T) {
 	if d, _ := ctx2.Deadline(); !d.Equal(early) {
 		t.Fatalf("the hook's earlier deadline was not kept: %v", d)
 	}
+	// A channel's points take PointBound unless a test sets another.
+	ch := New(t.TempDir(), nil)
+	if b := time.Duration(ch.bound.Load()); b != PointBound {
+		t.Fatalf("a new channel's bound: %v", b)
+	}
+	ch.SetPointBound(time.Minute)
+	if b := time.Duration(ch.bound.Load()); b != time.Minute {
+		t.Fatalf("the bound set: %v", b)
+	}
 }
 
 // A hub entry whose trust does not load is told so, not told to use an

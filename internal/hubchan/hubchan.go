@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"aimem/internal/adapter"
@@ -63,6 +64,8 @@ type Channel struct {
 	// lookup reads a client process now; check looks at a recorded one.
 	lookup func(pid int64) (procid.Process, procid.State)
 	check  func(procid.Process) procid.State
+	// bound is a point's PointBound, in nanoseconds (SetPointBound).
+	bound atomic.Int64
 
 	mu    sync.Mutex
 	locks map[string]chan struct{}
@@ -73,7 +76,7 @@ func New(root string, log *slog.Logger) *Channel {
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Channel{
+	c := &Channel{
 		root: root, log: log,
 		hubs:   adapter.LoadHubsStrict,
 		client: func(h *adapter.HubConfig) (*http.Client, error) { return h.StrictClient(ToolBound) },
@@ -81,7 +84,14 @@ func New(root string, log *slog.Logger) *Channel {
 		check:  procid.Check,
 		locks:  map[string]chan struct{}{},
 	}
+	c.bound.Store(int64(PointBound))
+	return c
 }
+
+// SetPointBound sets the bound of the points that begin after it in
+// place of PointBound. Only tests set it: a test's hub on a loaded runner
+// may take longer than PointBound, and a test of the bound sets a short one.
+func (c *Channel) SetPointBound(d time.Duration) { c.bound.Store(int64(d)) }
 
 // lock takes the one lock of a hub name, waiting no longer than ctx
 // allows: one claim, release or delivery per name at a time.
@@ -251,7 +261,7 @@ func classify(status int, data []byte) answer {
 
 func hubPath(name, tail string) string { return "/v1/hub/names/" + url.PathEscape(name) + tail }
 
-// boundFor is a point's context: PointBound, and no later than deadline.
+// boundFor is a point's context: bound, and no later than deadline.
 func boundFor(deadline time.Time, bound time.Duration) (context.Context, context.CancelFunc) {
 	by := time.Now().Add(bound)
 	if !deadline.IsZero() && deadline.Before(by) {
@@ -287,7 +297,7 @@ func (c *Channel) Point(ask msgstore.HubPointAsk) msgstore.HubPointAnswer {
 		}
 		return msgstore.HubPointAnswer{Line: l}
 	}
-	ctx, cancel := boundFor(ask.Deadline, PointBound)
+	ctx, cancel := boundFor(ask.Deadline, time.Duration(c.bound.Load()))
 	defer cancel()
 	unlock, ok := c.lock(ctx, t.lockID)
 	if !ok {
