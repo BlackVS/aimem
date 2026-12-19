@@ -1740,10 +1740,19 @@ files' lock; a removal that does not get it in time leaves the file, and
 the armed waiter then ends with the app server or at its life's end.
 
 Codex runs none of these entries until a person has reviewed them in
-Codex, as for every new hook. `install.ps1` does not add them: the
-waiter was not observed with Codex on Windows, and there it wakes
-nothing. It was not observed on macOS either, where `install.sh` adds
-it. Waking stays off until the operator turns it on for the name.
+Codex, as for every new hook. `install.ps1` adds only the `SessionEnd`
+entry, which removes the turn state that `aimem deliver` writes for each
+Codex session. It does not add the `Stop` entry: the waiter was not
+observed with Codex on Windows, and there it wakes nothing. It was not
+observed on macOS either, where `install.sh` adds it. Waking stays off
+until the operator turns it on for the name.
+
+After an upgrade that adds the `SessionEnd` entry, the entries that were
+already trusted stay trusted, and only the new entry waits for a
+person's review (codex-cli 0.171.0 on Windows, read through the app
+server's `hooks/list`). `codex exec` says nothing about the entry it
+does not run. Until the entry is reviewed, each Codex session leaves its
+small turn-state file in the state root's `waiters` directory.
 
 The waiter knows it runs under Codex because its nearest ancestor that
 is not a shell is a program named `codex`: Codex runs every hook from
@@ -1751,6 +1760,17 @@ its shared app server, and no Codex variable reaches a hook (observed
 with Codex CLI 0.172.0 and its app server 0.174.0). For the same reason
 `aimem deliver` writes the turn's state for a Codex session as it does
 for Claude Code. The waiter ends with that app server process.
+
+On Windows Codex runs every hook as `powershell.exe`, a child of
+`codex.exe` (Codex CLI 0.171.0, and the desktop app's bundled
+0.178.0-alpha.5, which runs as `codex.exe app-server`). For this reading
+only, Windows PowerShell (`powershell`) and PowerShell 7 (`pwsh`) count
+as shells, as `cmd` does. The process recorded as a name's holder does
+not change: a hook run through PowerShell under Claude Code still
+records none. A Codex program under another name than `codex.exe` was
+not observed and is not recognised. A command that a person runs in
+Codex's own shell tool also reads as running under Codex, as it does on
+Linux and macOS.
 
 On the control socket the waiter uses `initialize` with its
 `initialized` notification, `thread/read` for the holder's thread, and

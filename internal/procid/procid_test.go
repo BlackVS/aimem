@@ -200,3 +200,74 @@ func TestHostFrom(t *testing.T) {
 		}
 	}
 }
+
+// TestHostFromWindowsChains: Codex on Windows runs a hook as powershell.exe,
+// a child of codex.exe (codex-cli 0.171.0 and the desktop app's bundled
+// 0.178.0-alpha.5, both codex.exe). Each chain is a recorded process tree,
+// nearest first.
+func TestHostFromWindowsChains(t *testing.T) {
+	const codexCLI = `C:\Users\u\AppData\Local\Programs\OpenAI\Codex\bin\codex.exe`
+	const ps = `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`
+	for _, c := range []struct {
+		name  string
+		chain []string // the hook's parent first; a "-" is an ancestor that cannot be read
+		want  string
+		ok    bool
+	}{
+		{"powershell under codex", []string{ps, codexCLI}, "codex", true},
+		{"cased spellings", []string{`C:\WINDOWS\System32\WindowsPowerShell\v1.0\PowerShell.EXE`, `C:\X\CODEX.EXE`}, "codex", true},
+		{"pwsh under codex", []string{`C:\Program Files\PowerShell\7\pwsh.exe`, codexCLI}, "codex", true},
+		{"cmd under codex", []string{"cmd.exe", codexCLI}, "codex", true},
+		{"a mixed chain", []string{ps, "cmd.exe", "pwsh.exe", codexCLI}, "codex", true},
+		{"codex started from a person's powershell", []string{ps, codexCLI, ps, "WindowsTerminal.exe"}, "codex", true},
+		{"a powershell a person started", []string{ps, "WindowsTerminal.exe"}, "windowsterminal", true},
+		{"a powershell started from explorer", []string{ps, "explorer.exe"}, "explorer", true},
+		{"powershell under Claude Code", []string{ps, "claude.exe"}, "claude", true},
+		{"powershell under OpenCode", []string{ps, "opencode.exe"}, "opencode", true},
+		{"powershell_ise is not a shell", []string{"powershell_ise.exe", codexCLI}, "powershell_ise", true},
+		{"eight shells, then codex", []string{ps, ps, ps, ps, "pwsh.exe", "pwsh.exe", "cmd.exe", "cmd.exe", codexCLI}, "", false},
+		{"an ancestor that cannot be read", []string{ps, "-", codexCLI}, "", false},
+		{"an ancestor that is gone", []string{ps}, "", false},
+	} {
+		tree := map[int64]info{}
+		for i, exe := range c.chain {
+			tree[int64(100+i)] = info{Process: Process{PID: int64(100 + i), Start: "s", Exe: exe}, ppid: int64(101 + i)}
+		}
+		look := func(pid int64) (info, State) {
+			i, ok := tree[pid]
+			switch {
+			case !ok:
+				return info{}, Gone
+			case i.Exe == "-":
+				return info{}, Unknown
+			}
+			return i, Alive
+		}
+		p, ok := hostFrom(100, look)
+		if ok != c.ok || base(p.Exe) != c.want {
+			t.Errorf("%s: %q %v, want %q %v", c.name, base(p.Exe), ok, c.want, c.ok)
+		}
+	}
+}
+
+// A hook run through PowerShell under Claude Code records no holder, as
+// before: Client does not walk past PowerShell.
+func TestClientFromPowerShell(t *testing.T) {
+	tree := map[int64]info{
+		100: {Process: Process{PID: 100, Start: "a", Exe: `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`}, ppid: 101},
+		101: {Process: Process{PID: 101, Start: "b", Exe: "claude.exe"}, ppid: 1},
+		200: {Process: Process{PID: 200, Start: "c", Exe: "pwsh.exe"}, ppid: 101},
+	}
+	look := func(pid int64) (info, State) {
+		i, ok := tree[pid]
+		if !ok {
+			return info{}, Gone
+		}
+		return i, Alive
+	}
+	for _, from := range []int64{100, 200} {
+		if p, ok := clientFrom(from, look); ok {
+			t.Errorf("from %d: recorded %+v", from, p)
+		}
+	}
+}

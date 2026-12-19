@@ -29,12 +29,26 @@ currently 29); a binary refuses a database newer than it understands.
   app sends when a chat is closed as not measured. A session that
   is resumed gets its name back at its start, or the line that another
   session holds it.
+- **On Windows a Codex hook is recognised as Codex** (docs/MESSAGES.md,
+  "The waiter in Codex"). Codex on Windows runs every hook as
+  `powershell.exe` under `codex.exe`, so aimem read the hook's host as
+  `powershell` and left the Codex turn marks off. aimem now also looks
+  past Windows PowerShell and PowerShell 7 when it reads the host;
+  the process recorded as a name's holder is unchanged. `install.ps1`
+  now adds Codex's `SessionEnd` entry for `aimem waiter`, which removes
+  the turn state at a session's end; the `Stop` entry that wakes a
+  session is still not added on Windows.
 
 ### Upgrade notes
 
 - **Run the installer again, then trust the new hook.** The `SessionEnd`
   entry is added by the installer, and Codex runs a new hook only after a
   person trusts it: until then a Codex session's end still frees nothing.
+- **On Windows, review one more Codex hook.** After `install.ps1` runs
+  again, Codex asks for a review of the new `SessionEnd` entry `aimem
+  waiter` only; the entries already trusted stay trusted. Until it is
+  reviewed, each Codex session leaves a small turn-state file in the
+  state root's `waiters` directory.
 
 ## [0.27.0] — 2026-12-18
 
