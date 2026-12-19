@@ -917,13 +917,19 @@ Recommended (a). It keeps the proof in the bound, and both paths register with a
 before.
 
 **When the name exists after an upgrade.** The launcher proves at every start, so the restart of
-step 1 (the binaries' swap starts a running service again) already registers the name and makes its
-key and binding. Step 2's `join` writes the delivery and allow-list entries (answer 6), and step 3's
-restart starts the launcher on them, with one more proof and an ensure that answers the same name.
-By the end of the three steps the name is registered, keyed, bound and delivered to, and no command
-that registers or binds a name was run in the home. A member whose service does not run gets its
-name at step 2's `join`, which enters and leaves a session of its own. One exception: on a Mac with
-no login session the service starts at the next login, and the name appears then.
+step 1 (the binaries' swap starts a running service again) already registers the name. It does not
+make the key and the binding yet: the home's settings and turn settings are written only by `join`
+(aicrew `docs/BRING-UP.md:790-794`, `internal/agent/home.go:45-47`), so until step 2 the turns run
+on the old deny rules, which do not cover the names' key files (answer 3). The launcher makes the
+key and the binding only when the home's managed settings already carry R5's deny rule for them.
+Step 2's `join` writes that rule with the delivery and allow-list entries (answer 6), and step 3's
+restart starts the launcher on them, with one more proof, an ensure that answers the same name, and
+now the key and the binding. So the name is registered at step 1 and in the directory after step 2's
+`join` (check point 1), and keyed, bound and delivered to by the end of step 3; no command that
+registers or binds a name was run in the home. A member whose service does not run gets its name,
+key and binding at step 2's `join`, which writes the settings before the key and enters and leaves a
+session of its own. One exception: on a Mac with no login session the service starts at the next
+login, and the name appears then.
 
 `join` on its own path can fail in two ways, and it reports each in its result and exits non-zero;
 the home stays joined, with its other files written, in both:
@@ -956,7 +962,8 @@ WORKSPACE.md:36-39). It creates no second name (check point 5).
 #### 3. The key and the binding in the home
 
 The launcher, or `join` on its own path (answer 1), runs `aimem names hub key NAME` and
-`aimem names bind hub:NAME` with the home's state
+`aimem names bind hub:NAME`, the launcher only once the home's managed settings carry R5's deny rule
+for the key files (answer 1, "When the name exists after an upgrade"), with the home's state
 (`AIMEM_STATE_DIR` under `<home>/aimem`), with the member's own ordinary token, which these commands
 already require (`cmd/aimem/names_hub.go:167-170`, `:451-493`; `names_hubbind.go:17-57`). The key file
 and the binding are owner-only for the OS (`internal/msgstore/hubbinding.go:107-146`,
@@ -1007,8 +1014,13 @@ member's write to an outside name needs a right of that name's owner, as between
 
 The table is kept by aicrewd, which alone knows who is in the team. It turns "all members" into
 concrete names and gives or withdraws the hub's rights through `team.names` (a right of the hub is
-one name and one sender, `internal/msgstore/rights.go:75-111`) when a member joins, when a member is
-removed, and when the operator changes a direction. The operator turns a direction on or off, and
+one name and one sender, `internal/msgstore/rights.go:75-111`) when a member's name is ensured, when
+a member is removed, and when the operator changes a direction. The event that applies a member's
+directions is the ensure of its name (the launcher's, `join`'s on its own path, and the re-enable of
+a re-added agent), not the membership: aicrewd adds a member before its name exists, and a right
+given then would be refused as for a name not registered, with nothing to try again. At the ensure
+aicrewd applies the member's directions in both roles, as a target and as a sender to the others'
+names. The operator turns a direction on or off, and
 reads the table, with one command of aicrewd (on, off, show). When the hub does not answer during a
 recalculation, the direction is recorded in the table and applied at the next success; `show` names
 the directions not yet applied on the hub. A removal withdraws every right the directions gave to
@@ -1027,7 +1039,7 @@ do not reach into that conversation. Check point 3.
 
 #### 5. Removal, retirement and pause
 
-- **Removal** is a new operator route of aicrewd, in this order: it checks the member's outstanding
+- **Removal** is a new operator route of aicrewd (R7), in this order: it checks the member's outstanding
   work and refuses with `work_outstanding` before any hub call, as leave does (aicrew
   `docs/CREW-CONTRACT.md:122`; `store.RemoveMember` has no such check today,
   `internal/store/registry.go:746-747`); then it disables the member's name on the hub; then it
@@ -1044,7 +1056,8 @@ do not reach into that conversation. Check point 3.
   name refuses a claim (`internal/msgstore/hubnames.go:333`) and a new key (`:258-259`). The token
   stays the hub user's, for the operator to revoke as for any user. **Re-adding the same agent**
   ensures its name again: the hub finds it by (`origin_service`, `origin_agent`), enables it and
-  answers the same name; the key in the home is kept, and the operator renews it by revoking it
+  answers the same name, and that ensure applies the member's directions again (answer 4); the key
+  in the home is kept, and the operator renews it by revoking it
   (`aimem names hub revoke-key`), after which `join` sets a new one.
 - **Retiring a team** does not exist in aicrew; when it is added it disables each name of the team by
   the same route. Outside this goal.
@@ -1127,8 +1140,8 @@ which text reaches which turn on the plain path, not a guarantee against a membe
 
 1. The launcher at its start, or `join` when it enters a session itself, ensures the name through
    `team.names` and makes key and binding; the directory shows the team (answers 1-3). For a running
-   member the name exists by the end of the upgrade's three steps (answer 1, "When the name exists
-   after an upgrade").
+   member the name is registered at step 1 of the upgrade, so it is in the directory after step 2's
+   `join`, and it is keyed and bound at step 3 (answer 1, "When the name exists after an upgrade").
 2. The operator turns on the direction from the standalone session's name to the coordinator. The
    coordinator's turn gets the message at a delivery point, the `Stop` point holds the turn for the
    reply, the reply needs no right; nothing relays and no tool call polls (answers 4 and 6). In the
@@ -1153,13 +1166,17 @@ acknowledgements and escalations); hub mail carries free text between names.
 | --- | --- | --- | --- |
 | R1 | aimem | The origin fields and their migration; the `team.names` operation and its peer routes with the bound above (register, disable and enable a name of this service's origin, give and withdraw a right to write to such a name); a repeated registration answers the existing name; the directory shows the team. The hub's rule of who is admitted is unchanged; the peer is only one more giver of a right | M, sensitive (HTTP API, auth, schema) |
 | R2 | aimem | A team conversation admits delivery, `send` and `find` for the home's bound hub name | S, sensitive (the team session's boundary) |
-| R3 | aicrew | aicrewd: the latest redemption id kept with each session (a column and its migration); a member route to ensure the name with it; the hubteams client methods for the `team-names` peer routes with their refusal mapping (404, `peer_forbidden`); the removal operator route (work check, disable, withdraw the member's rights, remove), whose bounds name the requirement that no new offer to the member lands between the outstanding-work check and the removal | M, sensitive (aicrewd routes, store schema) |
-| R4 | aicrew | The launcher ensures the name after each entry and resume and makes key and binding with the home's aimem; a failed ensure is logged and retried at the next start | S |
+| R3 | aicrew | aicrewd: the latest redemption id kept with each session (a column and its migration); a member route to ensure the name with it; the hubteams client methods for the `team-names` peer routes with their refusal mapping (404, `peer_forbidden`); a hub binding with per-operation credential files, which has no credential that can carry `team.names`, answered as the gate check answers a missing `task.read` (move the binding to one peer credential, aicrew `internal/gatecheck/hubgates.go:89`, `internal/hubteams/hubteams.go:202-203`), and reported so by `join`, the launcher and `check` | M, sensitive (aicrewd routes, store schema) |
+| R4 | aicrew | The launcher ensures the name after each entry and resume, and makes key and binding with the home's aimem only when the home's managed settings carry R5's deny rule for the key files; a failed ensure is logged and retried at the next start | S |
 | R5 | aicrew | `join`: the same ensure when it enters a session itself, and its two failure cases; the names' key files in the managed deny rules; the delivery entries in turns mode only; `send` and `find` in every member's turn allow list; `aicrew-agent check` reports the home's name, key and binding, so a member without a name is visible; the delivery points measured in a real `claude -p` turn, with the end-of-turn point's bound | M |
-| R6 | aicrew | aicrewd: the table of directions with the defaults of answer 4 (a table and its migration, an end kept as its own field); the operator's command on, off and show; the recalculation of the hub's rights at join, removal and each change of a direction; a direction the hub did not take is recorded, applied at the next success, and named by `show` | M, sensitive (store schema, operator route) |
+| R6 | aicrew | aicrewd: the table of directions with the defaults of answer 4 (a table and its migration, an end kept as its own field); the operator's command on, off and show; the recalculation of the hub's rights at each ensure of a member's name (the re-enable of a re-added agent included), at removal and at each change of a direction; a direction the hub did not take is recorded, applied at the next success, and named by `show` | M, sensitive (store schema, operator route) |
+| R7 | aicrew | aicrewd: the removal operator route (work check, disable, withdraw the member's rights through R6's table, remove), whose bounds name the requirement that no new offer to the member lands between the outstanding-work check and the removal | S, sensitive (operator route) |
 
 Order: R1 and R2 ship in one aimem release; the operator adds `team.names` to the credential's list;
-then R3 to R6 ship in one aicrew release (R6 uses R3's client methods); then the check. Between the
+then R3 to R7 ship in one aicrew release, their pull requests in the order R3, R4, R5, R6, R7 (R6 uses
+R3's client methods, and R7 withdraws through R6's table); then the check. A hub binding of an
+aicrewd that still uses per-operation credential files is moved to one peer credential before the
+check (R3). Between the
 two releases, removing any member refuses until the hub has the operation; no route offers removal
 today, so nothing regresses. An older aicrewd against a newer hub never calls the operation and
 nothing changes. A newer aicrewd against an older hub, or a credential without the entry, gets the
