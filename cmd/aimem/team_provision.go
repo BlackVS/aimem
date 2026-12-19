@@ -80,6 +80,11 @@ func socketRequest(method, path string, body any) (int, []byte, error) {
 // socket and reads at most limit bytes of its answer, or all of it when
 // limit is 0.
 func socketRequestLimit(method, path string, body any, limit int64) (int, []byte, error) {
+	return socketRequestOn(client(), method, path, body, limit)
+}
+
+// socketRequestOn is socketRequestLimit through the client c.
+func socketRequestOn(c *http.Client, method, path string, body any, limit int64) (int, []byte, error) {
 	var raw []byte
 	if body != nil {
 		var err error
@@ -95,7 +100,7 @@ func socketRequestLimit(method, path string, body any, limit int64) (int, []byte
 	if method != http.MethodGet {
 		req.Header.Set("Idempotency-Key", uuidv7.New())
 	}
-	resp, err := client().Do(req)
+	resp, err := c.Do(req)
 	if err != nil {
 		return 0, nil, fmt.Errorf("%w: %v", errSocketUnreachable, err)
 	}

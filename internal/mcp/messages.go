@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"aimem/internal/msgstore"
+	"aimem/internal/teamsession"
 )
 
 // noAcknowledgements is the design's sentence (section 6) for whoever
@@ -125,10 +126,11 @@ func (s *srv) env() func(string) string {
 // client gives, or why there is none. The binding names no secret: the
 // service reads the key and the token itself.
 func (s *srv) hubSession(meta map[string]any) (*msgstore.HubBinding, string, error) {
-	if !s.offersMessages() {
-		return nil, "", errors.New("messages are offered only to a session of a checkout on this machine")
+	ck, err := s.hubCheckout()
+	if err != nil {
+		return nil, "", err
 	}
-	b, err := msgstore.FindHubBinding(s.local.root, s.local.dir)
+	b, err := msgstore.FindHubBinding(ck.root, ck.dir)
 	if err != nil {
 		return nil, "", err
 	}
@@ -141,14 +143,49 @@ func (s *srv) hubSession(meta map[string]any) (*msgstore.HubBinding, string, err
 	return b, msgstore.Session(b.Client, s.env(), meta), nil
 }
 
+// hubCheckout is the checkout whose hub binding this session uses: the
+// checkout's own outside a team conversation, and in one the home's
+// (setTeamHub), or why there is none.
+func (s *srv) hubCheckout() (*localCheckout, error) {
+	switch {
+	case s.team != nil && s.teamHub != nil:
+		return s.teamHub, nil
+	case s.team != nil && s.teamHubErr != nil:
+		return nil, s.teamHubErr
+	case s.offersMessages():
+		return s.local, nil
+	}
+	return nil, errors.New("messages are offered only to a session of a checkout on this machine")
+}
+
+// setTeamHub gives a team conversation its hub channel: the home's state
+// root and the home's local service only (teamsession.HubChannel), never
+// another root's.
+func (s *srv) setTeamHub(getenv func(string) string) {
+	root, sock, err := teamsession.HubChannel(getenv)
+	if err != nil {
+		s.teamHubErr = err
+		return
+	}
+	s.teamHub = &localCheckout{dir: ".", root: root}
+	s.api = unixClient(sock)
+}
+
+// errTeamLocal: a team conversation has no local name.
+func errTeamLocal(tool string) error {
+	return fmt.Errorf("%s reaches only the hub in a team conversation: write a hub address (hub:NAME, hub:cN, hub:cN#SEQ)", tool)
+}
+
 // errNoHubName: the checkout is bound to no hub name.
 var errNoHubName = errors.New("this checkout is bound to no hub name: an operator binds one with `aimem names bind hub:NAME`")
 
 // messageTools are the tools/list entries for this session: none when
 // neither a local name nor a hub name resolves.
 func (s *srv) messageTools() []map[string]any {
-	if _, _, err := s.sessionName(nil); err == nil {
-		return messageToolDefs
+	if s.team == nil {
+		if _, _, err := s.sessionName(nil); err == nil {
+			return messageToolDefs
+		}
 	}
 	if _, _, err := s.hubSession(nil); err == nil {
 		return messageToolDefs
@@ -230,6 +267,9 @@ func (s *srv) messageCall(name string, args json.RawMessage, meta map[string]any
 		return "", err
 	}
 	local := func() (string, error) {
+		if s.team != nil {
+			return "", errTeamLocal(name)
+		}
 		as, session, err := s.sessionName(meta)
 		if err != nil {
 			if _, _, herr := s.hubSession(meta); herr == nil && errors.Is(err, msgstore.ErrNoName) {
@@ -248,7 +288,8 @@ func (s *srv) messageCall(name string, args json.RawMessage, meta map[string]any
 			return "", fmt.Errorf("%s is not available through the hub: %w", name, err)
 		}
 		f := copyFields(fields)
-		dir, err := filepath.Abs(s.local.dir)
+		ck, _ := s.hubCheckout()
+		dir, err := filepath.Abs(ck.dir)
 		if err != nil {
 			return "", err
 		}
@@ -266,6 +307,9 @@ func (s *srv) messageCall(name string, args json.RawMessage, meta map[string]any
 	// has, local then hub, each in its own group with its own next page.
 	// A channel without a name of this checkout has no group. A lookup
 	// that failed is not an absent name: its group is the failure's line.
+	if s.team != nil {
+		return hub() // a team conversation has only the hub's group
+	}
 	_, _, lerr := s.sessionName(meta)
 	_, _, herr := s.hubSession(meta)
 	switch {
@@ -574,7 +618,8 @@ func (s *srv) directory(meta map[string]any) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("the names through the hub are not available: %w", err)
 		}
-		dir, err := filepath.Abs(s.local.dir)
+		ck, _ := s.hubCheckout()
+		dir, err := filepath.Abs(ck.dir)
 		if err != nil {
 			return "", err
 		}
@@ -585,6 +630,9 @@ func (s *srv) directory(meta map[string]any) (string, error) {
 			return "", err
 		}
 		return directoryText(out.Names), nil
+	}
+	if s.team != nil {
+		return hub() // a team conversation has only the hub's group
 	}
 	_, _, lerr := s.sessionName(meta)
 	_, _, herr := s.hubSession(meta)

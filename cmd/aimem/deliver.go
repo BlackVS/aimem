@@ -64,6 +64,10 @@ type deliverEnv struct {
 	// host names the program of the nearest ancestor that is not a shell:
 	// `codex` for a hook of Codex. nil: unknown.
 	host func() string
+	// team: a team conversation, which uses the hub channel only: no
+	// local delivery, no local claim, and no turn marks, which only a
+	// waiter reads.
+	team bool
 }
 
 // releaseBudget is the release's whole time from the hook's start,
@@ -78,16 +82,38 @@ func deliverCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	if teamsession.Active() {
-		return nil // messages are not offered in a team conversation
-	}
-	return runDeliver(deliverEnv{
-		call: namesSocket, root: stateRoot(), dir: dir, getenv: os.Getenv,
+	env := deliverEnv{
+		dir: dir, getenv: os.Getenv,
 		in: os.Stdin, out: os.Stdout, deadline: adapter.HookDeadline(),
 		releaseBy: adapter.HookDeadline().Add(releaseBudget - adapter.HookBudget),
 		client:    procid.Client,
 		host:      func() string { _, name, _ := procid.Host(); return name },
-	})
+	}
+	if teamsession.Active() {
+		team, ok := teamDeliverEnv(env)
+		if !ok {
+			return nil // no home's state root, or another socket: nothing
+		}
+		return runDeliver(team)
+	}
+	env.call, env.root = namesSocket, stateRoot()
+	return runDeliver(env)
+}
+
+// teamDeliverEnv is a team conversation's delivery: only the home's hub
+// name, under the home's state root and through the home's local service
+// (teamsession.HubChannel), never another root's; false without them.
+func teamDeliverEnv(env deliverEnv) (deliverEnv, bool) {
+	root, sock, err := teamsession.HubChannel(env.getenv)
+	if err != nil {
+		return env, false
+	}
+	hub := socketClient(sock)
+	env.call = func(method, path string, body any) (int, []byte, error) {
+		return socketRequestOn(hub, method, path, body, 0)
+	}
+	env.root, env.team = root, true
+	return env, true
 }
 
 // deliverMargin is the time the hook keeps after the service's commit to
@@ -127,7 +153,9 @@ func runDeliver(env deliverEnv) error {
 	}
 	if in.Event == "SessionEnd" {
 		hub := hubAtPoint(env, hubAsk{session: in.Session, point: hubPointEnd, by: env.releaseBy, wait: env.releaseBy})
-		releaseAtEnd(env, in.Session)
+		if !env.team {
+			releaseAtEnd(env, in.Session)
+		}
 		<-hub
 		return nil
 	}
@@ -135,7 +163,7 @@ func runDeliver(env deliverEnv) error {
 	// that gives CLAUDE_PROJECT_DIR, and Codex, whose hooks run under its
 	// app server (no Codex variable reaches a hook: the lab, app server
 	// 0.174.0). OpenCode's plugin keeps no turn state.
-	marks := pd != "" || env.host != nil && env.host() == "codex"
+	marks := !env.team && (pd != "" || env.host != nil && env.host() == "codex")
 	if marks {
 		markTurn(env, in, point)
 	}
@@ -148,7 +176,12 @@ func runDeliver(env deliverEnv) error {
 	if point != msgstore.PointStop && (in.AimemPoint == msgstore.TurnPrompt || in.AimemPoint == msgstore.TurnContext) {
 		turn = in.AimemPoint
 	}
-	text, refuse, asked := deliverText(env, in.Session, point, turn, turnMark(in, point, marks))
+	var text string
+	var refuse bool
+	var asked time.Time
+	if !env.team {
+		text, refuse, asked = deliverText(env, in.Session, point, turn, turnMark(in, point, marks))
+	}
 	// The hub channel after the local delivery, so its fetch knows the room
 	// the local text leaves in the one output. It settles nothing after
 	// the commit time, and the hook waits for it to its own deadline.

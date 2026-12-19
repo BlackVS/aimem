@@ -494,8 +494,10 @@ func serve() error {
 var localClientTimeout = 30 * time.Second
 
 // client returns an HTTP client dialing the service's Unix socket.
-func client() *http.Client {
-	sock := server.ClientSocketPath(stateRoot())
+func client() *http.Client { return socketClient(server.ClientSocketPath(stateRoot())) }
+
+// socketClient is a client of the local service at the socket sock.
+func socketClient(sock string) *http.Client {
 	return &http.Client{
 		Timeout: localClientTimeout,
 		Transport: &http.Transport{
