@@ -9,6 +9,7 @@ package server
 import (
 	"bytes"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -48,11 +49,12 @@ func (s *Server) teamNameOrigin(w http.ResponseWriter, r *http.Request, peer acc
 }
 
 // teamNameProfile refuses a team this service has not registered, or whose
-// profile the operator disabled.
+// profile the operator disabled. A profile the administrator created has
+// no team name until the service registers the team: it is not registered.
 func (s *Server) teamNameProfile(w http.ResponseWriter, r *http.Request, peer access.PeerIdentity, db *access.Store, team string) (access.TeamProfile, bool) {
 	p, err := db.TeamProfileByKey(peer.ServiceID, team)
 	switch {
-	case errors.Is(err, sql.ErrNoRows):
+	case errors.Is(err, sql.ErrNoRows), err == nil && p.TeamName == "":
 		s.teamOpRefuse(w, r, peer, "not_found")
 		return p, false
 	case err != nil:
@@ -241,18 +243,23 @@ func (s *Server) teamNameRight(w http.ResponseWriter, r *http.Request, give bool
 	s.ok(w, map[string]any{"withdrawn": true})
 }
 
-// decodeNoFields reads the body of a route that takes no fields: none at
-// all, or one empty JSON object.
+// decodeNoFields reads the body of a route that takes no fields: zero
+// bytes, or one empty JSON object. Whitespace alone, null, an object with
+// a member and anything after the object are refused.
 func decodeNoFields(r *http.Request, w http.ResponseWriter) bool {
 	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16*1024))
 	if err != nil {
 		return false
 	}
-	if len(bytes.TrimSpace(b)) == 0 {
+	if len(b) == 0 {
 		return true
 	}
-	r.Body = io.NopCloser(bytes.NewReader(b))
-	return decodeIdentity(r, w, &struct{}{})
+	dec := json.NewDecoder(bytes.NewReader(b))
+	var obj map[string]json.RawMessage
+	if err := dec.Decode(&obj); err != nil || obj == nil || len(obj) != 0 {
+		return false
+	}
+	return dec.Decode(&struct{}{}) == io.EOF
 }
 
 func (s *Server) teamNameDone(w http.ResponseWriter, peer access.PeerIdentity, action string, o msgstore.TeamOrigin, n msgstore.Name, created bool) {

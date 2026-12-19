@@ -327,3 +327,29 @@ func TestMigrate12OriginsOfExistingNames(t *testing.T) {
 		t.Fatal("two records of one membership")
 	}
 }
+
+// Return 1, B3: the client and the role are checked on every ensure, before
+// the record is read, so a refused repeat changes nothing, also of a name
+// the peer disabled. The label and the team name stay unread on a repeat.
+func TestEnsureTeamRepeatChecksClientAndRole(t *testing.T) {
+	s, _ := openHub(t)
+	ensure(t, s, tnOrigin, "sol", hubOwner.UserID)
+	if _, err := s.HubDisableTeam(tnOrigin); err != nil {
+		t.Fatal(err)
+	}
+	before := countEvents(t, s, "sol.core", "enabled")
+	for _, c := range []struct{ client, role string }{{"vim", ""}, {"", ""}, {"codex", "two\nlines"}, {"codex", strings.Repeat("r", 201)}} {
+		_, _, err := s.HubEnsureTeam(tnOrigin, "sol", "core", c.client, c.role, hubOwner.UserID)
+		refusedAs(t, err, "invalid")
+		if n, _ := s.HubGet("sol.core", hubAdmin); n.State != "disabled" || n.DisabledBy != "peer" {
+			t.Fatalf("a refused repeat (%q, %q) changed the name: %+v", c.client, c.role, n)
+		}
+	}
+	if countEvents(t, s, "sol.core", "enabled") != before {
+		t.Fatal("a refused repeat wrote")
+	}
+	// A valid repeat with another label and an invalid team name still enables it.
+	if n, _, err := s.HubEnsureTeam(tnOrigin, "BAD LABEL", "x y", "codex", "", hubOwner.UserID); err != nil || n.State != "active" || n.Name != "sol.core" {
+		t.Fatalf("a valid repeat: %v %+v", err, n)
+	}
+}

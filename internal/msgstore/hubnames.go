@@ -147,6 +147,14 @@ func checkHubName(name, client, role string, roleRequired bool) error {
 	if err := HubReg.ValidName(name); err != nil {
 		return err
 	}
+	return checkClient(client, role, roleRequired)
+}
+
+// checkClientRole is a team member's client and role: the client one of
+// Clients, the role optional.
+func checkClientRole(client, role string) error { return checkClient(client, role, false) }
+
+func checkClient(client, role string, roleRequired bool) error {
 	known := false
 	for _, c := range Clients {
 		known = known || client == c

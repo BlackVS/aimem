@@ -74,6 +74,12 @@ func (s *Store) HubEnsureTeam(o TeamOrigin, label, teamName, client, role, owner
 	if o.Service == "" || o.Agent == "" || o.Team == "" || owner == "" {
 		return Name{}, false, refuse("invalid", "the service, the agent, the team and the owner are required")
 	}
+	// The client and the role are checked on every ensure, before the
+	// record is read: a refused request changes nothing, also of a disabled
+	// name. The label and the team name are read only at the first one.
+	if err := checkClientRole(client, role); err != nil {
+		return Name{}, false, err
+	}
 	actor := "peer " + o.Service
 	err = s.write(func(tx *sql.Tx) error {
 		name, recOwner, state, by, err := s.teamRow(tx, o)

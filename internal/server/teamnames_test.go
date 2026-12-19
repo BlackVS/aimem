@@ -357,3 +357,64 @@ func TestTeamNamesSpellings(t *testing.T) {
 		}
 	}
 }
+
+// Return 1, B2: a profile the administrator created has no team name until
+// the service registers the team, and it answers as a team not registered,
+// on the ensure and on the giving of a right.
+func TestTeamNamesProfileWithoutAName(t *testing.T) {
+	g := newTeamNamesRig(t)
+	const teamC = "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5e"
+	if r := g.admin(t, "POST", "/v1/identity/peers/aicrew-example/teams", `{"team_id":"`+teamC+`"}`); r.status != 201 && r.status != 200 {
+		t.Fatalf("admin profile: %d %s", r.status, r.body)
+	}
+	red := g.redemption(t, g.alice, "c-p")
+	if r := g.ensure(t, g.peer, teamC, tnAgent, red, "sol"); r.status != 404 || r.code() != "not_found" {
+		t.Fatalf("ensure before team.register: %d %s", r.status, r.body)
+	}
+	right := memberPath("aicrew-example", teamC, tnAgent, "/rights/hub:lead.core")
+	if r := g.call(t, g.tls, "PUT", right, g.peer, v1, "", true); r.status != 404 || r.code() != "not_found" {
+		t.Fatalf("a right before team.register: %d %s", r.status, r.body)
+	}
+	if l := g.admin(t, "GET", "/v1/hub/names", ""); strings.Contains(string(l.body), `"sol.`) {
+		t.Fatalf("a name was formed: %s", l.body)
+	}
+	if r := g.call(t, g.tls, "PUT", "/v1/identity/peers/aicrew-example/team-registrations/"+teamC, g.peer, v1, `{"team_name":"Third"}`, true); r.status != 200 {
+		t.Fatalf("team.register: %d %s", r.status, r.body)
+	}
+	if v := nameView(t, g.ensure(t, g.peer, teamC, tnAgent, red, "sol")); v.Name != "sol.third" || !v.Created {
+		t.Fatalf("ensure after team.register: %+v", v)
+	}
+}
+
+// Return 1, B4: a route that takes no fields takes zero bytes or one empty
+// JSON object, and nothing else; a refused body changes nothing.
+func TestTeamNamesNoFieldBodies(t *testing.T) {
+	g := newTeamNamesRig(t)
+	red := g.redemption(t, g.alice, "c-n")
+	nameView(t, g.ensure(t, g.peer, teamA, tnAgent, red, "sol"))
+	p := memberPath("aicrew-example", teamA, tnAgent, "")
+	if r := g.call(t, g.tls, "PUT", p+"/rights/hub:kept.core", g.peer, v1, "", true); r.status != 200 {
+		t.Fatalf("allow: %d %s", r.status, r.body)
+	}
+	for _, body := range []string{" ", "\n", "null", "[]", `""`, "0", `{"a":1}`, "{}{}", "{} x", "{"} {
+		for _, c := range []struct{ method, tail string }{{"POST", "/disable"}, {"PUT", "/rights/hub:lead.core"}, {"DELETE", "/rights/hub:kept.core"}} {
+			if r := g.call(t, g.tls, c.method, p+c.tail, g.peer, v1, body, true); r.status != 400 || r.code() != "invalid_request" {
+				t.Errorf("%s %s with %q: %d %s", c.method, c.tail, body, r.status, r.body)
+			}
+		}
+	}
+	shown := g.admin(t, "GET", "/v1/hub/names/sol.core", "")
+	rights := g.admin(t, "GET", "/v1/hub/names/sol.core/rights", "")
+	if !strings.Contains(string(shown.body), `"state":"active"`) || !strings.Contains(string(rights.body), "hub:kept.core") || strings.Contains(string(rights.body), "hub:lead.core") {
+		t.Fatalf("a refused body changed the state: %s %s", shown.body, rights.body)
+	}
+	for _, body := range []string{"", "{}", "{ }", " {}\n"} {
+		if r := g.call(t, g.tls, "PUT", p+"/rights/hub:lead.core", g.peer, v1, body, true); r.status != 200 {
+			t.Errorf("allow with %q: %d %s", body, r.status, r.body)
+		}
+	}
+	// An empty sender after the registry is not a hub name.
+	if r := g.call(t, g.tls, "PUT", p+"/rights/hub:", g.peer, v1, "", true); r.status != 400 || r.code() != "name_invalid" {
+		t.Errorf("an empty sender: %d %s", r.status, r.body)
+	}
+}
