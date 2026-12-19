@@ -795,6 +795,273 @@ What follows:
 
 That leaves two stores during the transition and one at the end (decision D5).
 
+Section 10.2 makes this section concrete for increment B2.
+
+### 10.2 One registration with aicrew, made concrete
+
+Status: design for review (task 01a28d20), written for both repositories before any code. aimem is
+cited at master 6844b46, aicrew at tag v0.12.0 (0b8fbb33). The decisions marked **owner** are the
+owner's to take before the tasks are filed: the new peer operation, and the default of rights.
+
+#### What stands today
+
+- A hub name is registered, disabled and enabled by the hub's administrator only
+  (`internal/server/hubnames.go:163-169`, `:268`, `:306`). Its key is set by its owner's ordinary
+  token only, the administrator refused (`:334-336`); claim and release likewise (`:171-177`).
+- The record (`internal/msgstore/hubnames.go:18-38`) has no field for where a name came from.
+  A second registration of a name answers 409 "the hub name %s is already registered" (`:110-112`).
+- A right to write to a name is given by that name's owner only (`internal/msgstore/rights.go:80-111`);
+  a write between the same owner needs none, a write to another owner's name without a right is
+  answered as to a name that is not registered (`internal/msgstore/conversations.go:592-610`), and a
+  reply to a participant of the conversation's owner needs none (`:595`). A conversation holds at most
+  two owners (`:1292-1293`).
+- aicrewd holds one peer credential, `aimem_peer_...`, with the list `identity.redeem`,
+  `reservation.read`, `team.register`, `team.read`, `board.read`, `task.read`, `review.read`
+  (`internal/access/identity_proofs.go:34-52`). Peer routes live under
+  `/v1/identity/peers/{service_id}/` (`internal/server/identity.go:137-209`); every other route refuses
+  a peer (`internal/server/server.go:812-833`). The list is changed by the administrator with
+  `aimem identity cred operations` (`cmd/aimem/identity.go:49`, `:1074-1079`), and aicrew needs no
+  change for a later entry (aicrew `docs/DEVELOPMENT.md:568-570`).
+- Every member's home is linked to its own aimem user, and one user links to at most one agent
+  (aicrew `docs/WORKSPACE.md:141`, `internal/store/identity.go:303`). Two members of one team are
+  therefore two owners on the hub.
+- `aicrew-agent join` calls no hub route itself: every aimem step is the `aimem` CLI run with the
+  home's state (aicrew `internal/agent/join.go:182-266`, `provision.go:185-198`). A repeated `join` on
+  a linked home makes no proof and no invitation call (`join.go:255-263`), and is step 2 of an upgrade
+  (aicrew `docs/BRING-UP.md:781-805`).
+- A member's sessions in turns mode are one `claude -p` per turn with a fresh `--session-id`
+  (aicrew `internal/agent/turnclaude.go:78-94`, `serve.go:38-40`). The home's managed settings carry
+  the command guard (PreToolUse) and, outside turns mode only, the `wait-inbox` Stop hook
+  (aicrew `internal/agent/homeaimem.go:95-106`, `:381-410`); no `aimem deliver` entry. The turn's
+  settings hold permissions only, and their allow list has neither `send` nor `find`
+  (`homeaimem.go:140-148`; aimem `docs/MESSAGES.md:1432-1436`).
+- A team conversation turns aimem messaging off: `aimem deliver` returns at once when
+  `AIMEM_TEAM_SESSION` is set (`cmd/aimem/deliver.go:81-83`), the MCP facade offers no `send` or
+  `find` (`internal/mcp/messages.go:89-94`), and the waiters exit (`cmd/aimem/waiter.go:115`).
+- aicrewd's `store.RemoveMember` (aicrew `internal/store/registry.go:743-770`) has no operator route
+  and no caller outside tests; a team cannot be retired; pause and resume (aicrew
+  `internal/opapi/opapi.go:343-346`, `internal/server/control.go:184-208`) call nothing on the hub.
+
+#### 1. Who registers the name, with which credential
+
+Alternatives: (a) the hub's administrator, as today, by a command the operator runs after `join`;
+(b) the member's own ordinary token; (c) a new operation on aicrewd's existing peer credential.
+(a) fails check point 1, which runs no registering command. (b) breaks the 2026-12-16 correction: on
+a member host the owner's token is also its agent's, so an agent could register any name for itself.
+
+Recommended (c), **owner**: one more entry, `team.names`, on the existing credential's list, set with
+`aimem identity cred operations`; no new credential and no admin credential is involved. Its routes
+are new peer routes under `/v1/identity/peers/{service_id}/team-names/`. `join` asks aicrewd, with the
+member's session, to ensure the member's name; aicrewd calls the hub; `join` then makes the key and
+the binding (answer 3).
+
+The operation's bound, checked by the hub and never taken from the request:
+
+- **Register** only a name whose owner is an active hub user that this service redeemed a proof for
+  within the hub's redemption window (`identity_redemptions`, `internal/access/store.go:291`, pruned at
+  `identity_proofs.go:626`), for a team this service registered (`team_access_profiles`,
+  `store.go:235-241`). The window is 15 minutes (`redemptionRetention`, `identity_proofs.go:61`), and
+  the hub keeps nothing about a user's link to a service for longer: the receipts expire with it
+  (`:624-631`), and no other table of `internal/access/store.go` records the link.
+- **Disable, enable, give and withdraw a right** only on a name whose recorded origin is this
+  service. A name of operator origin answers as not found to a peer.
+- **Never**: change a name's owner, set or read its key, claim it, read or send a message, or touch a
+  name of another service or of operator origin.
+- Stated limit: the hub does not know which team a user is a member of. It trusts aicrewd for the
+  pairing of a user and a team inside this service's own teams, as it already trusts it for
+  `team.register`. A compromised aicrewd can name its own linked users' names wrongly; it cannot
+  reach any other name.
+
+The record gains its origin: `origin` (`operator` or `team`), `origin_service`, `origin_team` and
+`origin_agent`, written once at registration. The directory shows `team <team name>` for a name of
+team origin, the name `team.register` gave the team (`team_access_profiles.team_name`,
+`internal/access/store.go:341`), as it stands at the time of reading (check point 1).
+
+**A member linked before this release.** A repeated `join` on a linked home makes no proof and no
+invitation call (aicrew `join.go:255-263`), and the real team's members were linked weeks ago, so a
+bound on "a redemption in the window" alone would refuse them. Alternatives:
+
+- (a) The name is ensured inside a member session that `join` opens, as `join` already does to
+  install skills (aicrew `internal/agent/joinskills.go:15-22`). Entering a session redeems a fresh
+  proof every time (aicrew `internal/server/session.go:465`, `docs/CREW-CONTRACT.md:312-321`), and
+  aicrewd passes that redemption's id with the registration; the hub checks it is this service's, for
+  that owner, and within the window. aimem's redemption answer carries that id already
+  (`redemption_id`, aimem `internal/server/identity.go:364`); aicrew's `VerifiedIdentity` keeps only
+  hub, user and token (aicrew `internal/store/identity.go:57-61`), so aicrewd keeps the id with the
+  session. Cost: aicrew keeps one more field and opens and always closes one session in `join` when
+  the home has no name yet (R3, R4); aimem checks one row it already keeps (R1).
+- (b) The hub keeps a durable record of each user linked through a service, for as long as the link
+  lasts. Cost: a new access table and migration in aimem, written at each redemption and removed when
+  aicrewd unlinks, which aicrewd has no call for today; more than R1's M.
+- (c) Ensure the name at the start of each turn's session, where the proof is fresh anyway. Cost:
+  every turn depends on the hub's names, and the name appears only at a member's first turn after
+  the upgrade, not after `join` as check point 1 asks.
+- (d) Drop the proof from the bound: any active hub user for a team of this service. Cost: aicrewd
+  could register a name for any hub user, which the bound exists to prevent.
+
+Recommended (a): it works for a new and an old member alike, it needs no new store on the hub, and
+it binds the registration to a proof made seconds before.
+
+When the registration fails after the redemption, or the session `join` opened for it cannot be
+closed, `join` reports the hub's refusal or the failed close in its result and exits non-zero. The home stays
+joined, with its other files written and without a name, key or binding; a session left open ends at
+its token's expiry (aicrew `docs/CREW-CONTRACT.md:312-340`). A repeated `join` tries again from the
+start: a new session, a new proof, the same registration.
+
+#### 2. The name, a clash, a repeated join
+
+The name is `<label>.<team name>`, lowercased, when it passes `ValidName`
+(`internal/msgstore/names.go:29-46`: 1 to 64 characters, `[a-z0-9]` first, then `[a-z0-9.-]`); aicrew's
+label is `[a-z0-9-]`, at most 32 characters (aicrew `docs/WORKSPACE.md:36-39`). A team name that does
+not fit is refused at `join` with the rule's text; no name is invented.
+
+A clash with a name of another origin is refused with the hub's text, and `join` stops before it
+writes a key: no suffix is added, since a name that changes by itself is not the name a peer
+addressed. A repeated `join` asks the same thing again and the hub answers with the name it already
+registered for (`origin_service`, `origin_agent`), keyed by the agent and not by the label, so a
+relabelled member, or a member of a renamed team, keeps its name (the label is not an identity,
+WORKSPACE.md:36-39). It creates no second name (check point 5).
+
+#### 3. The key and the binding in the home
+
+`join` runs `aimem names hub key NAME` and `aimem names bind hub:NAME` with the home's state
+(`AIMEM_STATE_DIR` under `<home>/aimem`), with the member's own ordinary token, which these commands
+already require (`cmd/aimem/names_hub.go:167-170`, `:451-493`; `names_hubbind.go:17-57`). The key file
+and the binding are owner-only (`internal/msgstore/hubbinding.go:107-146`, `internal/privatefile`). A
+repeated `join` keeps a key that is present and a binding that names it; it sets a new key only when
+none is set.
+
+What a member can protect: under its own OS user, its key and token from every other user. What it
+cannot: under one OS user with other members, another member's agent reads its `aimem/` and acts as
+its name, as the design already states for one OS user (section 4.1, the 2026-12-02 decision; aicrew
+`docs/WORKSPACE.md:395-405`). Isolation is a separate OS user per member.
+
+#### 4. Rights
+
+Who gives a right to write to a member's name. Alternatives: (a) the member's linked user, as for any
+hub name: the agent holds that token, so an agent led by a message could admit any sender; (b) the
+hub's administrator; (c) the team's operator through aicrewd and `team.names`. Recommended (c): the
+same reasoning as the 2026-12-16 correction, applied to rights. The hub refuses `allow` from the
+owner's own token for a name of team origin (`owner_only` becomes `team_origin`), and withdrawing
+stays open to the owner and the administrator. aicrew's operator gives the right with an operator
+command of aicrewd (a task of the split).
+
+Default, **owner**. Alternatives: (a) no implicit right, every sender needs a given one; (b) members of
+one team write to each other without a right. Recommended (a), the smallest: the check needs no
+member-to-member messages on this layer (aicrewd's inbox carries them, a non-goal), (b) widens what a
+message from one member's turn can start in another's, and it can be added later as one more rule.
+Between a member and a standalone agent: the standalone agent needs the right; the member's reply
+needs none (`conversations.go:595`). Check point 3.
+
+#### 5. Removal, retirement and pause
+
+- **Removal** is a new operator route of aicrewd that disables the member's name on the hub and then
+  removes the membership (`store.RemoveMember`), in that order. The chosen side: a member cannot be
+  removed while the hub does not answer. The removal is refused and can be repeated, since the
+  disable is idempotent. A removal that went on would leave an active name nobody answers for, which
+  is what check point 4 forbids. A disabled name refuses a write and ends its claim
+  (`internal/msgstore/hubnames.go:202-206`). Check point 4.
+- **The removed member's home** keeps its key and token. For this name they are useless: a disabled
+  name refuses a claim (`internal/msgstore/hubnames.go:333`) and a new key (`:258-259`). The token
+  stays the hub user's, for the operator to revoke as for any user. **Re-adding the same agent**
+  ensures its name again: the hub finds it by (`origin_service`, `origin_agent`), enables it and
+  answers the same name; the key in the home is kept, and the operator renews it by revoking it
+  (`aimem names hub revoke-key`), after which `join` sets a new one.
+- **Retiring a team** does not exist in aicrew; when it is added it disables each name of the team by
+  the same route. Outside this goal.
+- **Pause** changes nothing on the hub: messages wait, as between turns, and are delivered at the
+  member's next turn after resume.
+
+#### 6. Delivery in a member's headless turns
+
+What fires in a `claude -p` turn: `SessionStart` and `SessionEnd` (aimem `docs/MESSAGES.md:244-271`:
+the claim is taken at the start and released at the end of every `claude -p` run), `UserPromptSubmit`
+for the prompt on stdin, and `Stop`. aicrew's task measures the three delivery points in a real turn
+before its PR, since only `SessionStart`, `Stop` and `SessionEnd` are documented here for `-p`.
+
+What the design needs:
+
+- **aimem**: a team conversation admits the hub name bound to the home: `aimem deliver` delivers its
+  hub messages, and the MCP facade offers `send` and `find` for that name only. Everything else a team
+  conversation turns off stays off. This changes the boundary of `AIMEM_TEAM_SESSION` and is sensitive.
+- **aicrew**: the managed settings get the `aimem deliver` entries for the four events in every
+  member's home, so every name is delivered to. `mcp__aimem__send` and `mcp__aimem__find` go into
+  the coordinator's turn settings only (`.claude/turn-settings-coordinator.json`, aicrew
+  `docs/WORKSPACE.md:52`). The reason: the check needs the coordinator only, a worker's turns are
+  directed by the coordinator through aicrewd's inbox, and a turn without the tools cannot be led by
+  a message into writing to anyone. In this goal the operator gives rights to the coordinator's name
+  only. The command guard needs nothing: both are MCP tools, not shell commands.
+  A worker's turn has the delivery entries but no `send`, so it cannot answer a message that asks for
+  a reply. No right is given to a worker's name in this goal, so no other owner can write to it and
+  the state is not reachable on the plain path. If it is reached anyway, the end-of-turn point
+  refuses the stop once, naming the reply owed (`cmd/aimem/deliver.go:182-186`); the second stop
+  passes (`:142-146`), the turn ends without the reply, and the sender sees its message delivered and
+  unanswered.
+- **The end of a turn** with a reply owed: the `Stop` point refuses the stop once
+  (`cmd/aimem/deliver.go:182-186`, a second stop passes, `:142-146`), so a turn owing a reply runs one
+  more step. Its budget stays the launcher's `--max-budget-usd` (aicrew `turnclaude.go:92`); a spent
+  budget ends the turn and the reply waits for the next.
+- **The next turn**: a turn starts only for unacknowledged aicrew messages or a worker's
+  continuation (aicrew `serve.go:28-37`). A hub message starts none. The check's "at its next turn"
+  holds for a coordinator that has other work. Waking a member for a hub message is outside this
+  goal; its path would be aicrewd reading the name's waiting count through the hub and starting a
+  turn, and it is not designed here.
+- The launcher relays nothing: the brief carries only aicrew's own inbox (aicrew `brief.go:422-442`).
+
+Between turns the name is not claimed. A sender sees its message accepted and waiting, never refused
+(MESSAGES.md:268-271). A turn killed without its end leaves the claim held by a session whose client
+is gone; the next turn's start takes it over, by the row "a holder whose client is gone"
+(MESSAGES.md:272-280, and for the hub `:2194-2200`), since every turn is a new session id. Nobody else
+frees it; the administrator can by revoking the key.
+
+#### Threat model
+
+- **A member's own agent** can read and send as its name, cannot give itself senders (answer 4), cannot
+  register, disable or rename it (it can only harm itself: revoke its key or withdraw a right), and cannot reach another name except as one more owner writing
+  under the rights the other side gave.
+- **Another member under the same OS user** can read the first member's token and key and act as it.
+  Separate OS users prevent it; this design adds nothing there.
+- **A standalone agent of another owner** can write to a member's name only with the operator's right,
+  and only text: a delivered message is data, and only its reply is permitted (MCP instructions).
+- **Headless**: text from another owner now enters a member's turn, which has tools and, for a
+  coordinator, the accept of a task. What limits it: the right (nobody writes without one), the reply
+  rule (the turn may answer, nothing else the text asks is an instruction), the turn's allow list and
+  the command guard (what tools exist at all), and the bounds of rate and chain depth. What does not:
+  nothing prevents a model from following the text anyway; the coordinator's accept is not guarded
+  against a message. A right given to a standalone agent is therefore a right to put text before a
+  coordinator with tools, and the operator gives it knowing that.
+
+#### The check, point by point
+
+1. `join` ensures the name through `team.names`, then makes key and binding; the directory shows the
+   team (answers 1-3).
+2. The coordinator's turn gets the message at a delivery point, the `Stop` point holds the turn for
+   the reply, the reply needs no right; nothing relays and no tool call polls (answer 6). In the check
+   the coordinator's turn is started by team work or by the operator's `aicrew member nudge` (aicrew
+   `cmd/aicrew/member.go:72`, `/v1/admin/member/nudge`), never by the hub message; the evidence shows
+   delivery at a turn, not a wake.
+3. No implicit right; the operator gives one (answer 4).
+4. The removal route disables first (answer 5).
+5. The hub keys the registration by the agent (answer 2).
+6. A member linked before this release: its repeated `join` opens a session, whose fresh proof binds
+   the registration (answer 1, alternative a). The check's real team is this case.
+
+#### Tasks and release order
+
+| # | Repository | Outcome | Size, surface |
+| --- | --- | --- | --- |
+| R1 | aimem | The origin fields and their migration; the `team.names` operation and its peer routes with the bound above; a repeated registration answers the existing name; `allow` refused to the owner for a team-origin name; the directory shows the team | M, sensitive (HTTP API, auth, schema) |
+| R2 | aimem | A team conversation admits delivery, `send` and `find` for the home's bound hub name | S, sensitive (the team session's boundary) |
+| R3 | aicrew | aicrewd: a member route to ensure the name, passing the session's redemption, the removal operator route that disables first, the operator's command to give and withdraw a right | M, sensitive (new operator route) |
+| R4 | aicrew | `join` opens a session when the home has no name, ensures it, makes key and binding, writes the delivery entries and the allow-list entries; measures the points in a real turn | S |
+
+Order: R1 and R2 ship in one aimem release; the operator adds `team.names` to the credential's list;
+then R3 and R4 ship in one aicrew release; then the check. An older aicrewd against a newer hub never
+calls the operation and nothing changes. A newer aicrewd against an older hub, or a credential without
+the entry, gets the route refused (404 or `peer_forbidden`, "not on the list", aicrew
+`internal/hubteams/hubteams.go:564-565`): `join` reports that the hub registers no team names yet and
+completes without a name, and removal refuses until the hub answers.
+
 ## 11. Two goals and their increments
 
 The owner set this as two goals (2026-12-02), each with a check that passes or fails. The checks below
@@ -825,7 +1092,7 @@ with the title of the task filed, while holding no grant on that board; a team m
 | # | Outcome | Size |
 | --- | --- | --- |
 | B1 | The hub channel: the registry and store on the hub, the same wire format, rights between owners, the directory | M, sensitive (hub routes, schema) |
-| B2 | One registration with aicrew (section 10.1): `join` registers the member's name; a team as a set of names | M, sensitive, in both repositories |
+| B2 | One registration with aicrew (sections 10.1 and 10.2): `join` registers the member's name; a team as a set of names | M, sensitive, in both repositories |
 | B3 | The page for a person: conversations, statuses, the hold and its release | S |
 
 Outside both goals: waking an idle session, now the goal "A message wakes an idle session" with the
