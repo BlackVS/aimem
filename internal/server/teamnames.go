@@ -96,7 +96,7 @@ func (s *Server) teamNameRefuse(w http.ResponseWriter, r *http.Request, peer acc
 
 // ensureTeamName is PUT .../team-names/{team_id}/members/{agent_id}.
 func (s *Server) ensureTeamName(w http.ResponseWriter, r *http.Request) {
-	peer, ok := s.teamPeer(w, r)
+	peer, ok := s.teamNamePeer(w, r)
 	if !ok {
 		return
 	}
@@ -135,6 +135,9 @@ func (s *Server) ensureTeamName(w http.ResponseWriter, r *http.Request) {
 		s.identityRefuse(w, "identity_unavailable")
 		return
 	}
+	if !s.teamNameStillValid(w, r, peer, db) {
+		return
+	}
 	names, ok := s.hubNameStore(w, true)
 	if !ok {
 		return
@@ -150,7 +153,7 @@ func (s *Server) ensureTeamName(w http.ResponseWriter, r *http.Request) {
 // disableTeamName is POST .../members/{agent_id}/disable. A disabled
 // profile does not stop it: a removal still works.
 func (s *Server) disableTeamName(w http.ResponseWriter, r *http.Request) {
-	peer, ok := s.teamPeer(w, r)
+	peer, ok := s.teamNamePeer(w, r)
 	if !ok {
 		return
 	}
@@ -160,6 +163,14 @@ func (s *Server) disableTeamName(w http.ResponseWriter, r *http.Request) {
 	}
 	o, ok := s.teamNameOrigin(w, r, peer)
 	if !ok {
+		return
+	}
+	db, err := s.openAccess(false)
+	if err != nil {
+		s.identityRefuse(w, "identity_unavailable")
+		return
+	}
+	if !s.teamNameStillValid(w, r, peer, db) {
 		return
 	}
 	names, ok := s.hubNameStore(w, false)
@@ -191,7 +202,7 @@ func (s *Server) disallowTeamName(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) teamNameRight(w http.ResponseWriter, r *http.Request, give bool) {
-	peer, ok := s.teamPeer(w, r)
+	peer, ok := s.teamNamePeer(w, r)
 	if !ok {
 		return
 	}
@@ -203,15 +214,18 @@ func (s *Server) teamNameRight(w http.ResponseWriter, r *http.Request, give bool
 	if !ok {
 		return
 	}
+	db, err := s.openAccess(false)
+	if err != nil {
+		s.identityRefuse(w, "identity_unavailable")
+		return
+	}
 	if give {
-		db, err := s.openAccess(false)
-		if err != nil {
-			s.identityRefuse(w, "identity_unavailable")
-			return
-		}
 		if _, ok := s.teamNameProfile(w, r, peer, db, o.Team); !ok {
 			return
 		}
+	}
+	if !s.teamNameStillValid(w, r, peer, db) {
+		return
 	}
 	names, ok := s.hubNameStore(w, false)
 	if !ok {
@@ -222,7 +236,6 @@ func (s *Server) teamNameRight(w http.ResponseWriter, r *http.Request, give bool
 		return
 	}
 	sender, action := r.PathValue("sender"), "team.names.disallow"
-	var err error
 	var right msgstore.Right
 	if give {
 		action = "team.names.allow"
@@ -241,6 +254,36 @@ func (s *Server) teamNameRight(w http.ResponseWriter, r *http.Request, give bool
 		return
 	}
 	s.ok(w, map[string]any{"withdrawn": true})
+}
+
+// teamNamesHeldHook, when set by a test, runs in each team.names handler
+// after the gate authenticated the request and before its body is read.
+var teamNamesHeldHook func(*http.Request)
+
+// teamNamePeer is teamPeer for the team.names routes.
+func (s *Server) teamNamePeer(w http.ResponseWriter, r *http.Request) (access.PeerIdentity, bool) {
+	peer, ok := s.teamPeer(w, r)
+	if ok && teamNamesHeldHook != nil {
+		teamNamesHeldHook(r)
+	}
+	return peer, ok
+}
+
+// teamNameStillValid is each handler's last read of the access store
+// before its write to the store of hub names: the credential the gate
+// authenticated still holds for team.names. A request held on its body
+// across the peer's retirement is refused here, also when a replacement
+// registered the same service, team and agent ids since.
+func (s *Server) teamNameStillValid(w http.ResponseWriter, r *http.Request, peer access.PeerIdentity, db *access.Store) bool {
+	switch err := db.PeerStillValid(peer, access.PeerOperationTeamNames); {
+	case errors.Is(err, access.ErrPeerUnauthenticated):
+		s.teamOpRefuseWhy(w, r, peer, "peer_unauthenticated", "credential_no_longer_valid")
+		return false
+	case err != nil:
+		s.identityRefuse(w, "identity_unavailable")
+		return false
+	}
+	return true
 }
 
 // decodeNoFields reads the body of a route that takes no fields: zero

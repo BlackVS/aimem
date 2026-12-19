@@ -28,7 +28,12 @@ currently 29); a binary refuses a database newer than it understands.
   same name. A name the hub's administrator disabled stays disabled until
   the administrator enables it; a name the peer disabled is enabled by the
   peer's next ensure. A peer's retirement first marks its names as of a
-  retired origin and disables them, so no later peer matches them. The
+  retired origin and disables them, so no later peer matches them. A
+  request is refused before it writes when the credential it was
+  authenticated with no longer holds once its body has arrived: its peer
+  disabled or retired, the credential revoked or expired, or `team.names`
+  taken off its list. That holds also when a replacement registered the
+  same service, team and agent ids in the meantime. The
   directory (`aimem names hub list` and `show`) shows each name's origin:
   `operator`, `team <name>` or `team (retired)`.
 
