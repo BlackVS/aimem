@@ -110,13 +110,13 @@ func TestHubAndLocalSeeOnlyTheirOwnRows(t *testing.T) {
 		t.Fatalf("the hub claim reached the local row: %+v", n)
 	}
 	// Forged rows of the other registry are not names to either store.
-	if _, err := local.db.Exec(`INSERT INTO names VALUES('forged','hub','u-owner','codex','','','r','active',?,1,'t','t')`, Digest(hubKey)); err != nil {
+	if _, err := local.db.Exec(`INSERT INTO names(name, registry, owner, client, host, checkout, role, state, key_digest, key_generation, created_at, updated_at) VALUES('forged','hub','u-owner','codex','','','r','active',?,1,'t','t')`, Digest(hubKey)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := local.db.Exec(`INSERT INTO claims(name, holder, generation, claimed_at) VALUES('forged',?,1,'t')`, hubSess1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := hub.db.Exec(`INSERT INTO names VALUES('forgedl','local','u-owner','codex','','','r','active',?,1,'t','t')`, Digest(hubKey)); err != nil {
+	if _, err := hub.db.Exec(`INSERT INTO names(name, registry, owner, client, host, checkout, role, state, key_digest, key_generation, created_at, updated_at) VALUES('forgedl','local','u-owner','codex','','','r','active',?,1,'t','t')`, Digest(hubKey)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := hub.db.Exec(`INSERT INTO claims(name, holder, generation, claimed_at) VALUES('forgedl','',0,'')`); err != nil {

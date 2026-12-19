@@ -90,7 +90,7 @@ func TestMigrate10StopBeforeCommitLeavesVersion9(t *testing.T) {
 // and refuses it. The check is the store's own, so this holds the version
 // number it compares.
 func TestMigrateIsOneWay(t *testing.T) {
-	if schemaVersion != 11 {
+	if schemaVersion != 12 {
 		t.Fatalf("schemaVersion %d", schemaVersion)
 	}
 	root, _ := version9Hub(t)
@@ -98,11 +98,11 @@ func TestMigrateIsOneWay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec(`PRAGMA user_version = 12`); err != nil {
+	if _, err := s.db.Exec(`PRAGMA user_version = 13`); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
-	if _, err := OpenHub(root); err == nil || !strings.Contains(err.Error(), "has schema 12, newer than this binary's 11") {
+	if _, err := OpenHub(root); err == nil || !strings.Contains(err.Error(), "has schema 13, newer than this binary's 12") {
 		t.Fatalf("a newer file: %v", err)
 	}
 }

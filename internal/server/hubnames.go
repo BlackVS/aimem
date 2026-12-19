@@ -189,6 +189,7 @@ func (s *Server) listHubNames(w http.ResponseWriter, r *http.Request, by msgstor
 			return
 		}
 	}
+	s.teamNamesShown(names)
 	s.ok(w, map[string]any{"names": names})
 }
 
@@ -206,7 +207,32 @@ func (s *Server) getHubName(w http.ResponseWriter, r *http.Request, by msgstore.
 		s.nameError(w, err)
 		return
 	}
-	s.ok(w, n)
+	one := []msgstore.Name{n}
+	s.teamNamesShown(one)
+	s.ok(w, one[0])
+}
+
+// teamNamesShown sets the team of each name of team origin to its team's
+// name as the profile holds it now, so a renamed team shows its new name
+// beside the name formed from the old one. A profile that cannot be read
+// leaves the team empty; a retired origin has none.
+func (s *Server) teamNamesShown(names []msgstore.Name) {
+	var db *access.Store
+	for i, n := range names {
+		if n.Origin != msgstore.OriginTeam {
+			continue
+		}
+		if db == nil {
+			var err error
+			if db, err = s.openAccess(false); err != nil {
+				s.log.Error("team names in the directory", "err", err)
+				return
+			}
+		}
+		if p, err := db.TeamProfileByKey(n.OriginService, n.OriginTeam); err == nil {
+			names[i].Team = p.TeamName
+		}
+	}
 }
 
 func (s *Server) hubNameEvents(w http.ResponseWriter, r *http.Request, by msgstore.HubActor) {

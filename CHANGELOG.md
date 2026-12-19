@@ -13,6 +13,25 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Added
+
+- **aicrewd registers its members' hub names** (docs/DESIGN-agent-messaging.md,
+  section 10.2). A new peer operation, `team.names`, lets the team service
+  ensure the hub name of one member of its own team, disable it, and give
+  or withdraw the rights to write to it, under
+  `/v1/identity/peers/{service_id}/team-names/{team_id}/members/{agent_id}`.
+  The hub forms the name as `<label>.<team name>`, with the team name that
+  `team.register` recorded, and its owner is the hub user that a redemption
+  of this service proved within the 15-minute window. The owner never
+  changes. A record is keyed by the service, the agent and the team, so a
+  later ensure with another label, or after the team's rename, answers the
+  same name. A name the hub's administrator disabled stays disabled until
+  the administrator enables it; a name the peer disabled is enabled by the
+  peer's next ensure. A peer's retirement first marks its names as of a
+  retired origin and disables them, so no later peer matches them. The
+  directory (`aimem names hub list` and `show`) shows each name's origin:
+  `operator`, `team <name>` or `team (retired)`.
+
 ### Fixed
 
 - **A Codex session's end frees its name** (docs/MESSAGES.md, "Codex: the
@@ -41,6 +60,14 @@ currently 29); a binary refuses a database newer than it understands.
 
 ### Upgrade notes
 
+- **The access store and the messages stores migrate.** The access store
+  moves to schema 14, which lets a peer credential list `team.names`. The
+  messages stores move to schema 12: the hub's `hub.db`, at its first hub
+  names request, records each hub name's origin and who disabled it, and a
+  machine's `messages.db` takes the same columns and leaves them empty. Every existing hub name is of operator origin, and
+  an existing disabled one is recorded as the administrator's. A team
+  service gets the operation with `aimem identity cred operations`, or with
+  `aimem identity peer provision`, which issues every operation.
 - **Run the installer again, then trust the new hook.** The `SessionEnd`
   entry is added by the installer, and Codex runs a new hook only after a
   person trusts it: until then a Codex session's end still frees nothing.

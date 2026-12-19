@@ -65,6 +65,8 @@ func teamOperation(r *http.Request) string {
 		return "task.read"
 	case "review_read":
 		return "review.read"
+	case "team_names":
+		return "team.names"
 	}
 	return "team.read"
 }
@@ -80,6 +82,15 @@ func (s *Server) teamOpRefuse(w http.ResponseWriter, r *http.Request, peer acces
 // teamOpRefuseWhy is teamOpRefuse with the exact reason added to the audit
 // subject, for a refusal whose answer does not say it.
 func (s *Server) teamOpRefuseWhy(w http.ResponseWriter, r *http.Request, peer access.PeerIdentity, code, reason string) {
+	s.teamOpRefuseFull(w, r, peer, code, reason, "")
+}
+
+// teamOpRefuseMessage is teamOpRefuse with the answer's message replaced.
+func (s *Server) teamOpRefuseMessage(w http.ResponseWriter, r *http.Request, peer access.PeerIdentity, code, message string) {
+	s.teamOpRefuseFull(w, r, peer, code, "", message)
+}
+
+func (s *Server) teamOpRefuseFull(w http.ResponseWriter, r *http.Request, peer access.PeerIdentity, code, reason, message string) {
 	action := teamOperation(r) + ".refused." + code
 	cid := uuidv7.New()
 	subject := fmt.Sprintf("service=%s credential=%s", peer.ServiceID, peer.CredentialID)
@@ -95,7 +106,7 @@ func (s *Server) teamOpRefuseWhy(w http.ResponseWriter, r *http.Request, peer ac
 	} else if err := db.RecordTeamRequest("peer:"+peer.ServiceID, action, subject); err != nil {
 		s.log.Error("team operation audit", "action", action, "err", err)
 	}
-	s.identityRefuseWith(w, code, "", cid)
+	s.identityRefuseIn(w, code, "", cid, refusalContext{Message: message})
 }
 
 // pathTeamID is the team UUID a team route names, when its last segment
@@ -108,8 +119,9 @@ func pathTeamID(r *http.Request) string {
 	switch route {
 	case "team_register", "team_read":
 		seg = r.URL.Path[strings.LastIndexByte(r.URL.Path, '/')+1:]
-	case "review_read":
+	case "review_read", "team_names":
 		// /v1/identity/peers/{service_id}/review-reads/{team_id}[/tasks/...]
+		// /v1/identity/peers/{service_id}/team-names/{team_id}/members/...
 		if parts := strings.Split(r.URL.Path, "/"); len(parts) > 6 {
 			seg = parts[6]
 		}

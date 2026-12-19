@@ -243,6 +243,9 @@ func TestAccessSchema12CredentialsBecomeListsOfOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, op := range PeerOperations {
+		if op == PeerOperationTeamNames {
+			continue // schema 14's: a credential of schema 12 cannot carry it
+		}
 		issue("aicrew-example", "active", op, true)
 	}
 	issue("aicrew-example", "second active", PeerOperationTeamRead, true)
@@ -283,7 +286,7 @@ func TestAccessSchema12CredentialsBecomeListsOfOne(t *testing.T) {
 			t.Fatal(err)
 		}
 		var version, n int
-		if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 13 {
+		if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != accessSchema {
 			t.Fatalf("schema version %d: %v", version, err)
 		}
 		if err := s.db.QueryRow("SELECT count(*) FROM identity_peer_credentials").Scan(&n); err != nil || n != len(rows) {

@@ -246,6 +246,10 @@ func (s *Server) baseRoutes() []Route {
 		{"GET", strings.TrimPrefix(taskReadPattern, "GET "), s.readTaskText, false},
 		{"GET", strings.TrimPrefix(reviewFeedPattern, "GET "), s.readReviewFeed, false},
 		{"GET", strings.TrimPrefix(reviewTaskPattern, "GET "), s.readReviewTask, false},
+		{"PUT", strings.TrimPrefix(teamNameEnsurePattern, "PUT "), s.ensureTeamName, false},
+		{"POST", strings.TrimPrefix(teamNameDisablePattern, "POST "), s.disableTeamName, false},
+		{"PUT", strings.TrimPrefix(teamNameAllowPattern, "PUT "), s.allowTeamName, false},
+		{"DELETE", strings.TrimPrefix(teamNameDisallowPattern, "DELETE "), s.disallowTeamName, false},
 		{"GET", "/v1/identity/peers", s.listIdentityPeers, true},
 		{"POST", "/v1/identity/peers", s.registerIdentityPeer, true},
 		{"PUT", "/v1/identity/peers/{service_id}", s.updateIdentityPeer, true},
@@ -814,7 +818,7 @@ func (s *Server) authWrapper(token string, next http.Handler) http.Handler {
 			case "proof":
 				s.identityRefuse(w, "credential_scope_forbidden")
 				return
-			case "team_register", "team_read", "board_read", "task_read", "review_read":
+			case "team_register", "team_read", "board_read", "task_read", "review_read", "team_names":
 				// Another operation's credential on a team operation's
 				// route: refused and audited under its peer.
 				s.teamOpRefuse(w, r, id.Peer, "peer_forbidden")

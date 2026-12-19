@@ -46,10 +46,14 @@ const (
 	// The review records on the tasks of one of its teams' granted
 	// projects, with each writer's roles in that team as of the read.
 	PeerOperationReviewRead = "review.read"
+	// A team member's hub name (section 10.2 of
+	// docs/DESIGN-agent-messaging.md): ensure, disable and the rights to
+	// write to the names of the service's own memberships.
+	PeerOperationTeamNames = "team.names"
 )
 
 // PeerOperations lists every operation a peer credential can be issued for.
-var PeerOperations = []string{PeerOperationRedeem, PeerOperationReservationRead, PeerOperationTeamRegister, PeerOperationTeamRead, PeerOperationBoardRead, PeerOperationTaskRead, PeerOperationReviewRead}
+var PeerOperations = []string{PeerOperationRedeem, PeerOperationReservationRead, PeerOperationTeamRegister, PeerOperationTeamRead, PeerOperationBoardRead, PeerOperationTaskRead, PeerOperationReviewRead, PeerOperationTeamNames}
 
 const (
 	peerCredentialPrefix      = "aimem_peer_"
@@ -267,6 +271,24 @@ type PeerRetirement struct {
 	TeamGrants   int64 `json:"team_grants"`
 	Receipts     int64 `json:"receipts"`
 	Redemptions  int64 `json:"redemptions"`
+}
+
+// PeerRetirable answers what RetireIdentityPeer would refuse with: an
+// unknown peer, or one that is not disabled. The retirement of a peer's hub
+// names runs only when this answers nil, so a refused retirement changes
+// neither store.
+func (s *Store) PeerRetirable(serviceID string) error {
+	var disabled bool
+	err := s.db.QueryRow("SELECT disabled FROM identity_peers WHERE service_id=?", serviceID).Scan(&disabled)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrPeerUnknown
+	case err != nil:
+		return err
+	case !disabled:
+		return ErrPeerEnabled
+	}
+	return nil
 }
 
 // RetireIdentityPeer removes a disabled peer and everything keyed by its
