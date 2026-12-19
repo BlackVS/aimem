@@ -87,8 +87,8 @@ var identityRefusals = map[string]struct {
 	// team.names (section 10.2 of docs/DESIGN-agent-messaging.md).
 	"redemption_unknown": {403, false, "No redemption of this peer with this ID is inside the redemption window.", "Redeem the member's identity proof again, then ensure the name within 15 minutes."},
 	"user_disabled":      {403, false, "The hub user the redemption proved is disabled.", "The operator re-enables the hub user; the peer does not."},
-	"owner_mismatch":     {409, false, "The proof's user is not this name's owner.", "A name's owner never changes: prove the owner's identity, or the operator registers the name anew."},
-	"name_taken":         {409, false, "The hub name is registered with another origin.", "Choose another label for the member, or the operator frees the name."},
+	"owner_mismatch":     {409, false, "The proof's user is not this name's owner.", "A name's owner never changes: the member proves its identity as the name's owner."},
+	"name_taken":         {409, false, "The hub name is registered with another origin.", "Choose another label for the member."},
 	"name_invalid":       {400, false, "A hub name this request forms or names is not valid.", "Correct the label, the client, the role or the sender; a team name that cannot form a name is renamed in aicrew."},
 	"name_disabled":      {403, false, "The hub name is disabled by the hub's administrator.", "The operator enables the name on the hub; the peer does not."},
 	"name_inactive":      {409, false, "The hub name is disabled; a right is given only to an active name.", "Ensure the member's name, then give the right."},
