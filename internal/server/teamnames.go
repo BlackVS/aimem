@@ -7,9 +7,11 @@ package server
 // by the membership: the service, the agent and the team.
 
 import (
+	"bytes"
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 
 	"aimem/internal/access"
@@ -150,7 +152,7 @@ func (s *Server) disableTeamName(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !decodeIdentity(r, w, &struct{}{}) {
+	if !decodeNoFields(r, w) {
 		s.teamOpRefuse(w, r, peer, "invalid_request")
 		return
 	}
@@ -191,7 +193,7 @@ func (s *Server) teamNameRight(w http.ResponseWriter, r *http.Request, give bool
 	if !ok {
 		return
 	}
-	if !decodeIdentity(r, w, &struct{}{}) {
+	if !decodeNoFields(r, w) {
 		s.teamOpRefuse(w, r, peer, "invalid_request")
 		return
 	}
@@ -237,6 +239,20 @@ func (s *Server) teamNameRight(w http.ResponseWriter, r *http.Request, give bool
 		return
 	}
 	s.ok(w, map[string]any{"withdrawn": true})
+}
+
+// decodeNoFields reads the body of a route that takes no fields: none at
+// all, or one empty JSON object.
+func decodeNoFields(r *http.Request, w http.ResponseWriter) bool {
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16*1024))
+	if err != nil {
+		return false
+	}
+	if len(bytes.TrimSpace(b)) == 0 {
+		return true
+	}
+	r.Body = io.NopCloser(bytes.NewReader(b))
+	return decodeIdentity(r, w, &struct{}{})
 }
 
 func (s *Server) teamNameDone(w http.ResponseWriter, peer access.PeerIdentity, action string, o msgstore.TeamOrigin, n msgstore.Name, created bool) {

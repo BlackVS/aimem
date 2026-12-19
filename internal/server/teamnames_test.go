@@ -323,3 +323,37 @@ func TestTeamNamesRetirement(t *testing.T) {
 		t.Fatalf("a disable after the retirement: %d %s", r.status, r.body)
 	}
 }
+
+// The spellings the break-it pass tried: a route that takes no fields
+// accepts no body or {} and refuses anything else; an escape of the
+// service ID names the same service, another case another one; a sender is
+// a hub name.
+func TestTeamNamesSpellings(t *testing.T) {
+	g := newTeamNamesRig(t)
+	red := g.redemption(t, g.alice, "c-s")
+	nameView(t, g.ensure(t, g.peer, teamA, tnAgent, red, "sol"))
+	p := memberPath("aicrew-example", teamA, tnAgent, "")
+	for _, c := range []struct {
+		what, method, path, body string
+		status                   int
+		code                     string
+	}{
+		{"allow, no body", "PUT", p + "/rights/hub:lead.core", "", 200, ""},
+		{"withdraw, no body", "DELETE", p + "/rights/hub:lead.core", "", 200, ""},
+		{"withdraw, {}", "DELETE", p + "/rights/hub:lead.core", "{}", 200, ""},
+		{"allow, a field", "PUT", p + "/rights/hub:lead.core", `{"x":1}`, 400, "invalid_request"},
+		{"disable, two objects", "POST", p + "/disable", "{}{}", 400, "invalid_request"},
+		{"an uppercase sender", "PUT", p + "/rights/hub:LEAD.core", "", 400, "name_invalid"},
+		{"a local sender", "PUT", p + "/rights/local:lead.core", "", 400, "name_invalid"},
+		{"an escaped sender", "PUT", p + "/rights/hub%3Alead.core", "", 200, ""},
+		{"another case of the service", "POST", "/v1/identity/peers/AICREW-example/team-names/" + teamA + "/members/" + tnAgent + "/disable", "", 403, "peer_forbidden"},
+		{"an uppercase agent", "POST", memberPath("aicrew-example", teamA, strings.ToUpper(tnAgent), "/disable"), "", 400, "invalid_request"},
+		{"disable, no body", "POST", p + "/disable", "", 200, ""},
+		{"an escape of the service", "POST", "/v1/identity/peers/aicrew%2Dexample/team-names/" + teamA + "/members/" + tnAgent + "/disable", "{}", 200, ""},
+	} {
+		r := g.call(t, g.tls, c.method, c.path, g.peer, v1, c.body, true)
+		if r.status != c.status || r.code() != c.code {
+			t.Errorf("%s: %d %s, want %d %s", c.what, r.status, r.body, c.status, c.code)
+		}
+	}
+}

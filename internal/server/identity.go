@@ -89,7 +89,7 @@ var identityRefusals = map[string]struct {
 	"user_disabled":      {403, false, "The hub user the redemption proved is disabled.", "The operator re-enables the hub user; the peer does not."},
 	"owner_mismatch":     {409, false, "The proof's user is not this name's owner.", "A name's owner never changes: prove the owner's identity, or the operator registers the name anew."},
 	"name_taken":         {409, false, "The hub name is registered with another origin.", "Choose another label for the member, or the operator frees the name."},
-	"name_invalid":       {400, false, "The hub name this request forms is not valid.", "Correct the label, the client or the role; a team name that cannot form a name is renamed in aicrew."},
+	"name_invalid":       {400, false, "A hub name this request forms or names is not valid.", "Correct the label, the client, the role or the sender; a team name that cannot form a name is renamed in aicrew."},
 	"name_disabled":      {403, false, "The hub name is disabled by the hub's administrator.", "The operator enables the name on the hub; the peer does not."},
 	"name_inactive":      {409, false, "The hub name is disabled; a right is given only to an active name.", "Ensure the member's name, then give the right."},
 	"name_not_found":     {404, false, "This peer has no hub name for this member.", "Ensure the member's name first."},
