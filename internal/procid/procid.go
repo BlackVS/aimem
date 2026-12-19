@@ -80,6 +80,19 @@ var clients = map[string]bool{"claude": true, "node": true}
 // shells are the programs between a client and its hook's command.
 var shells = map[string]bool{"sh": true, "bash": true, "dash": true, "zsh": true, "ksh": true, "fish": true, "cmd": true}
 
+// hostShells are the programs Host walks past: the shells, and Windows
+// PowerShell and PowerShell 7, since Codex on Windows runs every hook as
+// powershell.exe, a child of codex.exe (codex-cli 0.171.0 and the desktop
+// app's 0.178.0-alpha.5). Client keeps to shells: a hook run through
+// PowerShell under Claude Code records no holder, as before.
+var hostShells = func() map[string]bool {
+	m := map[string]bool{"powershell": true, "pwsh": true}
+	for s := range shells {
+		m[s] = true
+	}
+	return m
+}()
+
 func base(exe string) string {
 	e := strings.ToLower(exe)
 	if i := strings.LastIndexAny(e, `/\`); i >= 0 {
@@ -97,11 +110,11 @@ func IsClient(exe string) bool { return clients[base(exe)] }
 // client is never recorded, so it can never read as a gone holder.
 func Client() (Process, bool) { return clientFrom(int64(os.Getppid()), lookup) }
 
-// Host is the nearest ancestor of this process that is not a shell, and
-// its program's base name without ".exe", whatever that program is. Codex
-// runs its hooks from its shared app server (comm `codex`, observed on app
-// server 0.174.0), so a hook knows it runs under Codex by Host's name
-// `codex`; Client never records that process.
+// Host is the nearest ancestor of this process that is not one of
+// hostShells, and its program's base name without ".exe", whatever that
+// program is. Codex runs its hooks from its shared app server (comm
+// `codex`, observed on app server 0.174.0), so a hook knows it runs under
+// Codex by Host's name `codex`; Client never records that process.
 func Host() (Process, string, bool) {
 	p, ok := hostFrom(int64(os.Getppid()), lookup)
 	return p, base(p.Exe), ok
@@ -113,7 +126,7 @@ func hostFrom(pid int64, look func(int64) (info, State)) (Process, bool) {
 		if st != Alive {
 			return Process{}, false
 		}
-		if !shells[base(i.Exe)] {
+		if !hostShells[base(i.Exe)] {
 			return i.Process, true
 		}
 		pid = i.ppid

@@ -34,6 +34,11 @@ $CodexSubmitCmd = 'aimem submit-codex'
 # The message delivery's hook at Codex's session start, new prompt and end
 # of turn (docs/MESSAGES.md), the same command Claude Code runs.
 $CodexDeliverCmd = 'aimem deliver'
+# Codex's message waiter (docs/MESSAGES.md, "The waiter in Codex"): only
+# its entry at a session's end, which removes the turn state that
+# `aimem deliver` writes for the session. The Stop entry that arms a
+# waiter is not added: waking a Codex session on Windows was not observed.
+$CodexWaiterCmd = 'aimem waiter'
 
 function Say($m) { Write-Host "==> $m" }
 
@@ -669,6 +674,7 @@ function Install-User {
   # releases the session's claim of the name at its end (docs/MESSAGES.md,
   # "Codex: the end of a session").
   Add-ExactAgentHook $codexHooks 'SessionEnd'       $CodexDeliverCmd '' 3
+  Add-ExactAgentHook $codexHooks 'SessionEnd'       $CodexWaiterCmd '' 3
   # MCP recall facade: Codex registers MCP servers globally in
   # ~/.codex/config.toml. Prefer the official CLI writer; the guarded
   # TOML append is the fallback BOTH when codex is off PATH and when
@@ -798,6 +804,7 @@ function Uninstall-User {
     }
   }
   Remove-ExactAgentHook $codexHooks $CodexDeliverCmd
+  Remove-ExactAgentHook $codexHooks $CodexWaiterCmd
   if (Get-Command codex -ErrorAction SilentlyContinue) {
     # Same PS 5.1 trap as in Install-User: relax EAP around the native
     # call or the expected "no such server" stderr becomes terminating.
