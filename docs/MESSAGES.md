@@ -691,8 +691,10 @@ aimem states this as its reply rule, in three places:
 - `send`'s description, whole;
 - the MCP server's `instructions`, sent at `initialize` by the
   checkout's server whose tool sets can list `send` (the default set and
-  the standalone set). The server of an aicrew team conversation, the
-  tasks-only set and the hub's facade do not send it. The text opens
+  the standalone set). The server of an aicrew team conversation sends
+  it only when it lists `send`, for the home's hub name ("A team
+  conversation"); the tasks-only set and the hub's facade do not send
+  it. The text opens
   with "When a name is registered for this checkout", so it is true also
   for a session without a name.
 
@@ -823,7 +825,8 @@ its hooks; the `cwd` of the hook's input, which follows the session's
 shell; the hook process's own working directory. They can have different
 nearest bindings, and the first one given decides, also when the
 session's shell has moved to a subdirectory. It prints nothing in a checkout that configures no name (no
-binding and no `AIMEM_NAME`), in an aicrew team conversation, and when
+binding and no `AIMEM_NAME`), in an aicrew team conversation without the
+home's hub name ("A team conversation"), and when
 the local service does not run or does not answer within the hook's
 deadline. Where a name is configured and this session cannot act under
 it, the hook prints one line that says why, at a start and at a prompt:
@@ -2328,6 +2331,68 @@ The local routes are `POST /v1/hub-channel/points/{point}`, <!-- doc-check: skip
 `/v1/hub-channel/messages` and `/v1/hub-channel/messages/find`, on the <!-- doc-check: skip -->
 local socket only. A request names the checkout and the session, never a
 name or a key file: the service reads the checkout's binding itself.
+
+## A team conversation
+
+An aicrew team conversation (`AIMEM_TEAM_SESSION` set to a path) turns
+aimem's personal surfaces off: knowledge capture, the failure recall, the
+waiters, and every local name. It admits one thing: the hub name bound to
+the member's home (docs/DESIGN-agent-messaging.md, section 10.2, answer
+6), so a member's turn gets its hub messages and can answer them.
+
+- **Which name.** The hub binding of the directory the turn runs in,
+  found as anywhere else: the nearest one up to the checkout's top, under
+  the home's state root. The hook reads `CLAUDE_PROJECT_DIR`, else its
+  input's `cwd`; the MCP server reads its own working directory. aicrew
+  starts a member's turn in the home, so both read that directory. A
+  local name, bound or given by `AIMEM_NAME`, is never read, claimed,
+  delivered or written as.
+- **Which service.** Only the local service of the home's state root:
+  `AIMEM_STATE_DIR` set to an absolute path without a `..` segment, and
+  the socket `<AIMEM_STATE_DIR>/aimem.sock`. An `AIMEM_SOCKET` that names
+  another socket is refused. Without `AIMEM_STATE_DIR`, or with another
+  socket, the hook prints nothing and calls no service, and the server
+  lists neither tool and refuses them. So a team conversation never
+  reaches the user's own service or its names. On Windows, another case
+  or the other separator of the same path is the same socket.
+- **Delivery.** `aimem deliver` claims the hub name at a turn's start,
+  delivers its messages at the start, at a prompt and at the end of the
+  turn, and releases the claim at the session's end. A reply that is
+  owed holds the end of the turn once, as outside a team conversation.
+  No local delivery runs, and no turn marks are written, since no waiter
+  reads them.
+- **The tools.** The server lists `send` and `find`, and sends the
+  message instructions at `initialize`, only when the binding is found.
+  Both reach only the hub: a local address is refused, `find` without an
+  address lists the hub's rows only, and `find` with `names` lists the
+  hub's directory only.
+- **A turn killed without its end.** It sends no `SessionEnd`, so the
+  claim stays with a session that is gone. The next turn's start takes
+  it over when the earlier turn recorded its client's process, which it
+  does for `claude -p`, and delivers as usual. When no process was
+  recorded, the start leaves the name to the hub's holder: it says the
+  name is held by another session, delivers nothing, and `send` and
+  `find` are refused. Revoking the name's key ends that claim.
+- **A binding that cannot be read.** The turn's start prints the hub
+  channel's line: the binding cannot be read, and `aimem names bind
+  hub:NAME` binds the checkout again. Nothing is delivered. The server
+  lists neither `send` nor `find` and sends no instructions, and a call
+  refuses with the same cause, naming the checkout.
+- **A moved hub.** The hub entry the binding names now has another
+  address, and the checkout was not bound again. The binding still reads,
+  so the server lists `send` and `find` and sends the instructions. The
+  service refuses the claim, so the turn's start prints the line that the
+  bound hub's entry now names another address, with the command that
+  binds again. A call refuses with that cause, and nothing is sent to
+  either hub.
+- **What a line or a refusal carries.** The cause and the command that
+  binds again. It never repeats the binding's content, the key file's
+  path, a token or a hub's address.
+- **A service that does not answer.** At a point, the hook's wait ends at
+  its deadline and prints nothing, and a fetch left without an answer is
+  settled as "A session on a hub name" says. For `send`, the hub may have
+  stored the message before the answer was lost: repeat the call with the
+  same `idempotency_key` and unchanged content, and the hub stores it once.
 
 ## Rights between owners
 
