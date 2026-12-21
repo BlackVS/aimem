@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -363,8 +364,11 @@ func TestFetchTwoManifestsAtOneCommit(t *testing.T) {
 
 // A killed git whose descendant still holds the output pipes must not
 // hold the caller: the wait is bounded by PipeDrainDelay. The test binary
-// plays both the parent (killed at the deadline) and the grandchild
-// (which keeps stderr and sleeps on).
+// plays both the parent (killed once the grandchild runs) and the
+// grandchild, which keeps stderr and never ends by itself. Nothing here
+// races the clock: the kill follows the grandchild's start, and without
+// the bound runBounded would never return, so the package's limit would
+// stop the test and name it.
 func TestRunBoundedReturnsDespiteHeldPipes(t *testing.T) {
 	if os.Getenv("PROCESS_TEST_HELPER") == "parent" {
 		child := exec.Command(os.Args[0], "-test.run=TestRunBoundedReturnsDespiteHeldPipes")
@@ -373,61 +377,115 @@ func TestRunBoundedReturnsDespiteHeldPipes(t *testing.T) {
 		if err := child.Start(); err != nil {
 			os.Exit(3)
 		}
-		time.Sleep(30 * time.Second)
+		time.Sleep(time.Hour) // killed by the test's cancel
 		os.Exit(0)
 	}
 	if os.Getenv("PROCESS_TEST_HELPER") == "grandchild" {
-		// Record the pid so the test can end this process afterwards: it
+		// Record the pid, which is also the test's signal that the pipes
+		// are held, so that the test can end this process afterwards: it
 		// would otherwise outlive the package and hold the test binary.
 		os.WriteFile(os.Getenv("PROCESS_TEST_PIDFILE"), []byte(strconv.Itoa(os.Getpid())), 0o600)
-		time.Sleep(30 * time.Second)
+		time.Sleep(time.Hour) // ended by the test's cleanup
 		os.Exit(0)
 	}
 	pidfile := filepath.Join(t.TempDir(), "grandchild.pid")
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=TestRunBoundedReturnsDespiteHeldPipes")
-	cmd.Env = append(os.Environ(), "PROCESS_TEST_HELPER=parent", "PROCESS_TEST_PIDFILE="+pidfile)
-	start := time.Now()
-	_, err := runBounded(cmd)
-	took := time.Since(start)
+	readPid := func() int {
+		b, err := os.ReadFile(pidfile)
+		if err != nil {
+			return 0
+		}
+		pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+		return pid
+	}
 	t.Cleanup(func() {
-		for i := 0; i < 50; i++ { // the grandchild writes its pid right after starting
-			if b, rerr := os.ReadFile(pidfile); rerr == nil {
-				if pid, perr := strconv.Atoi(strings.TrimSpace(string(b))); perr == nil {
-					if pr, ferr := os.FindProcess(pid); ferr == nil {
-						pr.Kill()
-					}
-				}
-				return
+		if pid := readPid(); pid > 0 {
+			if pr, err := os.FindProcess(pid); err == nil {
+				pr.Kill()
 			}
-			time.Sleep(100 * time.Millisecond)
 		}
 	})
-	if err == nil {
-		t.Fatal("the deadline must end the command with an error")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		for readPid() == 0 {
+			select {
+			case <-ctx.Done(): // the test ended first
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		cancel()
+	}()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=TestRunBoundedReturnsDespiteHeldPipes")
+	cmd.Env = append(os.Environ(), "PROCESS_TEST_HELPER=parent", "PROCESS_TEST_PIDFILE="+pidfile)
+	if _, err := runBounded(cmd); err == nil {
+		t.Fatal("the cancel must end the command with an error")
 	}
-	// The point is that it returns at all — the grandchild would hold the
-	// pipes for 30 s — so the slack is generous for a slow CI runner.
-	if took > 500*time.Millisecond+PipeDrainDelay+10*time.Second {
-		t.Fatalf("runBounded held for %v despite the held pipes", took)
+	if readPid() == 0 {
+		t.Fatal("the command ended before the grandchild held the pipes")
 	}
 }
+
+// expiringCtx is a deadline the test controls: Done closes when the test
+// says, and Err then reports context.DeadlineExceeded, as a real deadline
+// does. The product's kill and its reading of ctx.Err() run unchanged.
+type expiringCtx struct {
+	context.Context
+	done chan struct{}
+	once sync.Once
+}
+
+func newExpiringCtx() *expiringCtx {
+	return &expiringCtx{Context: context.Background(), done: make(chan struct{})}
+}
+
+func (c *expiringCtx) Done() <-chan struct{} { return c.done }
+
+func (c *expiringCtx) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+func (c *expiringCtx) expire() { c.once.Do(func() { close(c.done) }) }
 
 // A git child its deadline killed is reported as stopped by the
 // deadline, not by the exit status the kill left (1 on Windows, with no
 // output), which read as git's own failure. The test binary plays the
-// child, which sleeps past the deadline.
+// child, which never answers. The deadline expires only once the child
+// runs (it writes a marker), so the kill is always what ends it, however
+// slow the machine; a child that never starts holds the test until the
+// package's limit names it.
 func TestKilledChildNamesTheDeadline(t *testing.T) {
 	if os.Getenv("PROCESS_TEST_HELPER") == "sleeper" {
-		time.Sleep(30 * time.Second)
+		os.WriteFile(os.Getenv("PROCESS_TEST_MARKER"), []byte("running"), 0o600)
+		time.Sleep(time.Hour) // a git that never answers: only the deadline ends it
 		os.Exit(0)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
+	marker := filepath.Join(t.TempDir(), "child.started")
+	started := func() bool { _, err := os.Stat(marker); return err == nil }
+	ctx := newExpiringCtx()
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		for !started() {
+			select {
+			case <-stop: // the test ended first
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		ctx.expire()
+	}()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=TestKilledChildNamesTheDeadline")
-	cmd.Env = append(os.Environ(), "PROCESS_TEST_HELPER=sleeper")
+	cmd.Env = append(os.Environ(), "PROCESS_TEST_HELPER=sleeper", "PROCESS_TEST_MARKER="+marker)
 	out, err := runUntil(ctx, cmd)
+	if !started() || cmd.ProcessState == nil {
+		t.Fatalf("the child must have run and been reaped (started %v, state %v): %v", started(), cmd.ProcessState, err)
+	}
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a child killed at the deadline must report the deadline, got %v", err)
 	}

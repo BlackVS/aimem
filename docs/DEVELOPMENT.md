@@ -331,3 +331,7 @@ A development machine usually runs an aimem installation of its own: a local ser
 **Enforcement.** `scripts/check-process-stops.sh` runs in CI's lint job. It refuses a stop by name in Go tests, `scripts/`, the workflows, and shell, PowerShell and JavaScript files.
 
 **Why.** On 2026-10-04 a throwaway service started for a PR's CLI evidence was stopped with `taskkill /F /IM aimem.exe`, a hand-run command and not repository code. It also ended the developer's installed service and every MCP server that depended on it, and the operator had to restart them. The same audit then found tests that would have reached a real service: with an inherited `AIMEM_SOCKET`, or with the real `XDG_RUNTIME_DIR` on Linux, the local socket of several test packages resolved to the developer's own. The guards above close that path.
+
+## Time in tests
+
+No test asserts a number of seconds or races a deadline against a sleep, because a CI runner's speed is not guaranteed: a test about a timeout makes the lateness itself (a child that never answers, an event the test controls), and the only real-time constant a test may hold is a hang guard that a working path never reaches.
