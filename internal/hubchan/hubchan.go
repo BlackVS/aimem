@@ -516,6 +516,9 @@ func (c *Channel) claim(ctx context.Context, t *target, f *claimFile, r *pointRu
 	case a.old:
 		c.noChannel(t, f, r)
 		return
+	case a.code == "key" && len(msgstore.PendingHubKeys(t.b.KeyFile, t.b.Name, t.b.Base)) > 0:
+		c.lose(t, f, keyPendingCode, r)
+		return
 	case a.code != "":
 		c.lose(t, f, a.code, r)
 		return
@@ -641,6 +644,12 @@ func (c *Channel) end(ctx context.Context, t *target, session string) {
 	}
 }
 
+// keyPendingCode is the hub's key refusal of a claim while a key command's
+// temporary file beside the key file holds this name's key: the command
+// stopped after the hub took that key and before its rename (or it runs
+// now), so the key file holds an earlier key. A tool reports it as key.
+const keyPendingCode = "key_pending"
+
 // safeCode is a refusal's code as a log line or a text carries it: one of
 // the hub's identifiers, never its text.
 func safeCode(code string) string {
@@ -672,6 +681,8 @@ func lineFor(code, addr string) string {
 		why = fmt.Sprintf("this session no longer holds %s; the next session start claims it", addr)
 	case "disabled":
 		why = fmt.Sprintf("%s is disabled on the hub; the hub's administrator enables it", addr)
+	case keyPendingCode:
+		why = fmt.Sprintf("a key command for %s did not finish after the hub took its new key (or is running now), so the key file holds the earlier key: its owner runs `aimem names hub key %s` again", addr, strings.TrimPrefix(addr, "hub:"))
 	case "key", "key_file":
 		why = fmt.Sprintf("the key of %s is refused or its key file cannot be used: its owner sets a new one with `aimem names hub key %s`", addr, strings.TrimPrefix(addr, "hub:"))
 	case "not_found":

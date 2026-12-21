@@ -127,6 +127,8 @@ func holds(t *target, f *claimFile, rerr error, session string, later bool) erro
 		return refusal("not_holder", "this session holds no claim of %s; it claims at its next start", t.addr())
 	case f.State == stateWanted:
 		return refusal("not_holder", "the claim of %s that this session's start sent got no answer; the session's next prompt claims it again", t.addr())
+	case f.State == stateLost && f.Lost == keyPendingCode:
+		return refusal("key", "%s", toolReason(f.Lost, t.addr()))
 	case f.State == stateLost:
 		return refusal(safeCode(f.Lost), "%s", toolReason(f.Lost, t.addr()))
 	case f.Handle == "":

@@ -117,7 +117,7 @@ func (r *pointRun) say(f *claimFile, code, addr string) {
 
 // lineCodes are the causes lineFor names; any other code is named by
 // itself, at most 32 characters (safeCode).
-var lineCodes = []string{"unreadable", "binding", "held", "not_holder", "disabled", "key", "not_found",
+var lineCodes = []string{"unreadable", "binding", "held", "not_holder", "disabled", "key", keyPendingCode, "not_found",
 	"credential_refused", "token_missing", "hub_entry", "hub_moved", "tls_required", "hub_trust", "no_channel",
 	strings.Repeat("x", 32)}
 
