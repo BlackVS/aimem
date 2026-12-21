@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -425,21 +426,66 @@ func TestRunBoundedReturnsDespiteHeldPipes(t *testing.T) {
 	}
 }
 
+// expiringCtx is a deadline the test controls: Done closes when the test
+// says, and Err then reports context.DeadlineExceeded, as a real deadline
+// does. The product's kill and its reading of ctx.Err() run unchanged.
+type expiringCtx struct {
+	context.Context
+	done chan struct{}
+	once sync.Once
+}
+
+func newExpiringCtx() *expiringCtx {
+	return &expiringCtx{Context: context.Background(), done: make(chan struct{})}
+}
+
+func (c *expiringCtx) Done() <-chan struct{} { return c.done }
+
+func (c *expiringCtx) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+func (c *expiringCtx) expire() { c.once.Do(func() { close(c.done) }) }
+
 // A git child its deadline killed is reported as stopped by the
 // deadline, not by the exit status the kill left (1 on Windows, with no
 // output), which read as git's own failure. The test binary plays the
-// child, which never answers, so the deadline is the only way it ends,
-// however slow the machine.
+// child, which never answers. The deadline expires only once the child
+// runs (it writes a marker), so the kill is always what ends it, however
+// slow the machine; a child that never starts holds the test until the
+// package's limit names it.
 func TestKilledChildNamesTheDeadline(t *testing.T) {
 	if os.Getenv("PROCESS_TEST_HELPER") == "sleeper" {
+		os.WriteFile(os.Getenv("PROCESS_TEST_MARKER"), []byte("running"), 0o600)
 		time.Sleep(time.Hour) // a git that never answers: only the deadline ends it
 		os.Exit(0)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
+	marker := filepath.Join(t.TempDir(), "child.started")
+	started := func() bool { _, err := os.Stat(marker); return err == nil }
+	ctx := newExpiringCtx()
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		for !started() {
+			select {
+			case <-stop: // the test ended first
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		ctx.expire()
+	}()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=TestKilledChildNamesTheDeadline")
-	cmd.Env = append(os.Environ(), "PROCESS_TEST_HELPER=sleeper")
+	cmd.Env = append(os.Environ(), "PROCESS_TEST_HELPER=sleeper", "PROCESS_TEST_MARKER="+marker)
 	out, err := runUntil(ctx, cmd)
+	if !started() || cmd.ProcessState == nil {
+		t.Fatalf("the child must have run and been reaped (started %v, state %v): %v", started(), cmd.ProcessState, err)
+	}
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a child killed at the deadline must report the deadline, got %v", err)
 	}
