@@ -230,6 +230,49 @@ func ReadHubKey(path, name, base string) (string, error) {
 	return lines[1], nil
 }
 
+// PendingHubKeys are the temporary files that a key command left beside a
+// hub name's key file at path (WriteKeyTemp names them <path>.<pid>.tmp),
+// counting only those that hold this name's key on this hub. Such a file
+// is left when a command stopped after writing it and before its rename;
+// once the hub took its key, the key file holds an earlier one. A file of
+// another shape there, or one that cannot be read, is none of them, and so
+// is everything when the directory cannot be read.
+func PendingHubKeys(path, name, base string) []string {
+	dir, file := filepath.Dir(path), filepath.Base(path)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		rest, ok := strings.CutPrefix(e.Name(), file+".")
+		if !ok {
+			continue
+		}
+		pid, ok := strings.CutSuffix(rest, ".tmp")
+		if !ok || !allDigits(pid) || !e.Type().IsRegular() {
+			continue
+		}
+		p := filepath.Join(dir, e.Name())
+		if _, err := ReadHubKey(p, name, base); err == nil {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // NameIn is how a message's text names a participant of its conversation:
 // with the registry of the message's address.
 func (m Message) NameIn(name string) string { return regOf(m.Address).Name(name) }

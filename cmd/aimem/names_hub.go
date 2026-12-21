@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -73,7 +74,8 @@ Either credential:
   rights [NAME]           the rights on NAME, or on every name you may read
   list                    the hub names you may read: every one for the
                           administrator, your own for a hub user
-  show NAME               one hub name and its history
+  show NAME [--json]      one hub name and its history; --json gives its
+                          key state to a program as one JSON object
   revoke-key NAME         remove the key; nothing claims the name until its
                           owner sets a key again
 `
@@ -112,6 +114,7 @@ func namesHub(args []string, env namesEnv) error {
 	role := fs.String("role", "", "")
 	keyFile := fs.String("key-file", "", "")
 	from := fs.String("from", "", "")
+	asJSON := fs.Bool("json", false, "")
 	pos, err := parseNames(fs, rest)
 	if err != nil {
 		return err
@@ -124,7 +127,7 @@ func namesHub(args []string, env namesEnv) error {
 		"enable":     nil,
 		"key":        {"key-file"},
 		"list":       nil,
-		"show":       nil,
+		"show":       {"json"},
 		"revoke-key": nil,
 		"allow":      {"from"},
 		"disallow":   {"from"},
@@ -134,7 +137,7 @@ func namesHub(args []string, env namesEnv) error {
 	if !known {
 		return fmt.Errorf("unknown names hub command %q (aimem names hub help)", cmd)
 	}
-	for _, f := range []string{"owner", "client", "role", "key-file", "from"} {
+	for _, f := range []string{"owner", "client", "role", "key-file", "from", "json"} {
 		if set[f] && !containsString(extra, f) {
 			return fmt.Errorf("names hub %s does not take --%s", cmd, f)
 		}
@@ -194,6 +197,9 @@ func namesHub(args []string, env namesEnv) error {
 	case "list":
 		return c.list(env)
 	case "show":
+		if *asJSON {
+			return c.showJSON(env, name)
+		}
 		return c.show(env, name)
 	case "revoke-key":
 		return c.revoke(env, name)
@@ -482,11 +488,25 @@ func (c *hubNamesClient) setKey(env namesEnv, name, keyFile, hubFlag string) err
 	case keyFile != "":
 		again += ", with the same --key-file as this time"
 	}
+	pending := msgstore.PendingHubKeys(path, name, c.base)
+	if own := msgstore.KeyTempPath(path); slices.Contains(pending, own) {
+		// An earlier command of the same pid left this name's key where
+		// this one writes its own. It is replaced like the others, and
+		// would otherwise stop the write.
+		os.Remove(own)
+	}
 	var n msgstore.Name
 	if err := withNewKey(path, header, again, func(digest string) error {
 		return c.hubCall(http.MethodPut, hubNamePath(name, "/key"), map[string]string{"key_digest": digest}, http.StatusOK, &n)
 	}); err != nil {
 		return err
+	}
+	// A key command that stopped before its rename left this name's key
+	// beside the file. The key set here replaced whatever the hub took
+	// from it, and under the lock no command writes one now. Until a key
+	// is set, such a file stays: it is what a session start reports.
+	for _, p := range msgstore.PendingHubKeys(path, name, c.base) {
+		os.Remove(p)
 	}
 	fmt.Fprintf(env.out, "key set for %s (key generation %d)\nkey file: %s\nThe key is never printed. Keep the file private; a session claims the name with it.\n", n.Address, n.KeyGeneration, path)
 	return nil
@@ -547,6 +567,42 @@ func hubKeyState(n msgstore.Name) string {
 		return "none"
 	}
 	return "revoked"
+}
+
+// hubKeyJSON is a hub name's key as `names hub show --json` gives it to a
+// program: state is keyed, none or revoked, as hubKeyState tells them
+// apart, and generation is the hub's key generation.
+type hubKeyJSON struct {
+	State      string `json:"state"`
+	Generation int64  `json:"generation"`
+}
+
+// showJSON prints the name's record as one JSON object, written whole
+// after the hub answered, or nothing.
+func (c *hubNamesClient) showJSON(env namesEnv, name string) error {
+	var n msgstore.Name
+	if err := c.hubCall(http.MethodGet, hubNamePath(name, ""), nil, http.StatusOK, &n); err != nil {
+		return err
+	}
+	key := hubKeyJSON{State: "revoked", Generation: n.KeyGeneration}
+	switch {
+	case n.HasKey:
+		key.State = "keyed"
+	case n.KeyGeneration == 0:
+		key.State = "none"
+	}
+	raw, err := json.Marshal(struct {
+		Address string     `json:"address"`
+		Owner   string     `json:"owner"`
+		Client  string     `json:"client"`
+		State   string     `json:"state"`
+		Key     hubKeyJSON `json:"key"`
+	}{n.Address, n.Owner, n.Client, n.State, key})
+	if err != nil {
+		return err
+	}
+	_, err = env.out.Write(append(raw, '\n'))
+	return err
 }
 
 func (c *hubNamesClient) show(env namesEnv, name string) error {

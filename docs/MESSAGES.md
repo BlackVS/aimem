@@ -2015,6 +2015,33 @@ binding names it. A configured hub whose name cannot be part of a path (one
 `aimem hub add` would refuse, or a name Windows takes for a device, such
 as `con`) has no default, and `key` then asks for `--key-file`.
 
+`show NAME --json` gives a program the name's key state as one JSON
+object on one line, and no history:
+
+    {"address":"hub:w1","owner":"USER-ID","client":"codex","state":"active","key":{"state":"keyed","generation":2}}
+
+`key.state` is `keyed` while the hub holds a key, `none` before the first
+key is set, and `revoked` after `revoke-key`; `key.generation` is the
+hub's key generation as a number, 0 before the first key. `state` is
+`active` or `disabled`. The object is written only after the hub
+answered: when the hub refuses, does not answer, or has no hub names,
+nothing is written to standard output, and the error goes to standard
+error with a nonzero exit, as without `--json`. The text form without
+`--json` stays as it is.
+
+A `key` command stopped after the hub took the new key and before its
+file was renamed into place (killed, a crash, a power loss) leaves the
+earlier key in the key file, and beside it the new key in
+`NAME.key.PID.tmp`. The hub then refuses the earlier key. The next
+session start says so: a key command did not finish after the hub took
+its new key (or is running now), and the owner runs `aimem names hub key
+NAME` again. That run sets a new key, then removes such files of this
+name; a key set the hub refuses leaves them. A file there that does not
+hold this name's key on this hub is neither counted nor removed. When the
+hub took the key but its answer was lost, and the command ended with an
+error, the command removed the temporary file itself. The session start
+then says only that the key is refused, and names the same command.
+
 A claim on the hub has **no lease**. It ends only by its release, a
 take-over by another session of the owner, the key set again, the key
 revoked, or a disable; a hub restart keeps it. A session that died on a
