@@ -194,7 +194,84 @@ jobs:
       # tests start boot.ps1 under Windows PowerShell from it. The timeout
       # is the matrix leg's (internal/installer alone runs about 8 minutes).
       - run: go vet ./...
-      - run: go test -timeout 20m ./...
+      # Diagnostic (task 01a29900, temporary): where the runner's time goes.
+      # The temp directory and the workspace drive, the scanner's state, and
+      # a timing probe of small files and SQLite commits under each.
+      - name: diagnostic - runner facts
+        run: |
+          $t = [System.IO.Path]::GetTempPath()
+          "temp directory: $t (drive $([System.IO.Path]::GetPathRoot($t)))"
+          "workspace: $env:GITHUB_WORKSPACE (drive $([System.IO.Path]::GetPathRoot($env:GITHUB_WORKSPACE)))"
+          try {
+            $p = Get-MpPreference -ErrorAction Stop
+            "DisableRealtimeMonitoring: $($p.DisableRealtimeMonitoring)"
+            "ExclusionPath: $(($p.ExclusionPath | ForEach-Object { $_ }) -join '; ')"
+          } catch { "Get-MpPreference: not available ($($_.Exception.Message))" }
+      - name: diagnostic - timing probe
+        shell: python
+        run: |
+          import os, shutil, sqlite3, tempfile, time
+          for label, base in (("temp", tempfile.gettempdir()), ("workspace", os.environ["GITHUB_WORKSPACE"])):
+              d = tempfile.mkdtemp(prefix="probe-", dir=base)
+              t0 = time.perf_counter()
+              for i in range(1000):
+                  p = os.path.join(d, "f%d" % i)
+                  with open(p, "wb") as f:
+                      f.write(b"x" * 100)
+                  os.remove(p)
+              t1 = time.perf_counter()
+              db = sqlite3.connect(os.path.join(d, "probe.db"), isolation_level=None)
+              db.execute("create table t (v integer)")
+              t2 = time.perf_counter()
+              for i in range(200):
+                  db.execute("begin immediate")
+                  db.execute("insert into t values (?)", (i,))
+                  db.execute("commit")
+              t3 = time.perf_counter()
+              mode = db.execute("pragma journal_mode").fetchone()[0]
+              sync = db.execute("pragma synchronous").fetchone()[0]
+              db.close()
+              print("%s: 1000 files created and removed in %.2f s; 200 SQLite commits in %.2f s (journal %s, synchronous %s)" % (label, t1 - t0, t3 - t2, mode, sync))
+              shutil.rmtree(d)
+      # The tests as before, with -json kept for the summary below; the
+      # step's result is go test's.
+      - name: go test
+        run: |
+          go test -timeout 20m -json ./... > "$env:RUNNER_TEMP\test.json"
+          exit $LASTEXITCODE
+      - name: diagnostic - per-test times
+        if: always()
+        shell: python
+        run: |
+          import json, os, collections
+          pkgs, tests, out, failed = {}, collections.defaultdict(list), collections.defaultdict(list), set()
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "test.json"), encoding="utf-8", errors="replace") as f:
+              for line in f:
+                  try:
+                      e = json.loads(line)
+                  except ValueError:
+                      print(line, end="")
+                      continue
+                  p, a, t = e.get("Package", ""), e.get("Action"), e.get("Test")
+                  if a == "output":
+                      out[p].append(e.get("Output", ""))
+                  elif a in ("pass", "fail", "skip") and t is None and "Elapsed" in e:
+                      pkgs[p] = (a, e["Elapsed"])
+                      if a == "fail":
+                          failed.add(p)
+                  elif a in ("pass", "fail") and t is not None and "/" not in t:
+                      tests[p].append((e.get("Elapsed", 0), t, a))
+          for p, (a, el) in sorted(pkgs.items(), key=lambda kv: -kv[1][1]):
+              print("%-5s %-40s %8.1f s  %d tests" % (a, p, el, len(tests[p])))
+          for p, (a, el) in sorted(pkgs.items(), key=lambda kv: -kv[1][1]):
+              if el < 30:
+                  continue
+              print("\n%s: the 15 slowest of %d tests, %.1f s in all of them" % (p, len(tests[p]), sum(x[0] for x in tests[p])))
+              for el2, t, a2 in sorted(tests[p], reverse=True)[:15]:
+                  print("  %8.2f s  %s %s" % (el2, t, a2))
+          for p in sorted(failed | {p for p in out if p not in pkgs}):
+              print("\n==== output of %s ====" % p)
+              print("".join(out[p]), end="")
 
   # The tests on macOS before a merge, only when a manual run asks for them
   # (the macos-tests input): the release workflow's macos job, without its
