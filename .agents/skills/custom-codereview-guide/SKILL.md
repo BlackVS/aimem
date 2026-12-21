@@ -10,6 +10,57 @@ triggers:
 Read by `oh-code-review` before every review of this repository. Keep it short
 and evidence-based; every entry names how it was established.
 
+## Plain paths and compound-fault states
+
+The rule is the review skill's (`references/dispositions.md`, "Plain path and
+compound-fault state"): a compound-fault state blocks only when it does not
+fail safe, one that fails safe is a FOLLOW_UP naming the state and the
+evidence, and an unsafe one that needs more than two independent faults is a
+FOLLOW_UP with its `OWNER-RISK:` line, which opens no round. This section names
+only what the skill leaves to the repository.
+
+The plain paths of aimem, each including one interruption or one failure of it:
+
+- a hook run of a supported client (capture, spool, delivery to the local
+  service or the hub);
+- a sync between a checkout and the hub (documents, tasks, messages);
+- one request to the hub's HTTP API by a documented user or token;
+- an install or upgrade through the documented installers (`boot.sh`,
+  `boot.ps1`, `install-hub.sh`), and the first open of a store a new release
+  migrates.
+
+A process stopped at one exact point counts as one fault, and so does each
+other process that must be stopped at its own point. A file aimem did not
+write under aimem's own name counts as an object no command of aimem makes.
+
+Example. In pull request #418 the external review's fourth return named this
+state: with the local service down, two other processes hold the append lock
+and the pending lock until a writer's waits run out; the writer stops between
+creating its pending file and writing it; a sweeper stops after reading that
+file empty. The writer then reports the record spooled and the sweeper removes
+it. That is more than two independent faults and it does not fail safe (a
+record lost after a reported success), so under this rule it is a FOLLOW_UP
+with an `OWNER-RISK:` line, not a further round.
+
+The following policy lines are proposed for the owner's merge; the owner's
+merge of this section makes them the repository's policy.
+
+Protected data (proposed): the stores (each project store, the access store,
+the hub's `hub.db` and the messages stores), the client's and the hub's
+configuration, the credentials (tokens and key files), and the spool and its
+pending files, which hold records not yet delivered. Logs and caches are not
+protected.
+
+The default form of a follow-up for a compound-fault state (proposed):
+
+- the sync protocol and the installers: a task that fixes the state in code,
+  for that surface;
+- elsewhere: an entry in `docs/RECOVERY-RUNBOOK.md` or in the admin manual's
+  troubleshooting section that says how to see the state and how to recover
+  from it, no code;
+- nothing, where the state fails safe and the next plain run of the same
+  command clears it.
+
 ## Observed Runtime Contracts
 
 Do not infer runtime behaviour from documentation or source alone. If the
