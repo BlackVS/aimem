@@ -158,10 +158,6 @@ func TestHubChannelEndToEnd(t *testing.T) {
 	if b, err := msgstore.FindBinding(h.root, c1); err != nil || b != nil {
 		t.Fatalf("a hub binding read as a local one: %+v %v", b, err)
 	}
-	// One string in both registries is refused, in either order.
-	if _, err := h.bind(t, c1, "w1"); err == nil || !strings.Contains(err.Error(), "both registries") {
-		t.Fatalf("a local bind of the hub name's string: %v", err)
-	}
 
 	if out := h.hook(t, c1, "SessionStart", "s1"); out != "" {
 		t.Fatalf("a start that claimed printed %q", out)

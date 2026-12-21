@@ -19,9 +19,6 @@ func namesBindHub(env namesEnv, addr, hubFlag, keyFile, dir string) error {
 	if err != nil {
 		return err
 	}
-	if b, err := msgstore.FindBinding(env.root, dir); err == nil && b != nil && b.Name == name {
-		return fmt.Errorf("this checkout is bound to the local name %s; one checkout does not hold one name in both registries: bind a hub name of another name, or `aimem names unbind` first", msgstore.Address(name))
-	}
 	c, err := ownerHubClient(env, hubFlag)
 	if err != nil {
 		return err

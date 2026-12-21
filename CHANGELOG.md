@@ -24,6 +24,16 @@ currently 29); a binary refuses a database newer than it understands.
   launcher that reads the `key:` line of the text form today, such as
   aicrew's, can move to this form after the upgrade.
 
+### Changed
+
+- **A checkout may bind a local name and a hub name of the same
+  spelling.** `aimem names bind` refused it, but only when both bindings
+  were in force at one directory: a binding in a subdirectory slipped
+  past the check, in either order. The two names never meet: an address
+  without `hub:` is always the local one, and each name has its own key
+  file and claim. The refusal is gone in both commands
+  (docs/MESSAGES.md, "Hub names").
+
 ### Fixed
 
 - **A key command stopped after the hub took its new key is reported and

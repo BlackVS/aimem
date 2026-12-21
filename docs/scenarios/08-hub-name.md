@@ -9,9 +9,8 @@ points and sends and finds messages through the hub; the suite has no
 standard input to drive a session's hooks, so the claim and the delivery
 are covered by the tests of `cmd/aimem` (`TestHubChannelEndToEnd`, and
 `TestHubChannelExchange` with two state roots and the hook forms of
-Claude Code and Codex), as is the refusal of one name bound in both
-registries, since a card's step expects a command to succeed. This card
-covers every other command an operator types.
+Claude Code and Codex). This card covers every other command an operator
+types.
 
 Tier: on demand.
 
