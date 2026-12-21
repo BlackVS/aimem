@@ -750,13 +750,12 @@ func namesUnbind(args []string, env namesEnv) error {
 			fmt.Fprintf(env.out, "This directory had no binding of its own, so nothing was changed: its name %s comes from the binding of %s.\n", msgstore.Address(b.Name), b.Checkout)
 		}
 	}
-	// A hub binding is not touched by this form; name the one that does.
+	// A hub binding is not touched by this form. The advice names the
+	// directory that holds it and a command without a path, so it is right
+	// from any directory the caller is in.
 	if hb, err := msgstore.FindHubBinding(env.root, d); err == nil && hb != nil {
-		cmd := "aimem names unbind " + msgstore.HubReg.Name(hb.Name)
-		if hb.Checkout != c {
-			cmd += " --dir " + hb.Checkout
-		}
-		fmt.Fprintf(env.out, "It is still bound to the hub name %s (the binding of %s); `%s` removes that binding.\n", msgstore.HubReg.Name(hb.Name), hb.Checkout, cmd)
+		addr := msgstore.HubReg.Name(hb.Name)
+		fmt.Fprintf(env.out, "It is still bound to the hub name %s (the binding of %s); run in that directory, `aimem names unbind %s` removes that binding.\n", addr, hb.Checkout, addr)
 	}
 	return nil
 }

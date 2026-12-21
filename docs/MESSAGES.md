@@ -2232,7 +2232,8 @@ readable by its owner only; an aimem without the hub channel never reads
 it. One checkout may have a local name and a hub name, but not the same
 name in both. `aimem names unbind hub:NAME` removes the binding; a
 plain `aimem names unbind` leaves it, and says that the checkout is still
-bound to the hub name and which command removes that binding.
+bound to the hub name, which directory holds that binding, and that
+`aimem names unbind hub:NAME` run in that directory removes it.
 
 Then a session in the checkout:
 

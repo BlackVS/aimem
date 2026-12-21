@@ -44,9 +44,9 @@ currently 29); a binary refuses a database newer than it understands.
 - **A plain `aimem names unbind` names a hub binding it leaves.** In a
   checkout bound to a hub name it answered only that the checkout has no
   name binding now, and the hub binding stayed with no word. It now says
-  that the checkout is still bound to the hub name and gives the command
-  that removes that binding, `aimem names unbind hub:NAME`, with `--dir`
-  when the binding is above the directory.
+  that the checkout is still bound to the hub name, names the directory
+  that holds that binding, and says that `aimem names unbind hub:NAME` run
+  in that directory removes it.
 - **docs/MESSAGES.md says which aimem tools a headless `codex exec` can
   call.** aimem approves only `send` and `find` in Codex's configuration,
   so the board's tools, such as `list_tasks` and `get_task`, are refused
