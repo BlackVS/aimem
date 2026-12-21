@@ -55,9 +55,8 @@ The default form of a follow-up for a compound-fault state (proposed):
 
 - the sync protocol and the installers: a task that fixes the state in code,
   for that surface;
-- elsewhere: an entry in `docs/RECOVERY-RUNBOOK.md` or in the admin manual's
-  troubleshooting section that says how to see the state and how to recover
-  from it, no code;
+- elsewhere: an entry in the troubleshooting section of `docs/ADMIN-MANUAL.md`
+  that says how to see the state and how to recover from it, no code;
 - nothing, where the state fails safe and the next plain run of the same
   command clears it.
 
