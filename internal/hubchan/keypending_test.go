@@ -119,3 +119,35 @@ func TestStartClaimsBesideAPendingKey(t *testing.T) {
 		t.Fatalf("the claim: %+v, %+v", f, reqs)
 	}
 }
+
+// A pending key beside the key file changes only the hub's key refusal:
+// every other refusal keeps its own code and line.
+func TestStartOtherRefusalsBesideAPendingKey(t *testing.T) {
+	cases := []struct {
+		code  string
+		reply reply
+		line  string
+	}{
+		{"disabled", refused(403, "disabled", "the hub name w1 is disabled"), "is disabled on the hub"},
+		{"held", refused(409, "held", "held"), "held by another session"},
+		{"not_found", refused(404, "not_found", "no hub name w1 is registered for you"), "not registered on the hub"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.code, func(t *testing.T) {
+			w := newWorld(t, "")
+			b, err := msgstore.FindHubBinding(w.root, w.checkout)
+			if err != nil || b == nil {
+				t.Fatal(err)
+			}
+			writePrivate(t, b.KeyFile+".4242.tmp", msgstore.HubKeyHeader("w1", b.Base)+"\n"+pendingKey+"\n")
+			w.hub.set(routeClaim, tc.reply)
+			line := w.point(sessA, 0, PointStart)
+			if f := w.file(); f.State != stateLost || f.Lost != tc.code {
+				t.Fatalf("the claim file: %+v", f)
+			}
+			if !strings.Contains(line, tc.line) || strings.Contains(line, "did not finish") {
+				t.Fatalf("line %q", line)
+			}
+		})
+	}
+}
