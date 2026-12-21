@@ -100,9 +100,10 @@ refused, or takes the name over explicitly. Two sessions never share a name sile
 message would be read twice or by nobody.
 
 There are two registries, one per channel type (section 4.2): the machine's local service, and the
-hub. A name is unique in its registry. An agent registered on the hub is known to its own machine's
-local service under the same name, so it needs one name and one key for both; a name registered only
-locally exists on that machine alone. The project is not part of the name: one agent may serve
+hub. A name is unique in its registry. An agent registered on the hub may be known to its own
+machine's local service under the same name; the two stay two names, each with its own key and
+claim, and an address without `hub:` is always the local one. A name registered only locally exists
+on that machine alone. The project is not part of the name: one agent may serve
 several projects.
 
 What this protects. Agents that run on one host under one OS user can read each other's files, the

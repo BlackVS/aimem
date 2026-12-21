@@ -690,9 +690,6 @@ func namesBind(args []string, env namesEnv) error {
 	if err != nil {
 		return err
 	}
-	if hb, err := msgstore.FindHubBinding(env.root, d); err == nil && hb != nil && hb.Name == name {
-		return fmt.Errorf("this checkout is bound to the hub name %s; one checkout does not hold one name in both registries: give the local name another name, or `aimem names unbind hub:%s` first", msgstore.HubReg.Name(name), name)
-	}
 	kf := *keyFile
 	if kf != "" {
 		if kf, err = keyFilePath(namesEnv{root: env.root, dir: env.dir}, kf, name); err != nil {

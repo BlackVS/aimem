@@ -2229,11 +2229,13 @@ default hub when not given); the key file is the one `aimem names hub key`
 wrote unless `--key-file` names another. The binding is a file of its own
 beside the local one, `<state root>/names/bindings/<digest>.hub.json`,
 readable by its owner only; an aimem without the hub channel never reads
-it. One checkout may have a local name and a hub name, but not the same
-name in both. `aimem names unbind hub:NAME` removes the binding; a
-plain `aimem names unbind` leaves it, and says that the checkout is still
-bound to the hub name, which directory holds that binding, and that
-`aimem names unbind hub:NAME` run in that directory removes it.
+it. One checkout may have a local name and a hub name, also of the same
+spelling: the two stay apart, since an address without `hub:` is always
+the local one, and each has its own key file and claim. `aimem names
+unbind hub:NAME` removes the binding; a plain `aimem names unbind`
+leaves it, and says that the checkout is still bound to the hub name,
+which directory holds that binding, and that `aimem names unbind
+hub:NAME` run in that directory removes it.
 
 Then a session in the checkout:
 
