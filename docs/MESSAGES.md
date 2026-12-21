@@ -2032,15 +2032,16 @@ error with a nonzero exit, as without `--json`. The text form without
 A `key` command stopped after the hub took the new key and before its
 file was renamed into place (killed, a crash, a power loss) leaves the
 earlier key in the key file, and beside it the new key in
-`NAME.key.PID.tmp`. The hub then refuses the earlier key. The next
-session start says so: a key command did not finish after the hub took
-its new key (or is running now), and the owner runs `aimem names hub key
-NAME` again. That run sets a new key, then removes such files of this
-name; a key set the hub refuses leaves them. A file there that does not
-hold this name's key on this hub is neither counted nor removed. When the
-hub took the key but its answer was lost, and the command ended with an
-error, the command removed the temporary file itself. The session start
-then says only that the key is refused, and names the same command.
+`KEYFILE.PID.tmp` (KEYFILE being the key file's path). The hub then
+refuses the earlier key. The next session start says so: a key command
+did not finish after the hub took its new key (or is running now), and
+the owner runs `aimem names hub key NAME` again. That run sets a new
+key, then removes such files of this name; a key set the hub refuses
+leaves them. A file there that does not hold this name's key on this hub
+is neither counted nor removed. When the hub took the key but its answer
+was lost, and the command ended with an error, the command removed the
+temporary file itself. The session start then says only that the key is
+refused, and names the same command.
 
 A claim on the hub has **no lease**. It ends only by its release, a
 take-over by another session of the owner, the key set again, the key

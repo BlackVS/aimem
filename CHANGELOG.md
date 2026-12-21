@@ -28,16 +28,15 @@ currently 29); a binary refuses a database newer than it understands.
 
 - **A key command stopped after the hub took its new key is reported and
   cleaned up.** `aimem names hub key` writes the new key to
-  `NAME.key.PID.tmp`, has the hub take it, then renames the file into
-  place. A stop between the last two (a kill, a crash) left the earlier
-  key in the key file, and the hub refused it with no word of why. The
-  next session start now says that a key command did not finish after
-  the hub took its new key, and names `aimem names hub key NAME`. That
-  command sets a new key, then removes the name's leftover temporary
-  files.
-  When the hub's answer was lost and the command ended with an error, it
-  had already removed its temporary file, so the start says only that the
-  key is refused, with the same command.
+  `KEYFILE.PID.tmp` (KEYFILE being the key file's path), has the hub take
+  it, then renames the file into place. A stop between the last two (a kill,
+  a crash) left the earlier key in the key file, and the hub refused it with
+  no word of why. The next session start now says that a key command did not
+  finish after the hub took its new key, and names `aimem names hub key
+  NAME`. That command sets a new key, then removes the name's leftover
+  temporary files. When the hub's answer was lost and the command ended with
+  an error, it had already removed its temporary file, so the start says
+  only that the key is refused, with the same command.
 
 ## [0.28.0] — 2026-12-21
 
