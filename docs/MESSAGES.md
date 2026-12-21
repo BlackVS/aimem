@@ -344,6 +344,14 @@ for an approval nobody gives. `send` and `find` run there without a
 question only where Codex's configuration approves them: see "Letting a
 woken session reply" below for the setting, `aimem permissions`, which
 writes it on the operator's answer, and the form for one headless run.
+That approval is aimem's choice and covers only `send` and `find`: every
+other aimem tool, the board's tools (`list_tasks`, `get_task` and the
+rest) included, still needs an approval, so a headless `codex exec`
+refuses it with the same message. In Codex's own `config.toml` a tool is
+approved by its own table, `[mcp_servers.aimem.tools.<tool>]` with
+`approval_mode = "approve"`, and every tool of the server at once by
+`default_tools_approval_mode = "approve"` in `[mcp_servers.aimem]`;
+`aimem permissions` reports the second as the person's own.
 
 **Codex: claiming the name.** aimem's `SessionStart` hook claims the name
 for a Codex session at its start and at a resume (`codex exec resume`),
@@ -2222,7 +2230,9 @@ wrote unless `--key-file` names another. The binding is a file of its own
 beside the local one, `<state root>/names/bindings/<digest>.hub.json`,
 readable by its owner only; an aimem without the hub channel never reads
 it. One checkout may have a local name and a hub name, but not the same
-name in both. `aimem names unbind hub:NAME` removes the binding.
+name in both. `aimem names unbind hub:NAME` removes the binding; a
+plain `aimem names unbind` leaves it, and says that the checkout is still
+bound to the hub name and which command removes that binding.
 
 Then a session in the checkout:
 

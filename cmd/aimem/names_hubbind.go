@@ -52,7 +52,7 @@ func namesBindHub(env namesEnv, addr, hubFlag, keyFile, dir string) error {
 	if _, err := msgstore.ReadHubKey(b.KeyFile, name, c.base); err != nil {
 		fmt.Fprintf(env.out, "The key file holds no key of %s on this hub yet: its owner sets one with `aimem names hub key %s`.\n", msgstore.HubReg.Name(name), name)
 	}
-	fmt.Fprintln(env.out, "The local service claims the name at each session's start in this checkout. Messages do not arrive by themselves yet: a session reads them with the tool find.")
+	fmt.Fprintln(env.out, "The local service claims the name at each session's start in this checkout. Messages through the hub arrive by themselves at a session's start, a new prompt and the end of a turn.")
 	return nil
 }
 

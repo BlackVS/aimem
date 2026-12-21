@@ -37,6 +37,20 @@ currently 29); a binary refuses a database newer than it understands.
   temporary files. When the hub's answer was lost and the command ended with
   an error, it had already removed its temporary file, so the start says
   only that the key is refused, with the same command.
+- **`aimem names bind hub:NAME` says when hub messages arrive.** It said
+  that messages do not arrive by themselves yet; since the hub channel's
+  delivery they arrive at a session's start, a new prompt and the end of a
+  turn, and the command now says so.
+- **A plain `aimem names unbind` names a hub binding it leaves.** In a
+  checkout bound to a hub name it answered only that the checkout has no
+  name binding now, and the hub binding stayed with no word. It now says
+  that the checkout is still bound to the hub name and gives the command
+  that removes that binding, `aimem names unbind hub:NAME`, with `--dir`
+  when the binding is above the directory.
+- **docs/MESSAGES.md says which aimem tools a headless `codex exec` can
+  call.** aimem approves only `send` and `find` in Codex's configuration,
+  so the board's tools, such as `list_tasks` and `get_task`, are refused
+  there unless the person approves them in their own `config.toml`.
 
 ## [0.28.0] — 2026-12-21
 

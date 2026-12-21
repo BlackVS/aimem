@@ -110,7 +110,7 @@ aimem names bind hub:w1
 
 ```text
 to hub:w1 on the hub <hub-name>
-Messages do not arrive by themselves yet
+Messages through the hub arrive by themselves at a session's start, a new prompt and the end of a turn.
 ```
 
 ### 8. The owner reads the name (workstation)
