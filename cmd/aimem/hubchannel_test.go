@@ -148,7 +148,7 @@ func TestHubChannelEndToEnd(t *testing.T) {
 		h.ownerOK(t, "key", n)
 	}
 	c1, c2 := t.TempDir(), t.TempDir()
-	if out, err := h.bind(t, c1, "hub:w1"); err != nil || !strings.Contains(out, "bound ") || !strings.Contains(out, "do not arrive by themselves") {
+	if out, err := h.bind(t, c1, "hub:w1"); err != nil || !strings.Contains(out, "bound ") || !strings.Contains(out, "Messages through the hub arrive by themselves at a session's start, a new prompt and the end of a turn.") {
 		t.Fatalf("bind: %v %s", err, out)
 	}
 	if _, err := h.bind(t, c2, "hub:w2"); err != nil {
