@@ -13,6 +13,15 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+## [0.28.0] — 2026-12-21
+
+aicrew registers its members' hub names through a new peer operation,
+`team.names`, and a team conversation gets the messages of the hub name
+bound to its member's home. A Codex session's end now frees its name, and
+on Windows a Codex hook is recognised as Codex. The access store moves
+from schema 13 to 14 and the messages stores from 11 to 12, one way;
+read the upgrade notes before upgrading. The project stores stay at 29.
+
 ### Added
 
 - **A team conversation gets its member's hub messages** (docs/MESSAGES.md,
@@ -75,14 +84,54 @@ currently 29); a binary refuses a database newer than it understands.
 
 ### Upgrade notes
 
-- **The access store and the messages stores migrate.** The access store
-  moves to schema 14, which lets a peer credential list `team.names`. The
-  messages stores move to schema 12: the hub's `hub.db`, at its first hub
-  names request, records each hub name's origin and who disabled it, and a
-  machine's `messages.db` takes the same columns and leaves them empty. Every existing hub name is of operator origin, and
-  an existing disabled one is recorded as the administrator's. A team
-  service gets the operation with `aimem identity cred operations`, or with
-  `aimem identity peer provision`, which issues every operation.
+- **The access store moves from schema 13 to 14, one way.** The first open
+  by this release rebuilds the table of each peer credential's operations
+  with its rows, so that a list can hold `team.names`; no other row
+  changes and no command is needed.
+- **The messages stores move from schema 11 to 12, one way, on the hub
+  and on every machine.** The hub's `messages/hub.db` moves at its first
+  open by this release: a hub names request, a `team.names` request or a
+  peer's retirement opens it. A machine's `messages/messages.db` moves the
+  first time its service opens it. The move adds each hub name's origin
+  and who disabled it: every existing hub name is of operator origin, and
+  an existing disabled one is recorded as disabled by the administrator.
+  A machine's store takes the same columns, and they are unused there.
+- **The way back is the installer's state copy, for both stores.** The
+  one-liner copies the state root to `<state root>.backup-<UTC time>`
+  before the new binary first opens it. After an upgrade whose service it
+  manages answers health at the new version, it keeps the newest two
+  copies and removes older ones. An upgrade without a managed service
+  (`install-hub.sh` in its install-only mode, or `install.sh` where it
+  manages none) makes the copy and removes none, so older copies stay.
+  To go back to 0.27.0, stop the service, put that copy back in place of
+  the state root, and run the 0.27.0 one-liner or binary on it. Whatever
+  the service wrote after the upgrade is lost on the way back: the
+  messages, the hub names, and the changes to the project stores and the
+  access store are as they were in the copy.
+- **A 0.27.0 binary on the moved stores starts, but does not work.** It
+  refuses the access store at 14 ("access schema 14 is newer than
+  supported schema 13" in the service's log). A 0.27.0 hub then answers
+  every user token and every peer token as not authenticated, and its
+  identity and access routes answer "access store unavailable". On a
+  messages store at 12, a messaging call that reaches the store answers
+  "the hub names store is unavailable" on the hub, or "the messages store
+  is unavailable" on a machine; a call with a user token is refused as
+  not authenticated before that. The log names "the messages database
+  has schema 12, newer than this binary's 11". `aimem health` still
+  answers ok, so the installer's check after a swap does not catch it.
+  Put the state copy back instead.
+- **A team service gets `team.names` on its existing credential.** List
+  the credential's operations, then set the whole new list with
+  `team.names` added; `--operation` replaces the list, it does not add to
+  it:
+
+      aimem identity cred list SERVICE --hub https://HOST:PORT --admin-token-file FILE
+      aimem identity cred operations --peer SERVICE --credential ID \
+        --operation <the operations it lists>,team.names --hub https://HOST:PORT --admin-token-file FILE
+
+  `aimem identity peer provision` issues a new credential with every
+  operation instead. Upgrade the hub first: a 0.27.0 hub refuses
+  `team.names` in a list.
 - **Run the installer again, then trust the new hook.** The `SessionEnd`
   entry is added by the installer, and Codex runs a new hook only after a
   person trusts it: until then a Codex session's end still frees nothing.
@@ -91,6 +140,30 @@ currently 29); a binary refuses a database newer than it understands.
   waiter` only; the entries already trusted stay trusted. Until it is
   reviewed, each Codex session leaves a small turn-state file in the
   state root's `waiters` directory.
+- **Limits this release names.**
+  - A team member's turn killed without its end leaves its claim of the
+    hub name behind. The next turn takes the claim over when the killed
+    turn recorded its client's process, as `claude -p` does. When it
+    recorded none, the name stays held: the next turn's start says
+    another session holds it, nothing is delivered, and `send` and
+    `find` are refused, until the administrator revokes the name's key
+    (docs/MESSAGES.md, "A team conversation").
+  - A `team.names` request is checked against its credential once its
+    body has arrived, then writes. A retirement, a replacement's
+    registration and its ensure that all complete in the interval
+    between that check and the write would let the old request act on
+    the successor's name: a given right would stand until withdrawn, and
+    a disable would be undone by the next ensure. The interval is short,
+    but it has no fixed bound: the write can wait for the hub's lock on
+    its names store, for that store's one connection, and then for
+    SQLite's lock.
+  - A retired peer's names stay in the hub's store, disabled and shown
+    as `team (retired)`, and keep their strings: no command frees one. A
+    member of a new service whose label and team name give the same
+    string is refused as a clash; a team of another name gives another
+    string.
+- Upgrade every aimem on a machine together: the service, the hooks and
+  the MCP server are one binary.
 
 ## [0.27.0] — 2026-12-18
 
