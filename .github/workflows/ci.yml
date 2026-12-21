@@ -236,6 +236,9 @@ jobs:
       # The tests as before, with -json kept for the summary below; the
       # step's result is go test's.
       - name: go test
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: |
           go test -timeout 20m -json ./... > "$env:RUNNER_TEMP\test.json"
           exit $LASTEXITCODE
