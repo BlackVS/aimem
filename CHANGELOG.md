@@ -89,16 +89,20 @@ read the upgrade notes before upgrading. The project stores stay at 29.
   with its rows, so that a list can hold `team.names`; no other row
   changes and no command is needed.
 - **The messages stores move from schema 11 to 12, one way, on the hub
-  and on every machine.** The hub's `messages/hub.db` moves at the hub's
-  first hub names request after the upgrade, and a machine's
-  `messages/messages.db` the first time its service opens it. The move
-  adds each hub name's origin and who disabled it: every existing hub
-  name is of operator origin, and an existing disabled one is recorded as
-  disabled by the administrator. A machine's store takes the same columns
-  and leaves them empty.
+  and on every machine.** The hub's `messages/hub.db` moves at its first
+  open by this release: a hub names request, a `team.names` request or a
+  peer's retirement opens it. A machine's `messages/messages.db` moves the
+  first time its service opens it. The move adds each hub name's origin
+  and who disabled it: every existing hub name is of operator origin, and
+  an existing disabled one is recorded as disabled by the administrator.
+  A machine's store takes the same columns, and they are unused there.
 - **The way back is the installer's state copy, for both stores.** The
   one-liner copies the state root to `<state root>.backup-<UTC time>`
-  before the new binary first opens it, and keeps the newest two copies.
+  before the new binary first opens it. After an upgrade whose service it
+  manages answers health at the new version, it keeps the newest two
+  copies and removes older ones. An upgrade without a managed service
+  (`install-hub.sh` in its install-only mode, or `install.sh` where it
+  manages none) makes the copy and removes none, so older copies stay.
   To go back to 0.27.0, stop the service, put that copy back in place of
   the state root, and run the 0.27.0 one-liner or binary on it. Whatever
   the service wrote after the upgrade is lost on the way back: the
@@ -109,12 +113,13 @@ read the upgrade notes before upgrading. The project stores stay at 29.
   supported schema 13" in the service's log). A 0.27.0 hub then answers
   every user token and every peer token as not authenticated, and its
   identity and access routes answer "access store unavailable". On a
-  messages store at 12, every messaging call answers "the hub names store
-  is unavailable" on the hub, or "the messages store is unavailable" on a
-  machine, and the log names "the messages database has schema 12, newer
-  than this binary's 11". `aimem health` still answers ok, so the
-  installer's check after a swap does not catch it. Put the state copy
-  back instead.
+  messages store at 12, a messaging call that reaches the store answers
+  "the hub names store is unavailable" on the hub, or "the messages store
+  is unavailable" on a machine; a call with a user token is refused as
+  not authenticated before that. The log names "the messages database
+  has schema 12, newer than this binary's 11". `aimem health` still
+  answers ok, so the installer's check after a swap does not catch it.
+  Put the state copy back instead.
 - **A team service gets `team.names` on its existing credential.** List
   the credential's operations, then set the whole new list with
   `team.names` added; `--operation` replaces the list, it does not add to
@@ -146,10 +151,12 @@ read the upgrade notes before upgrading. The project stores stay at 29.
   - A `team.names` request is checked against its credential once its
     body has arrived, then writes. A retirement, a replacement's
     registration and its ensure that all complete in the interval
-    between that check and the write (at most the store's 5-second busy
-    wait) would let the old request act on the successor's name: a given
-    right would stand until withdrawn, and a disable would be undone by
-    the next ensure.
+    between that check and the write would let the old request act on
+    the successor's name: a given right would stand until withdrawn, and
+    a disable would be undone by the next ensure. The interval is short,
+    but it has no fixed bound: the write can wait for the hub's lock on
+    its names store, for that store's one connection, and then for
+    SQLite's lock.
   - A retired peer's names stay in the hub's store, disabled and shown
     as `team (retired)`, and keep their strings: no command frees one. A
     member of a new service whose label and team name give the same
