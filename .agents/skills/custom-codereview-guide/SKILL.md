@@ -23,7 +23,8 @@ The plain paths of aimem, each including one interruption or one failure of it:
 
 - a hook run of a supported client (capture, spool, delivery to the local
   service or the hub);
-- a sync between a checkout and the hub (documents, tasks, messages);
+- a sync between a checkout and the hub (journal events, memories and group
+  configuration);
 - one request to the hub's HTTP API by a documented user or token;
 - an install or upgrade through the documented installers (`boot.sh`,
   `boot.ps1`, `install-hub.sh`), and the first open of a store a new release
