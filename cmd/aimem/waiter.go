@@ -274,6 +274,10 @@ func runWaiterFor(env waiterEnv) (bool, *codexTarget) {
 // and asks no more.
 func waitLoop(env waiterEnv, name, session, token string, end time.Time) bool {
 	var failing time.Time
+	// The open request's cancel, also on a panic out of env.wait: its watch
+	// would read the state file on every tick for the rest of the process.
+	cancel := context.CancelFunc(func() {})
+	defer func() { cancel() }()
 	for time.Now().Before(end) {
 		s, ok, err := waitstate.Read(env.root, session)
 		if err != nil || !ok || s.Token != token {
@@ -283,11 +287,12 @@ func waitLoop(env waiterEnv, name, session, token string, end time.Time) bool {
 		if ask < 1 {
 			return false
 		}
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, c := context.WithCancel(context.Background())
+		cancel = c
 		stopped := make(chan bool, 1)
 		go func() {
 			defer quietOnPanic()
-			watchOpen(ctx, env, session, cancel, stopped)
+			watchOpen(ctx, env, session, c, stopped)
 		}()
 		body := map[string]any{"name": name, "session": session, "wait_seconds": ask}
 		if s.Turn == waitstate.Idle || s.Turn == waitstate.Running {

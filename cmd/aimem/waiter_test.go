@@ -812,10 +812,17 @@ func TestWaiterExitCodes(t *testing.T) {
 	w := waiterWorld(t, true)
 	var out bytes.Buffer
 	env := w.waiter("Stop", "S1", nil)
-	env.wait = func(context.Context, any) (int, []byte, error) { panic("a bug") }
+	// The request's watch reads no file in this case (a tick it never
+	// reaches), and its request is cancelled when the panic leaves the
+	// waiter: the wait below ends on that, and a watch left running would
+	// hold the test until the package's limit names it.
+	env.tick = time.Hour
+	var asked context.Context
+	env.wait = func(ctx context.Context, _ any) (int, []byte, error) { asked = ctx; panic("a bug") }
 	if code := waiterExit(env, &out); code != 0 || out.Len() != 0 {
 		t.Fatalf("a panic: exit %d, stderr %q", code, out.String())
 	}
+	<-asked.Done()
 	env = w.waiter("Stop", "S1", nil)
 	release := make(chan struct{})
 	close(release)

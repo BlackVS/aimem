@@ -79,7 +79,10 @@ Copy-Item -LiteralPath $env:STUB $p
 				t.Fatal(err)
 			}
 			out, err := runPowerShell(t, ps, dir, append(os.Environ(), "DEST="+dest, "WORK="+dir, "STUB="+stubFile), file)
-			if err != nil || !strings.Contains(out, c.want) {
+			// PowerShell wraps its own error text at the console's width, so a
+			// long path can break the phrase across lines: compare it with the
+			// whitespace collapsed.
+			if err != nil || !strings.Contains(strings.Join(strings.Fields(out), " "), c.want) {
 				t.Fatalf("want %q (%v):\n%s", c.want, err, out)
 			}
 		})

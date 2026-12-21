@@ -152,8 +152,12 @@ jobs:
       # go test's default 10-minute package timeout; it hit it once
       # (master, 2026-11-14). The explicit limit leaves room; a test that
       # hangs still fails.
+      # Tests' temp files on the workspace drive: the runner's default temp directory on C: is slow.
       - run: go test -timeout 20m ./...
         if: env.RUN == 'true'
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
       # The end-to-end identity test races concurrent redemptions against
       # the rig's shared state. The race detector needs cgo, which the
       # Ubuntu runner has; 50 runs keep a lost update from passing by luck.
@@ -194,7 +198,11 @@ jobs:
       # tests start boot.ps1 under Windows PowerShell from it. The timeout
       # is the matrix leg's (internal/installer alone runs about 8 minutes).
       - run: go vet ./...
+      # Tests' temp files on the workspace drive: the runner's default temp directory on C: is slow.
       - run: go test -timeout 20m ./...
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
 
   # The tests on macOS before a merge, only when a manual run asks for them
   # (the macos-tests input): the release workflow's macos job, without its
