@@ -2035,13 +2035,17 @@ earlier key in the key file, and beside it the new key in
 `KEYFILE.PID.tmp` (KEYFILE being the key file's path). The hub then
 refuses the earlier key. The next session start says so: a key command
 did not finish after the hub took its new key (or is running now), and
-the owner runs `aimem names hub key NAME` again. That run sets a new
-key, then removes such files of this name; a key set the hub refuses
-leaves them. A file there that does not hold this name's key on this hub
-is neither counted nor removed. When the hub took the key but its answer
-was lost, and the command ended with an error, the command removed the
-temporary file itself. The session start then says only that the key is
-refused, and names the same command.
+the owner runs `aimem names hub key NAME` again, with the same `--hub`
+and `--key-file` as the first time: without them, the command writes the
+name's default key file, and a checkout bound to another file keeps the
+earlier key. That run sets a new key, then removes such files of this
+name. A key set the hub refuses leaves them, except one at the very path
+where this run writes its own (a reused process ID), which it removes
+before it asks the hub. A file there that does not hold this name's key
+on this hub is neither counted nor removed. When the hub took the key
+but its answer was lost, and the command ended with an error, the
+command removed the temporary file itself. The session start then says
+only that the key is refused, and names the same command.
 
 A claim on the hub has **no lease**. It ends only by its release, a
 take-over by another session of the owner, the key set again, the key

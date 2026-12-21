@@ -94,7 +94,7 @@ func TestStartKeyPending(t *testing.T) {
 			// A tool reports the state as key, the hub's own code.
 			_, err = w.ch.Find(w.checkout, sessA, msgstore.FindRequest{})
 			var r *msgstore.Refusal
-			if !errors.As(err, &r) || r.Kind != "key" || !strings.Contains(r.Reason, "aimem names hub key w1") {
+			if !errors.As(err, &r) || r.Kind != "key" || r.Reason != tc.want {
 				t.Fatalf("a tool after the refusal: %v", err)
 			}
 		})

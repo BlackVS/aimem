@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -103,6 +104,13 @@ func TestNamesHubShowKeyStates(t *testing.T) {
 	}
 }
 
+// otherTemp is a key command's temporary file of another process than
+// this one: its pid is never this test's, whose own path only the reuse
+// row uses.
+func otherTemp(path string, n int) string {
+	return fmt.Sprintf("%s.%d.tmp", path, os.Getpid()+n)
+}
+
 // A key command stopped after the hub took its new key and before the
 // rename (stop 2), rebuilt from what the command wrote: the earlier key in
 // the key file and the new one in <key file>.<pid>.tmp. The next key
@@ -142,7 +150,7 @@ func TestNamesHubKeyInterrupted(t *testing.T) {
 	}
 	// As another process left it: a stopped command's pid is not this one.
 	os.Remove(tmp)
-	tmp = path + ".4242.tmp"
+	tmp = otherTemp(path, 1)
 	put(path, earlier)
 	put(tmp, pending)
 	base, _ := hubBase(g.ts.URL)
@@ -155,12 +163,12 @@ func TestNamesHubKeyInterrupted(t *testing.T) {
 		t.Fatalf("the pending key: %d", code)
 	}
 	// Beside it: a second of this name's, and files that are not.
-	second := path + ".7.tmp"
+	second := otherTemp(path, 2)
 	put(second, pending)
 	others := map[string][]byte{
-		path + ".8.tmp":    []byte(msgstore.HubKeyHeader("w2", base) + "\n" + readKey(t, tmp) + "\n"),
-		path + ".9.tmp":    []byte(""),
-		path + ".10.tmp":   []byte(msgstore.HubKeyHeader("w1", base) + "\n"),
+		otherTemp(path, 3): []byte(msgstore.HubKeyHeader("w2", base) + "\n" + readKey(t, tmp) + "\n"),
+		otherTemp(path, 4): []byte(""),
+		otherTemp(path, 5): []byte(msgstore.HubKeyHeader("w1", base) + "\n"),
 		path + ".x.tmp":    pending,
 		path + ".11.other": pending,
 	}
