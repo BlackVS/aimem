@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -168,7 +169,13 @@ func TestPenalizeWidensQueuedWaiters(t *testing.T) {
 
 // A caller with a deadline skips its call rather than wait past it, and
 // a refused wait reserves nothing, so the next caller is not pushed back.
+// The clock is synctest's: it moves only when the pacer sleeps, so any
+// time that passes is a sleep, on any machine.
 func TestWaitWithinSkipsAWidenedSpacing(t *testing.T) {
+	synctest.Test(t, testWaitWithinSkipsAWidenedSpacing)
+}
+
+func testWaitWithinSkipsAWidenedSpacing(t *testing.T) {
 	mu.Lock()
 	penalty, last = time.Minute, time.Now()
 	mu.Unlock()
@@ -184,8 +191,8 @@ func TestWaitWithinSkipsAWidenedSpacing(t *testing.T) {
 	if WaitWithin(time.Second) {
 		t.Fatal("WaitWithin took a slot a minute away")
 	}
-	if time.Since(start) > 500*time.Millisecond {
-		t.Fatalf("a refused WaitWithin slept %s", time.Since(start))
+	if slept := time.Since(start); slept != 0 {
+		t.Fatalf("a refused WaitWithin slept %s", slept)
 	}
 	mu.Lock()
 	after := last

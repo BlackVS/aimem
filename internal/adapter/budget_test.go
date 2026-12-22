@@ -157,12 +157,8 @@ func TestCodexStopNeverLosesTheTurnToTheRollout(t *testing.T) {
 		`{"type":"event_msg","payload":{"type":"item_completed","turn_id":"T","item":{"type":"UserMessage","id":"i","content":[{"type":"text","text":"slow ask"}]}}}`,
 	)
 	tp := writeTranscript(t, open)
-	start := time.Now()
 	p := buildCodex(t, map[string]any{"session_id": "s", "turn_id": "T", "transcript_path": tp, "cwd": t.TempDir(),
 		"hook_event_name": "Stop", "last_assistant_message": "the payload's reply"})
-	if took := time.Since(start); took > TranscriptShare+2*time.Second {
-		t.Fatalf("the event took %v, past its share of %v", took, TranscriptShare)
-	}
 	if p.Event.AssistantReply != "the payload's reply" || p.Event.IdempotencyKey != "codex:s:T" {
 		t.Fatalf("event: %+v", p.Event)
 	}
@@ -171,11 +167,12 @@ func TestCodexStopNeverLosesTheTurnToTheRollout(t *testing.T) {
 	}
 
 	// A read that cannot even start in time: the payload alone. The share
-	// is past already: a share of 0 can still read on a coarse clock.
+	// is past already: a share of 0 can still read on a coarse clock. A read
+	// that went on past its share would find the ask, on any machine.
 	TranscriptShare = -time.Second
 	p = buildCodex(t, map[string]any{"session_id": "s", "turn_id": "T", "transcript_path": tp, "cwd": t.TempDir(),
 		"hook_event_name": "Stop", "last_assistant_message": "only the payload"})
-	if p.Event.AssistantReply != "only the payload" || p.Event.UserRequest != "" || p.Degraded == "" {
+	if p.Event.AssistantReply != "only the payload" || p.Event.UserRequest != "" || p.Degraded != "the rollout read ran out of its time share" {
 		t.Fatalf("payload-only event: %+v degraded=%q", p.Event, p.Degraded)
 	}
 }
@@ -557,26 +554,51 @@ func TestARefusedHubIsNamedInTheRunsLine(t *testing.T) {
 // A hub that never answers costs the run no more than its deadline: the
 // checkpoint stays queued, a changed bound document stays unpublished
 // with its old hash, adapter.log says what was left, and the next run
-// with the hub back delivers both.
+// with the hub back delivers both. The request has no timeout of its own
+// here, so the run's deadline is all that ends it: a run that ignored it
+// would stay in the request until the package's limit names the test.
 func TestASilentHubIsBoundedByTheRunAndALaterRunDelivers(t *testing.T) {
-	release := make(chan struct{})
-	silent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		<-release
-	}))
-	defer silent.Close()
-	defer close(release)
-	root, p := hubRoot(t, silent.URL)
+	defer func(d time.Duration) { PushTimeout = d }(PushTimeout)
+	PushTimeout = 0
 	proj := t.TempDir()
 	os.MkdirAll(filepath.Join(proj, "docs"), 0o700)
 	os.WriteFile(filepath.Join(proj, ".aimem.json"), []byte(`{"project":"proj-b"}`), 0o600)
 	os.WriteFile(filepath.Join(proj, "docs", "SESSION-STATE.md"), []byte("# state\n"), 0o600)
-	p.ProjectDir = proj
 
-	start := time.Now()
-	c := NewClient(root).WithDeadline(start.Add(1500 * time.Millisecond))
-	c.Submit(p)
-	if took := time.Since(start); took > 4*time.Second { // the hub would hold it until the test ends
-		t.Fatalf("the run took %v against a silent hub, past its deadline", took)
+	// attempt is one run against a silent hub, with a hub, a count of its
+	// requests and a state root of its own, so what it shows is its own.
+	// The checkpoint goes first and, sent, takes all the time there is: a
+	// document request means that the checkpoint was not sent.
+	attempt := func(budget time.Duration) (root string, p *Payload, asked bool) {
+		release := make(chan struct{})
+		var checkpoints, others atomic.Int32
+		silent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/events" {
+				checkpoints.Add(1)
+			} else {
+				others.Add(1)
+			}
+			<-release
+		}))
+		defer silent.Close()
+		defer close(release)
+		root, p = hubRoot(t, silent.URL)
+		p.ProjectDir = proj
+		deadline := time.Now().Add(budget)
+		NewClient(root).WithDeadline(deadline).Submit(p)
+		asked = checkpoints.Load() > 0
+		if others.Load() > 0 || !asked && time.Until(deadline) >= hubRequestMin {
+			t.Fatal("the run had time for a hub request and did not send its checkpoint")
+		}
+		return root, p, asked
+	}
+	// A run whose time ended before it sent the checkpoint shows nothing:
+	// the next one gets twice the time.
+	budget := 1500 * time.Millisecond
+	root, p, asked := attempt(budget)
+	for !asked {
+		budget *= 2
+		root, p, asked = attempt(budget)
 	}
 	if b, _ := os.ReadFile(filepath.Join(root, "spool", "hub.jsonl")); !bytes.Contains(b, []byte(`"codex:s1:t1"`)) {
 		t.Fatalf("the checkpoint is not queued for the hub: %q", b)

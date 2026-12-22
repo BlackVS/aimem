@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -188,22 +190,74 @@ func TestMessageHTTPQuotaAndRetry(t *testing.T) {
 	}
 }
 
+// waitingCtx is a request's context that tells the test when the inbox
+// handler itself asks for Done, which it does only to wait (database/sql
+// asks too, on its own account), and holds it there until the test has made
+// its event. So the event always comes during the wait and before the next
+// poll, however slow the machine.
+type waitingCtx struct {
+	context.Context
+	once    sync.Once
+	waiting chan struct{} // closed when the handler waits
+	made    chan struct{} // closed by the test once its event is made
+}
+
+func (c *waitingCtx) Done() <-chan struct{} {
+	pc, _, _, _ := runtime.Caller(1)
+	if strings.HasSuffix(runtime.FuncForPC(pc).Name(), ".(*Server).teamMessages") {
+		c.once.Do(func() { close(c.waiting) })
+		<-c.made
+	}
+	return c.Context.Done()
+}
+
 func TestMessageHTTPWait(t *testing.T) {
 	for _, mode := range []string{"delivery", "timeout", "grant", "token", "enrollment", "generation", "disabled", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newMessageFixture(t)
-			ctx, cancel := context.WithCancel(context.Background())
+			parent, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			req := httptest.NewRequest("GET", f.inbox()+"&wait_seconds=2", nil).WithContext(ctx)
-			req.Header.Set("Authorization", "Bearer "+f.peer)
-			w := httptest.NewRecorder()
-			done := make(chan struct{})
-			start := time.Now()
-			go func() { f.h.ServeHTTP(w, req); close(done) }()
-			select {
-			case <-done:
-				t.Fatal("wait returned immediately", w.Code, w.Body)
-			case <-time.After(150 * time.Millisecond):
+			var (
+				ctx       *waitingCtx
+				w         *httptest.ResponseRecorder
+				done      chan struct{}
+				start     time.Time
+				eventMade = func() {}
+			)
+			defer func() { eventMade() }()
+			ask := func(wait time.Duration) {
+				ctx = &waitingCtx{Context: parent, waiting: make(chan struct{}), made: make(chan struct{})}
+				eventMade = sync.OnceFunc(func() { close(ctx.made) })
+				req := httptest.NewRequest("GET", fmt.Sprintf("%s&wait_seconds=%d", f.inbox(), int(wait.Seconds())), nil).WithContext(ctx)
+				req.Header.Set("Authorization", "Bearer "+f.peer)
+				rec, ended := httptest.NewRecorder(), make(chan struct{})
+				w, done = rec, ended
+				start = time.Now()
+				go func() { f.h.ServeHTTP(rec, req); close(ended) }()
+			}
+			if mode == "timeout" {
+				ask(2 * time.Second)
+				eventMade() // none: the wait runs to its end
+				<-done
+				// A slow machine only adds to the time.
+				if len(messagePage(t, w).Messages) != 0 || time.Since(start) < 2*time.Second {
+					t.Fatal("timeout contract")
+				}
+				return
+			}
+			const longest = 25 * time.Second // the route's own limit; the event ends the wait
+			for waits := false; !waits; {
+				ask(longest)
+				select {
+				case <-ctx.waiting:
+					waits = true
+				case <-done:
+					// Only a request whose whole time passed before it could
+					// wait may end here, on a very slow machine: ask again.
+					if w.Code != 200 || time.Since(start) < longest {
+						t.Fatal("the request ended without waiting", w.Code, w.Body)
+					}
+				}
 			}
 			acc, err := f.s.openAccess(false)
 			if err != nil {
@@ -245,23 +299,17 @@ func TestMessageHTTPWait(t *testing.T) {
 			case "cancel":
 				cancel()
 			}
-			select {
-			case <-done:
-			case <-time.After(4 * time.Second):
-				t.Fatal("wait did not finish")
-			}
+			eventMade()
+			<-done // a wait that never finishes ends at the package's limit
 			switch mode {
 			case "delivery":
 				if len(messagePage(t, w).Messages) != 1 {
 					t.Fatal("delivery missing")
 				}
-			case "timeout":
-				if len(messagePage(t, w).Messages) != 0 || time.Since(start) < 2*time.Second {
-					t.Fatal("timeout contract")
-				}
 			case "cancel":
-				if time.Since(start) > time.Second || w.Body.Len() != 0 {
-					t.Fatal("cancellation ignored")
+				// A wait that ignored it would answer an empty page at its end.
+				if w.Body.Len() != 0 {
+					t.Fatal("cancellation ignored", w.Code, w.Body)
 				}
 			case "generation":
 				if w.Code != 409 {

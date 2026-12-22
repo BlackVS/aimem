@@ -377,24 +377,32 @@ func TestRunBoundedReturnsDespiteHeldPipes(t *testing.T) {
 		if err := child.Start(); err != nil {
 			os.Exit(3)
 		}
-		time.Sleep(time.Hour) // killed by the test's cancel
-		os.Exit(0)
+		child.Wait() // killed by the test's cancel, unless the grandchild failed
+		os.Exit(3)
 	}
 	if os.Getenv("PROCESS_TEST_HELPER") == "grandchild" {
 		// Record the pid, which is also the test's signal that the pipes
 		// are held, so that the test can end this process afterwards: it
 		// would otherwise outlive the package and hold the test binary.
-		os.WriteFile(os.Getenv("PROCESS_TEST_PIDFILE"), []byte(strconv.Itoa(os.Getpid())), 0o600)
+		// Without it the test would wait for a signal that never comes. The
+		// newline ends the pid: readPid takes no pid without it.
+		if err := os.WriteFile(os.Getenv("PROCESS_TEST_PIDFILE"), []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(4)
+		}
 		time.Sleep(time.Hour) // ended by the test's cleanup
 		os.Exit(0)
 	}
 	pidfile := filepath.Join(t.TempDir(), "grandchild.pid")
+	// readPid is the pid of a whole file, or 0: a write cut short may leave
+	// the start of the number, which names another process.
 	readPid := func() int {
-		b, err := os.ReadFile(pidfile)
-		if err != nil {
+		b, _ := os.ReadFile(pidfile)
+		s, whole := strings.CutSuffix(string(b), "\n")
+		if !whole {
 			return 0
 		}
-		pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+		pid, _ := strconv.Atoi(s)
 		return pid
 	}
 	t.Cleanup(func() {
@@ -418,11 +426,12 @@ func TestRunBoundedReturnsDespiteHeldPipes(t *testing.T) {
 	}()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=TestRunBoundedReturnsDespiteHeldPipes")
 	cmd.Env = append(os.Environ(), "PROCESS_TEST_HELPER=parent", "PROCESS_TEST_PIDFILE="+pidfile)
-	if _, err := runBounded(cmd); err == nil {
+	out, err := runBounded(cmd)
+	if err == nil {
 		t.Fatal("the cancel must end the command with an error")
 	}
 	if readPid() == 0 {
-		t.Fatal("the command ended before the grandchild held the pipes")
+		t.Fatalf("the command ended before the grandchild held the pipes: %v: %s", err, out)
 	}
 }
 
@@ -461,7 +470,10 @@ func (c *expiringCtx) expire() { c.once.Do(func() { close(c.done) }) }
 // package's limit names it.
 func TestKilledChildNamesTheDeadline(t *testing.T) {
 	if os.Getenv("PROCESS_TEST_HELPER") == "sleeper" {
-		os.WriteFile(os.Getenv("PROCESS_TEST_MARKER"), []byte("running"), 0o600)
+		if err := os.WriteFile(os.Getenv("PROCESS_TEST_MARKER"), []byte("running"), 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(4) // no marker, no deadline: end at once, and the test says so
+		}
 		time.Sleep(time.Hour) // a git that never answers: only the deadline ends it
 		os.Exit(0)
 	}
@@ -484,7 +496,7 @@ func TestKilledChildNamesTheDeadline(t *testing.T) {
 	cmd.Env = append(os.Environ(), "PROCESS_TEST_HELPER=sleeper", "PROCESS_TEST_MARKER="+marker)
 	out, err := runUntil(ctx, cmd)
 	if !started() || cmd.ProcessState == nil {
-		t.Fatalf("the child must have run and been reaped (started %v, state %v): %v", started(), cmd.ProcessState, err)
+		t.Fatalf("the child must have run and been reaped (started %v, state %v): %v: %s", started(), cmd.ProcessState, err, out)
 	}
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a child killed at the deadline must report the deadline, got %v", err)
