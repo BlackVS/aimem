@@ -13,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"aimem/internal/schema"
@@ -91,10 +92,15 @@ func TestBuildCodexEvent(t *testing.T) {
 }
 
 func TestCodexStopWaitsForLateTurnFlush(t *testing.T) {
+	synctest.Test(t, testCodexStopWaitsForLateTurnFlush)
+}
+
+func testCodexStopWaitsForLateTurnFlush(t *testing.T) {
 	// Stop fires while the rollout holds only the turn's opening lines;
-	// the trailing tool call, reply, and task_complete land ~300ms
-	// later. The retry loop must wait for task_complete — the one line
-	// marking the turn fully flushed — and pick up the late tools.
+	// the trailing tool call, reply, and task_complete land 300ms
+	// later, on synctest's clock, between two of the hook's reads. The
+	// retry loop must wait for task_complete — the one line marking the
+	// turn fully flushed — and pick up the late tools.
 	tp := writeTranscript(t, []string{
 		`{"type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}`,
 		`{"type":"event_msg","payload":{"type":"item_completed","turn_id":"t1","item":{"type":"UserMessage","id":"i1","content":[{"type":"text","text":"slow ask"}]}}}`,

@@ -2,7 +2,6 @@ package llmrate
 
 import (
 	"os"
-	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -104,41 +103,60 @@ func resetPacing(t *testing.T, pen time.Duration) {
 	})
 }
 
+// The three Wait tests run on synctest's clock: it moves only when every
+// goroutine of the test waits, so the times they read are the pacer's own
+// sleeps, on any machine.
+
 // TestWaitDoesNotHoldMutexWhileSleeping: the bug the reservation model
 // fixes — a sleeping waiter must not block other llmrate users
 // (Status, Penalize, another Wait's reservation).
 func TestWaitDoesNotHoldMutexWhileSleeping(t *testing.T) {
-	resetPacing(t, 400*time.Millisecond)
-	go Wait() // first call fires immediately, reserving t0
-	go Wait() // second reserves t0+gap and sleeps ~400ms
-	time.Sleep(50 * time.Millisecond)
-	start := time.Now()
-	Status() // locks mu internally
-	if e := time.Since(start); e > 150*time.Millisecond {
-		t.Fatalf("Status blocked %s behind a sleeping Wait", e)
-	}
-	time.Sleep(500 * time.Millisecond) // let the waiters drain before cleanup
+	synctest.Test(t, func(t *testing.T) {
+		resetPacing(t, 400*time.Millisecond)
+		Wait() // fires at once, reserving the first slot
+		start := time.Now()
+		done := make(chan struct{})
+		go func() { defer close(done); Wait() }() // reserves the next slot and sleeps until it
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatal("the second Wait did not sleep")
+		default:
+		}
+		// Tried, not taken: blocked on a mutex, the test would stop its
+		// own clock and the sleeper would never wake.
+		if mu.TryLock() {
+			mu.Unlock()
+			Status() // locks mu internally
+		} else {
+			t.Error("a sleeping Wait holds the mutex Status needs")
+		}
+		if e := time.Since(start); e != 0 {
+			t.Errorf("Status returned %s later, after the sleeping Wait", e)
+		}
+		<-done // the sleeper is gone before cleanup
+	})
 }
 
 // TestWaitSpacingConcurrent: N concurrent callers must return spaced
-// by at least the gap, in some order — the pacing contract.
+// by the gap, in some order — the pacing contract.
 func TestWaitSpacingConcurrent(t *testing.T) {
-	const gap = 120 * time.Millisecond
-	resetPacing(t, gap) // interval defaults may add more; only a lower bound is asserted
-	done := make(chan time.Time, 3)
-	for range 3 {
-		go func() { Wait(); done <- time.Now() }()
-	}
-	var times []time.Time
-	for range 3 {
-		times = append(times, <-done)
-	}
-	slices.SortFunc(times, func(a, b time.Time) int { return a.Compare(b) })
-	for i := 1; i < len(times); i++ {
-		if d := times[i].Sub(times[i-1]); d < gap-30*time.Millisecond {
-			t.Fatalf("returns %d and %d only %s apart (gap %s)", i-1, i, d, gap)
+	synctest.Test(t, func(t *testing.T) {
+		const pen = 120 * time.Millisecond
+		resetPacing(t, pen)
+		iv, _ := conf()
+		gap := iv + pen
+		start := time.Now()
+		done := make(chan time.Duration, 3)
+		for range 3 {
+			go func() { Wait(); done <- time.Since(start) }()
 		}
-	}
+		for i := range 3 {
+			if at, want := <-done, time.Duration(i)*gap; at != want {
+				t.Errorf("return %d came at %s, want %s (gap %s)", i, at, want, gap)
+			}
+		}
+	})
 }
 
 // TestPenalizeWidensQueuedWaiters: a Penalize while waiters sleep must
@@ -146,25 +164,25 @@ func TestWaitSpacingConcurrent(t *testing.T) {
 // otherwise an in-flight burst keeps hammering a blocked upstream at
 // the old cadence (max-review finding on PR #17).
 func TestPenalizeWidensQueuedWaiters(t *testing.T) {
-	resetPacing(t, 100*time.Millisecond)
-	start := time.Now()
-	done := make(chan time.Duration, 2)
-	for range 2 {
-		go func() { Wait(); done <- time.Since(start) }()
-	}
-	time.Sleep(30 * time.Millisecond) // let them reserve their slots
-	Penalize("test block")            // penalty jumps to the 5s floor
-	var returns []time.Duration
-	for range 2 {
-		returns = append(returns, <-done)
-	}
-	slices.Sort(returns)
-	// The first caller fired before the block. The second must have
-	// been re-queued to the widened gap (>=5s floor) instead of keeping
-	// its original ~100ms slot.
-	if returns[1] < 1*time.Second {
-		t.Fatalf("queued waiter returned at %s — old-cadence slot survived a Penalize", returns[1])
-	}
+	synctest.Test(t, func(t *testing.T) {
+		resetPacing(t, 100*time.Millisecond)
+		start := time.Now()
+		done := make(chan time.Duration, 2)
+		for range 2 {
+			go func() { Wait(); done <- time.Since(start) }()
+		}
+		synctest.Wait() // one has returned, the other sleeps on its slot
+		if n := len(done); n != 1 {
+			t.Fatalf("%d callers returned before the block, want 1", n)
+		}
+		Penalize("test block") // penalty jumps to the 5s floor
+		<-done
+		// The sleeper must be re-queued to the widened gap instead of
+		// keeping its original slot.
+		if at := <-done; at < penaltyStep {
+			t.Fatalf("queued waiter returned at %s — old-cadence slot survived a Penalize", at)
+		}
+	})
 }
 
 // A caller with a deadline skips its call rather than wait past it, and

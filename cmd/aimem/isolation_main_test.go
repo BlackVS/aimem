@@ -4,7 +4,6 @@ import (
 	"io"
 	"os"
 	"testing"
-	"time"
 
 	"aimem/internal/adapter"
 	"aimem/internal/isolation"
@@ -31,15 +30,15 @@ func TestMain(m *testing.M) {
 	hubAddWarn = func(io.Writer, string, *adapter.HubConfig) {}
 	// The fake hubs answer on loopback, later than these bounds on a
 	// loaded machine, which no test here is about.
-	adapter.PushTimeout = time.Minute
-	sourceTimeout = time.Minute
-	taskcred.ClientTimeout = time.Minute
+	adapter.PushTimeout = hangGuard
+	sourceTimeout = hangGuard
+	taskcred.ClientTimeout = hangGuard
 	localClientTimeout = hangGuard // a service the test paused still answers
-	groupMetaTimeout = time.Minute // a fake hub the machine paused still answers
-	hubAddProbeTimeout = time.Minute
+	groupMetaTimeout = hangGuard   // a fake hub the machine paused still answers
+	hubAddProbeTimeout = hangGuard
 	server.LocalDeadline = hangGuard // the in-process local service, paused, still answers
 	// The process context's and a team conversation's reads at session
 	// start (internal/processctx, 1.5s each) against the in-process hubs.
-	processctx.SetTimeoutsForTest(time.Minute)
+	processctx.SetTimeoutsForTest(hangGuard)
 	os.Exit(m.Run())
 }

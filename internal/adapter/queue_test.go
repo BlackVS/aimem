@@ -144,7 +144,7 @@ func TestAFlushThatFindsAnotherRunningLeavesTheBacklogQuietly(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer other.release()
-	c := NewClient(root).WithDeadline(time.Now().Add(5 * time.Second))
+	c := inTime(root)
 	c.flushHubSpool(resolved(t, root), spool)
 	if len(keys()) != 0 || !same() || len(c.deferredList) != 0 {
 		t.Fatalf("hub asked %v, same file %v, deferred %q", keys(), same(), c.deferredList)
@@ -485,7 +485,7 @@ func TestAnOlderClientsClaimIsReturnedAndNeverCut(t *testing.T) {
 					appendLines(sp, rec("c"))
 				}
 			}
-			c := NewClient(root).WithDeadline(time.Now().Add(5 * time.Second))
+			c := inTime(root)
 			c.flushHubSpool(resolved(t, root), spool)
 			if len(c.deferredList) != 0 {
 				t.Fatalf("the run's line names %q", c.deferredList)
@@ -533,7 +533,7 @@ func TestARewriteThatMeetsAnOpenSpoolIsQuiet(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			c := NewClient(root).WithDeadline(time.Now().Add(5 * time.Second))
+			c := inTime(root)
 			c.flushHubSpool(resolved(t, root), spool)
 			reader.Close()
 			if got := strings.Join(keys(), ","); got != "a,b" {
@@ -583,7 +583,7 @@ func TestAnOlderClientsSweepOfAMovedFileIsQuiet(t *testing.T) {
 			os.Remove(m)
 		}
 	}
-	c := NewClient(root).WithDeadline(time.Now().Add(5 * time.Second))
+	c := inTime(root)
 	c.flushHubSpool(resolved(t, root), spool)
 	if len(c.deferredList) != 0 {
 		t.Fatalf("the run's line names %q", c.deferredList)

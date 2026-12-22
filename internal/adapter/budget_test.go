@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -250,7 +251,7 @@ func TestCheckpointIsKeptBeforeTheFirstHubRequest(t *testing.T) {
 	}))
 	defer hub.Close()
 	root, p := hubRoot(t, hub.URL)
-	c := NewClient(root).WithDeadline(time.Now().Add(5 * time.Second))
+	c := inTime(root)
 	c.Submit(p) // no local service here: the local copy is spooled
 	if seen.Load() != 1 {
 		t.Fatalf("at the hub request the checkpoint was on disk %d time(s), want 1", seen.Load())
@@ -321,7 +322,7 @@ func TestACutAtAnyStepLeavesTheCheckpointForALaterRun(t *testing.T) {
 		if tc.onHub {
 			before = 1
 		}
-		NewClient(root).WithDeadline(time.Now().Add(5*time.Second)).pushHub("", rec("next"))
+		inTime(root).pushHub("", rec("next"))
 		n := before
 		for _, k := range keys() {
 			if k == "cut" {
@@ -403,7 +404,7 @@ func TestADownHubDoesNotTouchTheBacklog(t *testing.T) {
 	if err := os.Link(spool, link); err != nil {
 		t.Skip("no hard links here:", err)
 	}
-	NewClient(root).WithDeadline(time.Now().Add(5*time.Second)).pushHub("", rec("new"))
+	inTime(root).pushHub("", rec("new"))
 	b, _ := os.ReadFile(spool)
 	want := backlog.String() + "\n" + string(rec("new")) + "\n"
 	if string(b) != want {
@@ -422,7 +423,7 @@ func TestHubPushHelperProcess(t *testing.T) {
 	if root == "" {
 		t.Skip("helper process only")
 	}
-	NewClient(root).WithDeadline(time.Now().Add(5*time.Second)).pushHub("", rec(os.Getenv("AIMEM_TEST_PUSH_KEY")))
+	inTime(root).pushHub("", rec(os.Getenv("AIMEM_TEST_PUSH_KEY")))
 }
 
 // Two runs at once against a failing hub, ten times over: every record,
@@ -504,7 +505,7 @@ func TestAFailedDocumentPutAsksTheHubNothingMore(t *testing.T) {
 	defer hub.Close()
 	root, p := hubRoot(t, hub.URL)
 	p.ProjectDir = projectWithTwoDocs(t)
-	NewClient(root).WithDeadline(time.Now().Add(5 * time.Second)).Submit(p)
+	inTime(root).Submit(p)
 	if puts.Load() != 1 {
 		t.Fatalf("the hub got %d document PUTs after a 503, want 1", puts.Load())
 	}
@@ -542,7 +543,7 @@ func TestARefusedHubIsNamedInTheRunsLine(t *testing.T) {
 	down.Close()
 	root, p := hubRoot(t, url)
 	p.ProjectDir = projectWithTwoDocs(t)
-	NewClient(root).WithDeadline(time.Now().Add(5 * time.Second)).Submit(p)
+	inTime(root).Submit(p)
 	notes, _ := os.ReadFile(filepath.Join(root, "adapter.log"))
 	for _, want := range []string{"turn event of session s1 turn t1 left work for a later run", "the hub delivery (", "publishing SESSION-STATE (the hub failed earlier in this run)"} {
 		if !bytes.Contains(notes, []byte(want)) {
@@ -633,7 +634,7 @@ func TestASilentHubIsBoundedByTheRunAndALaterRunDelivers(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.Event.TurnID, p.Event.IdempotencyKey = "t2", "codex:s1:t2"
-	NewClient(root).WithDeadline(time.Now().Add(5 * time.Second)).Submit(p)
+	inTime(root).Submit(p)
 	if events.Load() != 2 {
 		t.Fatalf("the next run delivered %d checkpoints, want the queued one and its own", events.Load())
 	}
@@ -694,79 +695,114 @@ func TestARunOutOfTimeClaimsNoSpool(t *testing.T) {
 	}
 }
 
+// roundTrip is a hub or a local service inside the test's own process, for
+// a test on synctest's clock: a real connection's reads would stop it.
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// taken is the answer of a hub or service that took the record.
+func taken(r *http.Request) *http.Response {
+	return &http.Response{StatusCode: 200, Header: http.Header{}, Body: http.NoBody, Request: r}
+}
+
 // A local replay that runs out of time partway writes back the records it
 // kept and the untouched rest in one write, in their order, and removes
-// its claim: nothing lost, nothing doubled.
+// its claim: nothing lost, nothing doubled. The clock is synctest's: the
+// third failing post takes the run past its deadline, on any machine.
 func TestALocalReplayThatExpiresMidwayKeepsEverythingInOrder(t *testing.T) {
-	root := t.TempDir()
-	c := NewClient(root) // no local service here: every post fails at once
-	var want bytes.Buffer
-	for i := range 20000 {
-		want.Write(rec(fmt.Sprint(i)))
-		want.WriteByte('\n')
-	}
-	appendLines(c.spoolPath(), want.Bytes()) // one append: the cut, not the appends, is under test
-	c.WithDeadline(time.Now().Add(20 * time.Millisecond))
-	_, kept, err := c.ReplaySpool()
-	if err != nil || kept > 20000 { // the records kept back; the untouched rest is not counted
-		t.Fatalf("replay: %d kept, %v", kept, err)
-	}
-	if !slices.Contains(c.deferredList, "the local spool replay (out of time)") {
-		t.Skip("the replay finished before its deadline on this machine; the cut was not exercised")
-	}
-	if b, _ := os.ReadFile(c.spoolPath()); string(b) != want.String() {
-		t.Fatalf("the spool after an expired replay differs: %d bytes, want %d", len(b), want.Len())
-	}
-	if left := spoolSiblings(c.spoolPath(), ".replay-"); len(left) != 0 {
-		t.Fatalf("left behind %v", left)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c := NewClient(t.TempDir())
+		var want bytes.Buffer
+		for i := range 10 {
+			want.Write(rec(fmt.Sprint(i)))
+			want.WriteByte('\n')
+		}
+		appendLines(c.spoolPath(), want.Bytes()) // one append: the cut, not the appends, is under test
+		posts := 0
+		c.http = &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+			if posts++; posts == 3 {
+				time.Sleep(2 * time.Second)
+			}
+			return nil, errors.New("no local service here")
+		})}
+		c.WithDeadline(time.Now().Add(time.Second))
+		_, kept, err := c.ReplaySpool()
+		if err != nil || kept != 3 || posts != 3 { // the records kept back; the untouched rest is not counted
+			t.Fatalf("replay: %d kept after %d posts, %v; want 3 and 3", kept, posts, err)
+		}
+		if !slices.Contains(c.deferredList, "the local spool replay (out of time)") {
+			t.Fatalf("deferred %q does not name the cut replay", c.deferredList)
+		}
+		if b, _ := os.ReadFile(c.spoolPath()); string(b) != want.String() {
+			t.Fatalf("the spool after an expired replay: %q, want %q", b, want.String())
+		}
+		if left := spoolSiblings(c.spoolPath(), ".replay-"); len(left) != 0 {
+			t.Fatalf("left behind %v", left)
+		}
+	})
 }
 
 // The flush stops at its limit, and at a hub that slows past the run's
 // deadline, and writes the record it stopped at and the rest back in
 // order: what the hub got and what stays queued are the backlog, once.
 func TestAFlushCutMidwayKeepsTheRestInOrder(t *testing.T) {
-	for _, slow := range []bool{false, true} {
-		var n atomic.Int32
-		hub, keys := keysHub(t, func() int {
-			if slow && n.Add(1) > 3 {
-				time.Sleep(400 * time.Millisecond)
-			}
-			return 200
-		})
-		root, _ := hubRoot(t, hub.URL)
+	flush := func(t *testing.T, c *Client, root string, keys func() []string, want int) {
 		spool := filepath.Join(root, "spool", "hub.jsonl")
 		var all []string
 		for i := range 150 {
 			appendLines(spool, rec(fmt.Sprint(i)))
 			all = append(all, fmt.Sprint(i))
 		}
-		c := NewClient(root)
-		if slow {
-			c.WithDeadline(time.Now().Add(1500 * time.Millisecond))
-		}
 		c.flushHubSpool(resolved(t, root), spool)
 		got := keys()
-		if !slow && len(got) != hubFlushLimit {
-			t.Fatalf("the flush sent %d records, want its limit %d", len(got), hubFlushLimit)
+		if len(got) != want {
+			t.Fatalf("the flush sent %d records, want %d", len(got), want)
 		}
-		var queued []string
-		b, _ := os.ReadFile(spool)
-		for line := range bytes.SplitSeq(bytes.TrimSpace(b), []byte{'\n'}) {
-			var r struct {
-				K string `json:"k"`
-			}
-			json.Unmarshal(line, &r)
-			queued = append(queued, r.K)
+		if !slices.Equal(got, all[:want]) {
+			t.Fatalf("the hub got %q, not the front of the backlog in order", got)
 		}
-		// A request cut by the deadline may have reached the hub too.
-		if d := len(got) + len(queued) - len(all); d < 0 || d > 1 || !reflect.DeepEqual(append(got[:len(got)-d:len(got)-d], queued...), all) {
-			t.Fatalf("slow=%v: the hub got %d, %d stay queued; together they are not the backlog in order", slow, len(got), len(queued))
+		// The bytes, not the records read from them: a fragment left between
+		// two records is no record, and must not be there.
+		var rest bytes.Buffer
+		for _, k := range all[want:] {
+			rest.Write(rec(k))
+			rest.WriteByte('\n')
+		}
+		if b, _ := os.ReadFile(spool); !bytes.Equal(b, rest.Bytes()) {
+			t.Fatalf("the spool is not the rest of the backlog in order: %q", b)
 		}
 		if left := spoolSiblings(spool, ".replay-"); len(left) != 0 {
 			t.Fatalf("left behind %v", left)
 		}
 	}
+	t.Run("limit", func(t *testing.T) {
+		hub, keys := keysHub(t, nil)
+		root, _ := hubRoot(t, hub.URL)
+		flush(t, NewClient(root), root, keys, hubFlushLimit)
+	})
+	// On synctest's clock: the hub takes three records at once, then one
+	// every 400 ms, so after three more the run has 300 ms left, less than
+	// a request needs (hubRequestMin), on any machine.
+	t.Run("slow hub", func(t *testing.T) {
+		defer func(rt http.RoundTripper) { http.DefaultTransport = rt }(http.DefaultTransport)
+		synctest.Test(t, func(t *testing.T) {
+			var keys []string
+			http.DefaultTransport = roundTrip(func(r *http.Request) (*http.Response, error) {
+				var b struct {
+					K string `json:"k"`
+				}
+				json.NewDecoder(r.Body).Decode(&b)
+				if keys = append(keys, b.K); len(keys) > 3 {
+					time.Sleep(400 * time.Millisecond)
+				}
+				return taken(r), nil
+			})
+			root, _ := hubRoot(t, "http://hub.invalid")
+			c := NewClient(root).WithDeadline(time.Now().Add(1500 * time.Millisecond))
+			flush(t, c, root, func() []string { return keys }, 6)
+		})
+	})
 }
 
 // Without a pending file the record is still on disk before the hub is
@@ -860,7 +896,7 @@ func TestACutOffPutAnswerAsksTheHubNothingMore(t *testing.T) {
 	defer hub.Close()
 	root, p := hubRoot(t, hub.URL)
 	p.ProjectDir = projectWithTwoDocs(t)
-	NewClient(root).WithDeadline(time.Now().Add(5 * time.Second)).Submit(p)
+	inTime(root).Submit(p)
 	if puts.Load() != 1 {
 		t.Fatalf("the hub got %d PUTs after a cut-off answer, want 1", puts.Load())
 	}
@@ -881,7 +917,7 @@ func TestOneFailedDocumentOrLocalPostIsNamed(t *testing.T) {
 	os.WriteFile(filepath.Join(proj, ".aimem.json"), []byte(`{"project":"proj-b"}`), 0o600)
 	os.WriteFile(filepath.Join(proj, "docs", "SESSION-STATE.md"), []byte("# state\n"), 0o600)
 	p.ProjectDir = proj
-	NewClient(root).WithDeadline(time.Now().Add(5 * time.Second)).Submit(p) // no local service here
+	inTime(root).Submit(p) // no local service here
 	notes, _ := os.ReadFile(filepath.Join(root, "adapter.log"))
 	for _, want := range []string{"left work for a later run", "publishing SESSION-STATE (", "the local post ("} {
 		if !bytes.Contains(notes, []byte(want)) {
@@ -1023,7 +1059,7 @@ func TestAFlushStoppedAtItsLimitIsNamed(t *testing.T) {
 	for i := range hubFlushLimit + 1 {
 		appendLines(spool, rec(fmt.Sprint(i)))
 	}
-	NewClient(root).WithDeadline(time.Now().Add(5 * time.Second)).Submit(p)
+	inTime(root).Submit(p)
 	notes, _ := os.ReadFile(filepath.Join(root, "adapter.log"))
 	want := "turn event of session s1 turn t1 left work for a later run: the local post ("
 	if !bytes.Contains(notes, []byte(want)) || !bytes.Contains(notes, []byte("the hub backlog past the flush limit")) {
@@ -1067,7 +1103,7 @@ func TestALostCheckpointIsNamedLost(t *testing.T) {
 	down.Close()
 	root, p := hubRoot(t, url)
 	os.MkdirAll(filepath.Join(root, "spool", "hub.jsonl"), 0o700)
-	NewClient(root).WithDeadline(time.Now().Add(5 * time.Second)).Submit(p)
+	inTime(root).Submit(p)
 	notes, _ := os.ReadFile(filepath.Join(root, "adapter.log"))
 	if !bytes.Contains(notes, []byte("LOST")) || bytes.Contains(notes, []byte("checkpoint queued for hub")) {
 		t.Fatalf("adapter.log:\n%s", notes)
@@ -1159,7 +1195,7 @@ func TestAReplayTheServiceFailedIsNamed(t *testing.T) {
 	defer local.Close()
 	hub, _ := keysHub(t, nil)
 	root, p := hubRoot(t, hub.URL)
-	c := NewClient(root).WithDeadline(time.Now().Add(5 * time.Second))
+	c := inTime(root)
 	c.http = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		var d net.Dialer
 		return d.DialContext(ctx, "tcp", local.Listener.Addr().String())
@@ -1235,7 +1271,7 @@ func TestAFlushLimitWithAFailedRewriteIsNamed(t *testing.T) {
 		want.Write(rec(fmt.Sprint(i)))
 		want.WriteByte('\n')
 	}
-	NewClient(root).WithDeadline(time.Now().Add(5 * time.Second)).Submit(p)
+	inTime(root).Submit(p)
 	notes, _ := os.ReadFile(filepath.Join(root, "adapter.log"))
 	var line []byte
 	for l := range bytes.SplitSeq(notes, []byte{'\n'}) {
@@ -1260,7 +1296,7 @@ func TestTheRunLineSaysWhatIsQueued(t *testing.T) {
 	p := &Payload{ProjectID: "proj-b", Degraded: "the rollout read ran out of its time share"}
 	p.Event.Client, p.Event.SessionID, p.Event.TurnID, p.Event.Kind = "codex", "s1", "t1", "turn"
 	p.Event.IdempotencyKey = "codex:s1:t1"
-	NewClient(root).WithDeadline(time.Now().Add(5 * time.Second)).SubmitLocal(p)
+	inTime(root).SubmitLocal(p)
 	notes, _ := os.ReadFile(filepath.Join(root, "adapter.log"))
 	for _, want := range []string{"the rollout read ran out of its time share: the event holds what was read", "the deliveries it names stay queued unless named LOST"} {
 		if !bytes.Contains(notes, []byte(want)) {
@@ -1322,43 +1358,40 @@ func TestDocumentsAreNotReadPastTheDeadline(t *testing.T) {
 }
 
 // A local replay whose last post reaches the run's deadline names itself
-// in the run's line, and keeps the record.
+// in the run's line, and keeps the record. The clock is synctest's: it
+// reaches the deadline only while the replay's post waits for an answer
+// that never comes, so the post is what the deadline cuts, on any machine.
 func TestAReplayCutByTheDeadlineIsNamed(t *testing.T) {
-	var posts atomic.Int32
-	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if posts.Add(1) > 1 { // the run's own checkpoint is taken, the replay stalls
-			select { // past the run's deadline either way
-			case <-r.Context().Done():
-			case <-time.After(3 * time.Second):
+	synctest.Test(t, func(t *testing.T) {
+		root, p := hubRoot(t, "http://hub.invalid") // not asked: the run is out of time by then
+		c := NewClient(root).WithDeadline(time.Now().Add(time.Second))
+		posts := 0
+		c.http = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+			if posts++; posts > 1 { // the run's own checkpoint is taken, the replay stalls
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			}
+			return taken(r), nil
+		})}
+		appendLines(c.spoolPath(), rec("queued"))
+		c.Submit(p)
+		// The run's own checkpoint and the replay's post: without the second,
+		// the replay loop's own time check, not the stalled post, cut it.
+		if posts != 2 {
+			t.Fatalf("%d post(s) reached the local service, want the checkpoint and the replay's", posts)
+		}
+		notes, _ := os.ReadFile(filepath.Join(root, "adapter.log"))
+		var line []byte
+		for l := range bytes.SplitSeq(notes, []byte{'\n'}) {
+			if bytes.Contains(l, []byte("session s1 turn t1 left work for a later run")) {
+				line = l
 			}
 		}
-	}))
-	defer local.Close()
-	hub, _ := keysHub(t, nil)
-	root, p := hubRoot(t, hub.URL)
-	c := NewClient(root).WithDeadline(time.Now().Add(time.Second))
-	c.http = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "tcp", local.Listener.Addr().String())
-	}}}
-	appendLines(c.spoolPath(), rec("queued"))
-	c.Submit(p)
-	// The run's own checkpoint and the replay's post: without the second,
-	// the replay loop's own time check, not the stalled post, cut it.
-	if n := posts.Load(); n != 2 {
-		t.Fatalf("%d post(s) reached the local service, want the checkpoint and the replay's", n)
-	}
-	notes, _ := os.ReadFile(filepath.Join(root, "adapter.log"))
-	var line []byte
-	for l := range bytes.SplitSeq(notes, []byte{'\n'}) {
-		if bytes.Contains(l, []byte("session s1 turn t1 left work for a later run")) {
-			line = l
+		if !bytes.Contains(line, []byte("the local spool replay (out of time)")) {
+			t.Fatalf("the run's line does not name the replay:\n%s", notes)
 		}
-	}
-	if !bytes.Contains(line, []byte("the local spool replay (out of time)")) {
-		t.Fatalf("the run's line does not name the replay:\n%s", notes)
-	}
-	if b, _ := os.ReadFile(c.spoolPath()); string(b) != string(rec("queued"))+"\n" {
-		t.Fatalf("the local spool after the replay: %q", b)
-	}
+		if b, _ := os.ReadFile(c.spoolPath()); string(b) != string(rec("queued"))+"\n" {
+			t.Fatalf("the local spool after the replay: %q", b)
+		}
+	})
 }
