@@ -24,14 +24,18 @@ import (
 	"aimem/internal/teamsession"
 )
 
+// hangGuard ends a contact that hangs, as internal/process's TestMain does
+// for its own; no working path reaches it, and no test here is about a
+// timeout.
+const hangGuard = 10 * time.Minute
+
 // The fake hubs answer on loopback; on a loaded machine they can answer
-// later than the session-start bound, which is not what these tests check.
+// later than the session-start bound, and the fake Git servers' git
+// children run slowly too.
 func TestMain(m *testing.M) {
-	SetTimeoutsForTest(time.Minute)
-	// The fake Git servers' git children run slowly on a loaded machine
-	// too; no test here is about the Git budget.
-	process.GitTimeout = time.Minute
-	adapter.PushTimeout = time.Minute
+	SetTimeoutsForTest(hangGuard)
+	process.GitTimeout = hangGuard
+	adapter.PushTimeout = hangGuard
 	// A team conversation in the caller's environment would put ReadPin in
 	// team mode; the tests that want it set it themselves.
 	os.Unsetenv(teamsession.EnvVar)

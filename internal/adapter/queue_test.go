@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -163,8 +164,33 @@ func TestAFlushThatFindsAnotherRunningLeavesTheBacklogQuietly(t *testing.T) {
 	}
 }
 
+// appendTries counts, from here to the test's end, how often each wait for
+// an append lock tried it and how many of those tries found it held: what
+// the queue itself reports about waiting, whatever the clock says.
+func appendTries(t *testing.T) (tries map[*os.File]int, refused *int) {
+	real := tryLock
+	t.Cleanup(func() { tryLock = real })
+	tries, refused = map[*os.File]int{}, new(int)
+	tryLock = func(f *os.File) (bool, error) {
+		ok, err := real(f)
+		if !strings.HasSuffix(f.Name(), ".append-lock") {
+			return ok, err
+		}
+		tries[f]++
+		if !ok {
+			*refused++
+		}
+		if tries[f] > 1 && !ok { // a wait that goes on: end it, the caller's check names it
+			return false, fmt.Errorf("the test ends a wait past its bound")
+		}
+		return ok, err
+	}
+	return tries, refused
+}
+
 // TestSpoolLockHelperProcess holds a spool's locks until it is killed:
-// the run of TestALockOfAKilledRunStopsNothing.
+// the run of TestALockOfAKilledRunStopsNothing. Its standard input ends
+// with the test binary, so it never outlives it.
 func TestSpoolLockHelperProcess(t *testing.T) {
 	spool := os.Getenv("AIMEM_TEST_LOCK_SPOOL")
 	if spool == "" {
@@ -176,12 +202,8 @@ func TestSpoolLockHelperProcess(t *testing.T) {
 		}
 	}
 	fmt.Println("held")
-	time.Sleep(time.Minute)
+	io.Copy(io.Discard, os.Stdin)
 }
-
-// killedLockBound is the stated bound for a killed run's locks to stop
-// delivery: the OS releases them at its exit.
-const killedLockBound = 5 * time.Second
 
 // Criterion 4: the locks of a run that is killed stop nothing once it is
 // gone. While it lives, a flush leaves the backlog to it; right after the
@@ -201,6 +223,9 @@ func TestALockOfAKilledRunStopsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := cmd.StdinPipe(); err != nil { // held open until the kill
+		t.Fatal(err)
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -214,28 +239,27 @@ func TestALockOfAKilledRunStopsNothing(t *testing.T) {
 	}
 	cmd.Process.Kill()
 	cmd.Wait()
-	killed := time.Now()
 
 	// The OS releases the dead run's locks at its exit; Windows documents
-	// that this may take a moment, so later flushes are tried for up to
-	// killedLockBound.
-	for len(keys()) == 0 && time.Since(killed) < killedLockBound {
+	// that this may take a moment, so flushes are tried until one delivers.
+	// Locks that stay held keep the test here until the package's limit
+	// names it.
+	for {
 		NewClient(root).flushHubSpool(resolved(t, root), spool)
-		if len(keys()) == 0 {
-			time.Sleep(10 * time.Millisecond)
+		if len(keys()) != 0 {
+			break
 		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	freed := time.Since(killed)
 	if got := strings.Join(keys(), ","); got != "queued,moved" {
-		t.Fatalf("%v after the kill the hub got %q", freed, got)
+		t.Fatalf("after the kill the hub got %q", got)
 	}
-	start := time.Now()
+	tries, refused := appendTries(t)
 	if err := appendLines(spool, rec("after")); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("delivered %v after the kill; an append took %v", freed, time.Since(start))
-	if time.Since(start) >= appendLockWait {
-		t.Fatalf("an append waited %v on a dead run's lock", time.Since(start))
+	if len(tries) != 1 || *refused != 0 {
+		t.Fatalf("an append took the lock %d time(s) and found it held %d time(s), want once and free", len(tries), *refused)
 	}
 	if _, err := os.Stat(leftover); !os.IsNotExist(err) {
 		t.Fatalf("the killed compaction's file is still there: %v", err)
@@ -246,56 +270,79 @@ func TestALockOfAKilledRunStopsNothing(t *testing.T) {
 }
 
 // Criterion 6: a hook run that meets the queue held by another run ends
-// inside its budget: it waits for the append lock at most appendLockWait,
-// and its record waits in its own pending file.
+// inside its budget: it waits for the append lock at most appendLockWait
+// each time, once for its own record and at most once for the pending
+// files of interrupted runs, and its record waits in its own pending file.
+// The bound is set to nothing here, so a wait that keeps it tries the lock
+// once, and one that does not tries again: the test counts tries and
+// measures no time.
 func TestAHookRunEndsInItsBudgetWithTheQueueHeld(t *testing.T) {
-	down := httptest.NewServer(http.NotFoundHandler())
-	url := down.URL
-	down.Close()
-	root, _ := hubRoot(t, url)
-	spool := filepath.Join(root, "spool", "hub.jsonl")
-	appendLines(spool, rec("queued"))
-	// Interrupted runs' pending files, which the run would move in: with
-	// the queue held, it moves none and does not wait for each.
-	defer func(d time.Duration) { pendingStale = d }(pendingStale)
-	pendingStale = 0
-	for i := range 10 {
-		if _, err := pendingWrite(spool, rec(fmt.Sprint("p", i))); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, kind := range []string{"flush", "append"} {
-		other, err := lockSpool(spool, kind, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer other.release()
-	}
-	budget := 5 * time.Second
-	start := time.Now()
-	NewClient(root).WithDeadline(start.Add(budget)).pushHub("", rec("mine"))
-	took := time.Since(start)
-	t.Logf("the run took %v with the queue held (append wait %v, budget %v)", took, appendLockWait, budget)
-	// Two waits of appendLockWait at most: its own append, and the first
-	// pending file's. One wait per pending file would be 2.2 s.
-	if took > 1200*time.Millisecond {
-		t.Fatalf("the run took %v", took)
-	}
-	if got := queued(t, spool); !slices.Equal(got, []string{"queued"}) {
-		t.Fatalf("the spool changed under another run's lock: %q", got)
-	}
-	pend := spoolSiblings(spool, ".pending-")
-	if len(pend) != 11 {
-		t.Fatalf("%d pending files, want the ten and the run's own", len(pend))
-	}
-	var mine int
-	for _, p := range pend {
-		if b, _ := os.ReadFile(p); bytes.Contains(b, rec("mine")) {
-			mine++
-		}
-	}
-	if mine != 1 {
-		t.Fatalf("the run's record is in %d pending files", mine)
+	defer func(d time.Duration) { appendLockWait = d }(appendLockWait)
+	bound := appendLockWait
+	for _, tc := range []struct {
+		held  []string
+		waits int
+	}{
+		{[]string{"flush", "append"}, 1}, // no sweep: only the run's own append
+		{[]string{"append"}, 2},          // and the sweep's first pending file, not each of the ten
+	} {
+		t.Run(strings.Join(tc.held, " and "), func(t *testing.T) {
+			appendLockWait = bound
+			down := httptest.NewServer(http.NotFoundHandler())
+			url := down.URL
+			down.Close()
+			root, _ := hubRoot(t, url)
+			spool := filepath.Join(root, "spool", "hub.jsonl")
+			appendLines(spool, rec("queued"))
+			// Interrupted runs' pending files, which the run would move in:
+			// with the queue held, it moves none.
+			defer func(d time.Duration) { pendingStale = d }(pendingStale)
+			pendingStale = 0
+			for i := range 10 {
+				if _, err := pendingWrite(spool, rec(fmt.Sprint("p", i))); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, kind := range tc.held {
+				other, err := lockSpool(spool, kind, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer other.release()
+			}
+			appendLockWait = 0
+			tries, _ := appendTries(t)
+			// A deadline the run never reaches: the lock waits' own bound is
+			// under test, not the deadline cutting them.
+			NewClient(root).WithDeadline(time.Now().Add(time.Hour)).pushHub("", rec("mine"))
+			for _, n := range tries {
+				if n != 1 {
+					t.Fatalf("a wait for the append lock went on past its bound (%d tries)", n)
+				}
+			}
+			if len(tries) != tc.waits {
+				t.Fatalf("the run waited for the append lock %d times, want %d", len(tries), tc.waits)
+			}
+			if total := time.Duration(tc.waits) * bound; total >= HookBudget {
+				t.Fatalf("%d waits of %v do not fit the hook budget %v", tc.waits, bound, HookBudget)
+			}
+			if got := queued(t, spool); !slices.Equal(got, []string{"queued"}) {
+				t.Fatalf("the spool changed under another run's lock: %q", got)
+			}
+			pend := spoolSiblings(spool, ".pending-")
+			if len(pend) != 11 {
+				t.Fatalf("%d pending files, want the ten and the run's own", len(pend))
+			}
+			var mine int
+			for _, p := range pend {
+				if b, _ := os.ReadFile(p); bytes.Contains(b, rec("mine")) {
+					mine++
+				}
+			}
+			if mine != 1 {
+				t.Fatalf("the run's record is in %d pending files", mine)
+			}
+		})
 	}
 }
 
