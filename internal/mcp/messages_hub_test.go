@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"aimem/internal/hubchan"
 	"aimem/internal/msgstore"
 	"aimem/internal/procid"
 	"aimem/internal/server"
@@ -274,16 +276,24 @@ func TestFindNames(t *testing.T) {
 	t.Run("no name through the hub", func(t *testing.T) {
 		m, fake := newHubMessaging(t)
 		s := m.hubAgent(true)
-		for _, code := range []string{"held", "not_holder", "key", "disabled"} {
+		for code, none := range hubchan.DirectoryCodes {
 			fake.refuse = &msgstore.Refusal{Kind: code, Reason: "the reason"}
+			want := "Names through the hub:\n\nthe reason"
+			if none {
+				want = "Names through the hub:\n\nYou act as no name through the hub: the reason"
+			}
 			text, isErr := call(t, s, "find", map[string]any{"names": true})
-			if isErr || !strings.Contains(text, "You act as local:arch.") || !strings.HasSuffix(text, "Names through the hub:\n\nYou act as no name through the hub: the reason") {
+			if isErr || !strings.Contains(text, "You act as local:arch.") || !strings.HasSuffix(text, want) {
 				t.Fatalf("%s: %v %s", code, isErr, text)
 			}
 		}
-		fake.refuse = &msgstore.Refusal{Kind: "busy", Reason: "the reason"}
-		if text, _ := call(t, s, "find", map[string]any{"names": true}); strings.Contains(text, "You act as no name") {
-			t.Fatalf("an answer that says nothing of the name: %s", text)
+		// A code the table does not place, and a service that fails: the
+		// error as it is.
+		for _, err := range []error{&msgstore.Refusal{Kind: "a_later_code", Reason: "the reason"}, errors.New("a storage fault")} {
+			fake.refuse = err
+			if text, _ := call(t, s, "find", map[string]any{"names": true}); strings.Contains(text, "You act as no name") {
+				t.Fatalf("an answer that says nothing of the name: %s", text)
+			}
 		}
 	})
 	t.Run("names alone, and false is no flag", func(t *testing.T) {

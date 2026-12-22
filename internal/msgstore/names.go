@@ -620,13 +620,21 @@ func (s *Store) HolderIn(name string, proc procid.Process) (string, error) {
 
 // OtherSession is the reason a Claude Code session does not hold a name
 // another session's claim holds: both ids. An id of this process that no
-// claim could record is described, never repeated.
+// claim could record, and an id of either that holds a name key, is
+// described, never repeated.
 func OtherSession(session, holder string) string {
-	own := "session id " + session
-	if ValidSession(session) != nil {
+	const withKey = "a session id that holds a name key"
+	own, theirs := "session id "+session, "session "+holder
+	switch {
+	case ValidSession(session) != nil:
 		own = "a session id that aimem does not accept"
+	case sessionHoldsNoKey(session, "", "") != nil:
+		own = withKey
 	}
-	return "this process has " + own + ", and the claim records session " + holder
+	if sessionHoldsNoKey(holder, "", "") != nil {
+		theirs = withKey
+	}
+	return "this process has " + own + ", and the claim records " + theirs
 }
 
 // ReconnectStep is what the person does about OtherSession, the second

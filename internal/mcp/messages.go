@@ -16,12 +16,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"aimem/internal/hubchan"
 	"aimem/internal/msgstore"
 	"aimem/internal/procid"
 	"aimem/internal/teamsession"
@@ -660,6 +660,10 @@ func (s *srv) directory(meta map[string]any) (string, error) {
 				d = append(d, msgstore.DirEntry{Address: msgstore.LocalReg.Name(n.Name), Role: n.Role, Enabled: n.State == "active"})
 			}
 		}
+		if msgstore.ValidSession(session) != nil {
+			// Not asked about: a failed request's error would repeat the id.
+			return "You act as no name on this machine: the client gave this session no session id that aimem accepts.\n" + directoryText(d), nil
+		}
 		var h struct {
 			Holds  bool   `json:"holds"`
 			Reason string `json:"reason"`
@@ -689,7 +693,7 @@ func (s *srv) directory(meta map[string]any) (string, error) {
 		}
 		if err := s.post("/v1/hub-channel/directory", map[string]string{"checkout": dir, "session": s.hubSessionIn(b, dir, session)}, &out); err != nil {
 			var e *apiError
-			if errors.As(err, &e) && slices.Contains([]string{"not_holder", "held", "key", "disabled"}, e.code) {
+			if errors.As(err, &e) && hubchan.DirectoryCodes[e.code] {
 				return "", fmt.Errorf("You act as no name through the hub: %w", err)
 			}
 			return "", err

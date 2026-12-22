@@ -356,6 +356,9 @@ A refused call names both ids, and says what to do:
     this session does not act as local:arch: this process has session id 0191-b, and the claim records session 0191-a.
     If this is the session that should hold the name, reconnect the aimem MCP server (in Claude Code: /mcp, aimem, Reconnect); if another session holds it, only that one sends.
 
+An id that no claim could record, or that holds a name key, is described
+there and never repeated.
+
 Where a session's id comes from depends on its client:
 
 | Client | Session id | Status |
@@ -2573,7 +2576,9 @@ whether it is enabled; never its owner, holder, session, key or times. A
 group begins with the name the session acts as (`You act as local:arch.`),
 or says that it acts as none, with the reason. That reason is about the
 session's own name, and may give the ids of its claim (above, "The claim
-and the session link").
+and the session link"). Where the check itself could not be made (the
+service is busy, or the hub does not answer), the group holds that error
+and says nothing about the name.
 
 The routes are `PUT` and `DELETE` on
 `/v1/hub/names/{name}/rights/{sender}`, `GET

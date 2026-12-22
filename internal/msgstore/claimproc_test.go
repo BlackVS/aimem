@@ -542,6 +542,31 @@ func TestOtherSessionRefusal(t *testing.T) {
 			t.Fatalf("%q: %v", own, err)
 		}
 	}
+	// A name key is an id by its form, in either position, and is never
+	// repeated: whole, in another case, or inside a longer id.
+	key, err := NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{key, strings.ToUpper(key), "s:" + key} {
+		if ValidSession(id) != nil {
+			t.Fatalf("not an id by its form, so it tests nothing: %d characters", len(id))
+		}
+		_, err := s.Send("a", id, req)
+		if _, why, _ := s.Holds("a", id); err == nil || strings.Contains(err.Error()+why, id) || !strings.Contains(err.Error(), "a session id that holds a name key, and the claim records session "+longest) {
+			t.Fatalf("a key as this process's id: repeated %t", err != nil && strings.Contains(err.Error()+why, id))
+		}
+		if _, err := s.Claim("a", "k", id, true); err != nil {
+			t.Fatal(err)
+		}
+		_, err = s.Send("a", "s1", req)
+		if _, why, _ := s.Holds("a", "s1"); err == nil || strings.Contains(err.Error()+why, id) || !strings.Contains(err.Error(), "has session id s1, and the claim records a session id that holds a name key") {
+			t.Fatalf("a key as the claim's id: repeated %t", err != nil && strings.Contains(err.Error()+why, id))
+		}
+		if _, err := s.Claim("a", "k", longest, true); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := s.Register(NewName{Name: "cx", Client: "codex", Role: "r", KeyDigest: Digest("k")}, "op", "box"); err != nil {
 		t.Fatal(err)
 	}

@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -174,6 +175,53 @@ func TestSessionChangedInARunningClient(t *testing.T) {
 			}
 		})
 	}
+}
+
+// refuseHolder is a service that stops answering at the holder's route: the
+// transport's error carries the request's URL. asked counts the requests.
+type refuseHolder struct {
+	rt    http.RoundTripper
+	asked int
+}
+
+func (r *refuseHolder) RoundTrip(q *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(q.URL.Path, "/holder") {
+		r.asked++
+		return nil, errors.New("the connection was closed")
+	}
+	return r.rt.RoundTrip(q)
+}
+
+// Row 11 with a service that does not answer: an id that is not valid is in
+// no request of the listing, so no transport error can carry it.
+func TestListingAsksNothingAboutAnInvalidID(t *testing.T) {
+	p, _ := claudeProcess(t, "claude")
+	for name, own := range map[string]string{"129 characters": strings.Repeat("x", 129), "a character no id has": "xxxx xxxx", "none": ""} {
+		t.Run(name, func(t *testing.T) {
+			m := newMessaging(t)
+			m.named("worker")
+			m.register("arch", "claude-code")
+			m.start("arch", "s-new", p)
+			s := m.server("arch", own, p)
+			rt := &refuseHolder{rt: m.api.Transport}
+			m.api.Transport = rt
+			text, isErr := call(t, s, "find", map[string]any{"names": true})
+			if isErr || rt.asked != 0 || strings.Contains(text, "xxxx") ||
+				!strings.HasPrefix(text, "You act as no name on this machine: the client gave this session no session id that aimem accepts.\n1 name you may write to") {
+				t.Fatalf("%d requests about the holder; %v %s", rt.asked, isErr, text)
+			}
+		})
+	}
+	t.Run("a valid id is asked about", func(t *testing.T) {
+		m := newMessaging(t)
+		m.register("arch", "claude-code")
+		s := m.server("arch", "s-old", p)
+		rt := &refuseHolder{rt: m.api.Transport}
+		m.api.Transport = rt
+		if text, isErr := call(t, s, "find", map[string]any{"names": true}); !isErr || rt.asked == 0 || strings.Contains(text, "You act as no name") {
+			t.Fatalf("%d requests about the holder; %v %s", rt.asked, isErr, text)
+		}
+	})
 }
 
 // afterAnswer runs then after the first answer to a path that holds want.
