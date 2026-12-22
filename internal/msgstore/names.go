@@ -588,31 +588,76 @@ func (s *Store) ClaimAs(name, key, session string, takeOver bool, proc procid.Pr
 // why. This is the session link: a session acts under a name only while its
 // own session id is the one the claim recorded.
 func (s *Store) Holds(name, session string) (bool, string, error) {
-	return s.holds(s.db, name, session)
+	ok, reason, _, err := s.holds(s.db, name, session)
+	return ok, reason, err
 }
 
+// ClaudeCode is the client whose sessions share one MCP process: Claude
+// Code starts its MCP servers once, with the session id of that moment, and
+// /resume, /clear and /branch then change the session without telling them.
+const ClaudeCode = "claude-code"
+
+// HolderIn is the session that holds name in the client process proc: the
+// one the claim records, when the name is a Claude Code name and proc is
+// exactly the live process the claim records (procid.SameClaude); "" in
+// every other case. It proves nothing by itself: a call made as that session
+// is still checked against the claim, inside its own transaction.
+func (s *Store) HolderIn(name string, proc procid.Process) (string, error) {
+	var client, holder string
+	var rec procid.Process
+	err := s.db.QueryRow(`SELECT n.client, c.holder, c.holder_pid, c.holder_start, c.holder_exe FROM names n JOIN claims c USING(name) WHERE n.name = ? AND n.registry = ?`, name, s.registry).
+		Scan(&client, &holder, &rec.PID, &rec.Start, &rec.Exe)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	if client != ClaudeCode || holder == "" || !procid.SameClaude(rec, proc, s.holderState) {
+		return "", nil
+	}
+	return holder, nil
+}
+
+// OtherSession is the reason a Claude Code session does not hold a name
+// another session's claim holds: both ids. An id of this process that no
+// claim could record is described, never repeated.
+func OtherSession(session, holder string) string {
+	own := "session id " + session
+	if ValidSession(session) != nil {
+		own = "a session id that aimem does not accept"
+	}
+	return "this process has " + own + ", and the claim records session " + holder
+}
+
+// ReconnectStep is what the person does about OtherSession, the second
+// line of the message tools' refusal.
+const ReconnectStep = "If this is the session that should hold the name, reconnect the aimem MCP server (in Claude Code: /mcp, aimem, Reconnect); if another session holds it, only that one sends."
+
 // holds is Holds read through q, so a write checks the holder inside its
-// own transaction.
-func (s *Store) holds(q querier, name, session string) (bool, string, error) {
+// own transaction. step is the line that follows the reason in a message
+// tool's refusal, "" when there is none.
+func (s *Store) holds(q querier, name, session string) (ok bool, reason, step string, err error) {
 	n, err := s.get(q, name)
 	if err != nil {
 		var r *Refusal
 		if errors.As(err, &r) {
-			return false, r.Reason, nil
+			return false, r.Reason, "", nil
 		}
-		return false, "", err
+		return false, "", "", err
 	}
 	switch {
 	case session == "":
-		return false, "this session has no session id from its client, so it cannot be told apart from another session; it does not hold the name " + name, nil
+		return false, "this session has no session id from its client, so it cannot be told apart from another session; it does not hold the name " + name, "", nil
 	case n.State != "active":
-		return false, "the name " + name + " is disabled", nil
+		return false, "the name " + name + " is disabled", "", nil
 	case !n.HasKey:
-		return false, "the name " + name + " has no key: its key was revoked", nil
+		return false, "the name " + name + " has no key: its key was revoked", "", nil
 	case n.Holder == "":
-		return false, "the name " + name + " is not claimed; a session claims it at its start with `aimem names claim`", nil
+		return false, "the name " + name + " is not claimed; a session claims it at its start with `aimem names claim`", "", nil
+	case n.Holder != session && n.Client == ClaudeCode:
+		return false, OtherSession(session, n.Holder), ReconnectStep, nil
 	case n.Holder != session:
-		return false, "the name " + name + " is held by another session: this session's id is not the one the claim recorded", nil
+		return false, "the name " + name + " is held by another session: this session's id is not the one the claim recorded", "", nil
 	}
-	return true, "", nil
+	return true, "", "", nil
 }

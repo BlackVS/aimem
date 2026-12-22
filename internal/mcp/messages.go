@@ -16,11 +16,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"aimem/internal/msgstore"
+	"aimem/internal/procid"
 	"aimem/internal/teamsession"
 )
 
@@ -94,25 +97,70 @@ func (s *srv) offersMessages() bool {
 	return s.local != nil && s.team == nil && !s.tasksOnly
 }
 
-// sessionName is the local name this session acts under and the session
-// id its client gives, or why there is none. meta is the call's _meta (nil
-// for tools/list).
-func (s *srv) sessionName(meta map[string]any) (name, session string, err error) {
+// sessionName is the local name this session acts under, as the service
+// records it, and the session id its client gives, or why there is none.
+// meta is the call's _meta (nil for tools/list).
+func (s *srv) sessionName(meta map[string]any) (name msgstore.Name, session string, err error) {
 	if !s.offersMessages() {
-		return "", "", errors.New("messages are offered only to a session of a checkout on this machine")
+		return name, "", errors.New("messages are offered only to a session of a checkout on this machine")
 	}
 	id, err := msgstore.Resolve(s.local.root, s.local.dir, "", "", s.env())
 	if err != nil {
-		return "", "", err
+		return name, "", err
 	}
-	var n msgstore.Name
-	if err := s.get("/v1/names/"+url.PathEscape(id.Name), &n); err != nil {
-		return "", "", err
+	if err := s.get("/v1/names/"+url.PathEscape(id.Name), &name); err != nil {
+		return name, "", err
 	}
-	if !msgstore.HasSessionSource(n.Client) {
-		return "", "", fmt.Errorf("the name %s is registered for the client %s, whose session this version cannot identify yet", msgstore.Address(id.Name), n.Client)
+	if !msgstore.HasSessionSource(name.Client) {
+		return name, "", fmt.Errorf("the name %s is registered for the client %s, whose session this version cannot identify yet", msgstore.Address(id.Name), name.Client)
 	}
-	return id.Name, msgstore.Session(n.Client, s.env(), meta), nil
+	return name, msgstore.Session(name.Client, s.env(), meta), nil
+}
+
+// holderSession is the session a call is made as: the one that holds the
+// name in this server's own client process, when the service names one
+// (held), else own, the id the client gave this server. Claude Code gives it
+// once, at the server's start, so /resume, /clear and /branch leave it
+// behind; a client that gives the id with each call is never asked about.
+// The service checks the call's session against the claim either way, so a
+// name that changes hands after this answer refuses the call. An own id that no
+// claim could record is never exchanged for another, and a failed answer,
+// or an older service's, leaves own.
+func (s *srv) holderSession(client, own string, held func(procid.Process) (string, error)) string {
+	if client != msgstore.ClaudeCode || s.client.PID <= 0 || msgstore.ValidSession(own) != nil {
+		return own
+	}
+	if h, err := held(s.client); err == nil && h != "" {
+		return h
+	}
+	return own
+}
+
+// localSession is holderSession for the local name n.
+func (s *srv) localSession(n msgstore.Name, own string) string {
+	if n.Holder == "" || n.Holder == own {
+		return own
+	}
+	return s.holderSession(n.Client, own, func(p procid.Process) (string, error) {
+		var out struct {
+			Session string `json:"session"`
+		}
+		q := url.Values{"session": {own}, "pid": {strconv.FormatInt(p.PID, 10)}, "start": {p.Start}}
+		err := s.get("/v1/names/"+url.PathEscape(n.Name)+"/holder?"+q.Encode(), &out)
+		return out.Session, err
+	})
+}
+
+// hubSessionIn is holderSession for the hub name the checkout dir is bound
+// to.
+func (s *srv) hubSessionIn(b *msgstore.HubBinding, dir, own string) string {
+	return s.holderSession(b.Client, own, func(p procid.Process) (string, error) {
+		var out struct {
+			Session string `json:"session"`
+		}
+		err := s.post("/v1/hub-channel/holder", map[string]any{"checkout": dir, "pid": p.PID, "start": p.Start}, &out)
+		return out.Session, err
+	})
 }
 
 func (s *srv) env() func(string) string {
@@ -278,12 +326,12 @@ func (s *srv) messageCall(name string, args json.RawMessage, meta map[string]any
 			return "", fmt.Errorf("%s is not available: %w", name, err)
 		}
 		f := copyFields(fields)
-		f["name"], _ = json.Marshal(as)
-		f["session"], _ = json.Marshal(session)
+		f["name"], _ = json.Marshal(as.Name)
+		f["session"], _ = json.Marshal(s.localSession(as, session))
 		return s.messagePost(name, "/v1/messages", f)
 	}
 	hub := func() (string, error) {
-		_, session, err := s.hubSession(meta)
+		b, session, err := s.hubSession(meta)
 		if err != nil {
 			return "", fmt.Errorf("%s is not available through the hub: %w", name, err)
 		}
@@ -294,7 +342,7 @@ func (s *srv) messageCall(name string, args json.RawMessage, meta map[string]any
 			return "", err
 		}
 		f["checkout"], _ = json.Marshal(dir)
-		f["session"], _ = json.Marshal(session)
+		f["session"], _ = json.Marshal(s.hubSessionIn(b, dir, session))
 		return s.messagePost(name, "/v1/hub-channel/messages", f)
 	}
 	switch ch {
@@ -592,10 +640,11 @@ func sentText(m msgstore.Message) string {
 // directory is find's names: the names this session may write to, in a
 // group for each channel its checkout has a name of, local then hub, as
 // find without an address groups its rows. Each name shows its address,
-// its role and whether it is enabled, and nothing else.
+// its role and whether it is enabled, and nothing else. A group begins with
+// the name this session acts as.
 func (s *srv) directory(meta map[string]any) (string, error) {
 	local := func() (string, error) {
-		as, _, err := s.sessionName(meta)
+		as, session, err := s.sessionName(meta)
 		if err != nil {
 			return "", fmt.Errorf("the names on this machine are not available: %w", err)
 		}
@@ -607,14 +656,26 @@ func (s *srv) directory(meta map[string]any) (string, error) {
 		}
 		var d []msgstore.DirEntry
 		for _, n := range out.Names {
-			if n.Name != as {
+			if n.Name != as.Name {
 				d = append(d, msgstore.DirEntry{Address: msgstore.LocalReg.Name(n.Name), Role: n.Role, Enabled: n.State == "active"})
 			}
 		}
-		return directoryText(d), nil
+		var h struct {
+			Holds  bool   `json:"holds"`
+			Reason string `json:"reason"`
+		}
+		q := url.Values{"session": {s.localSession(as, session)}}
+		if err := s.get("/v1/names/"+url.PathEscape(as.Name)+"/holder?"+q.Encode(), &h); err != nil {
+			return "", err
+		}
+		line := "You act as " + msgstore.Address(as.Name) + "."
+		if !h.Holds {
+			line = "You act as no name on this machine: " + h.Reason + "."
+		}
+		return line + "\n" + directoryText(d), nil
 	}
 	hub := func() (string, error) {
-		_, session, err := s.hubSession(meta)
+		b, session, err := s.hubSession(meta)
 		if err != nil {
 			return "", fmt.Errorf("the names through the hub are not available: %w", err)
 		}
@@ -626,10 +687,14 @@ func (s *srv) directory(meta map[string]any) (string, error) {
 		var out struct {
 			Names []msgstore.DirEntry `json:"names"`
 		}
-		if err := s.post("/v1/hub-channel/directory", map[string]string{"checkout": dir, "session": session}, &out); err != nil {
+		if err := s.post("/v1/hub-channel/directory", map[string]string{"checkout": dir, "session": s.hubSessionIn(b, dir, session)}, &out); err != nil {
+			var e *apiError
+			if errors.As(err, &e) && slices.Contains([]string{"not_holder", "held", "key", "disabled"}, e.code) {
+				return "", fmt.Errorf("You act as no name through the hub: %w", err)
+			}
 			return "", err
 		}
-		return directoryText(out.Names), nil
+		return "You act as " + msgstore.HubReg.Name(b.Name) + ".\n" + directoryText(out.Names), nil
 	}
 	if s.team != nil {
 		return hub() // a team conversation has only the hub's group

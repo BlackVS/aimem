@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"aimem/internal/msgstore"
+	"aimem/internal/procid"
 )
 
 // HubChannel is the service's client of the hub channel, which cmd/aimem
@@ -22,6 +23,7 @@ type HubChannel interface {
 	Send(checkout, session string, req msgstore.SendRequest) (msgstore.Message, error)
 	Find(checkout, session string, req msgstore.FindRequest) (msgstore.Thread, error)
 	Directory(checkout, session string) ([]msgstore.DirEntry, error)
+	HolderIn(checkout string, proc procid.Process) (string, error)
 }
 
 // WithHubChannel gives the service its hub channel; without one the
@@ -36,6 +38,7 @@ func (s *Server) hubChannelRoutes() []Route {
 		{"POST", hubChannelPrefix + "/messages", s.hubChannelSend, false},
 		{"POST", hubChannelPrefix + "/messages/find", s.hubChannelFind, false},
 		{"POST", hubChannelPrefix + "/directory", s.hubChannelDirectory, false},
+		{"POST", hubChannelPrefix + "/holder", s.hubChannelHolder, false},
 	}
 }
 
@@ -165,4 +168,28 @@ func (s *Server) hubChannelDirectory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.ok(w, map[string]any{"names": d})
+}
+
+// hubChannelHolder gives the session that holds the checkout's hub name in
+// exactly the client process of the request, "" when none does: nameHolder's
+// answer for a hub name.
+func (s *Server) hubChannelHolder(w http.ResponseWriter, r *http.Request) {
+	if s.noHubChannel(w) {
+		return
+	}
+	var req struct {
+		Checkout string `json:"checkout"`
+		PID      int64  `json:"pid"`
+		Start    string `json:"start"`
+	}
+	if err := decodeName(w, r, &req); err != nil {
+		s.nameError(w, err)
+		return
+	}
+	held, err := s.hub.HolderIn(req.Checkout, procid.Process{PID: req.PID, Start: req.Start})
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	s.ok(w, map[string]any{"session": held})
 }

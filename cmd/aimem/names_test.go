@@ -186,14 +186,14 @@ func TestNamesScenarios(t *testing.T) {
 	w.env["CLAUDE_CODE_SESSION_ID"] = ""
 	w.refused("no session id", "status")
 	w.env["CLAUDE_CODE_SESSION_ID"] = "s9"
-	w.refused("held by another session", "status")
+	w.refused("this process has session id s9, and the claim records session s1", "status")
 
 	// A second live claim is refused; a take-over is recorded, and the old
 	// session no longer holds the name.
 	w.refused("held by another session", "claim", "--session", "s9")
 	w.ok("claim", "--session", "s9", "--take-over")
 	w.ok("status")
-	w.refused("held by another session", "status", "--session", "s1")
+	w.refused("this process has session id s1, and the claim records session s9", "status", "--session", "s1")
 
 	// AIMEM_NAME overrides the binding: a second session in the same
 	// checkout acts under another name.

@@ -336,11 +336,14 @@ func (s *Store) actAs(tx *sql.Tx, name string, h holder) error {
 	if s.registry == RegistryHub {
 		return s.hubActAs(tx, name, h)
 	}
-	ok, reason, err := s.holds(tx, name, h.session)
+	ok, reason, step, err := s.holds(tx, name, h.session)
 	if err != nil {
 		return err
 	}
 	if !ok {
+		if step != "" {
+			reason += ".\n" + step
+		}
 		return refuse("not_holder", "this session does not act as %s: %s", s.reg.Name(name), reason)
 	}
 	return nil

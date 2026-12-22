@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/user"
+	"strconv"
 
 	"aimem/internal/msgstore"
 	"aimem/internal/procid"
@@ -307,8 +308,11 @@ func (s *Server) releaseName(w http.ResponseWriter, r *http.Request) {
 	s.ok(w, n)
 }
 
-// nameHolder answers whether the session in the query holds the name: the
-// check a session's tools make before acting under it.
+// nameHolder answers whether the session in the query holds the name. With
+// pid and start, the client process an MCP server runs under, it also gives
+// the session that holds the name in exactly that process, if one does
+// (msgstore.HolderIn): Claude Code changes its session without telling its
+// MCP servers. A pid or start it cannot use is as none given.
 func (s *Server) nameHolder(w http.ResponseWriter, r *http.Request) {
 	db, ok := s.messages(w)
 	if !ok {
@@ -320,7 +324,16 @@ func (s *Server) nameHolder(w http.ResponseWriter, r *http.Request) {
 		s.nameError(w, err)
 		return
 	}
-	s.ok(w, map[string]any{"name": name, "address": msgstore.Address(name), "holds": holds, "reason": reason})
+	out := map[string]any{"name": name, "address": msgstore.Address(name), "holds": holds, "reason": reason}
+	if pid, err := strconv.ParseInt(r.URL.Query().Get("pid"), 10, 64); err == nil {
+		held, err := db.HolderIn(name, procid.Process{PID: pid, Start: r.URL.Query().Get("start")})
+		if err != nil {
+			s.nameError(w, err)
+			return
+		}
+		out["session"] = held
+	}
+	s.ok(w, out)
 }
 
 func (s *Server) nameEvents(w http.ResponseWriter, r *http.Request) {

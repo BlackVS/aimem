@@ -1064,3 +1064,78 @@ func TestLossWithinTheCallsBound(t *testing.T) {
 		t.Fatalf("a loss within the bound was not recorded: %+v", f)
 	}
 }
+
+// HolderIn on a hub name: the session of the claim file, for exactly the
+// live process the file records (task 01a29ddf, the hub's rows).
+func TestHubHolderIn(t *testing.T) {
+	rec := claimProcess{PID: 7, Start: "t1", Exe: "claude"}
+	asked := procid.Process{PID: 7, Start: "t1"}
+	for name, c := range map[string]struct {
+		file  *claimFile
+		asked procid.Process
+		look  procid.State
+		want  string
+	}{
+		"held":                      {&claimFile{Session: sessA, Handle: handleA, State: stateHeld, Process: rec}, asked, procid.Alive, sessA},
+		"wanted":                    {&claimFile{Session: sessA, State: stateWanted, Process: rec}, asked, procid.Alive, sessA},
+		"lost":                      {&claimFile{Session: sessA, State: stateLost, Lost: "disabled", Process: rec}, asked, procid.Alive, sessA},
+		"ending":                    {&claimFile{Session: sessA, State: stateEnding, Process: rec}, asked, procid.Alive, sessA},
+		"another process":           {&claimFile{Session: sessA, State: stateHeld, Process: rec}, procid.Process{PID: 8, Start: "t1"}, procid.Alive, ""},
+		"the number reused":         {&claimFile{Session: sessA, State: stateHeld, Process: rec}, procid.Process{PID: 7, Start: "t2"}, procid.Alive, ""},
+		"gone":                      {&claimFile{Session: sessA, State: stateHeld, Process: rec}, asked, procid.Gone, ""},
+		"the look failed":           {&claimFile{Session: sessA, State: stateHeld, Process: rec}, asked, procid.Unknown, ""},
+		"no process on either side": {&claimFile{Session: sessA, State: stateHeld}, procid.Process{}, procid.Alive, ""},
+		"no file":                   {nil, asked, procid.Alive, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, "")
+			w.procs[7], w.procs[8], w.procs[0] = c.look, c.look, c.look
+			if c.file != nil {
+				w.setFile(c.file)
+			}
+			if got, err := w.ch.HolderIn(w.checkout, c.asked); err != nil || got != c.want {
+				t.Fatalf("%q %v, want %q", got, err, c.want)
+			}
+		})
+	}
+	w := newWorld(t, "")
+	if _, err := w.ch.HolderIn(t.TempDir(), asked); err != ErrUnbound {
+		t.Fatalf("unbound: %v", err)
+	}
+	// A name of another client has no such holder.
+	w.setFile(&claimFile{Session: sessA, State: stateHeld, Process: rec})
+	w.procs[7] = procid.Alive
+	b, err := msgstore.FindHubBinding(w.root, w.checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Client = "opencode"
+	if _, _, err := msgstore.SaveHubBinding(w.root, w.checkout, *b); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := w.ch.HolderIn(w.checkout, asked); err != nil || got != "" {
+		t.Fatalf("an OpenCode name: %q %v", got, err)
+	}
+}
+
+// Another session of this machine holds the hub name: a Claude Code
+// session is told both ids and the step, and the hub is not called.
+func TestHubOtherSessionRefusal(t *testing.T) {
+	for _, state := range []string{stateHeld, stateWanted} {
+		w := newWorld(t, "")
+		w.setFile(&claimFile{Session: sessA, Handle: handleA, State: state})
+		_, err := w.ch.Send(w.checkout, sessB, msgstore.SendRequest{To: []string{"hub:w2"}, Subject: "s", Text: "t", IdempotencyKey: "k"})
+		want := "this session does not act as hub:w1: this process has session id " + sessB + ", and the claim records session " + sessA + ".\n" + msgstore.ReconnectStep
+		if err == nil || err.Error() != want || len(w.hub.all()) != 0 {
+			t.Fatalf("%s: %v, %d hub calls", state, err, len(w.hub.all()))
+		}
+		noSecret(t, "the refusal", err.Error())
+		// Without an id that a claim could record, nothing is named.
+		for _, own := range []string{"", "a b"} {
+			_, err = w.ch.Find(w.checkout, own, msgstore.FindRequest{})
+			if err == nil || err.Error() != "the client gave this session no id that aimem accepts, so it holds no hub name" {
+				t.Fatalf("%s, own id %q: %v", state, own, err)
+			}
+		}
+	}
+}

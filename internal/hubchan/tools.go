@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"aimem/internal/msgstore"
+	"aimem/internal/procid"
 )
 
 // hubTextLimit is the most of a hub's own refusal text a tool answer
@@ -50,6 +51,35 @@ func (c *Channel) Directory(checkout, session string) ([]msgstore.DirEntry, erro
 		out.Names = []msgstore.DirEntry{}
 	}
 	return out.Names, err
+}
+
+// HolderIn is the session whose claim of the checkout's hub name this
+// machine's claim file records for exactly the client process proc, "" when
+// there is none (msgstore.Store.HolderIn's rule, for a Claude Code name).
+// It gives the session in every state of the file: a call made as it is
+// answered by that state.
+func (c *Channel) HolderIn(checkout string, proc procid.Process) (string, error) {
+	t, err := c.resolve(checkout)
+	if errors.Is(err, errUnbound) {
+		return "", ErrUnbound
+	} else if err != nil {
+		return "", err
+	}
+	if t.b.Client != msgstore.ClaudeCode {
+		return "", nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ToolBound)
+	defer cancel()
+	unlock, ok := c.lock(ctx, t.lockID)
+	if !ok {
+		return "", refusal("busy", "another call for %s is running; try again", t.addr())
+	}
+	f, err := readClaim(t.claim)
+	unlock()
+	if err != nil || f == nil || !procid.SameClaude(f.Process.proc(), proc, c.check) {
+		return "", nil
+	}
+	return f.Session, nil
 }
 
 // ErrUnbound is the refusal of a tool call in a checkout bound to no hub
@@ -121,6 +151,8 @@ func holds(t *target, f *claimFile, rerr error, session string, later bool) erro
 	switch {
 	case later:
 		return refusal("not_holder", "this session holds no claim of %s; its next prompt claims it", t.addr())
+	case rerr == nil && f != nil && f.Session != session && (f.State == stateHeld || f.State == stateWanted) && t.b.Client == msgstore.ClaudeCode:
+		return refusal("held", "this session does not act as %s: %s.\n%s", t.addr(), msgstore.OtherSession(session, f.Session), msgstore.ReconnectStep)
 	case rerr == nil && f != nil && f.Session != session && (f.State == stateHeld || f.State == stateWanted):
 		return refusal("held", "%s", toolReason("held", t.addr()))
 	case rerr != nil, f == nil, f.Session != session, f.State == stateEnding:

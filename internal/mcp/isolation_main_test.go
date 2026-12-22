@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"io"
 	"os"
 	"testing"
 	"time"
@@ -25,6 +26,10 @@ const hangGuard = 10 * time.Minute
 // directory. A test that still resolves one outside it panics (package
 // isolation).
 func TestMain(m *testing.M) {
+	if os.Getenv(claudeHelper) != "" {
+		io.Copy(io.Discard, os.Stdin) // claudeProcess's program: runs until its test ends
+		return
+	}
 	isolation.ClearInherited()
 	// The fake hubs answer on loopback, later than these bounds on a
 	// loaded machine, which no test here is about.

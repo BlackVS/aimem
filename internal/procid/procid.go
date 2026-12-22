@@ -104,6 +104,16 @@ func base(exe string) string {
 // IsClient reports a program a client runs as.
 func IsClient(exe string) bool { return clients[base(exe)] }
 
+// SameClaude reports that asked is the very process rec records, that it
+// runs Claude Code's own program, and that look finds it alive. A number
+// alone never decides, and every other answer of look, a failed one
+// included, is no. A client that runs as `node` is left out: whether one
+// such process hosts several sessions was not measured.
+func SameClaude(rec, asked Process, look func(Process) State) bool {
+	return asked.PID > 0 && asked.Start != "" && rec.PID == asked.PID && rec.Start == asked.Start &&
+		base(rec.Exe) == "claude" && look(rec) == Alive
+}
+
 // Client is the process of the client that ran this hook: the nearest
 // ancestor that is not a shell. ok is false when the walk fails or that
 // ancestor is not a client's program: a wrapper or a host that is not the
