@@ -107,7 +107,7 @@ func TestConversationsHoldScenario(t *testing.T) {
 	w.agent("arch")
 	w.agent("worker")
 	out, err := w.conv("bounds")
-	if err != nil || !strings.Contains(out, "chain depth") || !strings.Contains(out, "20 replies deep") || !strings.Contains(out, "4 messages per minute") {
+	if err != nil || strings.Contains(out, "depth") || strings.Contains(out, "deep") || strings.Count(out, "\n") != 7 || !strings.Contains(out, "4 messages per minute") {
 		t.Fatalf("bounds:\n%s %v", out, err)
 	}
 	if out, err = w.conv("held"); err != nil || !strings.Contains(out, "no conversation is held") {
@@ -162,54 +162,49 @@ func TestConversationsHoldScenario(t *testing.T) {
 	}
 }
 
-// TestConversationsChainDepthScenario: two names answer each other until
-// the chain-depth bound, through the real local service. The service's
-// clock moves a minute on between replies, so no rate bound comes first.
-func TestConversationsChainDepthScenario(t *testing.T) {
+// TestConversationsLongReplyChain: two names answer each other well past
+// the 20 replies that held a conversation up to 0.28.0, through the real
+// local service. The clock moves on, so no rate is reached.
+func TestConversationsLongReplyChain(t *testing.T) {
 	var mu sync.Mutex
 	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
 	t.Cleanup(msgstore.ClockForTests(func() time.Time { mu.Lock(); defer mu.Unlock(); return now }))
-	tick := func() { mu.Lock(); now = now.Add(61 * time.Second); mu.Unlock() }
 	w := newNamesWorld(t)
 	w.agent("arch")
 	w.agent("worker")
-	if code, body := w.send("arch", map[string]any{"to": []string{"worker"}, "subject": "loop", "text": "t", "idempotency_key": "r0"}); code != 200 {
+	if code, body := w.send("arch", map[string]any{"to": []string{"worker"}, "subject": "task", "text": "t", "idempotency_key": "r0"}); code != 200 {
 		t.Fatalf("the first message: %d %s", code, body)
 	}
 	who := []string{"arch", "worker"}
-	for i := 1; i <= 20; i++ {
-		tick()
+	for i := 1; i <= 25; i++ {
+		mu.Lock()
+		now = now.Add(2 * time.Minute)
+		mu.Unlock()
 		if code, body := w.send(who[i%2], map[string]any{"conversation": "local:c1", "reply_to": i, "subject": "re", "text": "t", "idempotency_key": fmt.Sprintf("r%d", i)}); code != 200 {
 			t.Fatalf("reply %d: %d %s", i, code, body)
 		}
 	}
-	tick()
-	code, body := w.send("worker", map[string]any{"conversation": "local:c1", "reply_to": 21, "subject": "re", "text": "t", "idempotency_key": "r21"})
-	if code != 409 || !strings.Contains(body, "local:c1 is held: the bound chain depth (20) was reached; the operator releases it with `aimem conversations release local:c1`") {
-		t.Fatalf("the reply past the depth: %d %s", code, body)
+	if code, body := namesFind(t, "arch", map[string]any{"conversation": "local:c1", "seq": 26}); code != 200 || !strings.Contains(body, `"from":"worker"`) {
+		t.Fatalf("the last reply: %d %s", code, body)
 	}
-	// one notice, read by a participant; reading is not held
-	code, body = namesFind(t, "worker", map[string]any{"conversation": "local:c1", "seq": 22})
-	if code != 200 || !strings.Contains(body, `"from":"_service"`) || !strings.Contains(body, "local:worker reached the bound chain depth (20)") {
-		t.Fatalf("the notice: %d %s", code, body)
+	if out, err := w.conv("held"); err != nil || !strings.Contains(out, "no conversation is held") {
+		t.Fatalf("held: %q %v", out, err)
 	}
-	// a refused send while held, from the other participant
-	code, body = w.send("arch", map[string]any{"conversation": "local:c1", "to": []string{"worker"}, "subject": "x", "text": "t", "idempotency_key": "a-held"})
-	if code != 409 || !strings.Contains(body, "is held") {
-		t.Fatalf("a send while held: %d %s", code, body)
+}
+
+// The commands beside a service up to 0.28.0, whose answers still have the
+// depth of a chain: they print it as that service has it.
+func TestConversationsBesideAnOlderService(t *testing.T) {
+	answers := map[string]string{
+		"/v1/bounds": `[{"name":"chain depth","kind":"chain","limit":20},{"name":"pair per minute","kind":"pair","limit":4,"per":"minute"}]`,
+		"/v1/holds":  `[{"conversation":"local:c1","bound":"chain depth","limit":20,"by":"local:arch","held_at":"T","refused":1}]`,
 	}
-	if out, err := w.conv("held"); err != nil || !strings.Contains(out, "chain depth (20)") || !strings.Contains(out, "local:worker") {
-		t.Fatalf("held:\n%s %v", out, err)
-	}
-	releaseHold(t, w, "local:c1", "released local:c1", 2)
-	tick()
-	if code, body := w.send("worker", map[string]any{"conversation": "local:c1", "reply_to": 21, "subject": "re", "text": "t", "idempotency_key": "r21"}); code != 200 {
-		t.Fatalf("the next reply after the release: %d %s", code, body)
-	}
-	// The hold's notice, and the release's to the two names whose sends
-	// it refused (worker's reply past the depth, arch's send while held).
-	if code, body = namesFind(t, "worker", map[string]any{"conversation": "local:c1"}); code != 200 || strings.Count(body, `"from":"_service"`) != 2 || !strings.Contains(body, `"subject":"conversation released"`) {
-		t.Fatalf("the notices: %d %s", code, body)
+	for command, want := range map[string]string{"bounds": "chain depth      20 replies deep", "held": "chain depth (20)"} {
+		var out bytes.Buffer
+		err := runConversations([]string{command}, namesEnv{out: &out, call: func(_, path string, _ any) (int, []byte, error) { return 200, []byte(answers[path]), nil }})
+		if err != nil || !strings.Contains(out.String(), want) {
+			t.Fatalf("%s: %v\n%s", command, err, out.String())
+		}
 	}
 }
 

@@ -35,9 +35,9 @@ operator's. They never print a message's text.
                           message, or from the first with --with-history
   remove CONV NAME        take a name out; it is refused both the send and
                           the read at its next call
-  bounds                  the flood control's bounds: the depth of a chain
-                          of replies, and the messages per minute and per
-                          hour of a sender, a conversation and a pair
+  bounds                  the flood control's bounds: the messages per minute
+                          and per hour of a sender, a conversation and a
+                          pair
   held                    the conversations on hold, with the bound that
                           held each and the sends refused since
   release CONV            end a conversation's hold; the count that held
@@ -263,6 +263,8 @@ func conversationsBounds(args []string, env namesEnv) error {
 	tw := tabwriter.NewWriter(env.out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "BOUND\tLIMIT")
 	for _, b := range out {
+		// Only a service up to 0.28.0 has a bound without a window: the
+		// depth of a chain of replies.
 		limit := fmt.Sprintf("%d replies deep", b.Limit)
 		if b.Per != "" {
 			limit = fmt.Sprintf("%d messages per %s", b.Limit, b.Per)

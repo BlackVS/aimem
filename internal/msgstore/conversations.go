@@ -645,10 +645,6 @@ func (s *Store) send(from string, h holder, req SendRequest) (Message, error) {
 		}
 
 		// The bounds, last: the pair counts need the names the message reaches.
-		depth, err := replyDepth(tx, conv, req.ReplyTo)
-		if err != nil {
-			return err
-		}
 		var reachedNames []string
 		for _, r := range rcpts {
 			if r.status != "undeliverable" {
@@ -656,7 +652,7 @@ func (s *Store) send(from string, h holder, req SendRequest) (Message, error) {
 			}
 		}
 		now := s.now()
-		if b, key, err := s.passed(tx, now, from, conv, depth, reachedNames); err != nil {
+		if b, key, err := s.passed(tx, now, from, conv, reachedNames); err != nil {
 			return err
 		} else if b.Name != "" {
 			if req.Conversation == "" {
@@ -687,8 +683,8 @@ func (s *Store) send(from string, h holder, req SendRequest) (Message, error) {
 			return err
 		}
 		refs, _ := json.Marshal(req.Refs)
-		if _, err := tx.Exec(`INSERT INTO messages(conv, seq, id, sender, to_all, subject, body, reply_to, important, reply_required, reply_by, refs, retry_key, content_digest, at, depth)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, conv, seq, uuidv7.New(), from, toAll, req.Subject, req.Text, req.ReplyTo, req.Important, req.ReplyRequired, req.ReplyBy, string(refs), req.IdempotencyKey, digest, now, depth); err != nil {
+		if _, err := tx.Exec(`INSERT INTO messages(conv, seq, id, sender, to_all, subject, body, reply_to, important, reply_required, reply_by, refs, retry_key, content_digest, at)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, conv, seq, uuidv7.New(), from, toAll, req.Subject, req.Text, req.ReplyTo, req.Important, req.ReplyRequired, req.ReplyBy, string(refs), req.IdempotencyKey, digest, now); err != nil {
 			return err
 		}
 		if err := s.step("send"); err != nil {

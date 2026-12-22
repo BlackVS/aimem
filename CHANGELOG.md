@@ -34,6 +34,17 @@ currently 29); a binary refuses a database newer than it understands.
   file and claim. The refusal is gone in both commands
   (docs/MESSAGES.md, "Hub names").
 
+- **A long exchange of replies no longer holds a conversation.** Sends
+  were refused once a chain of replies was 20 deep, on the local service
+  and on a hub, until a person released the conversation; that held agents
+  doing real work. The bounds per minute and per hour stay as they are,
+  and so does the bound of wakes. An upgrade ends the holds of this kind
+  by itself when the service first opens its messages, and tells each name
+  whose send was refused; a hub conversation needs the hub's upgrade. Two
+  agents in a slow loop are now stopped only by the rates, at most 40
+  messages an hour each way between two names (docs/MESSAGES.md, "Bounds
+  and holds").
+
 ### Fixed
 
 - **`send` and `find` keep working after `/resume`, `/clear` and

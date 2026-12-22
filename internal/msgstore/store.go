@@ -137,6 +137,10 @@ func openStore(root, file, registry string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	// Best effort: a store that cannot be written now still opens. Such a
+	// hold then stays, as any hold does, until the next opening or the
+	// operator's release.
+	_ = s.endChainHolds()
 	return s, nil
 }
 
