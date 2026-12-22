@@ -36,6 +36,18 @@ currently 29); a binary refuses a database newer than it understands.
 
 ### Fixed
 
+- **`send` and `find` keep working after `/resume`, `/clear` and
+  `/branch` in Claude Code.** Claude Code tells its MCP servers the session
+  id only when it starts them, so after any of the three, aimem's MCP
+  server still had the old id and was refused for a name its session held,
+  a local one or a hub one, until it was reconnected. It now acts as the
+  session that holds the name in its own client process, and in no other
+  case: a second client is refused as before. An older service beside a new
+  client, or the reverse, behaves as before. A Claude Code that runs as
+  `node` is not covered. The refusal now names both session ids and the
+  step (reconnect), and `find` with `names` begins with the name the
+  session acts as (docs/MESSAGES.md, "The claim and the session link").
+
 - **A long history no longer hides a hub name, and a long list of hub
   names is read whole.** `aimem names hub show` and `aimem names hub
   list` failed once the hub's answer passed 1 MiB, which a name reaches

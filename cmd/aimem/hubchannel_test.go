@@ -185,7 +185,7 @@ func TestHubChannelEndToEnd(t *testing.T) {
 	}
 	// A session that holds no claim, while another holds the name, is
 	// refused with that reason.
-	if code, body := h.tool(t, "/v1/hub-channel/messages/find", map[string]any{"checkout": c2, "session": "s9"}, nil); code != 409 || !strings.Contains(body, "hub:w2 is held by another session") {
+	if code, body := h.tool(t, "/v1/hub-channel/messages/find", map[string]any{"checkout": c2, "session": "s9"}, nil); code != 409 || !strings.Contains(body, "does not act as hub:w2: this process has session id s9, and the claim records session s2") {
 		t.Fatalf("find by another session: %d %s", code, body)
 	}
 
@@ -196,7 +196,7 @@ func TestHubChannelEndToEnd(t *testing.T) {
 	}
 	// s3 holds nothing; its tool calls say why each time.
 	for range 2 {
-		if code, body := h.tool(t, "/v1/hub-channel/messages", map[string]any{"checkout": c1, "session": "s3", "subject": "x", "text": "y", "idempotency_key": "k3"}, nil); code == 200 || !strings.Contains(body, "held by another session") {
+		if code, body := h.tool(t, "/v1/hub-channel/messages", map[string]any{"checkout": c1, "session": "s3", "subject": "x", "text": "y", "idempotency_key": "k3"}, nil); code == 200 || !strings.Contains(body, "this process has session id s3, and the claim records session s1") {
 			t.Fatalf("send by s3: %d %s", code, body)
 		}
 	}

@@ -319,17 +319,51 @@ replaces it as a holder whose client is gone (`replaced`, not
 `released`). Where the start found no client process, the name stays
 held until a `--take-over`.
 
-A session **holds** its name only while its own session id is the one the
+A session **holds** its name only while its session id is the one the
 claim recorded. The MCP tools `send` and `find` act under a name only for
 a session that holds it, and the service checks it on every call, so a
 take-over stops the old session at once. A session whose client gives no session id
 holds no name: it is never served on the name and the key alone.
 
+**A Claude Code session that changes in a running client.** Claude Code
+gives its MCP servers the session id once, when it starts them. `/resume`,
+`/clear` and `/branch` then change the client's session, the hooks claim
+the name for the new id, and the MCP server still has the old one. So
+before a call under a name registered for Claude Code, the MCP server also
+tells the local service which client process it runs under. The call is
+made as the session the claim records when all of this holds; in every
+other case it is made with the MCP server's own id:
+
+- the claim records a client process, and its number and start time are
+  exactly those of the MCP server's client;
+- the service finds that process running now. A look that fails is not
+  "running";
+- that process runs the program `claude`. A Claude Code that runs as `node`
+  is left out, because it was not measured whether one such process hosts
+  several sessions;
+- the MCP server has a session id of its own that is well formed.
+
+One Claude Code process runs one session at a time, and its subagents act
+as that session (measured on Claude Code 2.1.355). A second client and a
+background session are processes of their own, so the first one's name
+stays refused to them. The service still checks the call's session against
+the claim, so a call is refused when the name changes hands in between. A
+hub name follows the same rule, with the claim this machine recorded for
+it.
+
+A refused call names both ids, and says what to do:
+
+    this session does not act as local:arch: this process has session id 0191-b, and the claim records session 0191-a.
+    If this is the session that should hold the name, reconnect the aimem MCP server (in Claude Code: /mcp, aimem, Reconnect); if another session holds it, only that one sends.
+
+An id that no claim could record, or that holds a name key, is described
+there and never repeated.
+
 Where a session's id comes from depends on its client:
 
 | Client | Session id | Status |
 | --- | --- | --- |
-| Claude Code | `CLAUDE_CODE_SESSION_ID`, which Claude Code gives its MCP servers; it equals the session id its hooks see | In use |
+| Claude Code | `CLAUDE_CODE_SESSION_ID`, which Claude Code gives its MCP servers at their start; it equals the session id its hooks see until the client changes its session (above) | In use |
 | OpenCode 2.x | `_meta["ai.opencode/sessionID"]` of each tool call, not the MCP server's environment; it equals the session id OpenCode's plugins see (measured on OpenCode 2.4.2) | In use for `send`, `find` and delivery (aimem's OpenCode plugin) |
 | Codex | `_meta["sessionId"]` of each tool call; it equals the `session_id` Codex's hooks see (measured on codex-cli 0.172.0). The same id inside `_meta["x-codex-turn-metadata"]` is not read, so a Codex that does not send the top-level key is refused as a session without an id | In use for `send`, `find` and delivery (Codex's hooks); a woken or headless turn needs the approval in "Letting a woken session reply", and the hooks need the person's trust (see "Delivery into a Codex session") |
 
@@ -2398,9 +2432,11 @@ names `aimem names hub key` for the owner to end the claim, and its
 prompts send nothing. A resume of the same session keeps its claim.
 
 The local routes are `POST /v1/hub-channel/points/{point}`, <!-- doc-check: skip -->
-`/v1/hub-channel/messages` and `/v1/hub-channel/messages/find`, on the <!-- doc-check: skip -->
-local socket only. A request names the checkout and the session, never a
-name or a key file: the service reads the checkout's binding itself.
+`/v1/hub-channel/messages`, `/v1/hub-channel/messages/find`, <!-- doc-check: skip -->
+`/v1/hub-channel/directory` and `/v1/hub-channel/holder`, on the local <!-- doc-check: skip -->
+socket only. A request names the checkout and the session (`holder`: the
+checkout and a client process), never a name or a key file: the service
+reads the checkout's binding itself.
 
 ## A team conversation
 
@@ -2536,7 +2572,13 @@ A session finds whom it may write to with the tool `find` and its
 argument `names`, alone: the other names of its own owner, and the names
 whose owners gave it a right. The answer has a group for each channel its
 checkout has a name of, and each name shows its address, its role and
-whether it is enabled; never its owner, holder, session, key or times.
+whether it is enabled; never its owner, holder, session, key or times. A
+group begins with the name the session acts as (`You act as local:arch.`),
+or says that it acts as none, with the reason. That reason is about the
+session's own name, and may give the ids of its claim (above, "The claim
+and the session link"). Where the check itself could not be made (the
+service is busy, or the hub does not answer), the group holds that error
+and says nothing about the name.
 
 The routes are `PUT` and `DELETE` on
 `/v1/hub/names/{name}/rights/{sender}`, `GET

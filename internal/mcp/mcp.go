@@ -23,6 +23,7 @@ import (
 	"aimem/internal/adapter"
 	"aimem/internal/confine"
 	"aimem/internal/ident"
+	"aimem/internal/procid"
 	"aimem/internal/redact"
 	"aimem/internal/store"
 	"aimem/internal/teamsession"
@@ -44,6 +45,7 @@ func Serve(api *http.Client, projectID string, groups []string) error {
 		s = &srv{api: api, project: projectID, groups: groups, taskSetup: localTaskCaller,
 			taskState: state, mayTake: &facts.may, holdsRoles: &facts.holds, local: &localCheckout{dir: ".", root: mcpStateRoot()}}
 	}
+	s.client, _ = procid.Client()
 	return s.serve(os.Stdin, os.Stdout)
 }
 
@@ -112,6 +114,9 @@ type srv struct {
 	// getenv reads this process's environment for the session's name and
 	// session id (messages.go); nil is os.Getenv.
 	getenv func(string) string
+	// client is the client process this server was started under, read once
+	// at its start, while its parent certainly runs; zero: not known.
+	client procid.Process
 	// mayTake caches the hub's may_take_roles for this facade (roles.go).
 	mayTake *bool
 	// holdsRoles caches the hub's holds_roles: a personal session lists

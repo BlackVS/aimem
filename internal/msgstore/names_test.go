@@ -233,13 +233,13 @@ func TestHoldsIsTheSessionLink(t *testing.T) {
 	}
 	check("s1", true, "")
 	check("", false, "no session id")
-	check("s2", false, "held by another session")
+	check("s2", false, "this process has session id s2, and the claim records session s1")
 	// The hook claims again with a new session id: the MCP server that
 	// still presents the old one no longer holds the name.
 	if _, err := s.Claim("arch", "k1", "s2", true); err != nil {
 		t.Fatal(err)
 	}
-	check("s1", false, "held by another session")
+	check("s1", false, "this process has session id s1, and the claim records session s2")
 	check("s2", true, "")
 	if holds, why, err := s.Holds("ghost", "s1"); holds || err != nil || !strings.Contains(why, "no name ghost") {
 		t.Fatalf("Holds of an unknown name = %v %q %v", holds, why, err)

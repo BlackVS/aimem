@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"aimem/internal/msgstore"
+	"aimem/internal/procid"
 )
 
 // fakeHubChannel records what the routes hand the hub channel.
@@ -19,6 +20,7 @@ type fakeHubChannel struct {
 	deadline         time.Time
 	pid              int64
 	ask              msgstore.HubPointAsk
+	holderOf         procid.Process
 }
 
 func (f *fakeHubChannel) Point(ask msgstore.HubPointAsk) msgstore.HubPointAnswer {
@@ -43,7 +45,12 @@ func (f *fakeHubChannel) Directory(checkout, session string) ([]msgstore.DirEntr
 	return []msgstore.DirEntry{{Address: "hub:w2", Role: "r", Enabled: true}}, nil
 }
 
-var hubChannelPaths = []string{"/v1/hub-channel/points/start", "/v1/hub-channel/messages", "/v1/hub-channel/messages/find", "/v1/hub-channel/directory"}
+func (f *fakeHubChannel) HolderIn(checkout string, p procid.Process) (string, error) {
+	f.checkout, f.holderOf = checkout, p
+	return "s-now", nil
+}
+
+var hubChannelPaths = []string{"/v1/hub-channel/points/start", "/v1/hub-channel/messages", "/v1/hub-channel/messages/find", "/v1/hub-channel/directory", "/v1/hub-channel/holder"}
 
 // TestHubChannelRoutesAreLocal: the hub channel's routes are served on the
 // socket's handler only; the TCP listener and the route table (and so the
@@ -98,6 +105,8 @@ func TestHubChannelRoutes(t *testing.T) {
 		{"/v1/hub-channel/messages", `{"checkout":"/c","session":"s","from":"w9","subject":"x","text":"y","idempotency_key":"k"}`},
 		{"/v1/hub-channel/messages", `{"checkout":"/c","session":"s","key_file":"/k","subject":"x","text":"y","idempotency_key":"k"}`},
 		{"/v1/hub-channel/messages/find", `{"checkout":"/c","session":"s","hub":"other"}`},
+		{"/v1/hub-channel/holder", `{"checkout":"/c","pid":"7","start":"t1"}`},
+		{"/v1/hub-channel/holder", `{"checkout":"/c","pid":7,"start":"t1","exe":"claude"}`},
 	} {
 		if w := req(t, local, http.MethodPost, bad.path, bad.body); w.Code != http.StatusBadRequest {
 			t.Errorf("%s %s: %d %s", bad.path, bad.body, w.Code, w.Body)
@@ -106,6 +115,10 @@ func TestHubChannelRoutes(t *testing.T) {
 	w = req(t, local, http.MethodPost, "/v1/hub-channel/messages", `{"checkout":"/c","session":"s","to":["hub:w2"],"subject":"x","text":"y","idempotency_key":"k"}`)
 	if w.Code != 200 || len(f.send) != 1 || f.send[0].Subject != "x" || f.send[0].To[0] != "hub:w2" {
 		t.Fatalf("a send: %d %s %+v", w.Code, w.Body, f.send)
+	}
+	w = req(t, local, http.MethodPost, "/v1/hub-channel/holder", `{"checkout":"/h","pid":7,"start":"t1"}`)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"session":"s-now"`) || f.checkout != "/h" || f.holderOf != (procid.Process{PID: 7, Start: "t1"}) {
+		t.Fatalf("the holder: %d %s %+v", w.Code, w.Body, f.holderOf)
 	}
 	w = req(t, local, http.MethodPost, "/v1/hub-channel/messages/find", `{"checkout":"/c","session":"s","status":"unread"}`)
 	if w.Code != 200 || len(f.find) != 1 || f.find[0].Status != "unread" {

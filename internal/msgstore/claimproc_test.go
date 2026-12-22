@@ -469,3 +469,111 @@ func TestProcessHelper(t *testing.T) {
 		os.Exit(0)
 	}
 }
+
+// HolderIn gives the holder only for the live process its claim records,
+// and only for a Claude Code name (task 01a29ddf, rows 2, 3 and 5 to 12).
+func TestHolderIn(t *testing.T) {
+	asked := procid.Process{PID: client.PID, Start: client.Start}
+	is := func(s *Store, name string, p procid.Process, want string) {
+		t.Helper()
+		if got, err := s.HolderIn(name, p); err != nil || got != want {
+			t.Fatalf("HolderIn(%s, %+v) = %q %v, want %q", name, p, got, err, want)
+		}
+	}
+	s, _ := open(t)
+	register(t, s, "a", "k")
+	look(s, procid.Alive)
+	is(s, "a", asked, "") // not claimed
+	is(s, "ghost", asked, "")
+	if _, err := s.ClaimAs("a", "k", "s1", false, client); err != nil {
+		t.Fatal(err)
+	}
+	is(s, "a", asked, "s1")
+	is(s, "a", procid.Process{PID: 4243, Start: "t1"}, "")
+	is(s, "a", procid.Process{PID: 4242, Start: "t2"}, "")
+	is(s, "a", procid.Process{}, "")
+	for _, st := range []procid.State{procid.Gone, procid.Unknown} {
+		look(s, st)
+		is(s, "a", asked, "")
+	}
+	look(s, procid.Alive)
+	// Resumed in a second client: the record moves, the first is nobody's.
+	second := procid.Process{PID: 5000, Start: "t9", Exe: "claude"}
+	if _, err := s.ClaimAs("a", "k", "s1", false, second); err != nil {
+		t.Fatal(err)
+	}
+	is(s, "a", asked, "")
+	is(s, "a", second, "s1")
+	// A person's take-over records no process.
+	if _, err := s.Claim("a", "k", "s2", true); err != nil {
+		t.Fatal(err)
+	}
+	is(s, "a", second, "")
+	if _, err := s.Register(NewName{Name: "cx", Client: "codex", Role: "r", KeyDigest: Digest("k")}, "op", "box"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClaimAs("cx", "k", "s1", false, client); err != nil {
+		t.Fatal(err)
+	}
+	is(s, "cx", asked, "")
+}
+
+// The refusal of another session names both ids and the step; an id no
+// claim could record is never repeated. Another client's text is as before.
+func TestOtherSessionRefusal(t *testing.T) {
+	s, _ := open(t)
+	register(t, s, "a", "k")
+	longest := strings.Repeat("h", 128)
+	if _, err := s.Claim("a", "k", longest, false); err != nil {
+		t.Fatal(err)
+	}
+	req := SendRequest{To: []string{"a"}, Subject: "s", Text: "t", IdempotencyKey: "k"}
+	_, err := s.Send("a", "s1", req)
+	want := "this session does not act as local:a: this process has session id s1, and the claim records session " + longest + ".\n" + ReconnectStep
+	if err == nil || err.Error() != want {
+		t.Fatalf("%v\nwant %s", err, want)
+	}
+	if ok, why, _ := s.Holds("a", "s1"); ok || strings.Contains(why, "\n") || !strings.HasSuffix(why, longest) {
+		t.Fatalf("the status reason: %q", why)
+	}
+	for _, own := range []string{strings.Repeat("x", 129), "a\nb", "a b"} {
+		_, err := s.Send("a", own, req)
+		if err == nil || strings.Contains(err.Error(), own) || !strings.Contains(err.Error(), "a session id that aimem does not accept") {
+			t.Fatalf("%q: %v", own, err)
+		}
+	}
+	// A name key is an id by its form, in either position, and is never
+	// repeated: whole, in another case, or inside a longer id.
+	key, err := NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{key, strings.ToUpper(key), "s:" + key} {
+		if ValidSession(id) != nil {
+			t.Fatalf("not an id by its form, so it tests nothing: %d characters", len(id))
+		}
+		_, err := s.Send("a", id, req)
+		if _, why, _ := s.Holds("a", id); err == nil || strings.Contains(err.Error()+why, id) || !strings.Contains(err.Error(), "a session id that holds a name key, and the claim records session "+longest) {
+			t.Fatalf("a key as this process's id: repeated %t", err != nil && strings.Contains(err.Error()+why, id))
+		}
+		if _, err := s.Claim("a", "k", id, true); err != nil {
+			t.Fatal(err)
+		}
+		_, err = s.Send("a", "s1", req)
+		if _, why, _ := s.Holds("a", "s1"); err == nil || strings.Contains(err.Error()+why, id) || !strings.Contains(err.Error(), "has session id s1, and the claim records a session id that holds a name key") {
+			t.Fatalf("a key as the claim's id: repeated %t", err != nil && strings.Contains(err.Error()+why, id))
+		}
+		if _, err := s.Claim("a", "k", longest, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Register(NewName{Name: "cx", Client: "codex", Role: "r", KeyDigest: Digest("k")}, "op", "box"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Claim("cx", "k", "s1", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Send("cx", "s2", req); err == nil || err.Error() != "this session does not act as local:cx: the name cx is held by another session: this session's id is not the one the claim recorded" {
+		t.Fatalf("a codex name: %v", err)
+	}
+}
