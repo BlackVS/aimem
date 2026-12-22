@@ -2023,6 +2023,31 @@ binding names it. A configured hub whose name cannot be part of a path (one
 `aimem hub add` would refuse, or a name Windows takes for a device, such
 as `con`) has no default, and `key` then asks for `--key-file`.
 
+`show` prints the name's state first, then the newest events of its
+history, the newest one first: 50 at most, and fewer where long events
+fill the hub's page before. When older ones are left, its last line
+gives the ID that shows them, and each further page gives the next one.
+An event is one line: a line break or another control character in it,
+such as in the label of an administrator's token, is printed as an
+escape (`\n`).
+
+    older events: run this command again with --before 1234
+
+    aimem names hub show w1 --before 1234
+
+`list` reads the whole list, page by page, and prints it once it has all
+of it. The hub bounds each answer, so a long history or a long list
+stops neither command. A session's claim and its release at the end are
+two events: a member that runs one session for each turn adds two for
+every turn. The ID counts the events of the whole hub, so it shows a
+name's owner how many there are, and nothing else about them.
+
+The two releases may differ. A hub of an earlier release has no pages:
+`show` prints its whole history, and one above 1 MiB is an error after
+the state. An aimem of an earlier release asks for no page: the hub
+gives it a history or a list up to 1 MiB whole, and refuses a larger one
+with the advice to upgrade aimem on that machine.
+
 `show NAME --json` gives a program the name's key state as one JSON
 object on one line, and no history:
 
@@ -2034,8 +2059,8 @@ hub's key generation as a number, 0 before the first key. `state` is
 `active` or `disabled`. The object is written only after the hub
 answered: when the hub refuses, does not answer, or has no hub names,
 nothing is written to standard output, and the error goes to standard
-error with a nonzero exit, as without `--json`. The text form without
-`--json` stays as it is.
+error with a nonzero exit, as without `--json`. The text form's lines up
+to its history stay as they are.
 
 A `key` command stopped after the hub took the new key and before its
 file was renamed into place (killed, a crash, a power loss) leaves the

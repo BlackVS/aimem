@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -74,8 +75,11 @@ Either credential:
   rights [NAME]           the rights on NAME, or on every name you may read
   list                    the hub names you may read: every one for the
                           administrator, your own for a hub user
-  show NAME [--json]      one hub name and its history; --json gives its
-                          key state to a program as one JSON object
+  show NAME [--before ID | --json]
+                          one hub name and the newest events of its history;
+                          when older ones are left, its last line gives the
+                          ID that --before takes to show them. --json gives
+                          its key state to a program as one JSON object
   revoke-key NAME         remove the key; nothing claims the name until its
                           owner sets a key again
 `
@@ -115,6 +119,7 @@ func namesHub(args []string, env namesEnv) error {
 	keyFile := fs.String("key-file", "", "")
 	from := fs.String("from", "", "")
 	asJSON := fs.Bool("json", false, "")
+	before := fs.String("before", "", "")
 	pos, err := parseNames(fs, rest)
 	if err != nil {
 		return err
@@ -127,7 +132,7 @@ func namesHub(args []string, env namesEnv) error {
 		"enable":     nil,
 		"key":        {"key-file"},
 		"list":       nil,
-		"show":       {"json"},
+		"show":       {"json", "before"},
 		"revoke-key": nil,
 		"allow":      {"from"},
 		"disallow":   {"from"},
@@ -137,7 +142,7 @@ func namesHub(args []string, env namesEnv) error {
 	if !known {
 		return fmt.Errorf("unknown names hub command %q (aimem names hub help)", cmd)
 	}
-	for _, f := range []string{"owner", "client", "role", "key-file", "from", "json"} {
+	for _, f := range []string{"owner", "client", "role", "key-file", "from", "json", "before"} {
 		if set[f] && !containsString(extra, f) {
 			return fmt.Errorf("names hub %s does not take --%s", cmd, f)
 		}
@@ -150,6 +155,16 @@ func namesHub(args []string, env namesEnv) error {
 	case cmd != "list":
 		if name, err = hubOneName(pos); err != nil {
 			return err
+		}
+	}
+	var beforeID int64
+	if set["before"] {
+		var ok bool
+		if beforeID, ok = msgstore.PositiveNumber(*before); !ok {
+			return errors.New("--before takes the ID that names hub show gave for the older events")
+		}
+		if *asJSON {
+			return errors.New("give --before or --json: --json shows no history")
 		}
 	}
 	if cmd == "allow" || cmd == "disallow" {
@@ -200,7 +215,7 @@ func namesHub(args []string, env namesEnv) error {
 		if *asJSON {
 			return c.showJSON(env, name)
 		}
-		return c.show(env, name)
+		return c.show(env, name, beforeID)
 	case "revoke-key":
 		return c.revoke(env, name)
 	case "allow":
@@ -522,19 +537,35 @@ func (c *hubNamesClient) revoke(env namesEnv, name string) error {
 }
 
 func (c *hubNamesClient) list(env namesEnv) error {
-	var out struct {
-		Names []msgstore.Name `json:"names"`
+	var names []msgstore.Name
+	for after, more := "", true; more; {
+		q := url.Values{"limit": {strconv.Itoa(msgstore.HubPageRows)}}
+		if after != "" {
+			q.Set("after", after)
+		}
+		// A hub of an earlier release ignores the page and sends no cursor:
+		// its answer is the whole list.
+		var out struct {
+			Names []msgstore.Name `json:"names"`
+			Next  string          `json:"next_cursor"`
+		}
+		if err := c.hubCall(http.MethodGet, "/v1/hub/names?"+q.Encode(), nil, http.StatusOK, &out); err != nil {
+			return err
+		}
+		names = append(names, out.Names...)
+		more = out.Next != ""
+		if more && (len(out.Names) == 0 || out.Next <= after) {
+			return errHubPage
+		}
+		after = out.Next
 	}
-	if err := c.hubCall(http.MethodGet, "/v1/hub/names", nil, http.StatusOK, &out); err != nil {
-		return err
-	}
-	if len(out.Names) == 0 {
+	if len(names) == 0 {
 		fmt.Fprintln(env.out, "no hub names")
 		return nil
 	}
 	tw := tabwriter.NewWriter(env.out, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "ADDRESS\tOWNER\tCLIENT\tSTATE\tKEY\tCLAIM\tORIGIN")
-	for _, n := range out.Names {
+	for _, n := range names {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", n.Address, n.Owner, n.Client, n.State, hubKeyState(n), claimState(n), hubOrigin(n))
 	}
 	return tw.Flush()
@@ -605,25 +636,68 @@ func (c *hubNamesClient) showJSON(env namesEnv, name string) error {
 	return err
 }
 
-func (c *hubNamesClient) show(env namesEnv, name string) error {
+// errHubPage stops a command whose next page would not go on.
+var errHubPage = errors.New("the hub's page does not advance: its answer cannot be read to the end")
+
+// oneLine is s with each line break and control character written as an
+// escape. The label of an administrator's token is any text, and a history
+// names it, so without this an event could print a line of its own.
+func oneLine(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r == '\t' || msgstore.IsLineBreak(r) {
+			q := strconv.QuoteRuneToASCII(r)
+			b.WriteString(q[1 : len(q)-1])
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// hubShowEvents is the most events of a history show prints: a page of
+// long ones ends earlier.
+const hubShowEvents = 50
+
+// show prints the name's state, then the newest events of its history, or
+// those before the event before. The state is printed before the history is
+// asked for, so nothing about the history hides it. Its lines are read by
+// other programs (aicrew's launcher takes the one line that begins with
+// key:), so they stay as they are, and no later line begins with key:.
+func (c *hubNamesClient) show(env namesEnv, name string, before int64) error {
 	var n msgstore.Name
 	if err := c.hubCall(http.MethodGet, hubNamePath(name, ""), nil, http.StatusOK, &n); err != nil {
 		return err
 	}
+	fmt.Fprintf(env.out, "%s\n  owner:   %s\n  client:  %s\n  role:    %s\n  state:   %s\n  key:     %s\n  claim:   %s\n  origin:  %s\n", n.Address, n.Owner, n.Client, n.Role, n.State, hubKeyState(n), claimState(n), hubOrigin(n))
+	q := url.Values{"limit": {strconv.Itoa(hubShowEvents)}}
+	if before > 0 {
+		q.Set("before", strconv.FormatInt(before, 10))
+	}
 	var ev struct {
 		Events []msgstore.Event `json:"events"`
+		Next   *int64           `json:"next_cursor"`
 	}
-	if err := c.hubCall(http.MethodGet, hubNamePath(name, "/events"), nil, http.StatusOK, &ev); err != nil {
-		return err
+	if err := c.hubCall(http.MethodGet, hubNamePath(name, "/events?"+q.Encode()), nil, http.StatusOK, &ev); err != nil {
+		return fmt.Errorf("the history of %s: %w", n.Address, err)
 	}
-	fmt.Fprintf(env.out, "%s\n  owner:   %s\n  client:  %s\n  role:    %s\n  state:   %s\n  key:     %s\n  claim:   %s\n  origin:  %s\n", n.Address, n.Owner, n.Client, n.Role, n.State, hubKeyState(n), claimState(n), hubOrigin(n))
+	var next int64
+	if ev.Next == nil {
+		// A hub of an earlier release: the whole history, oldest first.
+		slices.Reverse(ev.Events)
+	} else if next = *ev.Next; next < 0 || next > 0 && (len(ev.Events) == 0 || before > 0 && next >= before) {
+		return errHubPage
+	}
 	fmt.Fprintln(env.out, "history:")
 	for _, e := range ev.Events {
 		line := fmt.Sprintf("  %s  %s  %s", e.At, e.Action, e.Actor)
 		if e.Detail != "" {
 			line += "  " + e.Detail
 		}
-		fmt.Fprintln(env.out, line)
+		fmt.Fprintln(env.out, oneLine(line))
+	}
+	if next > 0 {
+		fmt.Fprintf(env.out, "older events: run this command again with --before %d\n", next)
 	}
 	return nil
 }
