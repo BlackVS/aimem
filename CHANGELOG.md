@@ -13,6 +13,14 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+## [0.29.0] — 2026-12-22
+
+A Claude Code session keeps its aimem name after `/resume`, `/clear` and
+`/branch` with no reconnect, and a long exchange of replies between two
+agents no longer holds their conversation until a person releases it. No
+store changes its schema: this release is taken back by installing
+0.28.0 (upgrade notes).
+
 ### Added
 
 - **`aimem names hub show NAME --json` gives a hub name's key state to a
@@ -26,14 +34,6 @@ currently 29); a binary refuses a database newer than it understands.
 
 ### Changed
 
-- **A checkout may bind a local name and a hub name of the same
-  spelling.** `aimem names bind` refused it, but only when both bindings
-  were in force at one directory: a binding in a subdirectory slipped
-  past the check, in either order. The two names never meet: an address
-  without `hub:` is always the local one, and each name has its own key
-  file and claim. The refusal is gone in both commands
-  (docs/MESSAGES.md, "Hub names").
-
 - **A long exchange of replies no longer holds a conversation.** Sends
   were refused once a chain of replies was 20 deep, on the local service
   and on a hub, until a person released the conversation; that held agents
@@ -44,6 +44,14 @@ currently 29); a binary refuses a database newer than it understands.
   agents in a slow loop are now stopped only by the rates, at most 40
   messages an hour each way between two names (docs/MESSAGES.md, "Bounds
   and holds").
+
+- **A checkout may bind a local name and a hub name of the same
+  spelling.** `aimem names bind` refused it, but only when both bindings
+  were in force at one directory: a binding in a subdirectory slipped
+  past the check, in either order. The two names never meet: an address
+  without `hub:` is always the local one, and each name has its own key
+  file and claim. The refusal is gone in both commands
+  (docs/MESSAGES.md, "Hub names").
 
 ### Fixed
 
@@ -95,6 +103,29 @@ currently 29); a binary refuses a database newer than it understands.
   call.** aimem approves only `send` and `find` in Codex's configuration,
   so the board's tools, such as `list_tasks` and `get_task`, are refused
   there unless the person approves them in their own `config.toml`.
+
+### Upgrade notes
+
+- **Upgrade the hub and the machines, in any order.** A conversation
+  through the hub is freed of the bound on a chain of replies when the hub
+  is upgraded, and one on a machine when the machine is. The way a session
+  keeps its name is on the machine only.
+- **Restart the sessions that are open during the upgrade once.** Their
+  MCP server is still the earlier version until the client starts it
+  again, so `send` and `find` are still refused there after `/resume`,
+  `/clear` and `/branch`. A session started after the upgrade needs nothing.
+- **A held conversation needs no command.** The service ends each hold at
+  the depth of a chain when it first opens its messages after the upgrade.
+  A hold at a rate per minute or per hour stays until it is released, as
+  before.
+- **Going back is installing 0.28.0; no state copy is needed.** The
+  project stores stay at schema 29, the access store at 14 and the
+  messages stores at 12. On a machine run `aimem upgrade --release
+  v0.28.0`; on a hub run the 0.28.0 one-liner of `install-hub.sh`. What was
+  written after the upgrade stays. The bound on a chain of replies then
+  applies again, counted from the replies that 0.28.0 itself stores, and
+  `send` and `find` are again refused after `/resume`, `/clear` and
+  `/branch` until aimem's MCP server is reconnected.
 
 ## [0.28.0] — 2026-12-21
 
