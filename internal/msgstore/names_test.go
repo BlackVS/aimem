@@ -34,7 +34,10 @@ func open(t *testing.T) (*Store, string) {
 // rollBack11 undoes migrate11's rights table; the wider CHECK of
 // name_events stays, as rollBack7 leaves it.
 // rollBack12 undoes migrate12: a hub name's origin and who disabled it.
-const rollBack12 = `DROP INDEX names_team_membership; ALTER TABLE names DROP COLUMN origin; ALTER TABLE names DROP COLUMN origin_service; ALTER TABLE names DROP COLUMN origin_agent; ALTER TABLE names DROP COLUMN origin_team; ALTER TABLE names DROP COLUMN disabled_by; `
+// rollBack13 undoes migrate13: the rates and the record.
+const rollBack13 = `DROP TABLE rates; DROP TABLE bound_log; `
+
+const rollBack12 = rollBack13 + `DROP INDEX names_team_membership; ALTER TABLE names DROP COLUMN origin; ALTER TABLE names DROP COLUMN origin_service; ALTER TABLE names DROP COLUMN origin_agent; ALTER TABLE names DROP COLUMN origin_team; ALTER TABLE names DROP COLUMN disabled_by; `
 
 const rollBack11 = rollBack12 + `DROP TABLE rights; `
 

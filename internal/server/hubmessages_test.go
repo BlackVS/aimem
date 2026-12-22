@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"aimem/internal/msgstore"
+	"aimem/internal/msgstore/holdtest"
 )
 
 // hubTalk registers w1, w2 and w3 for Alice and x1 for Bob, sets each key,
@@ -64,6 +65,9 @@ func hubMessageRoutesFor(h map[string]string) [][3]string {
 		{"DELETE", "/v1/hub/conversations/c1/participants/w2", ""},
 		{"GET", "/v1/hub/holds", ""},
 		{"POST", "/v1/hub/conversations/c1/release", `{"hold":1}`},
+		{"GET", "/v1/hub/bounds", ""},
+		{"GET", "/v1/hub/bounds/record", ""},
+		{"PUT", "/v1/hub/bounds/pair/hour", `{"limit":30}`},
 	}
 }
 
@@ -100,12 +104,19 @@ func TestHubMessagesRequireTLS(t *testing.T) {
 func TestHubMessagesWithoutAStore(t *testing.T) {
 	g := newHubRig(t)
 	for _, rt := range hubMessageRoutesFor(map[string]string{"w2": msgstore.HandlePrefix + "x"}) {
+		if rt[0] == "PUT" {
+			continue // setting a rate creates the store (TestHubRates)
+		}
 		bearer, want, text := g.env, 404, "no conversation hub:c1"
 		switch {
 		case agentRoute(rt[1]):
 			bearer, text = g.alice, "no hub name w2 is registered for you"
 		case rt[0] == "GET" && (rt[1] == "/v1/hub/conversations" || rt[1] == "/v1/hub/holds"):
 			want, text = 200, "[]"
+		case rt[1] == "/v1/hub/bounds":
+			want, text = 200, `"name":"pair per hour","kind":"pair","limit":40`
+		case rt[1] == "/v1/hub/bounds/record":
+			want, text = 200, `{"entries":[],"next_cursor":0}`
 		}
 		r := g.do(t, rt[0], rt[1], bearer, rt[2])
 		if r.status != want || !strings.Contains(string(r.body), text) {
@@ -312,26 +323,24 @@ func TestHubMessagesOverTLS(t *testing.T) {
 		}
 	}
 
-	// A hold: the pair w1>w2 reaches 4 a minute; the conversation is held.
-	var held error
-	for i := 0; i < 4 && held == nil; i++ {
-		r := g.do(t, "POST", "/v1/hub/messages", g.alice, agentBody("w1", h["w1"], `"conversation":"hub:c1","to":["w2"],"subject":"burst","text":"t","idempotency_key":"burst-`+string(rune('a'+i))+`"`))
-		if r.status == 409 {
-			held = errors.New(errorText(r.body))
+	// A hold that a hub up to 0.29.0 left, its release by its number, and the
+	// first release again after another hold at another bound.
+	oldHold := func(bound, kind, key string, limit int) {
+		t.Helper()
+		mu.Lock()
+		at := now
+		mu.Unlock()
+		if err := holdtest.Write(msgstore.HubPath(g.s.reg.Root()), holdtest.Hold{Reg: "hub", Conv: 1, Bound: bound, Kind: kind, Key: key, Limit: limit, At: at, Refused: []string{"w1"}}); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if held == nil || !strings.Contains(held.Error(), "the hub's administrator releases it with `aimem conversations hub release hub:c1 --hold N`, N from `aimem conversations hub held`") {
-		t.Fatalf("no hold: %v", held)
-	}
+	oldHold("pair per minute", "pair", "w1>w2", 4)
 	var holds []msgstore.Hold
 	json.Unmarshal(g.mustDo(t, "GET", "/v1/hub/holds", g.env, "", 200), &holds)
 	if len(holds) != 1 || holds[0].Conversation != "hub:c1" || holds[0].By != "hub:w1" || holds[0].Number == 0 {
 		t.Fatalf("holds: %+v", holds)
 	}
 	firstHold := holds[0].Number
-	if strings.Contains(held.Error(), fmt.Sprintf("--hold %d", firstHold)) {
-		t.Fatalf("an agent's text shows the hold's number: %v", held)
-	}
 	release := func(n int64) string { return fmt.Sprintf(`{"hold":%d}`, n) }
 	if r := g.do(t, "POST", "/v1/hub/conversations/c1/release", g.alice, release(firstHold)); r.status != 403 || r.code() != "admin_only" {
 		t.Fatalf("an owner's release: %d %s", r.status, r.body)
@@ -358,19 +367,11 @@ func TestHubMessagesOverTLS(t *testing.T) {
 	if !strings.Contains(notice.Text, "This conversation is released") || strings.Contains(notice.Text, "local:") {
 		t.Fatalf("the release's notice: %q", notice.Text)
 	}
-	// The first release again after a new hold at another bound: refused
-	// as released, and the new hold stays open with one notice of a release.
-	var reheld error
-	for i := 0; i < 8 && reheld == nil; i++ {
-		r := g.do(t, "POST", "/v1/hub/messages", g.alice, agentBody("w1", h["w1"], `"conversation":"hub:c1","to":["w2"],"subject":"more","text":"t","idempotency_key":"more-`+string(rune('a'+i))+`"`))
-		if r.status == 409 {
-			reheld = errors.New(errorText(r.body))
-		}
-	}
+	oldHold("sender per minute", "sender", "w1", 6)
 	holds = nil
 	json.Unmarshal(g.mustDo(t, "GET", "/v1/hub/holds", g.env, "", 200), &holds)
-	if reheld == nil || len(holds) != 1 || holds[0].Number == firstHold {
-		t.Fatalf("no new hold: %v %+v", reheld, holds)
+	if len(holds) != 1 || holds[0].Number == firstHold {
+		t.Fatalf("no new hold: %+v", holds)
 	}
 	secondHold := holds[0].Number
 	if r := g.do(t, "POST", "/v1/hub/conversations/c1/release", g.env, release(firstHold)); r.status != 404 || !strings.HasPrefix(errorText(r.body), alreadyReleased) {

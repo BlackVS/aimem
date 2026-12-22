@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"aimem/internal/msgstore"
+	"aimem/internal/msgstore/holdtest"
 )
 
 // conv runs one conversations command in the world's surroundings.
@@ -100,34 +102,21 @@ func TestConversationsScenarios(t *testing.T) {
 	}
 }
 
-// TestConversationsHoldScenario: a conversation held at a bound, the
-// operator's list and release, through the real local service.
+// TestConversationsHoldScenario: a hold that a service up to 0.29.0 left,
+// the operator's list and release, through the real local service.
 func TestConversationsHoldScenario(t *testing.T) {
 	w := newNamesWorld(t)
 	w.agent("arch")
 	w.agent("worker")
-	out, err := w.conv("bounds")
-	if err != nil || strings.Contains(out, "depth") || strings.Contains(out, "deep") || strings.Count(out, "\n") != 7 || !strings.Contains(out, "4 messages per minute") {
-		t.Fatalf("bounds:\n%s %v", out, err)
-	}
-	if out, err = w.conv("held"); err != nil || !strings.Contains(out, "no conversation is held") {
+	out, err := w.conv("held")
+	if err != nil || !strings.Contains(out, "no conversation is held") {
 		t.Fatalf("held, none: %q %v", out, err)
 	}
-	for i := range 4 {
-		req := map[string]any{"to": []string{"worker"}, "subject": "ping", "text": "t", "idempotency_key": fmt.Sprintf("p%d", i)}
-		if i > 0 {
-			req["conversation"] = "local:c1"
-		}
-		if code, body := w.send("arch", req); code != 200 {
-			t.Fatalf("send %d: %d %s", i, code, body)
-		}
+	if code, body := w.send("arch", map[string]any{"to": []string{"worker"}, "subject": "ping", "text": "t", "idempotency_key": "p0"}); code != 200 {
+		t.Fatalf("send: %d %s", code, body)
 	}
-	code, body := w.send("arch", map[string]any{"conversation": "local:c1", "to": []string{"worker"}, "subject": "ping", "text": "t", "idempotency_key": "p4"})
-	if code != 409 || !strings.Contains(body, "local:c1 is held: the bound pair per minute (4) was reached") {
-		t.Fatalf("the send past the bound: %d %s", code, body)
-	}
-	// no field of the agent's send releases: an unknown field is refused,
-	// from the sender that hit the bound and from the other participant
+	oldLocalHold(t, w.root, 1, "arch", "worker")
+	// no field of an agent's send releases: an unknown field is refused
 	for _, p := range [][2]string{{"arch", "worker"}, {"worker", "arch"}} {
 		for _, f := range []string{"release", "released", "unhold", "override", "force"} {
 			code, body := w.send(p[0], map[string]any{"conversation": "local:c1", "to": []string{p[1]}, "subject": "x", "text": "t", "idempotency_key": "f-" + p[0] + f, f: true})
@@ -208,14 +197,23 @@ func TestConversationsBesideAnOlderService(t *testing.T) {
 	}
 }
 
+// oldLocalHold holds local:cCONV for from's messages to to, as a service up
+// to 0.29.0 did at the rate of a pair.
+func oldLocalHold(t *testing.T, root string, conv int64, from, to string) {
+	t.Helper()
+	if err := holdtest.Write(filepath.Join(msgstore.Dir(root), "messages.db"), holdtest.Hold{Reg: "local", Conv: conv, Bound: "pair per minute", Kind: "pair",
+		Key: from + ">" + to, Limit: 4, At: time.Now(), Refused: []string{from}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // releaseHold runs `aimem conversations release` from this test process,
 // and the service answers it by who called (rule W4). Without a terminal
 // (Linux and macOS CI) or under a client, it is refused with the text for
-// a model and the hold stays; the test then ends the hold in the store, as
-// the operator's release would, so the scenario goes on. From a person's
+// a model and the hold stays; opening the store, as a start of the service
+// does, then ends it, so the scenario goes on. From a person's
 // terminal, or on Windows outside a client, it is carried out and prints
-// the hold it ended. Either way the hold is gone afterwards with refused
-// sends counted. A person's release and its refusal, each forced, are
+// the hold it ended. Either way the hold is gone afterwards. A person's release and its refusal, each forced, are
 // pinned in internal/server (TestReleaseGuardOverTheSocket).
 func releaseHold(t *testing.T, w *namesWorld, arg, wantOut string, refused int64) {
 	t.Helper()
@@ -236,10 +234,7 @@ func releaseHold(t *testing.T, w *namesWorld, arg, wantOut string, refused int64
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
-	if h, err := db.Release("local:c1", "operator"); err != nil || h.Refused != refused {
-		t.Fatalf("the operator's release: %+v %v", h, err)
-	}
+	db.Close()
 }
 
 func namesFind(t *testing.T, name string, req map[string]any) (int, string) {

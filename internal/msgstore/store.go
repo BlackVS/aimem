@@ -40,7 +40,7 @@ import (
 const timeLayout = "2006-01-02T15:04:05.000000Z"
 
 // schemaVersion is the version of messages.db this binary writes.
-const schemaVersion = 12
+const schemaVersion = 13
 
 // Dir is the directory of the store under the state root.
 func Dir(root string) string { return filepath.Join(root, "messages") }
@@ -137,10 +137,9 @@ func openStore(root, file, registry string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	// Best effort: a store that cannot be written now still opens. Such a
-	// hold then stays, as any hold does, until the next opening or the
-	// operator's release.
-	_ = s.endChainHolds()
+	// Best effort: a store that cannot be written now still opens. No send
+	// reads a hold, so one that stays stops nobody; the next opening ends it.
+	_ = s.endHolds()
 	return s, nil
 }
 
@@ -385,6 +384,11 @@ func (s *Store) migrateTx(ctx context.Context, conn *sql.Conn) error {
 	}
 	if v < 12 {
 		if err := migrate12(tx); err != nil {
+			return err
+		}
+	}
+	if v < 13 {
+		if err := migrate13(tx); err != nil {
 			return err
 		}
 	}

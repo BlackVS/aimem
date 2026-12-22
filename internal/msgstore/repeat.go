@@ -80,18 +80,16 @@ SELECT ?, ?, name, generation, ?, ? FROM claims WHERE name = ?`, convNum(m), m.S
 
 // replyDue is the condition under which a message read by recipient r is
 // still waiting for r's reply at the end of a turn: r has not replied (its
-// status is still read), the conversation is not held, and the sender is a
-// participant with an active name. It reads r (recipients), m (messages)
+// status is still read), and the sender is a participant with an active name. It reads r (recipients), m (messages)
 // and n (the sender's names row); dueAtEnd and a hub fetch asked again
 // (hubRepeat) both use it.
 const replyDue = `r.status = 'read' AND n.state = 'active'
- AND NOT EXISTS (SELECT 1 FROM holds h WHERE h.conv = m.conv AND h.released_at = '')
  AND (SELECT s.action FROM admissions s WHERE s.conv = m.conv AND s.name = m.sender ORDER BY s.id DESC LIMIT 1) = 'added'`
 
 // dueAtEnd ends the turn's marks: it gives the messages to bring back,
 // oldest first, and deletes every mark of the name. A message is brought
 // back only while this recipient has not replied (its status is still
-// read), its conversation is not held, its sender is a participant with
+// read), its sender is a participant with
 // an active name, and this recipient is a participant whose admission
 // still covers the message (the rule of waitingFor and of a reply), so
 // that a reply can be given and can reach the sender. Only the marks of

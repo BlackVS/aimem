@@ -639,23 +639,6 @@ func TestHubFetchKey(t *testing.T) {
 				}
 			},
 		},
-		"the conversation held": {
-			do: func(conv string) {
-				s.unbounded = false
-				for i := 0; i < 7; i++ {
-					s.HubSend("a", "hs-a", h["a"], hubOwner, SendRequest{Conversation: conv, To: []string{"b"}, Subject: fmt.Sprintf("burst %d", i), Text: "t", IdempotencyKey: fmt.Sprintf("burst-%s-%d", conv, i)})
-				}
-				s.unbounded = true
-				if held, err := s.Held(); err != nil || len(held) != 1 {
-					t.Fatalf("no hold: %+v, %v", held, err)
-				}
-			},
-			undo: func(conv string) {
-				if _, err := s.Release(conv, "operator"); err != nil {
-					t.Fatal(err)
-				}
-			},
-		},
 	} {
 		t.Run("the end of a turn: "+label+" since, the reminder is not brought back", func(t *testing.T) {
 			again(t)

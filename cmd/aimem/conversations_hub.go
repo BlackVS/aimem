@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"text/tabwriter"
 
 	"aimem/internal/msgstore"
@@ -35,13 +36,19 @@ administrator's. They never print a message's text.
                           with --with-history
   remove CONV NAME        take a name out; it is refused both the send and
                           the read at its next call
+  bounds                  the hub's rate bounds in force, and who set each
+                          that is not the start value
+  bound KIND WINDOW N     set a rate for every hub conversation: KIND is
+                          sender, conversation or pair, WINDOW is minute or
+                          hour, N is 1 to 10000, or default for the start
+                          value. In force from the next send
+  refused [--before ID]   the hub's record: the sends refused at a bound and
+                          the changes of a rate, newest first
   held                    the hub conversations on hold, with each hold's
-                          number, the bound that held it and the sends
-                          refused since
-  release CONV --hold N   end the hold numbered N, as held shows it; the
-                          count that held it starts again from now. Only
-                          that hold is ended: the same command again never
-                          ends a hold that came after it
+                          number. Only a hub up to 0.29.0 holds one; a later
+                          one only refuses a send that is past a bound
+  release CONV --hold N   end the hold numbered N on such a hub, as held
+                          shows it, and no other
 `
 
 // errNoHubConversations is a hub of a release without the hub's
@@ -64,13 +71,19 @@ func conversationsHub(args []string, env namesEnv) error {
 	pin := fs.String("hub-pin", "", "")
 	history := fs.Bool("with-history", false, "")
 	hold := fs.Int64("hold", 0, "")
+	before := fs.String("before", "", "")
+	if cmd == "bound" && slices.ContainsFunc(rest, func(a string) bool { return len(a) > 1 && a[0] == '-' && a[1] >= '0' && a[1] <= '9' }) {
+		// A negative number would be read as a flag, and repeated.
+		_, err := msgstore.ParseRate("")
+		return err
+	}
 	pos, err := parseNames(fs, rest)
 	if err != nil {
 		return err
 	}
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
-	args1 := map[string]int{"list": 0, "show": 1, "add": 2, "remove": 2, "held": 0, "release": 1}
+	args1 := map[string]int{"list": 0, "show": 1, "add": 2, "remove": 2, "held": 0, "release": 1, "bounds": 0, "bound": 3, "refused": 0}
 	want, known := args1[cmd]
 	if !known {
 		return fmt.Errorf("unknown conversations hub command %q (aimem conversations hub help)", cmd)
@@ -80,6 +93,21 @@ func conversationsHub(args []string, env namesEnv) error {
 	}
 	if set["hold"] && cmd != "release" {
 		return fmt.Errorf("conversations hub %s does not take --hold", cmd)
+	}
+	if set["before"] && cmd != "refused" {
+		return fmt.Errorf("conversations hub %s does not take --before", cmd)
+	}
+	var tail, query string
+	var body any
+	switch cmd {
+	case "bound":
+		if tail, body, err = rateArguments(pos); err != nil {
+			return err
+		}
+	case "refused":
+		if query, err = recordQuery(*before, set["before"]); err != nil {
+			return err
+		}
 	}
 	if len(pos) != want {
 		switch want {
@@ -92,7 +120,7 @@ func conversationsHub(args []string, env namesEnv) error {
 	}
 	var conv, name string
 	var num int64
-	if want >= 1 {
+	if want == 1 || want == 2 {
 		if num, err = msgstore.HubReg.ParseConv(pos[0]); err != nil {
 			return err
 		}
@@ -146,6 +174,9 @@ func conversationsHub(args []string, env namesEnv) error {
 		}
 		fmt.Fprintf(env.out, "removed %s from %s; its next send or read there is refused\n", msgstore.HubReg.Name(name), msgstore.HubReg.Conv(num))
 		return nil
+	case "bounds", "bound", "refused":
+		c.noRoutes = errNoHubRates
+		return c.rates(env, cmd, tail, query, body)
 	case "held":
 		return c.heldConversations(env)
 	case "release":
@@ -158,6 +189,34 @@ func conversationsHub(args []string, env namesEnv) error {
 		return nil
 	}
 	return nil
+}
+
+// errNoHubRates is a hub of a release whose rates are constants, which does
+// not list them and keeps no record.
+var errNoHubRates = errors.New("this hub's release has fixed rates, does not list them and keeps no record of refused sends: upgrade the hub")
+
+func (c *hubNamesClient) rates(env namesEnv, cmd, tail, query string, body any) error {
+	const path = "/v1/hub/bounds"
+	switch cmd {
+	case "bound":
+		var ch msgstore.RateChange
+		if err := c.hubCall(http.MethodPut, path+tail, body, http.StatusOK, &ch); err != nil {
+			return err
+		}
+		printRate(env, ch)
+		return nil
+	case "refused":
+		var out recordAnswer
+		if err := c.hubCall(http.MethodGet, path+"/record"+query, nil, http.StatusOK, &out); err != nil {
+			return err
+		}
+		return printRecord(env, out)
+	}
+	var out []msgstore.Bound
+	if err := c.hubCall(http.MethodGet, path, nil, http.StatusOK, &out); err != nil {
+		return err
+	}
+	return printBounds(env, out)
 }
 
 // hubReleaseNext is the sentence a hub release prints on what happens next

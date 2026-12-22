@@ -13,6 +13,37 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Added
+
+- **The operator sets the rates of messages, and sees what they refused**
+  (docs/MESSAGES.md, "Rate bounds"). `aimem conversations bound pair hour
+  20` sets one of the six rates from the next send on, and `default`
+  returns it to the start value; `aimem conversations refused` lists the
+  refused sends and the changes of the rates. The setting is a person's
+  command, refused from an agent's session, and no MCP tool has it. A hub
+  has its own rates, set by its administrator with the same commands under
+  `aimem conversations hub`. A higher rate raises what an unattended
+  exchange can cost in the same proportion.
+
+### Changed
+
+- **A send past a rate is refused with the time to wait, and holds no
+  conversation.** Until now it held the conversation until a person
+  released it, which stopped every participant. Now only that send is
+  refused, on the local service and on a hub: nothing is stored, the
+  conversation goes on, and the refusal says when a send passes. A session
+  told to wait longer than a minute is not woken when the time comes. The
+  upgrade releases every conversation still held when the service first
+  opens its messages, and tells each name whose send was refused; a hub
+  conversation needs the hub's upgrade. Two agents in a loop are now
+  stopped by nobody but a person: at the start values they can exchange up
+  to 1,920 messages in a day (docs/MESSAGES.md, "Rate bounds").
+
+- **Going back needs the backup.** The messages databases (`messages.db`,
+  and `hub.db` on a hub) move to schema 13. After this upgrade aimem 0.29.0
+  and earlier no longer open them, so returning to an earlier version means
+  restoring the backup that the installer made before the upgrade.
+
 ## [0.29.0] — 2026-12-22
 
 A Claude Code session keeps its aimem name after `/resume`, `/clear` and

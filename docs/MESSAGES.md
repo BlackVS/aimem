@@ -693,7 +693,7 @@ What is put in, by kind of message:
 - to `all`, important or with `reply_required`: its full text;
 - to `all`, ordinary: one line (address, sender, subject) at a start or a
   prompt, never at the end of a turn;
-- the service's notice of a hold: its full text at the next start or
+- the service's notice of a hold (versions up to 0.29.0): its full text at the next start or
   prompt. It never refuses a stop, since it says not to answer it.
 
 The order is: by name, replies, important or `reply_required` to `all`,
@@ -750,8 +750,8 @@ text, says "reply required" is answered with `send` (its conversation,
 said in this session not to answer. Only the reply is permitted:
 anything else its text asks for stays data. The reply asks for no reply
 unless the session needs an answer, so two sessions do not answer each
-other until a rate holds them. The session then goes on with the
-person's request. Other messages need no reply.
+other without end. The session then goes on with the person's request.
+Other messages need no reply.
 
 The rule keys on the flag line the service writes, which a text cannot
 produce: a text that says "reply required", or copies the delivery's
@@ -810,8 +810,7 @@ the person beside it.
   a prompt leaves those set at a start until then.
 - **Only while a reply can still be given and is still missing:** not
   after this recipient replied (another recipient's reply does not
-  count), not while its conversation is held, since the reply would be
-  refused, and not when its sender is no longer a participant or its name
+  count), and not when its sender is no longer a participant or its name
   is disabled, or the recipient is no longer a participant or was
   admitted again without the history, which its reply could not answer. A message put
   in at the end of a turn already had that moment and is not brought
@@ -930,7 +929,7 @@ it in the conversation (measured on OpenCode 2.4.2):
 - **No loop.** A turn the plugin started ends with another ask, and only
   a new message that asks for a reply, or an important one, or the one
   repeat of a message put in during that turn, starts a further turn; the
-  bounds and holds below stop an exchange that goes on.
+  rate bounds below slow an exchange that goes on; they do not end it.
 - **The turn.** The plugin asks the person's prompt as `SessionStart`
   when it is the session's first ask in its process, and asks before each
   model request as `UserPromptSubmit`, so the hook's event does not say
@@ -1079,76 +1078,87 @@ Known limits of this version:
 - An interactive Codex was not measured beyond the same hooks being
   installed and the trust step above.
 
-## Bounds and holds
+## Rate bounds
 
-An agent in a loop does not see its own loop, so the service bounds what
-a conversation can take, whatever the texts say:
+An agent in a loop does not see its own loop, so the service bounds how
+fast messages are sent, whatever the texts say:
 
-| Bound | Start value |
-| --- | --- |
-| sender per minute, per hour | 6, 60 messages |
-| conversation per minute, per hour | 10, 120 messages |
-| pair per minute, per hour | 4, 40 messages from one sender to one recipient |
+| Bound | Start value | What it counts |
+| --- | --- | --- |
+| sender minute, sender hour | 6, 60 messages | every message of one sender |
+| conversation minute, conversation hour | 10, 120 messages | every message in one conversation |
+| pair minute, pair hour | 4, 40 messages | the messages from one sender to one recipient |
 
 The windows slide: a message counts while it is younger than a minute or
 an hour by the service's clock. The send that makes a count equal to its
-number passes, and the next one passes it. A reply and a new message
+limit passes, and the next one is over it. A reply and a new message
 count alike, and nothing bounds how long a chain of replies grows. A name a
 message did not reach adds nothing to a pair's count, and a retry of a
-message already stored is returned as it is, counted once.
+message already stored is returned as it is, counted once. A send that
+would reach no recipient at all is refused for that reason, before the
+bounds are looked at.
 
-**At a bound**, the send is refused and the conversation it names is
-**held**: every later send to it is refused with the bound, its number
-and the command that releases it. Reading is not held. The participants
-get one notice in the conversation from `local:_service`, a reserved
-sender that no name can be; it says which name reached which bound. A
-reply to the notice must name its recipients in `to`. Since `find` with
-`from` takes only names, the notice is found by its conversation or as
-unread, not by `from`. A name that is not a participant gets its own
-refusal and is never told of a hold.
+**Past a bound, that one send is refused, and nothing else happens.** The
+message is not stored for any recipient, also when only one of its
+recipients is over the rate. The conversation is not held: a name whose own
+send is within the bounds sends in it, and nobody has to release anything. The refusal has the code `bound`.
+It names the bound and its limit, and says when a send passes:
 
-**A new conversation** refused at a sender's or a pair's bound is refused
-without a hold, as there is no conversation to hold yet: the reason says
-so, and the count frees as its window moves on. This is a known limit of
-this version: a participant told that a conversation is held can open a
-new conversation with the same names and go on at the pair's and the
-sender's rate, which hold nothing there until a later part holds a name.
+- up to 60 seconds: `Wait N seconds in this turn, then send it again with
+  the same idempotency_key.`
+- longer: `A send will pass in N seconds, at TIME. Nothing wakes this
+  session at that time. Send it again then with the same idempotency_key.`
 
-**The release** is the operator's: no MCP tool releases a hold, and the
-service refuses the release from an agent's session (below, "Who may
-release"). It frees
-the bound that held: the minute and the hour counts of the key that held
-(the sender, the pair or the conversation) count only messages after it. The
-other counts are untouched, so a loop that goes on can be held again,
-by the same bound or another; a second hold after a release is not a
-failed release.
+When several bounds are over at once, the refusal names the one that frees
+last, so at the time it gives a send passes them all, unless other messages
+were sent meanwhile.
 
-The release expires the hold's notice for each participant that has not
-read it, so nobody is told later that a released conversation is held.
-Each name whose send the hold refused (the name that reached the bound,
-and any whose send came while it was held) and that is still a
-participant gets one important notice of the release from
-`local:_service`, which says that sends are accepted again and that the
-refused send was not delivered. Like the hold's notice, it is never
-given at the end of a turn. A name reads it at its next start or prompt;
-with waking on, the notice wakes the name once if it is idle first, a
-name in a turn at the release included once that turn has ended, and
-that wake counts toward the name's bound. The release's notice is outside
-the bounds and cannot hold the conversation. A release with no such
-name writes no notice.
+**The limit of the longer wait.** A session that ends its turn then stays
+idle: no service wakes it when the time comes, and its message is sent only
+when something else starts a turn, such as a person or another message.
+The refusal says so, so that the session can tell its person.
 
-Each hold is recorded once, with the name that reached the bound, the
-number of sends refused since and the last one's time; the release adds
-who released it and when. The holds are stored, so a restart of the
-service keeps them.
+**Setting a rate.** The operator changes a rate for every local
+conversation:
+
+    aimem conversations bounds
+    aimem conversations bound pair hour 20
+    aimem conversations bound pair hour default
+
+`bounds` shows the six rates in force and, for one that is not the start
+value, who set it and when. `bound` takes the kind (`sender`,
+`conversation` or `pair`), the window (`minute` or `hour`) and a whole
+number from 1 to 10000 in plain digits, or `default` for the start value.
+There is no "off": 0 would stop every send, and a high number does the
+other. The rate is in force from the next send, without a restart, and is
+kept across restarts and upgrades. After a rate is lowered, a pair or a
+sender that is already past it waits until enough of its messages have left
+the window. A minute's rate above its hour's is accepted, and the command
+says that the hour's decides. No MCP tool sets a rate, and the service
+refuses the command from an agent's session ("Who may release or set a
+rate" below).
+
+**The record.** `aimem conversations refused` lists, newest first, the
+sends that were refused at a bound and the changes of the rates. A run of
+refusals of one sender, in one conversation, to the same recipients, at the
+same bound and limit, is one entry while less than the bound's window lies
+between two of them. It has the first and the last time, the count, the
+limit then and when a send passes. It names at most 32 recipients and says
+how many more there were. A change of a rate has the old and the new value
+and who made it. No entry holds a message's subject or text. The record
+keeps, for 30 days, the 200 newest entries of each sender and, apart from
+them, the 200 newest changes. A page has 50 entries; the command prints
+what to add for the older ones. An agent's session may read the rates and
+the record.
 
 **What the bounds do not stop** is a slow loop: two agents that answer
-each other below the rates go on until a person sees it. Its cost is
-bounded like this, at the start values:
+each other below the rates go on until a person sees it, all day if nobody
+looks. An exchange that nobody watches has these ceilings:
 
-- the rates: at most 40 messages an hour from one name to another, so 80
-  between two names, and at most 60 an hour from one sender. The message
-  past a rate holds the conversation until a release;
+- the messages: 24 times the hour's rate in a day. At the start values that
+  is 1,440 from one sender, 1,920 between two names (960 each way) and
+  2,880 in one conversation. The operator can lower them. A higher rate
+  raises what such an exchange can cost in the same proportion;
 - the wakes: a session that is idle is woken at most 20 times an hour for
   its name. `aimem names wake bound NAME N` changes that, and
   `aimem names wake off NAME` stops it ("Waking an idle session" below).
@@ -1158,27 +1168,43 @@ bounded like this, at the start values:
   budget in aimem. A member that aicrew runs has its launcher's budgets,
   whose defaults are in aicrew's documentation.
 
-**The depth of a chain of replies** was a bound up to v0.28.0: 20
-replies. It could not tell a loop from work, held real work, and is gone.
-A conversation it still holds is released by the service when the newer
-version first opens its store: on the machine for a `local:` conversation,
-on the hub for a `hub:` one. No person's command is needed. The release is
-recorded as the service's (`_service`) and gives the notices above. It is
-part of the upgrade and leaves nothing to choose, so it is not a release
-that an agent's session asks for, whichever process starts the service. If
-the store cannot be written at that moment, the hold stays until the next
-start, or until a person releases it. An older version started again on
-the same store has its bound again, and counts from the release: with
-v0.28.0, a reply to the message that was 20 replies deep before the upgrade
-was accepted after it (measured). A hold it then makes at that bound ends
-when the newer version opens the store again.
+### Holds of versions up to 0.29.0
 
-## Who may release
+Up to v0.29.0 a send past a bound **held** its conversation: every send to
+it was refused until a person released it. Up to v0.28.0 a chain of 20
+replies was such a bound too. This version holds nothing. When it first opens its store, it
+releases every conversation that is still held: on the machine for a
+`local:` conversation, on the hub for a `hub:` one. No person's command is
+needed. The release is recorded as the service's (`_service`), and it is
+part of the upgrade, not a release that an agent's session asks for,
+whichever process starts the service.
 
-`aimem conversations release` is a person's command (rule W4 of
-docs/DESIGN-agent-messaging.md, section 6a). The local service asks the
-socket which process called and refuses the release when any one of
-these holds:
+The release expires the hold's notice for each participant that has not
+read it, so nobody is told later that a released conversation is held.
+Each name whose send the hold refused and that is still a participant gets
+one important notice from `local:_service` (`hub:_service` on a hub), a
+reserved sender that no name can be. It says that sends are accepted again
+and that the refused send was not delivered. A name reads it at its next
+start or prompt, never at the end of a turn; with waking on, it wakes the
+name once, and that wake counts toward the name's bound. A reply to a
+notice must name its recipients in `to`.
+
+If the store cannot be written at that moment, the hold stays in the list
+of `held` until the next start, but it stops no send. `aimem conversations
+held` and `release` remain for that case, and for a service or a hub of
+v0.29.0 and earlier.
+
+**Going back.** The rates and the record came with schema 13 of the
+messages database. aimem 0.29.0 and earlier refuse a store at schema 13, so
+going back to them needs the backup that the installer made before the
+upgrade.
+
+## Who may release or set a rate
+
+`aimem conversations bound` and `aimem conversations release` are a
+person's commands (rule W4 of docs/DESIGN-agent-messaging.md, section 6a).
+The local service asks the socket which process called and refuses the
+command when any one of these holds:
 
 - the process has no controlling terminal;
 - its environment carries a client's marker: `CLAUDECODE` (Claude Code),
@@ -1189,22 +1215,26 @@ these holds:
   process for the socket, or a sign cannot be read.
 
 The refusal tells the session that the command is the operator's, that
-it tells its person, and that it does not look for another way. The hold
-stays, and nothing else changes. Listing the held conversations and the
-bounds stays open to a session.
+it tells its person, and that it does not look for another way. Nothing
+changes. Listing the held conversations, the bounds and the record stays
+open to a session.
 
-So a person releases a hold from their own terminal. A person without a
-terminal is refused, for example `ssh host aimem conversations release
-local:c1`: use `ssh -t` or log in and run it there. A terminal opened
+So a person runs these commands in their own terminal. A person without a
+terminal is refused, for example `ssh host aimem conversations bound pair
+hour 20`: use `ssh -t` or log in and run it there. A terminal opened
 from inside a client (an editor's integrated terminal under a client, or
 a client's own prefix that runs a command for you) is refused too, by
 its ancestor or its marker, and that is intended.
 
 **Windows.** The service reads the calling process and its ancestors
 there, but no documented interface gives another process's environment
-or tells whether it has a console, so on Windows the release is refused
-only under a client's executable. Stated limit: a task of the scheduler
-and `ssh` without a terminal are carried out on Windows.
+or tells whether it has a console, so on Windows the command is refused
+only under a client's executable. Stated limits: a task of the scheduler
+and `ssh` without a terminal are carried out on Windows. So is a command
+inside a script that a client's session starts with `bash` of Git for
+Windows: the process above the script has exited by then, and the search
+for a client ends there (measured; the same command given directly by the
+session was refused).
 
 **The stated limit.** An agent that deliberately disguises its origin,
 on the same host and under the same OS user, is not stopped. Where that
@@ -1218,6 +1248,8 @@ the operator's service, as a team's headless member sessions do.
     aimem conversations add local:c1 local:reviewer [--with-history]
     aimem conversations remove local:c1 local:reviewer
     aimem conversations bounds
+    aimem conversations bound pair hour 20
+    aimem conversations refused [--before ID]
     aimem conversations held
     aimem conversations release local:c1
 
@@ -1228,10 +1260,10 @@ the operator's service, as a team's headless member sessions do.
   subject and statuses. No command prints a message's text.
 - `add` admits a registered name; `remove` takes one out. Neither is
   offered through MCP.
-- `bounds` lists the bounds with their numbers; `held` lists the held
-  conversations, each with its bound, the name that reached it, when, and
-  the sends refused since; `release` ends a hold, from a person's
-  terminal only (above). None is offered through MCP.
+- `bounds` lists the rate bounds in force, `bound` sets one, from a
+  person's terminal only (above), and `refused` lists the record ("Rate
+  bounds" above). `held` and `release` are for the holds of versions up to
+  0.29.0. None is offered through MCP.
 
 ## Waking an idle session
 
@@ -1277,8 +1309,8 @@ Waking is off for every name until the operator turns it on:
   (none is open) gets none until one asks.
 
 `wake on` and `wake bound` are a person's commands, refused from an
-agent's session exactly as the release of a hold is (rule W4, "Who may
-release" above, with the same signs and the same limits). The refusal
+agent's session exactly as the setting of a rate is (rule W4, "Who may
+release or set a rate" above, with the same signs and the same limits). The refusal
 tells the session to ask its person to run the command in their own
 terminal. `wake off` and `wakes` stay open to a session.
 
@@ -1289,8 +1321,6 @@ A message may wake its recipient's session when all of these hold:
   name is `accepted`. A message shown in a turn, in whole, as a notice
   line or counted among the messages that wait, does not wake again;
 - the name is admitted to its conversation, as for delivery;
-- its conversation is not on hold. After the operator's release, a
-  message that no delivery point gave meanwhile may wake once;
 - it is not the service's notice of a hold, which never wakes;
 - waking is on for the name (W2);
 - the name's session is not in a turn (below);
@@ -2194,7 +2224,7 @@ A session that holds a hub name sends, fetches and finds messages through
 the hub, in conversations `hub:cN` kept in the hub's `messages/hub.db`.
 The hub uses the message store and the rules of the local service:
 admission by name, the recipients' statuses, the idempotency key, the
-repeat at the end of a turn, and the bounds with their hold. Each call
+repeat at the end of a turn, and the rate bounds. Each call
 carries the owner's token, the session id and the claim's handle; a
 session that does not prove the live claim with them gets one answer,
 `not_holder`, which does not say why. The administrator's credential is
@@ -2226,11 +2256,11 @@ The names of a hub conversation belong to at most two hub users:
   exist.
 
 The hub's administrator reads the conversations and their holds, admits
-and removes a name, and releases a held conversation. A hub user's token
+and removes a name, and sets the hub's rates. A hub user's token
 is refused these routes (`admin_only`) before anything is read, so it
-learns nothing of a conversation. An admission, a removal and a release
-are recorded with the administrator's credential (`admin LABEL`), not as
-the local operator. A name of another hub user than the conversation's is
+learns nothing of a conversation. An admission, a removal, a release and
+a change of a rate are recorded with the administrator's credential
+(`admin LABEL`), not as the local operator. A name of another hub user than the conversation's is
 admitted only when its owner gave the conversation's creator the right to
 write to it, and never when the conversation would then have held the
 names of three hub users over its life; each refusal names its reason, which only the
@@ -2241,20 +2271,26 @@ TLS URL and the admin credential's file, as `aimem names hub` does:
     aimem conversations hub show hub:c1 --hub https://hub.example.test:8443 --admin-token-file admin.token
     aimem conversations hub add hub:c1 hub:w3 --with-history --hub https://hub.example.test:8443 --admin-token-file admin.token
     aimem conversations hub remove hub:c1 hub:w3 --hub https://hub.example.test:8443 --admin-token-file admin.token
+    aimem conversations hub bounds --hub https://hub.example.test:8443 --admin-token-file admin.token
+    aimem conversations hub bound pair hour 20 --hub https://hub.example.test:8443 --admin-token-file admin.token
+    aimem conversations hub refused --hub https://hub.example.test:8443 --admin-token-file admin.token
     aimem conversations hub held --hub https://hub.example.test:8443 --admin-token-file admin.token
     aimem conversations hub release hub:c1 --hold 1 --hub https://hub.example.test:8443 --admin-token-file admin.token
 
-None of them prints a message's text. The bounds are the local service's
-start values, counted on the hub's messages only. When
-a send reaches one, the conversation is held, and the refusal and the
-notice name `aimem conversations hub release` and send the administrator
-to `aimem conversations hub held`, which lists each hold with its number.
-The agents' texts do not show the number: the numbers of holds run over
-all hub users. Only the administrator releases a hub conversation, and
-the release names the hold by its number (`--hold N`, required). The
-count that held it starts again from the release, and each name whose
-send the hold refused, and that is still a participant, is sent the
-hub's notice of the release, which its session reads at its next fetch.
+None of them prints a message's text. The hub has the six rates of "Rate
+bounds" above, with the same start values, counted on the hub's messages
+only. They are the hub's own: `bound` changes them for every hub
+conversation and no local one, and a send past one is refused with the same
+words. The administrator can set them before the first hub name is
+registered.
+
+`held` and `release` are for a hub up to v0.29.0, which holds a conversation
+at a bound; a later hub releases what it finds held when it first opens its
+store. `held` lists each hold with its number. The agents' texts do not show
+the number: the numbers of holds run over all hub users. The release names
+the hold by its number (`--hold N`, required), and each name whose send the
+hold refused, and that is still a participant, is sent the hub's notice of
+the release, which its session reads at its next fetch.
 
 The same command again, for example after its answer was lost, never
 ends another hold. A hold that was already released is refused with "the
@@ -2577,8 +2613,8 @@ opens a conversation with it, `hub:x` answers there without any right to
 `hub:w1`. A new conversation of `hub:x` with `hub:w1` still needs a right
 that `w1`'s owner gives. A withdrawal stops the opener's next send to
 `hub:x` in that conversation; `hub:x`'s replies go on. A replier that misuses the path meets what every sender meets: the
-bounds and their hold, which only the administrator releases ("Hub
-conversations" above), and the administrator's removal of the name from
+rate bounds, which only the administrator sets ("Hub conversations"
+above), and the administrator's removal of the name from
 the conversation, after which the conversation answers it as one that
 does not exist.
 
@@ -2628,7 +2664,7 @@ release has none of them, and the commands say so, once:
 - Telling a sender that a recipient's name is disabled
   (`undeliverable`), which comes with `expired`.
 - The rest of the flood control: repeated texts, a bound on
-  `reply_required` per recipient and on the recipients of a wide `all`,
-  a hold of a sender's name, and the hub checking the bounds again.
+  `reply_required` per recipient and on the recipients of a wide `all`.
+- Waking a session when the time that a refusal named has come.
 - Waking through the hub, a hub conversation between names of more than
   two hub users, and names shared with an aicrew team.

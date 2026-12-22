@@ -8,6 +8,7 @@ package main
 // never a message's text.
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -35,14 +36,19 @@ operator's. They never print a message's text.
                           message, or from the first with --with-history
   remove CONV NAME        take a name out; it is refused both the send and
                           the read at its next call
-  bounds                  the flood control's bounds: the messages per minute
+  bounds                  the rate bounds in force: the messages per minute
                           and per hour of a sender, a conversation and a
-                          pair
-  held                    the conversations on hold, with the bound that
-                          held each and the sends refused since
-  release CONV            end a conversation's hold; the count that held
-                          it starts again from now. A loop that goes on can
-                          be held again, at the same or another bound
+                          pair, and who set each that is not the start value
+  bound KIND WINDOW N     set a rate for every local conversation: KIND is
+                          sender, conversation or pair, WINDOW is minute or
+                          hour, N is 1 to 10000, or default for the start
+                          value. In force from the next send
+  refused [--before ID]   the record: the sends refused at a bound and the
+                          changes of a rate, newest first
+  held                    the conversations on hold. Only a service up to
+                          0.29.0 holds one; a later one only refuses a send
+                          that is past a bound, with the time to wait
+  release CONV            end a conversation's hold on such a service
   hub <command>           a hub's conversations over TLS: the hub
                           administrator's (aimem conversations hub help)
 `
@@ -71,6 +77,10 @@ func runConversations(args []string, env namesEnv) error {
 		return conversationsRemove(rest, env)
 	case "bounds":
 		return conversationsBounds(rest, env)
+	case "bound":
+		return conversationsBound(rest, env)
+	case "refused":
+		return conversationsRefused(rest, env)
 	case "held":
 		return conversationsHeld(rest, env)
 	case "release":
@@ -260,8 +270,12 @@ func conversationsBounds(args []string, env namesEnv) error {
 	if err := namesDo(env, http.MethodGet, "/v1/bounds", nil, &out); err != nil {
 		return err
 	}
+	return printBounds(env, out)
+}
+
+func printBounds(env namesEnv, out []msgstore.Bound) error {
 	tw := tabwriter.NewWriter(env.out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "BOUND\tLIMIT")
+	fmt.Fprintln(tw, "BOUND\tLIMIT\tSET")
 	for _, b := range out {
 		// Only a service up to 0.28.0 has a bound without a window: the
 		// depth of a chain of replies.
@@ -269,9 +283,163 @@ func conversationsBounds(args []string, env namesEnv) error {
 		if b.Per != "" {
 			limit = fmt.Sprintf("%d messages per %s", b.Limit, b.Per)
 		}
-		fmt.Fprintf(tw, "%s\t%s\n", b.Name, limit)
+		// A service up to 0.29.0 says nothing of a start value.
+		set := "start value"
+		if b.SetAt != "" {
+			set = fmt.Sprintf("%s by %s; start value %d", b.SetAt, b.SetBy, b.Start)
+		} else if b.Start == 0 {
+			set = "fixed in this version"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", b.Name, limit, set)
 	}
 	return tw.Flush()
+}
+
+// errFixedRates and errNoRecord are a service of a release whose rates are
+// constants and which keeps no record.
+var (
+	errFixedRates = errors.New("the rates of the running local service are fixed: upgrade it and restart `aimem serve`, then set them")
+	errNoRecord   = errors.New("the running local service keeps no record of refused sends: upgrade it and restart `aimem serve`")
+)
+
+// boundsDo is namesDo with old as the answer of a service that does not
+// know the route.
+func boundsDo(env namesEnv, method, path string, body, v any, old error) error {
+	return namesDo(namesEnv{call: func(method, path string, body any) (int, []byte, error) {
+		code, data, err := env.call(method, path, body)
+		var e struct {
+			Error string `json:"error"`
+		}
+		if err == nil && code == http.StatusNotFound && (json.Unmarshal(data, &e) != nil || e.Error == "") {
+			err = old
+		}
+		return code, data, err
+	}}, method, path, body, v)
+}
+
+// rateArguments checks KIND WINDOW N and gives the route's tail and body.
+// It reads no flags first, so a negative number is refused with the range.
+func rateArguments(args []string) (tail string, body any, err error) {
+	if len(args) != 3 {
+		return "", nil, errors.New("give KIND WINDOW N, such as: pair hour 20; or default in place of N for the start value")
+	}
+	b, err := msgstore.ParseBound(args[0], args[1])
+	if err != nil {
+		return "", nil, err
+	}
+	n, err := msgstore.ParseRate(args[2])
+	if err != nil {
+		return "", nil, err
+	}
+	body = map[string]int{"limit": n}
+	if n == 0 {
+		body = map[string]string{"limit": msgstore.RateDefault}
+	}
+	return "/" + b.Kind + "/" + b.Per, body, nil
+}
+
+func conversationsBound(args []string, env namesEnv) error {
+	tail, body, err := rateArguments(args)
+	if err != nil {
+		return err
+	}
+	var c msgstore.RateChange
+	if err := boundsDo(env, http.MethodPut, "/v1/bounds"+tail, body, &c, errFixedRates); err != nil {
+		return err
+	}
+	printRate(env, c)
+	return nil
+}
+
+func printRate(env namesEnv, c msgstore.RateChange) {
+	start := fmt.Sprintf("the start value is %d", c.Start)
+	if c.SetAt == "" {
+		start = "the start value"
+	}
+	fmt.Fprintf(env.out, "%s: %d messages per %s (%s), was %d. In force from the next send.\n", c.Name, c.Limit, c.Per, start, c.Was)
+	if c.Decides != "" {
+		fmt.Fprintf(env.out, "The minute's rate is above the hour's, so %s decides.\n", c.Decides)
+	}
+}
+
+// recordAnswer is a page of the record, a local service's or a hub's.
+type recordAnswer struct {
+	Entries []msgstore.BoundEntry `json:"entries"`
+	Next    int64                 `json:"next_cursor"`
+}
+
+// recordQuery is the query of --before, "" for the newest page.
+func recordQuery(before string, given bool) (string, error) {
+	if !given {
+		return "", nil
+	}
+	n, ok := msgstore.PositiveNumber(before)
+	if !ok {
+		return "", errors.New("--before takes the ID that this command gave for the older entries")
+	}
+	return fmt.Sprintf("?limit=50&before=%d", n), nil
+}
+
+func conversationsRefused(args []string, env namesEnv) error {
+	fs := flag.NewFlagSet("refused", flag.ContinueOnError)
+	before := fs.String("before", "", "")
+	pos, err := parseNames(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 0 {
+		return errors.New("refused takes no arguments but --before ID")
+	}
+	given := false
+	fs.Visit(func(*flag.Flag) { given = true })
+	q, err := recordQuery(*before, given)
+	if err != nil {
+		return err
+	}
+	var out recordAnswer
+	if err := boundsDo(env, http.MethodGet, "/v1/bounds/record"+q, nil, &out, errNoRecord); err != nil {
+		return err
+	}
+	return printRecord(env, out)
+}
+
+func printRecord(env namesEnv, out recordAnswer) error {
+	if len(out.Entries) == 0 {
+		fmt.Fprintln(env.out, "no send was refused at a bound and no rate was changed in the last 30 days")
+		return nil
+	}
+	tw := tabwriter.NewWriter(env.out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tFIRST\tLAST\tBOUND\tBY\tWHAT")
+	for _, e := range out.Entries {
+		what := ""
+		if e.Kind == "rate" {
+			mark := func(n int, start bool) string {
+				if start {
+					return fmt.Sprintf("%d (start value)", n)
+				}
+				return fmt.Sprint(n)
+			}
+			what = "rate set to " + mark(e.Limit, e.LimitStart) + ", was " + mark(e.Was, e.WasStart)
+		} else {
+			conv := e.Conversation
+			if conv == "" {
+				conv = "a new conversation"
+			}
+			to := strings.Join(e.To, ", ")
+			if e.Reached > len(e.To) {
+				to += fmt.Sprintf(" and %d more", e.Reached-len(e.To))
+			}
+			what = fmt.Sprintf("refused %d at the limit %d, in %s to %s; free at %s", e.Count, e.Limit, conv, to, e.FreeAt)
+		}
+		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n", e.ID, e.First, e.Last, e.Bound, e.By, what)
+	}
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	if out.Next > 0 {
+		fmt.Fprintf(env.out, "older entries: run this command again with --before %d\n", out.Next)
+	}
+	return nil
 }
 
 func conversationsHeld(args []string, env namesEnv) error {

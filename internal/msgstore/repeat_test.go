@@ -1,7 +1,6 @@
 package msgstore
 
 import (
-	"database/sql"
 	"fmt"
 	"strings"
 	"testing"
@@ -183,27 +182,16 @@ func TestRepeatRow6LineSaysReplyRequired(t *testing.T) {
 	}
 }
 
-// Row 7: while its conversation is held a message is not brought back,
-// since its reply would be refused; its mark goes with the turn, so it
-// does not come back after the release either.
-func TestRepeatRow7HeldIsNotBroughtBack(t *testing.T) {
+// Row 7: a hold that an earlier version left stops nothing: the message is
+// brought back at the end of the turn, since its reply is accepted.
+func TestRepeatRow7AnOldHoldStopsNothing(t *testing.T) {
 	s := world(t, "a", "b")
 	m := ask(t, s, "a", "b", "q")
 	deliver(t, s, "b", PointPrompt)
-	if err := s.write(func(tx *sql.Tx) error {
-		return s.hold(tx, s.now(), convNum(m), boundNamed("pair per hour"), "a>b", "a")
-	}); err != nil {
-		t.Fatal(err)
+	oldHold(t, s, convNum(m), boundNamed("pair per hour"), "a>b", "a")
+	if d := deliver(t, s, "b", PointStop); len(d.Repeated) != 1 || !d.Refuse {
+		t.Fatalf("beside an old hold: %+v", d)
 	}
-	d := deliver(t, s, "b", PointStop) // only the hold's notice, which refuses no stop
-	if len(d.Repeated) != 0 || d.Refuse {
-		t.Fatalf("held: %+v", d)
-	}
-	if _, err := s.Release(m.Conversation, "operator"); err != nil {
-		t.Fatal(err)
-	}
-	deliver(t, s, "b", PointPrompt)
-	nothingAtEnd(t, s, "b")
 }
 
 // Row 8: a message whose sender is no longer a participant, or no longer

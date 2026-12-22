@@ -305,7 +305,7 @@ ON CONFLICT(conv, seq, name) DO UPDATE SET at = excluded.at, wake = excluded.wak
 
 // mayWake is every message that may wake the name now, oldest first: by
 // the admission rule of waitingFor, not yet given at a delivery point, not
-// in a held conversation, not the service's notice of a hold (a release
+// the service's notice of a hold (a release
 // expires it, but one that a release of 0.18.0 or earlier left unread is
 // still accepted), and with no final record (woke, or over the bound) for
 // the name yet.
@@ -316,7 +316,6 @@ JOIN admissions a ON a.conv = m.conv AND a.name = r.name
  AND a.id = (SELECT MAX(id) FROM admissions b WHERE b.conv = a.conv AND b.name = a.name)
 WHERE r.name = ? AND r.status = 'accepted' AND a.action = 'added' AND m.seq >= a.from_seq
  AND (m.reply_required = 1 OR m.important = 1)
- AND NOT EXISTS (SELECT 1 FROM holds h WHERE h.conv = m.conv AND h.released_at = '')
  AND NOT (m.sender = ? AND m.retry_key LIKE 'hold-%')
  AND NOT EXISTS (SELECT 1 FROM wakes w WHERE w.conv = m.conv AND w.seq = m.seq AND w.name = r.name AND w.reason IN ('woke','over'))
 ORDER BY m.at, m.conv, m.seq`, name, ServiceSender)

@@ -185,29 +185,15 @@ func TestWakeBound(t *testing.T) {
 	}
 }
 
-// TestWakeHold: a held conversation wakes nobody and records nothing;
-// after the release a message not given meanwhile wakes once.
-func TestWakeHold(t *testing.T) {
+// TestWakeBesideAnOldHold: a hold that an earlier version left keeps no
+// message from waking.
+func TestWakeBesideAnOldHold(t *testing.T) {
 	s, _ := bounded(t, "a", "b")
 	wakeOn(t, s, "b", 0)
 	m := ask(t, s, "a", "b", "q0")
-	conv := ConversationAddress(convNum(m))
-	var err error
-	for i := 1; err == nil && i < 20; i++ {
-		_, err = trySend(s, "a", SendRequest{Conversation: conv, To: []string{"b"}, Subject: "q" + string(rune('0'+i)), Text: "t", ReplyRequired: true})
-	}
-	mustRefuse(t, err, "on_hold")
-	if a := woken(t, s, "b"); a != WakeNothing || len(records(t, s, "b")) != 0 {
-		t.Fatalf("held: %v %v", a, records(t, s, "b"))
-	}
-	if _, err := s.Release(conv, "op"); err != nil {
-		t.Fatal(err)
-	}
+	oldHold(t, s, convNum(m), boundNamed("pair per minute"), "a>b", "a")
 	if a := woken(t, s, "b"); a != WakeYes {
-		t.Fatalf("after the release: %v", a)
-	}
-	if a := woken(t, s, "b"); a != WakeNothing {
-		t.Fatalf("a second time: %v", a)
+		t.Fatalf("beside an old hold: %v", a)
 	}
 }
 
