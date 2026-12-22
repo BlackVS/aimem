@@ -2023,9 +2023,13 @@ binding names it. A configured hub whose name cannot be part of a path (one
 `aimem hub add` would refuse, or a name Windows takes for a device, such
 as `con`) has no default, and `key` then asks for `--key-file`.
 
-`show` prints the name's state first, then the 50 newest events of its
-history, the newest one first. When older ones are left, its last line
-gives the ID that shows them, and each further page gives the next one:
+`show` prints the name's state first, then the newest events of its
+history, the newest one first: 50 at most, and fewer where long events
+fill the hub's page before. When older ones are left, its last line
+gives the ID that shows them, and each further page gives the next one.
+An event is one line: a line break or another control character in it,
+such as in the label of an administrator's token, is printed as an
+escape (`\n`).
 
     older events: run this command again with --before 1234
 

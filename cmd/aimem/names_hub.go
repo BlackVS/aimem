@@ -639,7 +639,24 @@ func (c *hubNamesClient) showJSON(env namesEnv, name string) error {
 // errHubPage stops a command whose next page would not go on.
 var errHubPage = errors.New("the hub's page does not advance: its answer cannot be read to the end")
 
-// hubShowEvents is how many events of a history show prints.
+// oneLine is s with each line break and control character written as an
+// escape. The label of an administrator's token is any text, and a history
+// names it, so without this an event could print a line of its own.
+func oneLine(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r == '\t' || msgstore.IsLineBreak(r) {
+			q := strconv.QuoteRuneToASCII(r)
+			b.WriteString(q[1 : len(q)-1])
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// hubShowEvents is the most events of a history show prints: a page of
+// long ones ends earlier.
 const hubShowEvents = 50
 
 // show prints the name's state, then the newest events of its history, or
@@ -677,7 +694,7 @@ func (c *hubNamesClient) show(env namesEnv, name string, before int64) error {
 		if e.Detail != "" {
 			line += "  " + e.Detail
 		}
-		fmt.Fprintln(env.out, line)
+		fmt.Fprintln(env.out, oneLine(line))
 	}
 	if next > 0 {
 		fmt.Fprintf(env.out, "older events: run this command again with --before %d\n", next)

@@ -121,6 +121,54 @@ func TestNamesHubShowPages(t *testing.T) {
 	}
 }
 
+// TestNamesHubShowLongEvents: a page that ends at its bytes prints its
+// events and the line for the older ones; the pages give every event once,
+// and the one that reaches the oldest has no such line.
+func TestNamesHubShowLongEvents(t *testing.T) {
+	g := registeredRig(t, nil)
+	g.history(t, 50, strings.Repeat("p", 11_000))
+	first, older := g.shown(t, g.ownerOK(t, "show", "w1"))
+	if len(first) == 0 || len(first) >= 50 || older == "" {
+		t.Fatalf("the first page shows %d events, older %q", len(first), older)
+	}
+	rest, older := g.shown(t, g.ownerOK(t, "show", "w1", "--before", older))
+	if older != "" || !slices.Equal(append(first, rest...), numbersDown(50, 1)) {
+		t.Fatalf("the pages show %d and %d events, older %q", len(first), len(rest), older)
+	}
+}
+
+// TestNamesHubShowOneLinePerEvent: an administrator token's label is any
+// text and stands in the actor. Whatever line break or control character
+// the actor or the detail holds, the event is one line, and the state's
+// key: line stays the only one.
+func TestNamesHubShowOneLinePerEvent(t *testing.T) {
+	g := registeredRig(t, nil)
+	breaks := map[string]string{"\n": `\n`, "\r": `\r`, "\r\n": `\r\n`, "\v": `\v`, "\f": `\f`, "\x1c": `\x1c`, "\x1d": `\x1d`, "\x1e": `\x1e`,
+		"\u0085": `\u0085`, "\u2028": `\u2028`, "\u2029": `\u2029`, "\t": `\t`, "\x00": `\x00`, "\x1b": `\x1b`, "\x7f": `\x7f`}
+	for raw, shown := range breaks {
+		g.hubSQL(t, `DELETE FROM name_events`)
+		g.hubSQL(t, `INSERT INTO name_events(name, at, actor, action, detail) VALUES('w1', '2026-12-22T00:00:00Z', ?, 'disabled', ?)`,
+			"admin é"+raw+"key: a", "d"+raw+"  key: b")
+		_, history, _ := strings.Cut(g.ownerOK(t, "show", "w1"), "history:\n")
+		if want := "  2026-12-22T00:00:00Z  disabled  admin é" + shown + "key: a  d" + shown + "  key: b\n"; history != want {
+			t.Errorf("%q: %q, want %q", raw, history, want)
+		}
+	}
+	// The same through the hub's own record of a label.
+	hub, err := msgstore.OpenHub(g.reg.Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+	if _, err := hub.HubSetState("w1", "disabled", msgstore.HubActor{Admin: true, Label: "ops\nkey: none"}); err != nil {
+		t.Fatal(err)
+	}
+	out := g.ownerOK(t, "show", "w1")
+	if n := len(regexp.MustCompile(`(?m)^\s*key:`).FindAllString(out, -1)); n != 1 || !strings.Contains(out, `  admin ops\nkey: none`+"\n") {
+		t.Fatalf("%d key: lines:\n%s", n, out)
+	}
+}
+
 // moreNames registers n names beside w1 with a long role.
 func (g *hubNamesRig) moreNames(t *testing.T, n int) {
 	t.Helper()

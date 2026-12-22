@@ -40,9 +40,10 @@ currently 29); a binary refuses a database newer than it understands.
   names is read whole.** `aimem names hub show` and `aimem names hub
   list` failed once the hub's answer passed 1 MiB, which a name reaches
   after about 2,200 sessions. The hub now gives both in pages. `show`
-  prints the state, then the 50 newest events, newest first (all of
-  them, oldest first, before), and its new `--before ID` shows older
-  ones. Upgrade the hub and the machine that runs the command: an
+  prints the state, then at most the 50 newest events, newest first (all
+  of them, oldest first, before), and its new `--before ID` shows older
+  ones. An event is one line: a line break in it is printed as `\n`.
+  Upgrade the hub and the machine that runs the command: an
   earlier aimem still gets answers up to 1 MiB whole, and above that a
   refusal that says to upgrade it (docs/MESSAGES.md, "Hub names").
 
