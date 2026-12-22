@@ -560,30 +560,45 @@ func TestARefusedHubIsNamedInTheRunsLine(t *testing.T) {
 func TestASilentHubIsBoundedByTheRunAndALaterRunDelivers(t *testing.T) {
 	defer func(d time.Duration) { PushTimeout = d }(PushTimeout)
 	PushTimeout = 0
-	release := make(chan struct{})
-	var asked atomic.Int32
-	silent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		asked.Add(1)
-		<-release
-	}))
-	defer silent.Close()
-	defer close(release)
-	root, p := hubRoot(t, silent.URL)
 	proj := t.TempDir()
 	os.MkdirAll(filepath.Join(proj, "docs"), 0o700)
 	os.WriteFile(filepath.Join(proj, ".aimem.json"), []byte(`{"project":"proj-b"}`), 0o600)
 	os.WriteFile(filepath.Join(proj, "docs", "SESSION-STATE.md"), []byte("# state\n"), 0o600)
-	p.ProjectDir = proj
 
-	// A run whose time ended before it asked the hub shows nothing: the
-	// next one gets twice the time, in a state root of its own.
-	for budget := 1500 * time.Millisecond; ; budget *= 2 {
-		NewClient(root).WithDeadline(time.Now().Add(budget)).Submit(p)
-		if asked.Load() > 0 {
-			break
-		}
+	// attempt is one run against a silent hub, with a hub, a count of its
+	// requests and a state root of its own, so what it shows is its own.
+	// The checkpoint goes first and, sent, takes all the time there is: a
+	// document request means that the checkpoint was not sent.
+	attempt := func(budget time.Duration) (root string, p *Payload, asked bool) {
+		release := make(chan struct{})
+		var checkpoints, others atomic.Int32
+		silent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/events" {
+				checkpoints.Add(1)
+			} else {
+				others.Add(1)
+			}
+			<-release
+		}))
+		defer silent.Close()
+		defer close(release)
 		root, p = hubRoot(t, silent.URL)
 		p.ProjectDir = proj
+		deadline := time.Now().Add(budget)
+		NewClient(root).WithDeadline(deadline).Submit(p)
+		asked = checkpoints.Load() > 0
+		if others.Load() > 0 || !asked && time.Until(deadline) >= hubRequestMin {
+			t.Fatal("the run had time for a hub request and did not send its checkpoint")
+		}
+		return root, p, asked
+	}
+	// A run whose time ended before it sent the checkpoint shows nothing:
+	// the next one gets twice the time.
+	budget := 1500 * time.Millisecond
+	root, p, asked := attempt(budget)
+	for !asked {
+		budget *= 2
+		root, p, asked = attempt(budget)
 	}
 	if b, _ := os.ReadFile(filepath.Join(root, "spool", "hub.jsonl")); !bytes.Contains(b, []byte(`"codex:s1:t1"`)) {
 		t.Fatalf("the checkpoint is not queued for the hub: %q", b)

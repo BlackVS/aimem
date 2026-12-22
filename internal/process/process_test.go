@@ -384,8 +384,9 @@ func TestRunBoundedReturnsDespiteHeldPipes(t *testing.T) {
 		// Record the pid, which is also the test's signal that the pipes
 		// are held, so that the test can end this process afterwards: it
 		// would otherwise outlive the package and hold the test binary.
-		// Without it the test would wait for a signal that never comes.
-		if err := os.WriteFile(os.Getenv("PROCESS_TEST_PIDFILE"), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		// Without it the test would wait for a signal that never comes. The
+		// newline ends the pid: readPid takes no pid without it.
+		if err := os.WriteFile(os.Getenv("PROCESS_TEST_PIDFILE"), []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(4)
 		}
@@ -393,12 +394,15 @@ func TestRunBoundedReturnsDespiteHeldPipes(t *testing.T) {
 		os.Exit(0)
 	}
 	pidfile := filepath.Join(t.TempDir(), "grandchild.pid")
+	// readPid is the pid of a whole file, or 0: a write cut short may leave
+	// the start of the number, which names another process.
 	readPid := func() int {
-		b, err := os.ReadFile(pidfile)
-		if err != nil {
+		b, _ := os.ReadFile(pidfile)
+		s, whole := strings.CutSuffix(string(b), "\n")
+		if !whole {
 			return 0
 		}
-		pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+		pid, _ := strconv.Atoi(s)
 		return pid
 	}
 	t.Cleanup(func() {
