@@ -17,16 +17,6 @@ func recipStatus(t *testing.T, s *Store, m Message, name string) string {
 	return st
 }
 
-// msgDepth is a message's depth in its chain, read from the store.
-func msgDepth(t *testing.T, s *Store, m Message) int {
-	t.Helper()
-	var d int
-	if err := s.db.QueryRow(`SELECT depth FROM messages WHERE conv = ? AND seq = ?`, convNum(m), m.Seq).Scan(&d); err != nil {
-		t.Fatal(err)
-	}
-	return d
-}
-
 // wakeCount is the name's wakes that count toward W3 in the last hour.
 func wakeCount(t *testing.T, s *Store, name string) int {
 	t.Helper()
@@ -220,7 +210,7 @@ func TestReleaseNoticeToTheRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	rel := serviceNotices(t, s, "conversation released")
-	if len(rel) != 1 || !strings.Contains(rel[0].Text, "Your send to it was refused while it was held") || !rel[0].Important || msgDepth(t, s, rel[0]) != 0 {
+	if len(rel) != 1 || !strings.Contains(rel[0].Text, "Your send to it was refused while it was held") || !rel[0].Important {
 		t.Fatalf("release notices: %+v", rel)
 	}
 	var to []string

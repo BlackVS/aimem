@@ -1,10 +1,11 @@
 package msgstore
 
 // The flood control of the local service (docs/DESIGN-agent-messaging.md,
-// section 6): bounds on the rate of accepted messages and on the depth of a
-// chain of replies, a conversation held when a send would pass one, and the
-// operator's release. An agent in a loop does not see its own loop, so the
-// bounds are the service's, and no tool an agent has releases a hold.
+// section 6): bounds on the rate of accepted messages, a conversation held
+// when a send would pass one, and the operator's release. An agent in a loop
+// does not see its own loop, so the bounds are the service's, and no tool an
+// agent has releases a hold. The depth of a chain of replies was a bound
+// until 2026-12-22; it held real work and is gone (endChainHolds).
 
 import (
 	"database/sql"
@@ -46,7 +47,7 @@ func ClockForTests(clock func() time.Time) (restore func()) {
 	return func() { testClock.Store(nil) }
 }
 
-// Bound is one bound of the flood control: what it counts (Kind: chain,
+// Bound is one bound of the flood control: what it counts (Kind:
 // sender, pair or conversation), over which window, and its number.
 type Bound struct {
 	Name   string        `json:"name"`
@@ -57,11 +58,9 @@ type Bound struct {
 }
 
 // Bounds are the start values, cautious as the design asks; tuning them
-// from real use comes later. A reply whose depth would pass the chain's
-// bound is refused, and so is the message that would make a count pass
-// its number within the window: the message that makes it equal passes.
+// from real use comes later. The message that would make a count pass its
+// number within the window is refused: the one that makes it equal passes.
 var Bounds = []Bound{
-	{Name: "chain depth", Kind: "chain", Limit: 20},
 	{Name: "sender per minute", Kind: "sender", Window: time.Minute, Limit: 6, Per: "minute"},
 	{Name: "sender per hour", Kind: "sender", Window: time.Hour, Limit: 60, Per: "hour"},
 	{Name: "conversation per minute", Kind: "conversation", Window: time.Minute, Limit: 10, Per: "minute"},
@@ -100,35 +99,6 @@ func openHold(q querier, conv int64) (id int64, bound string, limit int, err err
 	return id, bound, limit, err
 }
 
-// releasedSeq is the last seq of the conversation at its last release: a
-// reply counts its depth from the messages after it.
-func releasedSeq(q querier, conv int64) (int64, error) {
-	var seq sql.NullInt64
-	err := q.QueryRow(`SELECT MAX(released_seq) FROM holds WHERE conv = ? AND released_at != ''`, conv).Scan(&seq)
-	return seq.Int64, err
-}
-
-// replyDepth is the depth a reply to parent gets: the parent's own depth
-// plus one when the parent came after the last release, else one. It reads
-// the parent's stored depth and never walks the chain.
-func replyDepth(q querier, conv, parent int64) (int, error) {
-	if parent == 0 {
-		return 0, nil
-	}
-	var depth int
-	if err := q.QueryRow(`SELECT depth FROM messages WHERE conv = ? AND seq = ?`, conv, parent).Scan(&depth); err != nil {
-		return 0, err
-	}
-	rel, err := releasedSeq(q, conv)
-	if err != nil {
-		return 0, err
-	}
-	if parent <= rel {
-		depth = 0
-	}
-	return depth + 1, nil
-}
-
 // countFrom gives the two ends a count of a key reads from: the window's
 // start, and the time of the release that freed the key, if any.
 //
@@ -150,7 +120,7 @@ func countFrom(q querier, now time.Time, kind, key string, window time.Duration)
 // passed is the first bound the send would pass, with the key it counts;
 // "" when it passes none. conv is 0 for a new conversation, recipients the
 // names the message reaches, now the send's one reading of the clock.
-func (s *Store) passed(q querier, now string, from string, conv int64, depth int, recipients []string) (b Bound, key string, err error) {
+func (s *Store) passed(q querier, now string, from string, conv int64, recipients []string) (b Bound, key string, err error) {
 	if s.unbounded {
 		return Bound{}, "", nil
 	}
@@ -161,11 +131,6 @@ func (s *Store) passed(q querier, now string, from string, conv int64, depth int
 	for _, b := range Bounds {
 		var keys []string
 		switch b.Kind {
-		case "chain":
-			if depth > b.Limit {
-				return b, strconv.FormatInt(conv, 10), nil
-			}
-			continue
 		case "sender":
 			keys = []string{from}
 		case "conversation":
@@ -228,8 +193,8 @@ VALUES(?,?,?,?,?,?,?,1,?,'','',0)`, conv, b.Name, b.Kind, key, b.Limit, from, no
 	}
 	text := fmt.Sprintf("This conversation is held: %s reached the bound %s (%d). Every send to it is refused until %s. Reading is not held. Do not answer this notice.",
 		s.reg.Name(from), b.Name, b.Limit, s.reg.releaseHint(conv))
-	if _, err := tx.Exec(`INSERT INTO messages(conv, seq, id, sender, to_all, subject, body, reply_to, important, reply_required, reply_by, refs, retry_key, content_digest, at, depth)
-VALUES(?,?,?,?,1,?,?,0,1,0,'','[]',?,'',?,0)`, conv, seq, uuidv7.New(), ServiceSender, "conversation held", text, holdNoticeKey(id), now); err != nil {
+	if _, err := tx.Exec(`INSERT INTO messages(conv, seq, id, sender, to_all, subject, body, reply_to, important, reply_required, reply_by, refs, retry_key, content_digest, at)
+VALUES(?,?,?,?,1,?,?,0,1,0,'','[]',?,'',?)`, conv, seq, uuidv7.New(), ServiceSender, "conversation held", text, holdNoticeKey(id), now); err != nil {
 		return err
 	}
 	names, err := participants(tx, conv)
@@ -260,9 +225,8 @@ func (s *Store) countRefused(tx *sql.Tx, id int64, from string) error {
 }
 
 // Release ends a conversation's hold. It is the operator's: no tool an
-// agent has calls it. The depth of the next reply counts from here, and
-// when the hold came from a rate bound, the minute and the hour counts of
-// the key that held start from here too; no other count is touched. The
+// agent has calls it. The minute and the hour counts of the key that held
+// start from here; no other count is touched. The
 // hold's notice is no longer true, so where it was not read it expires;
 // each name whose send the hold refused, and that is still a participant,
 // gets the notice of the release.
@@ -303,31 +267,85 @@ func (s *Store) release(addr, actor string, number int64) (Hold, error) {
 		if id == 0 {
 			return refuse("not_found", "%s is not held", s.reg.Conv(num))
 		}
-		var kind, key string
-		if err := tx.QueryRow(`SELECT kind, key FROM holds WHERE id = ?`, id).Scan(&kind, &key); err != nil {
-			return err
-		}
-		now := s.now()
-		if _, err := tx.Exec(`UPDATE holds SET released_at = ?, released_by = ?, released_seq = (SELECT next_seq - 1 FROM conversations WHERE num = ?) WHERE id = ?`, now, actor, num, id); err != nil {
-			return err
-		}
-		if kind != "chain" {
-			if _, err := tx.Exec(`INSERT INTO count_starts(kind, key, at) VALUES(?,?,?) ON CONFLICT(kind, key) DO UPDATE SET at = excluded.at`, kind, key, now); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec(`UPDATE recipients SET status = 'expired', reason = ?, updated_at = ?
-WHERE conv = ? AND seq = (SELECT seq FROM messages WHERE conv = ? AND sender = ? AND retry_key = ?) AND status IN ('accepted','delivered','noticed')`,
-			"the hold was released", now, num, num, ServiceSender, holdNoticeKey(id)); err != nil {
-			return err
-		}
-		if err := releaseNotice(tx, now, num, id); err != nil {
+		if err := endHold(tx, s.now(), num, id, actor); err != nil {
 			return err
 		}
 		out, err = scanHold(s.reg, tx.QueryRow(`SELECT `+holdColumns+` FROM holds WHERE id = ?`, id))
 		return err
 	})
 	return out, err
+}
+
+// endHold ends the open hold id of conv, recorded as actor's.
+func endHold(tx *sql.Tx, now string, conv, id int64, actor string) error {
+	var kind, key string
+	if err := tx.QueryRow(`SELECT kind, key FROM holds WHERE id = ?`, id).Scan(&kind, &key); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE holds SET released_at = ?, released_by = ?, released_seq = (SELECT next_seq - 1 FROM conversations WHERE num = ?) WHERE id = ?`, now, actor, conv, id); err != nil {
+		return err
+	}
+	if kind != "chain" {
+		if _, err := tx.Exec(`INSERT INTO count_starts(kind, key, at) VALUES(?,?,?) ON CONFLICT(kind, key) DO UPDATE SET at = excluded.at`, kind, key, now); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE recipients SET status = 'expired', reason = ?, updated_at = ?
+WHERE conv = ? AND seq = (SELECT seq FROM messages WHERE conv = ? AND sender = ? AND retry_key = ?) AND status IN ('accepted','delivered','noticed')`,
+		"the hold was released", now, conv, conv, ServiceSender, holdNoticeKey(id)); err != nil {
+		return err
+	}
+	return releaseNotice(tx, now, conv, id)
+}
+
+// endChainHolds ends every open hold at the bound on the depth of a chain of
+// replies, which versions up to 0.28.0 had: this version has no such bound,
+// so the hold protects nothing. openStore calls it at each opening. A hold
+// ends as the operator's release ends one, notices included, and is recorded
+// as the service's. It is the upgrade's act with no choice in it, so it does
+// not matter which process opens the store, and no agent can ask for it.
+//
+// A store without such a hold is only read. Two openers are safe: the holds
+// are read again inside the write, under its lock.
+func (s *Store) endChainHolds() error {
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*)` + openChainHolds).Scan(&n); err != nil || n == 0 {
+		return err
+	}
+	return s.endChainHoldsNow()
+}
+
+// openChainHolds is the rest of a query for the holds endChainHolds ends.
+const openChainHolds = ` FROM holds WHERE kind = 'chain' AND released_at = ''`
+
+func (s *Store) endChainHoldsNow() error {
+	return s.write(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id, conv` + openChainHolds + ` ORDER BY id`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		var holds [][2]int64
+		for rows.Next() {
+			var h [2]int64
+			if err := rows.Scan(&h[0], &h[1]); err != nil {
+				return err
+			}
+			holds = append(holds, h)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, h := range holds {
+			if err := endHold(tx, s.now(), h[1], h[0], ServiceSender); err != nil {
+				return err
+			}
+			if err := s.step("chain hold"); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // HubReleaseHold is Release on the hub, the administrator's (the server's
@@ -427,8 +445,7 @@ func releaseNoticeKey(id int64) string { return "release-" + strconv.FormatInt(i
 // writes nothing. The notice is the service's, outside every bound: Send's
 // check of the bounds is the only place a hold is made, and the counts of
 // a sender, a pair and a conversation leave ServiceSender out. It is
-// important, so it wakes by W1 and W2 within the name's bound (W3), and its
-// depth is 0, as the hold's notice has.
+// important, so it wakes by W1 and W2 within the name's bound (W3).
 func releaseNotice(tx *sql.Tx, now string, conv, id int64) error {
 	rows, err := tx.Query(`SELECT name FROM hold_refused WHERE hold = ? ORDER BY name`, id)
 	if err != nil {
@@ -465,8 +482,8 @@ func releaseNotice(tx *sql.Tx, now string, conv, id int64) error {
 		return err
 	}
 	const text = "This conversation is released: sends to it are accepted again. Your send to it was refused while it was held and was not delivered; send it again if it is still needed. Do not answer this notice."
-	if _, err := tx.Exec(`INSERT INTO messages(conv, seq, id, sender, to_all, subject, body, reply_to, important, reply_required, reply_by, refs, retry_key, content_digest, at, depth)
-VALUES(?,?,?,?,0,?,?,0,1,0,'','[]',?,'',?,0)`, conv, seq, uuidv7.New(), ServiceSender, "conversation released", text, releaseNoticeKey(id), now); err != nil {
+	if _, err := tx.Exec(`INSERT INTO messages(conv, seq, id, sender, to_all, subject, body, reply_to, important, reply_required, reply_by, refs, retry_key, content_digest, at)
+VALUES(?,?,?,?,0,?,?,0,1,0,'','[]',?,'',?)`, conv, seq, uuidv7.New(), ServiceSender, "conversation released", text, releaseNoticeKey(id), now); err != nil {
 		return err
 	}
 	for _, n := range to {

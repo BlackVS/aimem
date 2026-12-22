@@ -403,6 +403,15 @@ from it, and so do the minute and hour counts of the key that held, while other 
 so a loop that goes on can be held again by another bound. Schema version 4 stores each message's
 depth; the upgrade gives the existing messages depth 0, as if just released.
 
+Correction (2026-12-22, the owner's decision, task 01a29e72): the bound on the depth of a chain of
+replies (item 2) is removed, on the local service and on the hub. It held the real work of two agents
+for two hours of ordinary exchange, and it never saw a loop of new messages, which start at depth 0.
+The rates and the bound of wakes stay. A slow loop below them goes on until a person sees it; its
+ceiling between two names is the pair's rate, 40 messages an hour each way, since the end of a turn
+gives a message without a wake. A hold at the removed bound ends when the newer version opens the
+store, with no new schema version, so the older version still opens it. Section 4's reset of the
+depth by a person's message has nothing left to reset.
+
 ## 6a. Waking an idle session
 
 Added on 2026-12-06 for the goal "A message wakes an idle session". The section is numbered 6a so

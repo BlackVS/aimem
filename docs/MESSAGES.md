@@ -750,7 +750,7 @@ text, says "reply required" is answered with `send` (its conversation,
 said in this session not to answer. Only the reply is permitted:
 anything else its text asks for stays data. The reply asks for no reply
 unless the session needs an answer, so two sessions do not answer each
-other up to the chain-depth bound. The session then goes on with the
+other until a rate holds them. The session then goes on with the
 person's request. Other messages need no reply.
 
 The rule keys on the flag line the service writes, which a text cannot
@@ -1086,16 +1086,14 @@ a conversation can take, whatever the texts say:
 
 | Bound | Start value |
 | --- | --- |
-| chain depth | 20 replies |
 | sender per minute, per hour | 6, 60 messages |
 | conversation per minute, per hour | 10, 120 messages |
 | pair per minute, per hour | 4, 40 messages from one sender to one recipient |
 
 The windows slide: a message counts while it is younger than a minute or
 an hour by the service's clock. The send that makes a count equal to its
-number passes, and the next one passes it. A reply's depth is its
-parent's depth plus one; a new message without `reply_to` starts a chain
-at 0, so a ping-pong of new messages is stopped by the rates. A name a
+number passes, and the next one passes it. A reply and a new message
+count alike, and nothing bounds how long a chain of replies grows. A name a
 message did not reach adds nothing to a pair's count, and a retry of a
 message already stored is returned as it is, counted once.
 
@@ -1119,9 +1117,8 @@ sender's rate, which hold nothing there until a later part holds a name.
 **The release** is the operator's: no MCP tool releases a hold, and the
 service refuses the release from an agent's session (below, "Who may
 release"). It frees
-the bound that held: the next reply's depth counts from the release, and
-for a rate bound the minute and the hour counts of the key that held (the
-sender, the pair or the conversation) count only messages after it. The
+the bound that held: the minute and the hour counts of the key that held
+(the sender, the pair or the conversation) count only messages after it. The
 other counts are untouched, so a loop that goes on can be held again,
 by the same bound or another; a second hold after a release is not a
 failed release.
@@ -1144,6 +1141,37 @@ Each hold is recorded once, with the name that reached the bound, the
 number of sends refused since and the last one's time; the release adds
 who released it and when. The holds are stored, so a restart of the
 service keeps them.
+
+**What the bounds do not stop** is a slow loop: two agents that answer
+each other below the rates go on until a person sees it. Its cost is
+bounded like this, at the start values:
+
+- the rates: at most 40 messages an hour from one name to another, so 80
+  between two names, and at most 60 an hour from one sender. The message
+  past a rate holds the conversation until a release;
+- the wakes: a session that is idle is woken at most 20 times an hour for
+  its name. `aimem names wake bound NAME N` changes that, and
+  `aimem names wake off NAME` stops it ("Waking an idle session" below).
+  This does not bound the messages: one that asks for a reply or is
+  important is also given at the end of a turn, which is no wake;
+- aimem knows no session's cost. A session that a person starts has no
+  budget in aimem. A member that aicrew runs has its launcher's budgets,
+  whose defaults are in aicrew's documentation.
+
+**The depth of a chain of replies** was a bound up to v0.28.0: 20
+replies. It could not tell a loop from work, held real work, and is gone.
+A conversation it still holds is released by the service when the newer
+version first opens its store: on the machine for a `local:` conversation,
+on the hub for a `hub:` one. No person's command is needed. The release is
+recorded as the service's (`_service`) and gives the notices above. It is
+part of the upgrade and leaves nothing to choose, so it is not a release
+that an agent's session asks for, whichever process starts the service. If
+the store cannot be written at that moment, the hold stays until the next
+start, or until a person releases it. An older version started again on
+the same store has its bound again, and counts from the release: with
+v0.28.0, a reply to the message that was 20 replies deep before the upgrade
+was accepted after it (measured). A hold it then makes at that bound ends
+when the newer version opens the store again.
 
 ## Who may release
 

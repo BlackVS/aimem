@@ -191,7 +191,7 @@ func TestRepeatRow7HeldIsNotBroughtBack(t *testing.T) {
 	m := ask(t, s, "a", "b", "q")
 	deliver(t, s, "b", PointPrompt)
 	if err := s.write(func(tx *sql.Tx) error {
-		return s.hold(tx, s.now(), convNum(m), boundNamed("chain depth"), m.Conversation, "a")
+		return s.hold(tx, s.now(), convNum(m), boundNamed("pair per hour"), "a>b", "a")
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -223,55 +223,6 @@ func TestSenderBoundHoldsTheNamedConversation(t *testing.T) {
 	send(t, s, "b", SendRequest{Conversation: "local:c1", To: []string{"a"}, Subject: "b writes", Text: "t"})
 }
 
-// The chain's depth: the reply at the bound passes, the next is held; after
-// the release, the next reply counts from 1.
-func TestChainDepth(t *testing.T) {
-	s, now := bounded(t, "a", "b")
-	limit := boundNamed("chain depth").Limit
-	m := send(t, s, "a", SendRequest{To: []string{"b"}, Subject: "root", Text: "t"})
-	parent := m.Seq
-	who := []string{"a", "b"}
-	for i := 1; i <= limit; i++ {
-		*now = now.Add(61 * time.Second) // out of the minute windows
-		r := send(t, s, who[i%2], SendRequest{Conversation: "local:c1", ReplyTo: parent, Subject: "r" + string(rune('A'+i/26)) + string(rune('a'+i%26)), Text: "t"})
-		parent = r.Seq
-	}
-	*now = now.Add(61 * time.Second)
-	_, err := trySend(s, who[(limit+1)%2], SendRequest{Conversation: "local:c1", ReplyTo: parent, Subject: "too deep", Text: "t"})
-	reason := mustRefuse(t, err, "on_hold")
-	if strings.Contains(reason, "depth 2") || !strings.Contains(reason, "chain depth (20)") {
-		t.Fatalf("reason %q", reason) // the bound and its number only, never the chain's own depth
-	}
-	if _, err := s.Release("local:c1", "operator"); err != nil {
-		t.Fatal(err)
-	}
-	r := send(t, s, who[(limit+1)%2], SendRequest{Conversation: "local:c1", ReplyTo: parent, Subject: "after release", Text: "t"})
-	var depth int
-	s.db.QueryRow(`SELECT depth FROM messages WHERE conv = 1 AND seq = ?`, r.Seq).Scan(&depth)
-	if depth != 1 {
-		t.Fatalf("depth after the release = %d, want 1", depth)
-	}
-}
-
-// A new message without reply_to starts a chain at depth 0: a ping-pong of
-// new messages is stopped by the rates, not by the depth.
-func TestNewMessagesEscapeDepthButNotRates(t *testing.T) {
-	s, _ := bounded(t, "a", "b")
-	send(t, s, "a", SendRequest{To: []string{"b"}, Subject: "open", Text: "t"})
-	var err error
-	for i := 0; err == nil && i < 50; i++ {
-		from, to := "a", "b"
-		if i%2 == 0 {
-			from, to = "b", "a"
-		}
-		_, err = trySend(s, from, SendRequest{Conversation: "local:c1", To: []string{to}, Subject: "p" + string(rune('A'+i/26)) + string(rune('a'+i%26)), Text: "t"})
-	}
-	mustRefuse(t, err, "on_hold")
-	if h := held(t, s); h[0].Bound == "chain depth" {
-		t.Fatalf("held by %q", h[0].Bound)
-	}
-}
-
 // A release lets the next send through, for each kind of rate bound,
 // within the window that held, and leaves the other kinds' counts alone.
 func TestReleaseInsideTheWindow(t *testing.T) {
@@ -390,12 +341,7 @@ func TestTheReservedSender(t *testing.T) {
 	if r := mustRefuse(t, err, "invalid"); r != "a reply to the service's notice names its recipients in to" {
 		t.Fatalf("reason %q", r)
 	}
-	r := send(t, s, "b", SendRequest{Conversation: "local:c1", ReplyTo: notice.Seq, To: []string{"a"}, Subject: "re", Text: "t"})
-	var depth int
-	s.db.QueryRow(`SELECT depth FROM messages WHERE conv = 1 AND seq = ?`, r.Seq).Scan(&depth)
-	if depth != 1 {
-		t.Fatalf("a reply to the notice has depth %d", depth)
-	}
+	send(t, s, "b", SendRequest{Conversation: "local:c1", ReplyTo: notice.Seq, To: []string{"a"}, Subject: "re", Text: "t"})
 }
 
 // The hold, its notice and its record are one write: a failure between
@@ -448,8 +394,8 @@ func TestHoldSurvivesRestart(t *testing.T) {
 	mustRefuse(t, err, "on_hold")
 }
 
-// A store written before version 4: its messages get depth 0, so a reply
-// to one has depth 1; an empty store gets the column and the tables only.
+// A store written before version 4: a reply to one of its messages is
+// stored; an empty store gets the column and the tables only.
 func TestMigrationToVersion4(t *testing.T) {
 	s, root := open(t)
 	for _, n := range []string{"a", "b"} {
@@ -469,17 +415,7 @@ func TestMigrationToVersion4(t *testing.T) {
 		t.Fatalf("open of a version 3 file: %v", err)
 	}
 	t.Cleanup(func() { s.Close() })
-	var maxDepth int
-	s.db.QueryRow(`SELECT MAX(depth) FROM messages`).Scan(&maxDepth)
-	if maxDepth != 0 {
-		t.Fatalf("an existing message has depth %d", maxDepth)
-	}
-	r := send(t, s, "a", SendRequest{Conversation: "local:c1", ReplyTo: m.Seq, Subject: "new", Text: "t"}) // m is b's
-	var depth int
-	s.db.QueryRow(`SELECT depth FROM messages WHERE conv = 1 AND seq = ?`, r.Seq).Scan(&depth)
-	if depth != 1 {
-		t.Fatalf("a reply to an existing message has depth %d", depth)
-	}
+	send(t, s, "a", SendRequest{Conversation: "local:c1", ReplyTo: m.Seq, Subject: "new", Text: "t"}) // m is b's
 
 	// an empty store
 	e, eroot := open(t)
