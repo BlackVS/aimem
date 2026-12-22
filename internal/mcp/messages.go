@@ -642,11 +642,25 @@ func sentText(m msgstore.Message) string {
 // find without an address groups its rows. Each name shows its address,
 // its role and whether it is enabled, and nothing else. A group begins with
 // the name this session acts as.
+//
+// Whether an own id is one that aimem accepts is decided here, once, before
+// either group runs: a group gets "" for one that is not, so no request can
+// carry it. The two names can be of different clients, so each has its own.
 func (s *srv) directory(meta map[string]any) (string, error) {
+	accepted := func(session string) string {
+		if msgstore.ValidSession(session) != nil {
+			return ""
+		}
+		return session
+	}
+	as, asSession, lerr := s.sessionName(meta)
+	b, hubSession, herr := s.hubSession(meta)
+	asSession, hubSession = accepted(asSession), accepted(hubSession)
+	const noID = "the client gave this session no session id that aimem accepts"
+
 	local := func() (string, error) {
-		as, session, err := s.sessionName(meta)
-		if err != nil {
-			return "", fmt.Errorf("the names on this machine are not available: %w", err)
+		if lerr != nil {
+			return "", fmt.Errorf("the names on this machine are not available: %w", lerr)
 		}
 		var out struct {
 			Names []msgstore.Name `json:"names"`
@@ -660,16 +674,21 @@ func (s *srv) directory(meta map[string]any) (string, error) {
 				d = append(d, msgstore.DirEntry{Address: msgstore.LocalReg.Name(n.Name), Role: n.Role, Enabled: n.State == "active"})
 			}
 		}
-		if msgstore.ValidSession(session) != nil {
-			// Not asked about: a failed request's error would repeat the id.
-			return "You act as no name on this machine: the client gave this session no session id that aimem accepts.\n" + directoryText(d), nil
+		if asSession == "" {
+			return "You act as no name on this machine: " + noID + ".\n" + directoryText(d), nil
 		}
 		var h struct {
 			Holds  bool   `json:"holds"`
 			Reason string `json:"reason"`
 		}
-		q := url.Values{"session": {s.localSession(as, session)}}
+		q := url.Values{"session": {s.localSession(as, asSession)}}
 		if err := s.get("/v1/names/"+url.PathEscape(as.Name)+"/holder?"+q.Encode(), &h); err != nil {
+			// The address holds the id, which can be a key given by mistake:
+			// an error in transport is said without it.
+			var ue *url.Error
+			if errors.As(err, &ue) {
+				err = fmt.Errorf("aimem service unreachable: %w", ue.Err)
+			}
 			return "", err
 		}
 		line := "You act as " + msgstore.Address(as.Name) + "."
@@ -679,9 +698,11 @@ func (s *srv) directory(meta map[string]any) (string, error) {
 		return line + "\n" + directoryText(d), nil
 	}
 	hub := func() (string, error) {
-		b, session, err := s.hubSession(meta)
-		if err != nil {
-			return "", fmt.Errorf("the names through the hub are not available: %w", err)
+		if herr != nil {
+			return "", fmt.Errorf("the names through the hub are not available: %w", herr)
+		}
+		if hubSession == "" {
+			return "", errors.New("You act as no name through the hub: " + noID)
 		}
 		ck, _ := s.hubCheckout()
 		dir, err := filepath.Abs(ck.dir)
@@ -691,7 +712,7 @@ func (s *srv) directory(meta map[string]any) (string, error) {
 		var out struct {
 			Names []msgstore.DirEntry `json:"names"`
 		}
-		if err := s.post("/v1/hub-channel/directory", map[string]string{"checkout": dir, "session": s.hubSessionIn(b, dir, session)}, &out); err != nil {
+		if err := s.post("/v1/hub-channel/directory", map[string]string{"checkout": dir, "session": s.hubSessionIn(b, dir, hubSession)}, &out); err != nil {
 			var e *apiError
 			if errors.As(err, &e) && hubchan.DirectoryCodes[e.code] {
 				return "", fmt.Errorf("You act as no name through the hub: %w", err)
@@ -703,8 +724,6 @@ func (s *srv) directory(meta map[string]any) (string, error) {
 	if s.team != nil {
 		return hub() // a team conversation has only the hub's group
 	}
-	_, _, lerr := s.sessionName(meta)
-	_, _, herr := s.hubSession(meta)
 	switch {
 	case errors.Is(herr, errNoHubName):
 		return local()

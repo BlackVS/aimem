@@ -111,11 +111,17 @@ func (m *messaging) hubAgent(local bool) *srv {
 		env[msgstore.NameEnv] = "arch"
 	}
 	s := m.agent(env)
+	m.bindHub(s, "claude-code")
+	return s
+}
+
+// bindHub binds the checkout of s to the hub name w1, a name of client.
+func (m *messaging) bindHub(s *srv, client string) {
+	m.t.Helper()
 	if _, _, err := msgstore.SaveHubBinding(m.root, s.local.dir, msgstore.HubBinding{Hub: "h1", Base: "https://hub.example:8443",
-		Name: "w1", KeyFile: filepath.Join(m.t.TempDir(), "w1.key"), Client: "claude-code"}); err != nil {
+		Name: "w1", KeyFile: filepath.Join(m.t.TempDir(), "w1.key"), Client: client}); err != nil {
 		m.t.Fatal(err)
 	}
-	return s
 }
 
 func TestHubMessageTools(t *testing.T) {

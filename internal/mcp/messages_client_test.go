@@ -2,8 +2,10 @@ package mcp
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httputil"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 
 	"aimem/internal/msgstore"
 	"aimem/internal/procid"
+	"aimem/internal/teamsession"
 )
 
 // The rows of task 01a29ddf: Claude Code changes its session (/resume,
@@ -177,51 +180,172 @@ func TestSessionChangedInARunningClient(t *testing.T) {
 	}
 }
 
-// refuseHolder is a service that stops answering at the holder's route: the
-// transport's error carries the request's URL. asked counts the requests.
-type refuseHolder struct {
+// stopsAt is a service that stops answering at the routes whose path ends in
+// at: the transport's error carries the request's URL. asked counts them.
+type stopsAt struct {
 	rt    http.RoundTripper
+	at    string
 	asked int
 }
 
-func (r *refuseHolder) RoundTrip(q *http.Request) (*http.Response, error) {
-	if strings.HasSuffix(q.URL.Path, "/holder") {
+func (r *stopsAt) RoundTrip(q *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(q.URL.Path, r.at) {
 		r.asked++
 		return nil, errors.New("the connection was closed")
 	}
 	return r.rt.RoundTrip(q)
 }
 
-// Row 11 with a service that does not answer: an id that is not valid is in
-// no request of the listing, so no transport error can carry it.
-func TestListingAsksNothingAboutAnInvalidID(t *testing.T) {
+// sentRequests records every request whole: its address, headers and body.
+type sentRequests struct {
+	rt    http.RoundTripper
+	paths []string
+	whole []string
+}
+
+func (r *sentRequests) RoundTrip(q *http.Request) (*http.Response, error) {
+	raw, err := httputil.DumpRequest(q, true)
+	if err != nil {
+		return nil, err
+	}
+	r.paths = append(r.paths, q.URL.Path)
+	r.whole = append(r.whole, string(raw))
+	return r.rt.RoundTrip(q)
+}
+
+// Row 11: an own id that is not valid is in no request of the listing,
+// whatever names the checkout has. Every request is read whole, so one added
+// later is held to the rule too.
+func TestListingSendsNoInvalidID(t *testing.T) {
+	const noID = ": the client gave this session no session id that aimem accepts"
+	const noLocal, noHub = "You act as no name on this machine" + noID + ".\n1 name you may write to", "You act as no name through the hub" + noID
 	p, _ := claudeProcess(t, "claude")
-	for name, own := range map[string]string{"129 characters": strings.Repeat("x", 129), "a character no id has": "xxxx xxxx", "none": ""} {
-		t.Run(name, func(t *testing.T) {
-			m := newMessaging(t)
-			m.named("worker")
-			m.register("arch", "claude-code")
-			m.start("arch", "s-new", p)
-			s := m.server("arch", own, p)
-			rt := &refuseHolder{rt: m.api.Transport}
-			m.api.Transport = rt
+	// Each shape gives its server for the own id, and the client whose
+	// requests it makes.
+	checkout := func(local, hub bool) func(*testing.T, string) (*srv, *http.Client) {
+		return func(t *testing.T, own string) (*srv, *http.Client) {
+			m, _ := newHubMessaging(t)
+			m.register("worker", "codex")
+			env := map[string]string{"CLAUDE_CODE_SESSION_ID": own}
+			if local {
+				m.register("arch", "claude-code")
+				m.start("arch", "s-new", p)
+				env[msgstore.NameEnv] = "arch"
+			}
+			s := m.agent(env)
+			if hub {
+				m.bindHub(s, "claude-code")
+			}
+			return s, m.api
+		}
+	}
+	team := func(t *testing.T, own string) (*srv, *http.Client) {
+		h, dir := newTeamHome(t), t.TempDir()
+		h.bindHub(t, dir)
+		s := h.member(t, dir, map[string]string{teamsession.StateDirVar: h.root,
+			teamsession.SocketVar: filepath.Join(h.root, teamsession.SocketName), "CLAUDE_CODE_SESSION_ID": own})
+		return s, s.api
+	}
+	for shape, c := range map[string]struct {
+		server func(*testing.T, string) (*srv, *http.Client)
+		says   []string
+		isErr  bool
+		paths  string // with an id that is not valid
+	}{
+		"a local name only":   {checkout(true, false), []string{noLocal}, false, "/v1/names/arch /v1/names"},
+		"a hub name only":     {checkout(false, true), []string{noHub}, true, ""},
+		"both":                {checkout(true, true), []string{noLocal, noHub}, false, "/v1/names/arch /v1/names"},
+		"a team conversation": {team, []string{noHub}, true, ""},
+	} {
+		list := func(t *testing.T, own string) (string, bool, *sentRequests) {
+			s, api := c.server(t, own)
+			s.client = p
+			sent := &sentRequests{rt: api.Transport}
+			api.Transport = sent
 			text, isErr := call(t, s, "find", map[string]any{"names": true})
-			if isErr || rt.asked != 0 || strings.Contains(text, "xxxx") ||
-				!strings.HasPrefix(text, "You act as no name on this machine: the client gave this session no session id that aimem accepts.\n1 name you may write to") {
-				t.Fatalf("%d requests about the holder; %v %s", rt.asked, isErr, text)
+			return text, isErr, sent
+		}
+		for name, own := range map[string]string{"129 characters": strings.Repeat("x", 129), "a character no id has": "xxxx xxxx", "none": ""} {
+			t.Run(shape+", "+name, func(t *testing.T) {
+				text, isErr, sent := list(t, own)
+				for _, w := range sent.whole {
+					if strings.Contains(w, "xxxx") {
+						t.Errorf("a request holds the id: %s", w)
+					}
+				}
+				if got := strings.Join(sent.paths, " "); got != c.paths {
+					t.Errorf("the listing asked %q, want %q", got, c.paths)
+				}
+				if isErr != c.isErr || strings.Contains(text, "xxxx") {
+					t.Errorf("%v %s", isErr, text)
+				}
+				for _, want := range c.says {
+					if !strings.Contains(text, want) {
+						t.Errorf("no %q in: %s", want, text)
+					}
+				}
+			})
+		}
+		// The recorder sees a valid id, so the silence above is the rule's.
+		t.Run(shape+", a valid id", func(t *testing.T) {
+			_, _, sent := list(t, "s-valid")
+			if !strings.Contains(strings.Join(sent.whole, "\n"), "s-valid") {
+				t.Fatalf("no request holds the id: %v", sent.paths)
 			}
 		})
 	}
-	t.Run("a valid id is asked about", func(t *testing.T) {
-		m := newMessaging(t)
-		m.register("arch", "claude-code")
-		s := m.server("arch", "s-old", p)
-		rt := &refuseHolder{rt: m.api.Transport}
-		m.api.Transport = rt
-		if text, isErr := call(t, s, "find", map[string]any{"names": true}); !isErr || rt.asked == 0 || strings.Contains(text, "You act as no name") {
-			t.Fatalf("%d requests about the holder; %v %s", rt.asked, isErr, text)
+}
+
+// The two names of a checkout can be of different clients: an id that is
+// missing for one takes nothing from the other's group.
+func TestListingDecidesTheIDForEachName(t *testing.T) {
+	m, fake := newHubMessaging(t)
+	m.register("arch", "codex")
+	s := m.agent(map[string]string{msgstore.NameEnv: "arch", "CLAUDE_CODE_SESSION_ID": "s-hub"})
+	m.bindHub(s, "claude-code")
+	text, isErr := call(t, s, "find", map[string]any{"names": true})
+	if isErr || fake.session != "s-hub" || !strings.Contains(text, "You act as no name on this machine: the client gave") || !strings.Contains(text, "You act as hub:w1.") {
+		t.Fatalf("%v as %q: %s", isErr, fake.session, text)
+	}
+}
+
+// A listing whose service stops answering at any one of its requests says so
+// and never repeats the own id, which can be a name key given by mistake.
+func TestListingWhenTheServiceStops(t *testing.T) {
+	p, _ := claudeProcess(t, "claude")
+	key, err := msgstore.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, own := range map[string]string{"an ordinary id": "s-old", "a key": key, "a key without its prefix": strings.TrimPrefix(key, msgstore.KeyPrefix)} {
+		for _, both := range []bool{false, true} {
+			for _, at := range []string{"/names/arch", "/v1/names", "/arch/holder", "/hub-channel/holder", "/hub-channel/directory"} {
+				if !both && strings.HasPrefix(at, "/hub-channel") {
+					continue
+				}
+				t.Run(fmt.Sprintf("%s, both %v, at %s", id, both, at), func(t *testing.T) {
+					m, _ := newHubMessaging(t)
+					m.register("arch", "claude-code")
+					m.start("arch", "s-new", p)
+					s := m.server("arch", own, p)
+					if both {
+						m.bindHub(s, "claude-code")
+					}
+					rt := &stopsAt{rt: m.api.Transport, at: at}
+					m.api.Transport = rt
+					text, isErr := call(t, s, "find", map[string]any{"names": true})
+					// A hub holder that cannot be asked leaves the own id.
+					says := at != "/hub-channel/holder"
+					if rt.asked == 0 || isErr == both || strings.Contains(text, own) || strings.Contains(text, "the connection was closed") != says {
+						t.Fatalf("%d requests stopped; %v %s", rt.asked, isErr, strings.ReplaceAll(text, own, "OWN-ID"))
+					}
+					if at == "/arch/holder" && (strings.Contains(text, "http://") || strings.Contains(text, "You act as no name") || !strings.Contains(text, "aimem service unreachable")) {
+						t.Fatalf("the holder's request: %s", text)
+					}
+				})
+			}
 		}
-	})
+	}
 }
 
 // afterAnswer runs then after the first answer to a path that holds want.
