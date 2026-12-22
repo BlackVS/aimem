@@ -759,8 +759,18 @@ func TestAFlushCutMidwayKeepsTheRestInOrder(t *testing.T) {
 		if len(got) != want {
 			t.Fatalf("the flush sent %d records, want %d", len(got), want)
 		}
-		if rest := queued(t, spool); !slices.Equal(append(got, rest...), all) {
-			t.Fatalf("the hub got %d, %d stay queued; together they are not the backlog in order", len(got), len(rest))
+		if !slices.Equal(got, all[:want]) {
+			t.Fatalf("the hub got %q, not the front of the backlog in order", got)
+		}
+		// The bytes, not the records read from them: a fragment left between
+		// two records is no record, and must not be there.
+		var rest bytes.Buffer
+		for _, k := range all[want:] {
+			rest.Write(rec(k))
+			rest.WriteByte('\n')
+		}
+		if b, _ := os.ReadFile(spool); !bytes.Equal(b, rest.Bytes()) {
+			t.Fatalf("the spool is not the rest of the backlog in order: %q", b)
 		}
 		if left := spoolSiblings(spool, ".replay-"); len(left) != 0 {
 			t.Fatalf("left behind %v", left)
