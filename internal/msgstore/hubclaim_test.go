@@ -281,14 +281,14 @@ func TestHubHandleShownOnlyInItsClaim(t *testing.T) {
 		}
 	}
 	// The repeated claim records the rotation; no record names a handle.
-	list, err := s.HubList(hubOwner)
+	list, _, err := s.HubList(hubOwner, HubPage{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, n := range list {
 		texts = append(texts, fmt.Sprintf("%+v", n))
 	}
-	events, err := s.HubEvents("w1", hubAdmin)
+	events, _, err := s.HubEvents("w1", hubAdmin, HubPage{})
 	if err != nil {
 		t.Fatal(err)
 	}

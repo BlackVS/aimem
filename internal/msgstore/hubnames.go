@@ -523,30 +523,3 @@ func (s *Store) HubGet(name string, by HubActor) (Name, error) {
 	}
 	return n, nil
 }
-
-// HubList lists the hub names by may read: every one for the
-// administrator, a hub user's own for their token.
-func (s *Store) HubList(by HubActor) ([]Name, error) {
-	if err := s.hubOnly(); err != nil {
-		return nil, err
-	}
-	all, err := s.List()
-	if err != nil {
-		return nil, err
-	}
-	out := []Name{}
-	for _, n := range all {
-		if mayAct(by, n.Owner, true) {
-			out = append(out, n)
-		}
-	}
-	return out, nil
-}
-
-// HubEvents is a hub name's history for by, as HubGet decides who reads it.
-func (s *Store) HubEvents(name string, by HubActor) ([]Event, error) {
-	if _, err := s.HubGet(name, by); err != nil {
-		return nil, err
-	}
-	return s.Events(name)
-}

@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 
 	"aimem/internal/access"
@@ -176,21 +177,80 @@ func (s *Server) sessionOnlyHubName(w http.ResponseWriter, by msgstore.HubActor)
 	return false
 }
 
+// hubPage reads the page a request asks for, limit and the cursor named
+// cursor. Every value has one spelling, and a parameter that is not the
+// route's is refused: a misspelled cursor would give the first page again.
+func hubPage(r *http.Request, cursor string) (msgstore.HubPage, error) {
+	invalid := func(reason string) (msgstore.HubPage, error) {
+		return msgstore.HubPage{}, &msgstore.Refusal{Kind: "invalid", Reason: reason}
+	}
+	var page msgstore.HubPage
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return invalid("the query cannot be read")
+	}
+	for k, v := range q {
+		if k != "limit" && k != cursor {
+			return invalid("the parameters of this route are limit and " + cursor)
+		}
+		if len(v) != 1 {
+			return invalid(k + " is given once")
+		}
+	}
+	if v, ok := q["limit"]; ok {
+		n, ok := msgstore.PositiveNumber(v[0])
+		if !ok || n > msgstore.HubPageRows {
+			return invalid(fmt.Sprintf("limit is a number from 1 to %d", msgstore.HubPageRows))
+		}
+		page.Rows = int(n)
+	}
+	v, ok := q[cursor]
+	switch {
+	case !ok:
+		return page, nil
+	case page.Rows == 0:
+		return invalid(cursor + " needs limit")
+	case cursor == "after":
+		page.After = v[0]
+		return page, msgstore.ValidHubAfter(v[0])
+	}
+	if page.Before, ok = msgstore.PositiveNumber(v[0]); !ok {
+		return invalid(cursor + " is the next_cursor of an earlier page")
+	}
+	return page, nil
+}
+
+// hubAnswer sends a page, or a whole answer when it is within the bound:
+// the store counts the rows, and what the server adds to them counts too.
+func (s *Server) hubAnswer(w http.ResponseWriter, page msgstore.HubPage, v map[string]any, next any) {
+	if page.Rows > 0 {
+		v["next_cursor"] = next
+	} else if raw, err := json.Marshal(v); err != nil || len(raw)+1 > msgstore.HubAnswerBytes {
+		s.nameError(w, msgstore.ErrHubTooLarge)
+		return
+	}
+	s.ok(w, v)
+}
+
 func (s *Server) listHubNames(w http.ResponseWriter, r *http.Request, by msgstore.HubActor) {
+	page, err := hubPage(r, "after")
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
 	db, ok := s.hubNameStore(w, false)
 	if !ok {
 		return
 	}
-	names := []msgstore.Name{}
+	names, next := []msgstore.Name{}, ""
 	if db != nil {
-		var err error
-		if names, err = db.HubList(by); err != nil {
+		if names, next, err = db.HubList(by, page); err != nil {
 			s.nameError(w, err)
 			return
 		}
 	}
 	s.teamNamesShown(names)
-	s.ok(w, map[string]any{"names": names})
+	s.hubAnswer(w, page, map[string]any{"names": names}, next)
 }
 
 func (s *Server) getHubName(w http.ResponseWriter, r *http.Request, by msgstore.HubActor) {
@@ -236,6 +296,11 @@ func (s *Server) teamNamesShown(names []msgstore.Name) {
 }
 
 func (s *Server) hubNameEvents(w http.ResponseWriter, r *http.Request, by msgstore.HubActor) {
+	page, err := hubPage(r, "before")
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
 	db, ok := s.hubNameStore(w, false)
 	if !ok {
 		return
@@ -244,12 +309,12 @@ func (s *Server) hubNameEvents(w http.ResponseWriter, r *http.Request, by msgsto
 		s.unknownHubName(w, r.PathValue("name"))
 		return
 	}
-	events, err := db.HubEvents(r.PathValue("name"), by)
+	events, next, err := db.HubEvents(r.PathValue("name"), by, page)
 	if err != nil {
 		s.nameError(w, err)
 		return
 	}
-	s.ok(w, map[string]any{"name": r.PathValue("name"), "events": events})
+	s.hubAnswer(w, page, map[string]any{"name": r.PathValue("name"), "events": events}, next)
 }
 
 // hubOwner resolves the owner a register names to an active hub user's

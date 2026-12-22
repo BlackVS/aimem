@@ -12042,11 +12042,37 @@
     "/v1/hub/names": {
       "get": {
         "summary": "The hub names the caller may read",
-        "description": "The hub's administrator reads every hub name; a hub user's token reads the names that user owns. A hub that never registered a hub name answers an empty list and creates nothing. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "description": "The hub's administrator reads every hub name; a hub user's token reads the names that user owns, in name order. With limit the answer is a page: at most limit names and about 512 KiB, with next_cursor, which is the after of the next page and empty on the last one. Without limit it is the whole list, and is refused with 400 page_required when that is larger than 1 MiB. Each parameter is given once, in plain decimal digits for a number; an unknown one is refused. A hub that never registered a hub name answers an empty list and creates nothing. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
         "x-role": "writer",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "the most rows of a page; without it the answer is whole",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "description": "the name the page starts after: the next_cursor of an earlier page; only with limit",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "{names:[{name, address (hub:NAME), registry: hub, owner (hub user ID), client, role, state, has_key, key_generation, holder, claim_generation, claimed_at?, released_by?, released_at?, created_at, updated_at}]}"
+            "description": "{names:[{name, address (hub:NAME), registry: hub, owner (hub user ID), client, role, state, has_key, key_generation, holder, claim_generation, claimed_at?, released_by?, released_at?, created_at, updated_at}], next_cursor (only with limit)}"
+          },
+          "400": {
+            "description": "a parameter that is not valid (invalid), or a whole list above 1 MiB (page_required)"
           },
           "403": {
             "description": "tls_required, or a credential that is refused"
@@ -12094,11 +12120,37 @@
     "/v1/hub/names/{name}/events": {
       "get": {
         "summary": "A hub name's history",
-        "description": "Every change of the name, oldest first: when, the actor (the administrator's credential name, or the user's and token's IDs), the action and a detail that never holds a key. Read as the name itself is read. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "description": "Every change of the name: when, the actor (the administrator's credential name, or the user's and token's IDs), the action and a detail that never holds a key. Read as the name itself is read. With limit the answer is a page, newest first: at most limit events and about 512 KiB, with next_cursor, which is the before of the next page and 0 on the last one; it counts the events of the whole hub. Without limit it is the whole history, oldest first, and is refused with 400 page_required when that is larger than 1 MiB. Each parameter is given once, in plain decimal digits for a number; an unknown one is refused. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
         "x-role": "writer",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "the most rows of a page; without it the answer is whole",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "description": "the page ends before this event: the next_cursor of an earlier page; only with limit",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "{name, events:[{at, actor, action, detail}]}"
+            "description": "{name, events:[{at, actor, action, detail}], next_cursor (only with limit)}"
+          },
+          "400": {
+            "description": "a parameter that is not valid (invalid), or a whole history above 1 MiB (page_required)"
           },
           "403": {
             "description": "tls_required, or a refused credential"

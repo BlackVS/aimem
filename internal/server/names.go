@@ -96,7 +96,7 @@ func (s *Server) nameError(w http.ResponseWriter, err error) {
 		"other_key": http.StatusConflict,
 		"unbound":   http.StatusConflict, "busy": http.StatusConflict, "hub_unavailable": http.StatusServiceUnavailable,
 		"no_channel": http.StatusBadGateway, "credential_refused": http.StatusForbidden, "tls_required": http.StatusForbidden,
-		"hub_trust": http.StatusForbidden,
+		"hub_trust": http.StatusForbidden, "page_required": http.StatusBadRequest,
 	}[r.Kind]
 	if code == 0 {
 		code = http.StatusBadRequest
