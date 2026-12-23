@@ -127,7 +127,14 @@ On an existing installation the installer:
    can be torn. The copy is taken again from scratch, up to three
    times; after the third, the upgrade stops with tar's message and a
    hint (`lsof +D <state root>` lists the writers), starts the service
-   again and changes nothing;
+   again and changes nothing. On Windows the installer compares the copy
+   with the state root, every file by its path and size. A copy that
+   differs is also taken again, up to three times, and then the upgrade
+   stops in the same way. One cause is a state root in a directory where
+   your account may modify files but has no full control: Windows then
+   refuses to copy the files' permissions. The message names the right
+   and, unless that directory is the root of a drive or a share, the
+   `icacls` command that gives it;
 4. swaps the binary, starts the service, and waits for health at the new
    version (`AIMEM_UPGRADE_WAIT`, 30 seconds);
 5. if the new release does not answer at its version in time, stops it,
@@ -137,6 +144,16 @@ On an existing installation the installer:
    upgrade` ends such a run with one line, `the upgrade to <release>
    failed and was rolled back: ...`, which repeats the installer's
    report, or says that the installer reported no rollback.
+
+On Windows the rollback checks the copy in the same way before it puts it
+in place. If the copy is not whole, or a program keeps a file of the
+state root open, the installer leaves the state root whole where it is
+and does not start the service. Its message says where both states are,
+gives the command that restores the earlier one by hand with its
+permissions, and says how to enable the scheduled sync again if it is
+disabled. A rollback that was itself interrupted leaves
+`<state root>.restored-<UTC time>`, and the next upgrade stops until you
+have moved that directory away.
 
 A schema move is one-way (a binary refuses a database newer than it
 understands), which is why the copy is taken before the new release

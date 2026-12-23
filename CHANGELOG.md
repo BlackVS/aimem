@@ -13,6 +13,32 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Data integrity
+
+- **On Windows, a state backup counts as made only when it holds the state
+  root's files.** Where the user may modify a directory but has no full
+  control of it, the installer's copy failed at its first step, copied no
+  file, and was reported as a backup; the upgrade then went on. The cause is
+  the rights, on any drive and inside the user profile too; the default
+  place gives full control. The installer now compares the copy with the
+  state root, tries up to three times, and otherwise stops before it changes
+  anything, names the missing right and, where it is safe to give, the
+  command. A rollback checks the copy that it puts back in the same way and
+  does not start the service on an incomplete one. After a rollback that was
+  interrupted, the next upgrade stops and names the copies.
+- **On Windows, a rollback that meets a file in use leaves the state root
+  whole.** The installer moved the state root file by file when a program
+  held one of its files open, stopped in the middle, and left the state in
+  two halves. It now renames the directory in one step or not at all, first
+  makes sure that the service it stopped is gone, and otherwise says where
+  both states are, how to restore the earlier one with its permissions, and
+  that the scheduled sync is disabled.
+- On Windows, a state root with `[` or `]` in its path was upgraded without
+  a backup and without a word. It is now backed up as any other.
+- A backup that an earlier installer left empty is not repaired. It counts
+  as one of the two that are kept: look into `<state root>.backup-<UTC
+  time>` if your state root is not in the default place.
+
 ## [0.31.0] — 2026-12-23
 
 A message through a hub can wake the idle Claude Code or Codex session it is

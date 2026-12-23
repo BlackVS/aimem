@@ -217,6 +217,63 @@ try {
   if ((Sha $Bin) -ne $SumsFrom[$Asset]) { Fail "the binary after the rollback is not $From's $Asset" }
   Assert-Serving $From 'after the rollback'
 
+  # The same failure while a program holds a file of the state root open: the
+  # state root must stay whole, and the commands of the message must bring
+  # the earlier state and the service back.
+  "--- $To with a binary that never answers health, and a file of the state root in use"
+  $StateRoot = (Invoke-Exe $Bin @('state-root')).Out.Trim()
+  $Mark = Join-Path $StateRoot 'upgrade-check.txt'
+  [IO.File]::WriteAllText($Mark, 'before')
+  $held = [IO.File]::Open($Mark, 'Open', 'Read', 'ReadWrite')
+  try {
+    $rc = Invoke-Logged (Join-Path $W 'held.log') @('upgrade', '--release', $To) -Vars @{ AIMEM_BASE = (Join-Path $W 'fail-export'); AIMEM_UPGRADE_WAIT = '10' }
+  } finally { $held.Dispose() }
+  if ($rc -eq 0) { Fail 'the upgrade that could not be rolled back exited 0' }
+  $said = "$(Get-Content (Join-Path $W 'held.log') | Where-Object { $_ -like 'the previous binary is back, but the state root could not be restored*' } | Select-Object -First 1)"
+  if (-not $said) { Fail 'the rollback did not say that the state root could not be restored' }
+  if ((Sha $Bin) -ne $SumsFrom[$Asset]) { Fail "the binary after the refused rollback is not $From's $Asset" }
+  if (-not (Test-Path -LiteralPath $Mark)) { Fail 'the refused rollback moved the state root' }
+  if ($said -notmatch 'is whole in (.+?) \(BACKUP below\)') { Fail 'the message names no backup' }
+  $Copy = $Matches[1]
+  if ($said -notmatch 'robocopy "BACKUP" "ROOT" ([^;]+?) ;') { Fail 'the message gives no copy command' }
+  $flags = $Matches[1] -split ' '
+  $syncTask = Get-ScheduledTask -TaskName 'aimem-sync' -ErrorAction SilentlyContinue
+  if ($syncTask -and $syncTask.State -eq 'Disabled' -and $said -notlike '*Enable-ScheduledTask -TaskName aimem-sync*') { Fail 'the message does not say that the sync is disabled' }
+  $aside = "$StateRoot-aside"
+  [IO.Directory]::Move($StateRoot, $aside)
+  & robocopy $Copy $StateRoot @flags | Out-Null
+  if ($LASTEXITCODE -ge 8) { Fail "the copy command of the message exited $LASTEXITCODE" }
+  if (-not (Test-Path -LiteralPath $Mark)) { Fail 'the copy command did not restore the state' }
+  Start-ScheduledTask -TaskName aimem-serve
+  if ($syncTask) { Enable-ScheduledTask -TaskName aimem-sync | Out-Null }
+  for ($i = 0; $i -lt 100; $i++) { if ((Invoke-Exe $Bin @('health')).Code -eq 0) { break }; Start-Sleep -Milliseconds 300 }
+  Assert-Serving $From 'after the restore by hand'
+  $r = Invoke-Exe $Bin @('hub', 'list') -Dir $Co
+  if ($r.Code -ne 0 -or $r.Out -notlike '*upgrade*') { $r.Out + $r.Err; Fail 'the restored state lost the hub binding' }
+  [IO.Directory]::Delete($aside, $true)
+
+  # The user may modify the state root's directory but has no full control:
+  # the state cannot be copied with its permissions, so the upgrade stops
+  # with nothing changed, and the command it prints opens the way.
+  "--- $To where the state root cannot be copied: the upgrade must stop"
+  $StateParent = Split-Path -Parent $StateRoot
+  $Sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $before = @(Get-ChildItem -LiteralPath $StateParent -Directory -Force | ForEach-Object { $_.Name } | Sort-Object) -join ' '
+  & icacls $StateParent /inheritance:r /grant:r "*${Sid}:(OI)(CI)M" '*S-1-5-18:(OI)(CI)F' | Out-Null
+  if ($LASTEXITCODE -ne 0) { Fail 'icacls could not take full control away' }
+  $rc = Invoke-Logged (Join-Path $W 'rights.log') @('upgrade', '--release', $To) -Vars @{ AIMEM_BASE = (Join-Path $W 'export') }
+  if ($rc -eq 0) { Fail 'the upgrade without a state copy exited 0' }
+  $said = [IO.File]::ReadAllText((Join-Path $W 'rights.log')) -replace '\s+', ' '
+  if ($said -notlike '*could not copy the state root to*nothing was changed*') { Fail 'the upgrade did not say that nothing was changed' }
+  if ((Sha $Bin) -ne $SumsFrom[$Asset]) { Fail "the binary after the stopped upgrade is not $From's $Asset" }
+  $after = @(Get-ChildItem -LiteralPath $StateParent -Directory -Force | ForEach-Object { $_.Name } | Sort-Object) -join ' '
+  if ($after -ne $before) { Fail "the stopped upgrade left something beside the state root: $before, then $after" }
+  Assert-Serving $From 'after the stopped upgrade'
+  if ($said -notlike "*icacls . /grant *${Sid}:(OI)(CI)F*") { Fail 'the stopped upgrade did not print the icacls command' }
+  Push-Location $StateParent
+  try { & icacls . /grant "*${Sid}:(OI)(CI)F" | Out-Null } finally { Pop-Location }
+  if ($LASTEXITCODE -ne 0) { Fail 'the printed icacls command failed' }
+
   "--- aimem upgrade --release $To, from the tree's export"
   $rc = Invoke-Logged (Join-Path $W 'upgrade.log') @('upgrade', '--release', $To) -Vars @{ AIMEM_BASE = (Join-Path $W 'export') }
   if ($rc -ne 0) { Fail "the upgrade to $To exited $rc" }
@@ -224,6 +281,11 @@ try {
     Fail "the upgrade did not report a healthy service at $To"
   }
   if ((Sha $Bin) -ne (Sha $Tree)) { Fail "the installed binary is not the tree's build" }
+  $m = Select-String -LiteralPath (Join-Path $W 'upgrade.log') -Pattern 'state backup: (.+)$'
+  if (-not $m) { Fail 'the upgrade named no state backup' }
+  $copy = @(Get-ChildItem -LiteralPath $m.Matches[0].Groups[1].Value.Trim() -Recurse -File -Force)
+  if (-not @($copy | Where-Object { $_.Name -like '*.db' }).Count) { Fail 'the state backup holds no store' }
+  "ok: the state backup holds $($copy.Count) files"
   if ((Sha $Plugin) -ne (Sha (Join-Path $root '.opencode\plugin\aimem.ts'))) { Fail "the OpenCode plugin is not the tree's" }
   if (-not (Select-String -LiteralPath (Join-Path $env:USERPROFILE '.claude\settings.json') -SimpleMatch 'aimem submit-claude')) {
     Fail 'the Claude Code hooks are gone after the upgrade'

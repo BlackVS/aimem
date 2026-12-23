@@ -37,7 +37,12 @@ func runPowerShellUpgradeRefusing(t *testing.T, s *sandbox, newBinary, wait stri
 
 // runPowerShellUpgradeWith is runPowerShellUpgradeRefusing with extraEnv
 // added to the harness's environment (SERVE_FAILS=n makes stop n's serve
-// part throw).
+// part throw, ROBOCOPY_LIES=n makes every copy from the n-th on copy nothing
+// and report success, HOLD=1 keeps a file of the state root open during the
+// upgrade). STATE_GONE leaves what a rollback stopped before its last rename
+// leaves, with the state root "absent" or "there"; "moved" is "absent", and
+// then does what the stop says and upgrades again; "removed" is a state root
+// that a person removed, with only older copies beside it.
 func runPowerShellUpgradeWith(t *testing.T, s *sandbox, newBinary, wait string, refuse int, extraEnv []string, stuck ...string) string {
 	t.Helper()
 	if runtime.GOOS != "windows" {
@@ -59,7 +64,18 @@ function Say($m) { Write-Host "==> $m" }
 		extract(t, "install.ps1", "Select-SyncProcess") +
 		extract(t, "install.ps1", "Stop-AimemSync") + `
 $Exe = Join-Path $env:SANDBOX 'bin\aimem.exe'
+# From call ROBOCOPY_LIES on, robocopy copies nothing and exits with 0, as it
+# does where the user may modify a directory but has no full control.
+if ($env:ROBOCOPY_LIES) {
+  $global:copies = 0
+  function robocopy {
+    $global:copies++
+    if ($global:copies -ge [int]$env:ROBOCOPY_LIES) { $null = New-Item -ItemType Directory $args[1]; $global:LASTEXITCODE = 0; return }
+    & robocopy.exe @args
+  }
+}
 $global:svc = $null
+$global:held = $null
 $global:starts = 0
 $global:stuck = [ordered]@{}
 function Start-Stuck($name, $path, $verb) {
@@ -111,6 +127,7 @@ function Stop-AimemService {
     if ($env:STOP_REFUSES) { Write-Host "SERVE STOPPED $n" }
   }
 }
+function Get-SyncNotice { ' SYNC NOTICE' }
 function Start-AimemService {
   $global:starts++
   if ($env:STOP_REFUSES) { Write-Host "STARTED $($global:starts)" }
@@ -146,8 +163,28 @@ try {
     if (-not (Wait-AimemHealth $Exe 'v0.0.1' 20)) { Write-Host 'SETUP: the old release did not come up'; exit 99 }
   }
   [IO.File]::WriteAllText((Join-Path $env:STATE 'marker'), 'before' + [char]10)
+  if ($env:HOLD) {
+    # Shared for reading and writing, as SQLite and Go open files: the
+    # backup can read it, and the state root cannot be renamed.
+    $global:held = [IO.File]::Open((Join-Path $env:STATE 'marker'), 'Open', 'Read', 'ReadWrite')
+  }
+  if ($env:STATE_GONE) {
+    Stop-StandInServe
+    foreach ($k in 'backup', 'restored') {
+      if ($k -eq 'restored' -and $env:STATE_GONE -eq 'removed') { continue }
+      Copy-Item -Recurse -LiteralPath $env:STATE "$env:STATE.$k-20000101T000000Z" -Exclude aimem.sock
+    }
+    if ($env:STATE_GONE -ne 'there') { [IO.Directory]::Move($env:STATE, "$env:STATE.failed-20000101T000000Z") }
+  }
   try { Invoke-Upgrade $Exe $env:NEW_BINARY } catch { Write-Host "THROWN: $($_.Exception.Message)" }
+  if ($env:STATE_GONE -eq 'moved') {
+    # What the stop says to do, and the upgrade again.
+    Move-Item -LiteralPath "$env:STATE.restored-20000101T000000Z" (Join-Path $env:SANDBOX 'aside')
+    Write-Host 'AGAIN'
+    try { Invoke-Upgrade $Exe $env:NEW_BINARY } catch { Write-Host "THROWN AGAIN: $($_.Exception.Message)" }
+  }
 } finally {
+  if ($global:held) { $global:held.Dispose() }
   Stop-AimemService
   Stop-Stuck
 }
@@ -320,7 +357,7 @@ func TestPowerShellRollbackEndsWhenTheServeStopFails(t *testing.T) {
 	}
 	s := newSandbox(t, binary(t, "v0.0.1"), false)
 	out := runPowerShellUpgradeWith(t, s, binary(t, "broken"), "15", 0, []string{"SERVE_FAILS=2"})
-	if !strings.Contains(out, "THROWN: a stand-in serve stop failure") {
+	if !strings.Contains(out, "THROWN: the rollback stopped before it put anything back: a stand-in serve stop failure") || !strings.Contains(out, " SYNC NOTICE") {
 		t.Errorf("want the serve stop's failure to end the rollback:\n%s", out)
 	}
 	if strings.Contains(out, "rolling back while") || strings.Contains(out, "ROLLED BACK") {

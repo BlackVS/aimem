@@ -1,0 +1,516 @@
+package installer
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func windowsOnly(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		t.Skip("install.ps1 runs on Windows only; the Windows test job runs this")
+	}
+}
+
+// runStateCopy runs body with install.ps1's upgrade functions, $env:SRC (a
+// state root with files) and $env:DST (a path that does not exist).
+func runStateCopy(t *testing.T, dir, body string) string {
+	t.Helper()
+	script := "$ErrorActionPreference = 'Stop'\nfunction Say($m) { Write-Host \"==> $m\" }\nfunction Start-Sleep { }\n" +
+		extract(t, "install.ps1", "Invoke-Upgrade") + body
+	file := filepath.Join(t.TempDir(), "copy.ps1")
+	if err := os.WriteFile(file, []byte("\ufeff"+script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file)
+	cmd.Dir = filepath.Dir(file)
+	cmd.Env = append(os.Environ(), "SRC="+filepath.Join(dir, "root"), "DST="+filepath.Join(dir, "root.backup-x"))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("powershell: %v\n%s", err, out)
+	}
+	return strings.ReplaceAll(string(out), "\r\n", "\n")
+}
+
+// contents is every path under dir with its content; "" for a missing dir.
+func contents(t *testing.T, dir string) string {
+	t.Helper()
+	var b strings.Builder
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, p)
+		b.WriteString(rel)
+		if !d.IsDir() {
+			c, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			b.WriteString("=" + string(c))
+		}
+		b.WriteString("\n")
+		return nil
+	})
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+func stateRoot(t *testing.T, files ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "root", "an empty directory"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		p := filepath.Join(dir, "root", filepath.FromSlash(f))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("content of "+f), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+const copyOnce = "Write-Host \"RESULT[$(Copy-StateRoot $env:SRC $env:DST)]\"\n"
+
+// The copies that are whole: each is reported with an empty reason and
+// holds what the state root holds.
+func TestPowerShellStateCopyThatIsWhole(t *testing.T) {
+	windowsOnly(t)
+	long := strings.Repeat(strings.Repeat("d", 60)+"/", 5) + "f.txt"
+	for name, files := range map[string][]string{
+		"files":        {"messages/messages.db", "hub.json"},
+		"an empty one": nil,
+		"odd names":    {"a [1].txt", "with space/ї-é.txt", "$(x)'`.txt"},
+		"a long path":  {long},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := stateRoot(t, files...)
+			if len(files) > 0 {
+				if err := os.Chmod(filepath.Join(dir, "root", filepath.FromSlash(files[0])), 0o400); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := contents(t, filepath.Join(dir, "root"))
+			if out := runStateCopy(t, dir, copyOnce); !strings.Contains(out, "RESULT[]") || strings.Contains(out, "copying again") {
+				t.Fatalf("want a whole copy at the first try:\n%s", out)
+			}
+			if got := contents(t, filepath.Join(dir, "root.backup-x")); got != before {
+				t.Errorf("the copy holds\n%s\nwant\n%s", got, before)
+			}
+			// t.TempDir cannot remove a read-only file.
+			_ = filepath.WalkDir(dir, func(p string, _ os.DirEntry, _ error) error { return os.Chmod(p, 0o600) })
+		})
+	}
+}
+
+// The service socket is not copied, and its absence from the copy is no
+// difference.
+func TestPowerShellStateCopyLeavesTheSocketOut(t *testing.T) {
+	windowsOnly(t)
+	dir := stateRoot(t, "hub.json", "aimem.sock")
+	if out := runStateCopy(t, dir, copyOnce); !strings.Contains(out, "RESULT[]") {
+		t.Fatalf("want a whole copy:\n%s", out)
+	}
+	if exists(filepath.Join(dir, "root.backup-x", "aimem.sock")) || !exists(filepath.Join(dir, "root.backup-x", "hub.json")) {
+		t.Error("want the state copied without the socket")
+	}
+}
+
+// The copies that are not whole: after three tries the reason says what is
+// wrong, nothing is left at the copy's path, and the state root is as it was.
+func TestPowerShellStateCopyThatIsNotWhole(t *testing.T) {
+	windowsOnly(t)
+	// A stand-in robocopy: the real one, then the fault.
+	const real = "function robocopy { & robocopy.exe @args; $c = $LASTEXITCODE; "
+	for _, c := range []struct{ name, robocopy, want string }{
+		{"nothing copied, no directory", "function robocopy { $global:LASTEXITCODE = 0 }", "RESULT["},
+		{"nothing copied, exit 0", "function robocopy { $null = New-Item -ItemType Directory $env:DST; $global:LASTEXITCODE = 0 }", "robocopy exited with 0, and 7 file(s) are missing or differ: a1, a2, a3, a4, a5, ...]"},
+		{"one file missing", real + "Remove-Item -Force (Join-Path $env:DST 'a3'); $global:LASTEXITCODE = $c }", "robocopy exited with 1, and 1 file(s) are missing or differ: a3]"},
+		{"one file shorter", real + "[IO.File]::WriteAllText((Join-Path $env:DST 'messages\\messages.db'), 'x'); $global:LASTEXITCODE = $c }", "1 file(s) are missing or differ: messages\\messages.db]"},
+		{"an empty file missing", real + "Remove-Item -Force (Join-Path $env:DST 'empty'); $global:LASTEXITCODE = $c }", "1 file(s) are missing or differ: empty]"},
+		{"a file too many", real + "[IO.File]::WriteAllText((Join-Path $env:DST 'gone-wal'), ''); $global:LASTEXITCODE = $c }", "1 file(s) are missing or differ: gone-wal]"},
+		{"exit 8 with every file there", real + "$global:LASTEXITCODE = 8 }", "RESULT[robocopy exited with 8]"},
+		{"robocopy cannot be started", "function robocopy { throw 'no such program' }", "RESULT[no such program]"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := stateRoot(t, "a1", "a2", "a3", "a4", "a5", "messages/messages.db")
+			root := filepath.Join(dir, "root")
+			if err := os.WriteFile(filepath.Join(root, "empty"), nil, 0o400); err != nil {
+				t.Fatal(err)
+			}
+			before := contents(t, root)
+			out := runStateCopy(t, dir, c.robocopy+"\n"+copyOnce)
+			if !strings.Contains(out, c.want) || strings.Contains(out, "RESULT[]") {
+				t.Errorf("want %q:\n%s", c.want, out)
+			}
+			if !strings.Contains(out, "(try 1 of 3;") || !strings.Contains(out, "(try 2 of 3;") || strings.Contains(out, "(try 3 of 3;") {
+				t.Errorf("want three tries:\n%s", out)
+			}
+			if exists(filepath.Join(dir, "root.backup-x")) {
+				t.Error("want no incomplete copy left")
+			}
+			if got := contents(t, root); got != before {
+				t.Errorf("the state root changed:\n%s\nwant\n%s", got, before)
+			}
+			_ = os.Chmod(filepath.Join(root, "empty"), 0o600)
+		})
+	}
+}
+
+// A copy that is whole at the second or third try is taken; each try starts
+// from an empty directory.
+func TestPowerShellStateCopyTriesAgain(t *testing.T) {
+	windowsOnly(t)
+	for _, whole := range []string{"2", "3"} {
+		t.Run(whole, func(t *testing.T) {
+			dir := stateRoot(t, "hub.json", "messages/messages.db")
+			out := runStateCopy(t, dir, `$global:n = 0
+function robocopy {
+  $global:n++
+  if ($global:n -eq `+whole+`) { & robocopy.exe @args; return }
+  $null = New-Item -ItemType Directory $env:DST
+  [IO.File]::WriteAllText((Join-Path $env:DST 'torn'), 'x')
+  $global:LASTEXITCODE = 1
+}
+`+copyOnce)
+			if !strings.Contains(out, "RESULT[]") {
+				t.Fatalf("want try %s taken:\n%s", whole, out)
+			}
+			if got, want := contents(t, filepath.Join(dir, "root.backup-x")), contents(t, filepath.Join(dir, "root")); got != want {
+				t.Errorf("the copy holds\n%s\nwant\n%s", got, want)
+			}
+		})
+	}
+}
+
+// Something that stands at the copy's path already is refused and left alone.
+func TestPowerShellStateCopyLeavesWhatWasThere(t *testing.T) {
+	windowsOnly(t)
+	for _, kind := range []string{"directory", "file"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := stateRoot(t, "hub.json")
+			dst := filepath.Join(dir, "root.backup-x")
+			p := dst
+			if kind == "directory" {
+				p = filepath.Join(dst, "someone's")
+				if err := os.Mkdir(dst, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(p, []byte("kept"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			before := contents(t, dst)
+			if out := runStateCopy(t, dir, copyOnce); !strings.Contains(out, "exists already; it was left as it is]") {
+				t.Errorf("want a refusal:\n%s", out)
+			}
+			if got := contents(t, dst); got != before {
+				t.Errorf("what stood there changed:\n%s", got)
+			}
+		})
+	}
+}
+
+// The spelling for long paths, and the hint on the root of a drive or a
+// share, where the command would open everything there.
+func TestPowerShellStateCopyPathsAndHint(t *testing.T) {
+	windowsOnly(t)
+	out := runStateCopy(t, stateRoot(t), `
+foreach ($p in 'C:\a\b', '\\srv\share\b', '\\?\C:\a') { Write-Host "LONG[$(Get-LongPath $p)]" }
+foreach ($p in 'X:\root', '\\srv\share\root', 'X:\a\root') { Write-Host "HINT[$(Get-RightsHint $p)]" }
+`)
+	for _, want := range []string{`LONG[\\?\C:\a\b]`, `LONG[\\?\UNC\srv\share\b]`, `LONG[\\?\C:\a]`,
+		`HINT[A copy needs full control of X:\ for your account; the right to modify is not enough.]`,
+		`HINT[A copy needs full control of \\srv\share for your account; the right to modify is not enough.]`,
+		`HINT[A copy needs full control of X:\a for your account; the right to modify is not enough. If that is the cause, open PowerShell in that directory and run: icacls . /grant "*S-1-`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("want %q:\n%s", want, out)
+		}
+	}
+}
+
+func powershell(t *testing.T, dir, command string) string {
+	t.Helper()
+	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", command)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s: %v\n%s", command, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// moveState gives the sandbox a state root at place\name, spelled as given.
+func moveState(s *sandbox, spelled, state string) {
+	s.state = state
+	s.env = append(s.env, "AIMEM_STATE_DIR="+spelled, "STATE="+state)
+}
+
+// Where the user may modify the state root's directory but has no full
+// control, the upgrade stops before it changes anything, says which command
+// gives the right, and goes through once that command was run.
+func TestPowerShellUpgradeStopsWhereTheStateCannotBeCopied(t *testing.T) {
+	windowsOnly(t)
+	s := newSandbox(t, binary(t, "v0.0.1"), false)
+	place := filepath.Join(s.dir, "p")
+	if err := os.Mkdir(place, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	moveState(s, filepath.Join(place, "state"), filepath.Join(place, "state"))
+	powershell(t, place, "$u = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; icacls . /inheritance:r /grant:r \"*${u}:(OI)(CI)M\" '*S-1-5-18:(OI)(CI)F'; exit $LASTEXITCODE")
+	out := runPowerShellUpgrade(t, s, binary(t, "v0.0.2"), "20")
+	if !strings.Contains(out, "THROWN: could not copy the state root to ") || !strings.Contains(out, "nothing was changed") {
+		t.Fatalf("want the upgrade stopped:\n%s", out)
+	}
+	if got := s.version(t); got != "aimem v0.0.1" {
+		t.Errorf("the installed binary is %q, want the old one", got)
+	}
+	if b := s.siblings(t, ".backup-"); len(b) != 0 {
+		t.Errorf("want no backup left, found %v", b)
+	}
+	if b, err := os.ReadFile(filepath.Join(s.state, "marker")); err != nil || string(b) != "before\n" {
+		t.Errorf("the state root's marker is %q, %v", b, err)
+	}
+	if !exists(filepath.Join(s.dir, "serve-2.out")) || exists(filepath.Join(s.dir, "serve-3.out")) {
+		t.Error("want the old service started again, once")
+	}
+	m := regexp.MustCompile(`run: (icacls \. /grant "[^"]+")`).FindStringSubmatch(out)
+	if m == nil {
+		t.Fatalf("want the command that gives the right:\n%s", out)
+	}
+	powershell(t, place, m[1]+"; exit $LASTEXITCODE")
+	checkSuccess(t, s, runPowerShellUpgrade(t, s, binary(t, "v0.0.2"), "20"))
+}
+
+// A rollback whose copy is not whole puts nothing in place and starts no
+// service: the backup and the state the failed release left both stay.
+func TestPowerShellRollbackThatCannotCopyStartsNothing(t *testing.T) {
+	windowsOnly(t)
+	s := newSandbox(t, binary(t, "v0.0.1"), false)
+	out := runPowerShellUpgradeWith(t, s, binary(t, "broken"), "15", 0, []string{"ROBOCOPY_LIES=2"})
+	if !strings.Contains(out, "THROWN: the previous binary is back, but the state root could not be restored and the service is not started: robocopy exited with 0, and ") {
+		t.Errorf("want the rollback to say that the state is not restored:\n%s", out)
+	}
+	if strings.Contains(out, "ROLLED BACK") {
+		t.Errorf("want no success reported:\n%s", out)
+	}
+	if got := s.version(t); got != "aimem v0.0.1" {
+		t.Errorf("the installed binary is %q, want the old one", got)
+	}
+	b := s.siblings(t, ".backup-")
+	if len(b) != 1 || !exists(filepath.Join(b[0], "marker")) || exists(filepath.Join(b[0], "migrated-by-broken")) {
+		t.Errorf("want the one backup as it was, found %v", b)
+	}
+	if !exists(filepath.Join(s.state, "marker")) || !exists(filepath.Join(s.state, "migrated-by-broken")) {
+		t.Error("want the state that the failed release left still in its place")
+	}
+	if len(s.siblings(t, ".failed-"))+len(s.siblings(t, ".restored-")) != 0 {
+		t.Error("want no other directory left beside the state root")
+	}
+	if exists(filepath.Join(s.dir, "serve-3.out")) {
+		t.Error("want no service started on a state that was not restored")
+	}
+}
+
+// Every spelling of the state root gets its backup beside it: brackets,
+// which PowerShell reads as a pattern, forward slashes, and a last separator.
+func TestPowerShellUpgradeBacksUpEverySpelling(t *testing.T) {
+	windowsOnly(t)
+	for name, c := range map[string]struct{ dir, spell string }{
+		"brackets":       {"st[1]", ""},
+		"slashes":        {"state", "slash"},
+		"last separator": {"state", "last"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t, binary(t, "v0.0.1"), false)
+			place := filepath.Join(s.dir, "p")
+			state := filepath.Join(place, c.dir)
+			spelled := state
+			switch c.spell {
+			case "slash":
+				spelled = filepath.ToSlash(state)
+			case "last":
+				spelled += `\`
+			}
+			moveState(s, spelled, state)
+			out := runPowerShellUpgrade(t, s, binary(t, "v0.0.2"), "20")
+			if strings.Contains(out, "THROWN") || !strings.Contains(out, "service healthy at v0.0.2") {
+				t.Fatalf("the upgrade failed:\n%s", out)
+			}
+			entries, err := os.ReadDir(place)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := 0
+			for _, e := range entries {
+				if strings.HasPrefix(e.Name(), c.dir+".backup-") && exists(filepath.Join(place, e.Name(), "marker")) {
+					n++
+				}
+			}
+			if n != 1 || len(entries) != 2 {
+				t.Errorf("want the state root and one backup beside it, found %v\n%s", entries, out)
+			}
+		})
+	}
+}
+
+// A rollback stopped before its last rename leaves a restored- copy: the
+// next upgrade stops there, names both copies and changes nothing, whether
+// the state root is absent or not. Going on would start on an empty state.
+func TestPowerShellUpgradeAfterAStoppedRollback(t *testing.T) {
+	windowsOnly(t)
+	for _, root := range []string{"absent", "there"} {
+		t.Run(root, func(t *testing.T) {
+			s := newSandbox(t, binary(t, "v0.0.1"), false)
+			out := runPowerShellUpgradeWith(t, s, binary(t, "v0.0.2"), "20", 0, []string{"STATE_GONE=" + root})
+			const ts = "20000101T000000Z"
+			for _, want := range []string{"THROWN: the rollback of an earlier upgrade did not finish: ", "Nothing was changed.",
+				filepath.Base(s.state) + ".restored-" + ts + " is still there", "upgrade is in ", filepath.Base(s.state) + ".backup-" + ts + ". To go on, move "} {
+				if !strings.Contains(out, want) {
+					t.Errorf("want %q:\n%s", want, out)
+				}
+			}
+			if got := s.version(t); got != "aimem v0.0.1" {
+				t.Errorf("the installed binary is %q, want the old one", got)
+			}
+			if exists(s.state) != (root == "there") {
+				t.Errorf("the state root was made or removed:\n%s", out)
+			}
+			if b := s.siblings(t, ".backup-"); len(b) != 1 || !exists(filepath.Join(b[0], "marker")) {
+				t.Errorf("want the one backup as it was, found %v", b)
+			}
+			if r := s.siblings(t, ".restored-"); len(r) != 1 || !exists(filepath.Join(r[0], "marker")) {
+				t.Errorf("want the restored copy as it was, found %v", r)
+			}
+			if exists(filepath.Join(s.dir, "serve-2.out")) {
+				t.Error("want no service started")
+			}
+		})
+	}
+}
+
+// A person who wants a clean start gets one: with only older copies beside
+// a missing state root the upgrade goes on and says that it backs nothing
+// up, and after a stopped rollback it does so once the restored- copy is
+// moved away, as the stop says. The older copies stay as they are.
+func TestPowerShellUpgradeOnARemovedStateRoot(t *testing.T) {
+	windowsOnly(t)
+	for _, how := range []string{"removed", "moved"} {
+		t.Run(how, func(t *testing.T) {
+			s := newSandbox(t, binary(t, "v0.0.1"), false)
+			out := runPowerShellUpgradeWith(t, s, binary(t, "v0.0.2"), "20", 0, []string{"STATE_GONE=" + how})
+			last := out
+			if how == "moved" {
+				first, again, ok := strings.Cut(out, "AGAIN")
+				if !ok || !strings.Contains(first, "THROWN: the rollback of an earlier upgrade did not finish") {
+					t.Fatalf("want the first run stopped:\n%s", out)
+				}
+				last = again
+			}
+			if strings.Contains(last, "THROWN") || !strings.Contains(last, "service healthy at v0.0.2") || !strings.Contains(last, "so no backup is made") {
+				t.Errorf("want the upgrade to go on and say that there is no backup:\n%s", out)
+			}
+			if got := s.version(t); got != "aimem v0.0.2" {
+				t.Errorf("the installed binary is %q, want the new one", got)
+			}
+			if !exists(s.state) || exists(filepath.Join(s.state, "marker")) {
+				t.Error("want a new state root without the earlier state")
+			}
+			for _, kind := range []string{".backup-", ".failed-"} {
+				if c := s.siblings(t, kind); len(c) != 1 || !exists(filepath.Join(c[0], "marker")) {
+					t.Errorf("want the older copy %s kept, found %v", kind, c)
+				}
+			}
+		})
+	}
+}
+
+// A file of the state root that another program holds open at the rollback:
+// the state root is not moved at all, both states stay whole, no service
+// starts, and the copy command of the message restores the state.
+func TestPowerShellRollbackWithAFileInUse(t *testing.T) {
+	windowsOnly(t)
+	s := newSandbox(t, binary(t, "v0.0.1"), false)
+	out := runPowerShellUpgradeWith(t, s, binary(t, "broken"), "15", 0, []string{"HOLD=1"})
+	for _, want := range []string{"THROWN: the previous binary is back, but the state root could not be restored and the service is not started: ",
+		" could not be renamed (", "A program may have a file in it open", " SYNC NOTICE"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("want %q:\n%s", want, out)
+		}
+	}
+	if got := s.version(t); got != "aimem v0.0.1" {
+		t.Errorf("the installed binary is %q, want the old one", got)
+	}
+	for _, f := range []string{"marker", "migrated-by-broken"} {
+		if !exists(filepath.Join(s.state, f)) {
+			t.Errorf("the state root lost %s", f)
+		}
+	}
+	if n := len(s.siblings(t, ".failed-")) + len(s.siblings(t, ".restored-")); n != 0 {
+		t.Errorf("want nothing but the backup beside the state root, found %d more", n)
+	}
+	if exists(filepath.Join(s.dir, "serve-3.out")) {
+		t.Error("want no service started")
+	}
+	b := s.siblings(t, ".backup-")
+	m := regexp.MustCompile(`robocopy "BACKUP" "ROOT"[^;]*`).FindString(out)
+	if len(b) != 1 || m == "" {
+		t.Fatalf("want one backup and the copy command, found %v and %q:\n%s", b, m, out)
+	}
+	if err := os.Rename(s.state, s.state+"-aside"); err != nil {
+		t.Fatal(err)
+	}
+	powershell(t, s.dir, strings.NewReplacer("BACKUP", b[0], "ROOT", s.state).Replace(m)+"; if ($LASTEXITCODE -ge 8) { exit 1 }; exit 0")
+	if got, want := contents(t, s.state), contents(t, b[0]); got != want || !strings.Contains(got, "marker=before") {
+		t.Errorf("the command restored\n%s\nwant\n%s", got, want)
+	}
+}
+
+// The serve stop returns only when no serve process of this installation is
+// left, and throws when one stays. Another installation's is not touched.
+func TestPowerShellServeStopWaitsUntilItIsGone(t *testing.T) {
+	windowsOnly(t)
+	dir := t.TempDir()
+	script := "$ErrorActionPreference = 'Stop'\n" + extract(t, "install.ps1", "Get-ComparablePath") + extract(t, "install.ps1", "Select-ServeProcess") + `
+$exe = Join-Path $env:BOX 'bin\aimem.exe'
+$other = Join-Path $env:BOX 'other\aimem.exe'
+$p = foreach ($f in $exe, $other) {
+  $null = New-Item -ItemType Directory (Split-Path -Parent $f)
+  Copy-Item -LiteralPath $env:STUCK $f
+  $si = New-Object Diagnostics.ProcessStartInfo $f, 'serve'
+  $si.UseShellExecute = $false
+  $si.CreateNoWindow = $true
+  [Diagnostics.Process]::Start($si)
+}
+try {
+  function Stop-Process { }
+  try { Stop-AimemServe $exe 1; 'RETURNED' } catch { "THROWN: $($_.Exception.Message)" }
+  Remove-Item Function:Stop-Process
+  Stop-AimemServe $exe 30
+  "GONE=$($p[0].HasExited) OTHER=$(-not $p[1].HasExited)"
+} finally { foreach ($q in $p) { if (-not $q.HasExited) { $q.Kill() }; $q.WaitForExit() } }
+`
+	file := filepath.Join(dir, "stop.ps1")
+	if err := os.WriteFile(file, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "BOX="+dir, "STUCK="+binary(t, "stuck"))
+	b, err := cmd.CombinedOutput()
+	if out := string(b); err != nil || strings.Contains(out, "RETURNED") || !strings.Contains(out, "still runs 1s after it was told to end") ||
+		!strings.Contains(out, "GONE=True OTHER=True") {
+		t.Errorf("%v\n%s", err, out)
+	}
+}
