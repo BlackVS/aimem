@@ -32,6 +32,7 @@ if ($me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
   # The checkout may belong to Administrators, and git then refuses it to a
   # user without those rights.
   $env:GIT_CONFIG_COUNT = '1'; $env:GIT_CONFIG_KEY_0 = 'safe.directory'; $env:GIT_CONFIG_VALUE_0 = $root.Replace('\', '/')
+  'this account has administrator rights: the check runs again without them'
   & $limited powershell -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath
   exit $LASTEXITCODE
 }

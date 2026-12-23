@@ -39,7 +39,9 @@ func main() {
 	// Without this Go gives a process with a token the account's default
 	// environment, and a caller's sandbox variables are lost.
 	cmd.Env = os.Environ()
-	cmd.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(token)}
+	// A console of its own, without a window: the caller's belongs to the
+	// administrator, and PowerShell fails where it may not read it.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(token), CreationFlags: windows.CREATE_NO_WINDOW}
 	var ee *exec.ExitError
 	if err := cmd.Run(); errors.As(err, &ee) {
 		os.Exit(ee.ExitCode())
