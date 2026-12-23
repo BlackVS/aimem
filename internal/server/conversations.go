@@ -36,13 +36,104 @@ func (s *Server) conversationRoutes() []Route {
 		// The flood control's: the operator's commands, which no tool of
 		// the MCP facade calls.
 		{"GET", "/v1/bounds", s.listBounds, false},
+		{"PUT", "/v1/bounds/{kind}/{window}", s.setBound, false},
+		{"GET", "/v1/bounds/record", s.boundRecord, false},
 		{"GET", "/v1/holds", s.listHolds, false},
 		{"POST", "/v1/conversations/{conv}/release", s.releaseConversation, false},
 	}
 }
 
 func (s *Server) listBounds(w http.ResponseWriter, r *http.Request) {
-	s.ok(w, msgstore.Bounds)
+	db, ok := s.messages(w)
+	if !ok {
+		return
+	}
+	b, err := db.Rates()
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	s.ok(w, b)
+}
+
+// setBound is an operator's command, guarded by rule W4 before anything is
+// read. The refusal names no part of the request.
+func (s *Server) setBound(w http.ResponseWriter, r *http.Request) {
+	if !s.operatorOnly(w, r, "setting a rate bound", "they set it in their own terminal with `aimem conversations bound KIND WINDOW N`") {
+		return
+	}
+	limit, err := rateBody(w, r)
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	db, ok := s.messages(w)
+	if !ok {
+		return
+	}
+	c, err := db.SetRate(r.PathValue("kind"), r.PathValue("window"), limit, localOwner())
+	s.answerRate(w, c, err)
+}
+
+// rateBody reads {"limit": N} or {"limit": "default"}, N in the one spelling
+// that ParseRate takes.
+func rateBody(w http.ResponseWriter, r *http.Request) (int, error) {
+	var req struct {
+		Limit json.RawMessage `json:"limit"`
+	}
+	if err := decodeHubName(w, r, &req); err != nil {
+		return 0, err
+	}
+	v := string(req.Limit)
+	if v == `"`+msgstore.RateDefault+`"` {
+		v = msgstore.RateDefault
+	}
+	return msgstore.ParseRate(v)
+}
+
+func (s *Server) answerRate(w http.ResponseWriter, c msgstore.RateChange, err error) {
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	s.log.Info("rate bound", "bound", c.Name, "limit", c.Limit, "was", c.Was, "by", c.SetBy)
+	s.ok(w, c)
+}
+
+// boundRecord is a page of the flood control's record.
+func (s *Server) boundRecord(w http.ResponseWriter, r *http.Request) {
+	page, err := recordPage(r)
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	db, ok := s.messages(w)
+	if !ok {
+		return
+	}
+	s.answerRecord(w, db, page)
+}
+
+// recordPage is hubPage with a page's size when none is given: the record
+// is never answered whole.
+func recordPage(r *http.Request) (msgstore.HubPage, error) {
+	page, err := hubPage(r, "before")
+	if err == nil && page.Rows == 0 {
+		page.Rows = 50
+	}
+	return page, err
+}
+
+func (s *Server) answerRecord(w http.ResponseWriter, db *msgstore.Store, page msgstore.HubPage) {
+	entries, next := []msgstore.BoundEntry{}, int64(0)
+	if db != nil {
+		var err error
+		if entries, next, err = db.BoundLog(page); err != nil {
+			s.nameError(w, err)
+			return
+		}
+	}
+	s.ok(w, map[string]any{"entries": entries, "next_cursor": next})
 }
 
 func (s *Server) listHolds(w http.ResponseWriter, r *http.Request) {

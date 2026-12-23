@@ -89,11 +89,13 @@ func (s *Server) nameError(w http.ResponseWriter, err error) {
 		s.fail(w, http.StatusInternalServerError, errors.New("the messages store failed"))
 		return
 	}
+	// on_hold comes only from a hub up to 0.29.0, passed on to the session.
 	code := map[string]int{
+		"on_hold": http.StatusConflict,
 		"invalid": http.StatusBadRequest, "not_found": http.StatusNotFound, "exists": http.StatusConflict,
 		"key": http.StatusForbidden, "disabled": http.StatusForbidden, "held": http.StatusConflict,
 		"not_holder": http.StatusForbidden, "not_admitted": http.StatusForbidden, "undeliverable": http.StatusUnprocessableEntity,
-		"on_hold": http.StatusConflict, "bound": http.StatusTooManyRequests,
+		"bound":     http.StatusTooManyRequests,
 		"other_key": http.StatusConflict,
 		"unbound":   http.StatusConflict, "busy": http.StatusConflict, "hub_unavailable": http.StatusServiceUnavailable,
 		"no_channel": http.StatusBadGateway, "no_directory": http.StatusBadGateway, "credential_refused": http.StatusForbidden, "tls_required": http.StatusForbidden,

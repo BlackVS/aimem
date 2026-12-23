@@ -1,7 +1,6 @@
 package msgstore
 
 import (
-	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -11,9 +10,10 @@ import (
 	"time"
 )
 
-// Versions up to 0.28.0 held a conversation at the depth of a chain of
-// replies. This version has no such bound, and ends such a hold when it
-// opens the store. Each row runs on the local store and on the hub's.
+// Versions up to 0.29.0 held a conversation at a bound: the depth of a chain
+// of replies or a rate. This version holds none, and ends such a hold when it
+// opens the store. Each row runs on the local store and on the hub's, with a
+// hold at the depth and one at a rate.
 
 // chainStore is a store of either registry with the names a and b in one
 // conversation, its root, how to open it again and how either name sends.
@@ -22,6 +22,8 @@ type chainStore struct {
 	root string
 	open func(root string) (*Store, error)
 	send func(s *Store, from string, req SendRequest) (Message, error)
+	// bound is the one the conversation was held at.
+	bound Bound
 }
 
 func localChain(t *testing.T) chainStore {
@@ -34,33 +36,44 @@ func localChain(t *testing.T) chainStore {
 		}
 	}
 	send(t, s, "a", SendRequest{To: []string{"b"}, Subject: "first", Text: "t"})
-	return chainStore{s, root, Open, trySend}
+	return chainStore{s, root, Open, trySend, chainBound}
+}
+
+func hubChain(t *testing.T) chainStore {
+	t.Helper()
+	s, root, h := hubPair(t)
+	return chainStore{s, root, OpenHub, func(s *Store, from string, req SendRequest) (Message, error) {
+		if req.IdempotencyKey == "" {
+			req.IdempotencyKey = from + "-" + req.Subject
+		}
+		return s.HubSend(from, "hs-"+from, h[from], hubOwner, req)
+	}, chainBound}
 }
 
 func onBothStores(t *testing.T, f func(t *testing.T, c chainStore)) {
 	t.Run("local", func(t *testing.T) { f(t, localChain(t)) })
-	t.Run("hub", func(t *testing.T) {
-		s, root, h := hubPair(t)
-		f(t, chainStore{s, root, OpenHub, func(s *Store, from string, req SendRequest) (Message, error) {
-			req.IdempotencyKey = from + "-" + req.Subject
-			return s.HubSend(from, "hs-"+from, h[from], hubOwner, req)
-		}})
-	})
+	t.Run("hub", func(t *testing.T) { f(t, hubChain(t)) })
+}
+
+// atBothBounds is onBothStores for each kind of hold an upgrade meets.
+func atBothBounds(t *testing.T, f func(t *testing.T, c chainStore)) {
+	onBothStores(t, f)
+	for name, open := range map[string]func(*testing.T) chainStore{"local": localChain, "hub": hubChain} {
+		t.Run(name+" at a rate", func(t *testing.T) {
+			c := open(t)
+			c.bound = boundNamed("pair per hour")
+			f(t, c)
+		})
+	}
 }
 
 func (c chainStore) conv() string { return c.reg.Conv(1) }
 
 // holdAs holds the conversation as the version before did, with refused as
 // the names whose sends were refused.
-func (c chainStore) holdAs(t *testing.T, b Bound, key string, refused ...string) {
+func (c chainStore) holdAs(t *testing.T, refused ...string) {
 	t.Helper()
-	if err := c.write(func(tx *sql.Tx) error { return c.hold(tx, c.now(), 1, b, key, refused[0]) }); err != nil {
-		t.Fatal(err)
-	}
-	for _, n := range refused[1:] {
-		_, err := c.send(c.Store, n, SendRequest{Conversation: c.conv(), To: []string{map[string]string{"a": "b", "b": "a"}[n]}, Subject: "while held", Text: "t"})
-		mustRefuse(t, err, "on_hold")
-	}
+	oldHold(t, c.Store, 1, c.bound, "a>b", refused...)
 }
 
 // reopen closes the store and opens it as the next start of a service does.
@@ -102,16 +115,15 @@ func (c chainStore) state(t *testing.T) string {
 
 var chainBound = Bound{Name: "chain depth", Kind: "chain", Limit: 20}
 
-const chainEnded = `hold chain depth 20 by a released by "_service" at 1
-conversation held to a expired
-conversation held to b expired
-`
+func (c chainStore) ended() string {
+	return fmt.Sprintf("hold %s %d by a released by \"_service\" at 1\nconversation held to a expired\nconversation held to b expired\n", c.bound.Name, c.bound.Limit)
+}
 
 func TestOpeningEndsAChainHold(t *testing.T) {
-	onBothStores(t, func(t *testing.T, c chainStore) {
-		c.holdAs(t, chainBound, "1", "a", "b")
+	atBothBounds(t, func(t *testing.T, c chainStore) {
+		c.holdAs(t, "a", "b")
 		c.reopen(t)
-		want := chainEnded + "conversation released to a accepted\nconversation released to b accepted"
+		want := c.ended() + "conversation released to a accepted\nconversation released to b accepted"
 		if got := c.state(t); got != want {
 			t.Fatalf("after the opening:\n%s\nwant:\n%s", got, want)
 		}
@@ -128,37 +140,36 @@ func TestOpeningEndsAChainHold(t *testing.T) {
 	})
 }
 
-func TestOpeningLeavesOtherHolds(t *testing.T) {
-	onBothStores(t, func(t *testing.T, c chainStore) {
+func TestOpeningLeavesReleasedHolds(t *testing.T) {
+	atBothBounds(t, func(t *testing.T, c chainStore) {
 		if c.reopen(t); c.state(t) != "" {
 			t.Fatalf("an opening with no hold wrote:\n%s", c.state(t))
 		}
-		c.holdAs(t, chainBound, "1", "a")
+		c.holdAs(t, "a")
 		if _, err := c.release(c.conv(), "operator", 0); err != nil {
 			t.Fatal(err)
 		}
-		c.holdAs(t, boundNamed("pair per hour"), "a>b", "a", "b")
 		before := c.state(t)
-		if c.reopen(t); c.state(t) != before || !strings.Contains(before, `released by "operator" at 1`) || !strings.Contains(before, `hold pair per hour 40 by a released by "" at 0`) {
+		if c.reopen(t); c.state(t) != before || !strings.Contains(before, `released by "operator" at 1`) {
 			t.Fatalf("before:\n%s\nafter the opening:\n%s", before, c.state(t))
 		}
 	})
 }
 
 func TestOpeningEndsAChainHoldOfNamesThatLeft(t *testing.T) {
-	onBothStores(t, func(t *testing.T, c chainStore) {
-		c.holdAs(t, chainBound, "1", "a")
+	atBothBounds(t, func(t *testing.T, c chainStore) {
+		c.holdAs(t, "a")
 		// The last admission of a name is what counts.
 		if _, err := c.db.Exec(`INSERT INTO admissions(conv, name, action, from_seq, actor, at) VALUES(1,'a','removed',0,'b',?)`, c.now()); err != nil {
 			t.Fatal(err)
 		}
-		if c.reopen(t); c.state(t)+"\n" != chainEnded {
+		if c.reopen(t); c.state(t)+"\n" != c.ended() {
 			t.Fatalf("after the opening:\n%s", c.state(t))
 		}
 	})
 }
 
-// Every such hold ends at one opening, and one at a rate between them stays.
+// Every hold ends at one opening, whatever its bound.
 func TestOpeningEndsEveryChainHold(t *testing.T) {
 	onBothStores(t, func(t *testing.T, c chainStore) {
 		for i := range 2 {
@@ -167,13 +178,10 @@ func TestOpeningEndsEveryChainHold(t *testing.T) {
 			}
 		}
 		for conv, b := range []Bound{chainBound, boundNamed("pair per hour"), chainBound} {
-			if err := c.write(func(tx *sql.Tx) error { return c.hold(tx, c.now(), int64(conv+1), b, "k", "a") }); err != nil {
-				t.Fatal(err)
-			}
+			oldHold(t, c.Store, int64(conv+1), b, "k", "a")
 		}
 		c.reopen(t)
-		h := held(t, c.Store)
-		if len(h) != 1 || h[0].Conversation != c.reg.Conv(2) || h[0].Bound != "pair per hour" || strings.Count(c.state(t), "conversation released to a") != 2 {
+		if h := held(t, c.Store); len(h) != 0 || strings.Count(c.state(t), "conversation released to a") != 3 {
 			t.Fatalf("held: %+v\n%s", h, c.state(t))
 		}
 	})
@@ -187,11 +195,11 @@ func TestOpeningEndsAChainHoldOfAnOlderSchema(t *testing.T) {
 	c := localChain(t)
 	wakeOn(t, c.Store, "a", 0)
 	wakeOn(t, c.Store, "b", 0)
-	c.holdAs(t, chainBound, "1", "a")
+	c.holdAs(t, "a")
 	if _, err := c.db.Exec(rollBack8 + `PRAGMA user_version = 7`); err != nil {
 		t.Fatal(err)
 	}
-	if c.reopen(t); c.state(t) != chainEnded+"conversation released to a accepted" {
+	if c.reopen(t); c.state(t) != c.ended()+"conversation released to a accepted" {
 		t.Fatalf("after the opening:\n%s", c.state(t))
 	}
 	if a, b := woken(t, c.Store, "a"), woken(t, c.Store, "b"); a != WakeYes || b != WakeNothing {
@@ -205,20 +213,20 @@ func TestOpeningEndsAChainHoldOfAnOlderSchema(t *testing.T) {
 // An interruption before the commit leaves every hold whole, and the next
 // opening ends them all.
 func TestInterruptedEndOfAChainHold(t *testing.T) {
-	onBothStores(t, func(t *testing.T, c chainStore) {
-		c.holdAs(t, chainBound, "1", "a", "b")
+	atBothBounds(t, func(t *testing.T, c chainStore) {
+		c.holdAs(t, "a", "b")
 		before := c.state(t)
 		boom := errors.New("injected")
 		c.fault = func(at string) error {
-			if at == "chain hold" {
+			if at == "end hold" {
 				return boom
 			}
 			return nil
 		}
-		if err := c.endChainHolds(); !errors.Is(err, boom) || c.state(t) != before {
+		if err := c.endHolds(); !errors.Is(err, boom) || c.state(t) != before {
 			t.Fatalf("%v; after the interruption:\n%s", err, c.state(t))
 		}
-		if c.reopen(t); !strings.HasPrefix(c.state(t), chainEnded) {
+		if c.reopen(t); !strings.HasPrefix(c.state(t), c.ended()) {
 			t.Fatalf("after the next opening:\n%s", c.state(t))
 		}
 	})
@@ -227,8 +235,8 @@ func TestInterruptedEndOfAChainHold(t *testing.T) {
 // Two processes that open the store at once: one ends the hold, and each
 // refused name gets one notice.
 func TestTwoOpenersEndAChainHoldOnce(t *testing.T) {
-	onBothStores(t, func(t *testing.T, c chainStore) {
-		c.holdAs(t, chainBound, "1", "a", "b")
+	atBothBounds(t, func(t *testing.T, c chainStore) {
+		c.holdAs(t, "a", "b")
 		c.Close()
 		var wg sync.WaitGroup
 		start := make(chan struct{})
@@ -246,7 +254,7 @@ func TestTwoOpenersEndAChainHoldOnce(t *testing.T) {
 			c.Store = s
 			t.Cleanup(func() { s.Close() })
 		}
-		if got := c.state(t); got != chainEnded+"conversation released to a accepted\nconversation released to b accepted" {
+		if got := c.state(t); got != c.ended()+"conversation released to a accepted\nconversation released to b accepted" {
 			t.Fatalf("after eight openings:\n%s", got)
 		}
 	})
@@ -255,23 +263,23 @@ func TestTwoOpenersEndAChainHoldOnce(t *testing.T) {
 // The one that reads the hold before the other's commit and writes after it
 // finds nothing left: the read inside the write decides.
 func TestSecondOpenerReadsAgainUnderTheLock(t *testing.T) {
-	onBothStores(t, func(t *testing.T, c chainStore) {
-		c.holdAs(t, chainBound, "1", "a")
-		if err := c.endChainHolds(); err != nil {
+	atBothBounds(t, func(t *testing.T, c chainStore) {
+		c.holdAs(t, "a")
+		if err := c.endHolds(); err != nil {
 			t.Fatal(err)
 		}
 		after := c.state(t)
-		if err := c.endChainHoldsNow(); err != nil || c.state(t) != after {
+		if err := c.endHoldsNow(); err != nil || c.state(t) != after {
 			t.Fatalf("%v; the second write:\n%s", err, c.state(t))
 		}
 	})
 }
 
 // A store that cannot be written at the opening still opens; the hold stays
-// until an opening that can write.
+// until an opening that can write, and stops no send meanwhile.
 func TestOpeningThatCannotWriteLeavesTheHold(t *testing.T) {
-	onBothStores(t, func(t *testing.T, c chainStore) {
-		c.holdAs(t, chainBound, "1", "a")
+	atBothBounds(t, func(t *testing.T, c chainStore) {
+		c.holdAs(t, "a")
 		if _, err := c.db.Exec(`CREATE TRIGGER no_write BEFORE UPDATE ON holds BEGIN SELECT RAISE(ABORT, 'no write'); END`); err != nil {
 			t.Fatal(err)
 		}
@@ -279,10 +287,15 @@ func TestOpeningThatCannotWriteLeavesTheHold(t *testing.T) {
 		if c.reopen(t); c.state(t) != before {
 			t.Fatalf("after an opening that could not write:\n%s", c.state(t))
 		}
+		for _, n := range []string{"a", "b"} {
+			if _, err := c.send(c.Store, n, SendRequest{Conversation: c.conv(), To: []string{"all"}, Subject: "beside a hold", Text: "t"}); err != nil {
+				t.Fatalf("%s: %v", n, err)
+			}
+		}
 		if _, err := c.db.Exec(`DROP TRIGGER no_write`); err != nil {
 			t.Fatal(err)
 		}
-		if c.reopen(t); !strings.HasPrefix(c.state(t), chainEnded) {
+		if c.reopen(t); !strings.HasPrefix(c.state(t), c.ended()) {
 			t.Fatalf("after the next opening:\n%s", c.state(t))
 		}
 	})
@@ -307,36 +320,4 @@ func TestALongChainOfRepliesIsNotHeld(t *testing.T) {
 			t.Fatalf("held: %+v", h)
 		}
 	})
-}
-
-// A fast exchange is held by a rate, made of replies or of new messages: two
-// names in turn, the ninth message within a minute is the fifth from one to
-// the other.
-func TestAFastExchangeIsHeldByARate(t *testing.T) {
-	for _, replies := range []bool{true, false} {
-		t.Run(fmt.Sprintf("replies %v", replies), func(t *testing.T) {
-			onBothStores(t, func(t *testing.T, c chainStore) {
-				now := time.Now().Add(2 * time.Hour) // the first message is out of every window
-				c.clock = func() time.Time { return now }
-				c.unbounded = false
-				for i := int64(1); i <= 9; i++ {
-					from, to := "b", "a"
-					if i%2 == 0 {
-						from, to = to, from
-					}
-					req := SendRequest{Conversation: c.conv(), To: []string{to}, Subject: fmt.Sprintf("x%d", i), Text: "t"}
-					if replies {
-						req.To, req.ReplyTo = nil, i
-					}
-					_, err := c.send(c.Store, from, req)
-					if i < 9 && err != nil {
-						t.Fatalf("message %d: %v", i, err)
-					}
-					if i == 9 && !strings.Contains(mustRefuse(t, err, "on_hold"), "the bound pair per minute (4) was reached") {
-						t.Fatal(err)
-					}
-				}
-			})
-		})
-	}
 }

@@ -108,16 +108,15 @@ func TestDeliverAtTheEndOfATurn(t *testing.T) {
 	}
 }
 
-// The service's notice of a hold never refuses a stop: it is put in whole
+// The notice of a hold that an earlier version left never refuses a stop: it is put in whole
 // at the next start or prompt. A held conversation still delivers.
 func TestDeliverTheHoldNotice(t *testing.T) {
 	s, _ := bounded(t, "a", "b")
-	for i := range 5 {
-		trySend(s, "a", SendRequest{To: []string{"b"}, Subject: fmt.Sprintf("m%d", i), Text: "t", Conversation: map[bool]string{true: "", false: "local:c1"}[i == 0]})
+	send(t, s, "a", SendRequest{To: []string{"b"}, Subject: "m0", Text: "t"})
+	for i := range 3 {
+		send(t, s, "a", SendRequest{Conversation: "local:c1", To: []string{"b"}, Subject: fmt.Sprintf("m%d", i+1), Text: "t"})
 	}
-	if len(held(t, s)) != 1 {
-		t.Fatal("no hold")
-	}
+	oldHold(t, s, 1, boundNamed("pair per minute"), "a>b", "a")
 	if d := deliver(t, s, "b", PointStop); d.Refuse || strings.Contains(d.Text, Address(ServiceSender)) {
 		t.Fatalf("the notice refused a stop: %+v", d)
 	}

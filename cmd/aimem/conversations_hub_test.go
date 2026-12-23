@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"aimem/internal/msgstore"
+	"aimem/internal/msgstore/holdtest"
 )
 
 // hubPost sends a JSON body to the rig's hub with a bearer and answers the
@@ -116,9 +116,14 @@ func TestConversationsHubCommands(t *testing.T) {
 	if _, err := g.conversationsAdmin(t, "remove", "c1", "w3"); err == nil || !strings.Contains(err.Error(), "hub:w3 is not a participant of hub:c1") {
 		t.Fatalf("remove again: %v", err)
 	}
-	for i := 0; i < 4; i++ {
-		send(fmt.Sprintf("burst %d", i), fmt.Sprintf("burst-%d", i))
+	// A hold that a hub up to 0.29.0 left.
+	oldHold := func(bound, kind, key string, limit int) {
+		t.Helper()
+		if err := holdtest.Write(msgstore.HubPath(g.reg.Root()), holdtest.Hold{Reg: "hub", Conv: 1, Bound: bound, Kind: kind, Key: key, Limit: limit, At: now, Refused: []string{"w1"}}); err != nil {
+			t.Fatal(err)
+		}
 	}
+	oldHold("pair per minute", "pair", "w1>w2", 4)
 	var first string
 	for i := 0; i < 2; i++ {
 		out := g.conversationsAdminOK(t, "held")
@@ -143,11 +148,7 @@ func TestConversationsHubCommands(t *testing.T) {
 	}
 	// The same command again after a new hold at another bound: refused as
 	// released, and the new hold stays open.
-	for i := 0; i < 8; i++ {
-		if send(fmt.Sprintf("more %d", i), fmt.Sprintf("more-%d", i)) == 409 {
-			break
-		}
-	}
+	oldHold("sender per minute", "sender", "w1", 6)
 	second := heldNumber(t, g.conversationsAdminOK(t, "held"))
 	if second == first {
 		t.Fatalf("no new hold: %s", second)

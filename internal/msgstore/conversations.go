@@ -467,8 +467,7 @@ func (s *Store) send(from string, h holder, req SendRequest) (Message, error) {
 	}
 	digest := req.digest()
 	var out Message
-	// A refusal at a bound, or by a hold, is returned after its record
-	// commits: the hold, its notice and the count of refused sends.
+	// A refusal at a bound is returned after its record commits.
 	var pending error
 	err := s.write(func(tx *sql.Tx) error {
 		if err := s.actAs(tx, from, h); err != nil {
@@ -508,17 +507,6 @@ func (s *Store) send(from string, h holder, req SendRequest) (Message, error) {
 				return err
 			}
 			conv = num
-			// The hold comes after the admission check, so a name that is
-			// not a participant learns nothing of it.
-			if id, bound, limit, err := openHold(tx, conv); err != nil {
-				return err
-			} else if id != 0 {
-				if err := s.countRefused(tx, id, from); err != nil {
-					return err
-				}
-				pending = refuse("on_hold", "%s", holdReason(s.reg, conv, bound, limit))
-				return nil
-			}
 			if current, err = participants(tx, conv); err != nil {
 				return err
 			}
@@ -652,16 +640,13 @@ func (s *Store) send(from string, h holder, req SendRequest) (Message, error) {
 			}
 		}
 		now := s.now()
-		if b, key, err := s.passed(tx, now, from, conv, reachedNames); err != nil {
+		if o, err := s.passed(tx, now, from, conv, reachedNames); err != nil {
 			return err
-		} else if b.Name != "" {
-			if req.Conversation == "" {
-				return refuse("bound", "%s reached the bound %s (%d); nothing was stored, and the count frees as its window moves on", s.reg.Name(from), b.Name, b.Limit)
-			}
-			if err := s.hold(tx, now, conv, b, key, from); err != nil {
+		} else if o != nil {
+			if err := s.recordRefused(tx, now, from, conv, reachedNames, *o); err != nil {
 				return err
 			}
-			pending = refuse("on_hold", "%s", holdReason(s.reg, conv, b.Name, b.Limit))
+			pending = o.refusal(s.reg, from, conv, now)
 			return nil
 		}
 

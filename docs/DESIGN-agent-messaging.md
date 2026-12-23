@@ -412,6 +412,21 @@ gives a message without a wake. A hold at the removed bound ends when the newer 
 store, with no new schema version, so the older version still opens it. Section 4's reset of the
 depth by a person's message has nothing left to reset.
 
+Correction (2026-12-22, the owner's decision, task 01a29e7e): **no bound holds a conversation**, on the
+local service or on the hub. A hold stopped every participant, and work waited for a person, where a rate
+frees itself within the hour. A send past a rate is refused alone, with the bound, its limit and the time
+to wait; nothing is stored, no notice is written and nobody releases anything. This replaces the
+paragraph "At a bound" above, the holds in items 3 and 4 where they are built later, the start of rule
+W4's list, and the sentences of sections 5 and 6a on a held conversation. The rule that an exhausted
+quota has an owner-side release is met by the setting: the operator changes the six rates, on the local
+service from a person's terminal only (W4 covers it), on the hub as its administrator only, with no MCP
+tool for either. The record of a hold is replaced by a record of refused sends, one entry for a burst,
+and of the changes of a rate. An unattended exchange below the rates has a ceiling of 24 times the hour's
+rate in a day; the operator can lower it, and a higher rate raises it in proportion. Stated limit: a
+session that was told to wait longer than a minute and ends its turn is not woken when the time comes.
+Holds that an earlier version left end when this one opens the store. Schema version 13 stores the rates
+and the record, so an earlier version no longer opens the store.
+
 ## 6a. Waking an idle session
 
 Added on 2026-12-06 for the goal "A message wakes an idle session". The section is numbered 6a so
@@ -453,7 +468,7 @@ tasks call them R1 to R4.
   - On Windows the signs are probed first, by the task of W4.
 
 As built (2026-12-06, for the release of a held conversation; the operator's guide is
-docs/MESSAGES.md, "Who may release"):
+docs/MESSAGES.md, "Who may release or set a rate"):
 
 - The service reads the calling process from the socket and its signs from outside any sandbox. A
   marker is one exact variable per client, never a prefix: `CLAUDECODE`, `OPENCODE`,
@@ -471,7 +486,7 @@ docs/MESSAGES.md, "Who may release"):
 - macOS is unverified until a run on a Mac is shown.
 
 A conversation on hold wakes nobody (section 6). Section 6's bounds are counted before the bound of
-wakes.
+wakes. (No version after 0.29.0 holds one: section 6, the correction of task 01a29e7e.)
 
 **The threat model.** A woken turn runs with no person present; that is the one new fact. The threats
 and their answers:

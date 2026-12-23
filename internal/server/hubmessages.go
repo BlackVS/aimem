@@ -25,6 +25,7 @@ const (
 	hubMessagesPrefix      = "/v1/hub/messages"
 	hubConversationsPrefix = "/v1/hub/conversations"
 	hubHoldsPath           = "/v1/hub/holds"
+	hubBoundsPath          = "/v1/hub/bounds"
 )
 
 // hubMessageRoutes are the hub's conversation routes. Every one is in
@@ -39,6 +40,9 @@ func (s *Server) hubMessageRoutes() []Route {
 		{"POST", hubConversationsPrefix + "/{conv}/participants", s.hubNames(s.hubAddParticipant), false},
 		{"DELETE", hubConversationsPrefix + "/{conv}/participants/{name}", s.hubNames(s.hubRemoveParticipant), false},
 		{"GET", hubHoldsPath, s.hubNames(s.hubListHolds), false},
+		{"GET", hubBoundsPath, s.hubNames(s.hubListBounds), false},
+		{"PUT", hubBoundsPath + "/{kind}/{window}", s.hubNames(s.hubSetBound), false},
+		{"GET", hubBoundsPath + "/record", s.hubNames(s.hubBoundRecord), false},
 		{"POST", hubConversationsPrefix + "/{conv}/release", s.hubNames(s.hubReleaseConversation), false},
 	}
 }
@@ -54,6 +58,9 @@ var hubMessageOrdinaryRoutes = map[string]bool{
 	"POST " + hubConversationsPrefix + "/{conv}/participants":          true,
 	"DELETE " + hubConversationsPrefix + "/{conv}/participants/{name}": true,
 	"GET " + hubHoldsPath:                                              true,
+	"GET " + hubBoundsPath:                                             true,
+	"PUT " + hubBoundsPath + "/{kind}/{window}":                        true,
+	"GET " + hubBoundsPath + "/record":                                 true,
 	"POST " + hubConversationsPrefix + "/{conv}/release":               true,
 }
 
@@ -74,7 +81,7 @@ func (s *Server) hubConversationsAdminOnly(w http.ResponseWriter, by msgstore.Hu
 	if by.Admin {
 		return true
 	}
-	s.failCode(w, http.StatusForbidden, errors.New("only the hub's administrator lists hub conversations and their holds, admits and removes a name and releases a held conversation"), "admin_only")
+	s.failCode(w, http.StatusForbidden, errors.New("only the hub's administrator lists hub conversations and their holds, admits and removes a name, releases a held conversation, and reads and sets the rate bounds and reads their record"), "admin_only")
 	return false
 }
 
@@ -300,6 +307,65 @@ func (s *Server) hubListHolds(w http.ResponseWriter, r *http.Request, by msgstor
 		}
 	}
 	s.ok(w, h)
+}
+
+// hubListBounds is the hub's rates in force. A hub without the store of hub
+// names has the start values, and creates no store to say so.
+func (s *Server) hubListBounds(w http.ResponseWriter, r *http.Request, by msgstore.HubActor) {
+	if !s.hubConversationsAdminOnly(w, by) {
+		return
+	}
+	db, ok := s.hubNameStore(w, false)
+	if !ok {
+		return
+	}
+	b := msgstore.StartRates()
+	if db != nil {
+		var err error
+		if b, err = db.Rates(); err != nil {
+			s.nameError(w, err)
+			return
+		}
+	}
+	s.ok(w, b)
+}
+
+// hubSetBound sets one of the hub's rates. It creates the store when there
+// is none, so a rate can be set before the first hub name is registered.
+func (s *Server) hubSetBound(w http.ResponseWriter, r *http.Request, by msgstore.HubActor) {
+	if !s.hubConversationsAdminOnly(w, by) {
+		return
+	}
+	limit, err := rateBody(w, r)
+	if err == nil {
+		_, err = msgstore.ParseBound(r.PathValue("kind"), r.PathValue("window"))
+	}
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	db, ok := s.hubNameStore(w, true)
+	if !ok {
+		return
+	}
+	c, err := db.HubSetRate(r.PathValue("kind"), r.PathValue("window"), limit, by)
+	s.answerRate(w, c, err)
+}
+
+func (s *Server) hubBoundRecord(w http.ResponseWriter, r *http.Request, by msgstore.HubActor) {
+	if !s.hubConversationsAdminOnly(w, by) {
+		return
+	}
+	page, err := recordPage(r)
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	db, ok := s.hubNameStore(w, false)
+	if !ok {
+		return
+	}
+	s.answerRecord(w, db, page)
 }
 
 // hubReleaseConversation ends one hold, named by its number in the body,
