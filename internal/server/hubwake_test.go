@@ -440,6 +440,9 @@ func TestHubWakeWaitsForARunningPoint(t *testing.T) {
 	w := newHubWakeWorld(t)
 	open := w.wait("s", "", "idle", 60)
 	a := w.asked(t)
+	// The least time between two requests is over, so only the point holds
+	// the next one back.
+	w.s.hubAsks.with(hubKey(fakeBase, "w1"), "s", func(a *hubAsk, _ hubPointCount) { a.started = time.Time{} })
 	w.hub.during = func() {
 		<-a.ctx.Done()
 		parked(t, w.s, 1)
@@ -554,5 +557,142 @@ func TestHubWakeStoreFails(t *testing.T) {
 				t.Fatal("no answer")
 			}
 		})
+	}
+}
+
+// TestHubWaitOfOneSecond: the least wait asks the hub, so a message that
+// waits already wakes, and its request ends with the wait. A wait the hub
+// has answered does not ask again for what is left of a second.
+func TestHubWaitOfOneSecond(t *testing.T) {
+	w := newHubWakeWorld(t)
+	// A slow machine may use up a wait before its request starts, so each
+	// case opens waits until one is asked for.
+	ask := func(seconds int) (<-chan string, *heldAsk) {
+		t.Helper()
+		for range 20 {
+			open := w.wait("s", "", "idle", seconds)
+			select {
+			case a := <-w.asks:
+				return open, a
+			case <-open:
+			}
+		}
+		t.Fatalf("20 waits of %d seconds never asked the hub", seconds)
+		return nil, nil
+	}
+	for try := 0; ; try++ {
+		open, a := ask(1)
+		if a.Seconds != 1 {
+			t.Fatalf("asked for %d seconds", a.Seconds)
+		}
+		a.answer <- waiting('a', "hub:c1#1")
+		if got := <-open; got == hubWoke {
+			break
+		} else if try == 20 {
+			t.Fatalf("a waiting message: %s", got)
+		}
+	}
+
+	open, b := ask(1)
+	want(t, "nothing waits", open, noneWoke)
+	select {
+	case <-b.ctx.Done():
+	case <-time.After(20 * time.Second):
+		t.Fatal("the request outlived its wait")
+	}
+	if v := w.asking(t); v.State != hubAskWaiting {
+		t.Fatalf("a request that its wait ended reads as %+v", v)
+	}
+
+	open, c := ask(2)
+	c.answer <- msgstore.HubWaitAnswer{State: msgstore.HubWaitAnswered}
+	want(t, "answered", open, noneWoke)
+	w.notAsked(t)
+}
+
+// TestHubAskGap: two requests start at least a second apart also when a
+// point of another session, a change of the setting or a failure and a
+// point came between them.
+func TestHubAskGap(t *testing.T) {
+	for label, between := range map[string]func(t *testing.T, w *hubWakeWorld, a *heldAsk){
+		"a point of another session": func(t *testing.T, w *hubWakeWorld, _ *heldAsk) {
+			if r := local(w.s, "POST", "/v1/hub-channel/points/start", `{"checkout":"/c","session":"other","pid":1}`); r.Code != 200 {
+				t.Errorf("point: %d %s", r.Code, r.Body)
+			}
+		},
+		"off and on": func(t *testing.T, w *hubWakeWorld, a *heldAsk) {
+			w.db.SetHubWake(fakeBase, "w1", false, "op")
+			w.s.waits.signal()
+			<-a.ctx.Done()
+			w.db.SetHubWake(fakeBase, "w1", true, "op")
+			w.s.waits.signal()
+		},
+		"a failure and a point": func(t *testing.T, w *hubWakeWorld, a *heldAsk) {
+			a.answer <- msgstore.HubWaitAnswer{State: msgstore.HubWaitNoAnswer}
+			parked(t, w.s, 1)
+			hubPoint(t, w.s, "start")
+		},
+	} {
+		t.Run(label, func(t *testing.T) {
+			w := newHubWakeWorld(t)
+			// The service's own time of the last start: this test's clock
+			// would add how long each goroutine waited to run.
+			started := func() (at time.Time) {
+				w.s.hubAsks.with(hubKey(fakeBase, "w1"), "s", func(a *hubAsk, _ hubPointCount) { at = a.started })
+				return at
+			}
+			w.wait("s", "", "idle", 60)
+			a := w.asked(t)
+			first := started()
+			between(t, w, a)
+			w.asked(t)
+			if d := started().Sub(first); d < time.Second {
+				t.Fatalf("two requests %v apart", d)
+			}
+			w.s.waits.stop()
+		})
+	}
+}
+
+// TestHubAskOffKeepsTheFailure: turning waking off and on during the pause
+// after a failure shows the failure again, not "off".
+func TestHubAskOffKeepsTheFailure(t *testing.T) {
+	w := newHubWakeWorld(t)
+	w.wait("s", "", "idle", 60)
+	w.asked(t).answer <- msgstore.HubWaitAnswer{State: msgstore.HubWaitNoAnswer}
+	parked(t, w.s, 1)
+	w.s.hubAsks.with(hubKey(fakeBase, "w1"), "s", func(a *hubAsk, _ hubPointCount) { a.next = time.Now().Add(time.Hour) })
+	since := w.asking(t).Since
+	reads := func(on bool, state string) {
+		t.Helper()
+		w.db.SetHubWake(fakeBase, "w1", on, "op")
+		w.s.waits.signal()
+		for end := time.Now().Add(20 * time.Second); w.asking(t).State != state; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("on %v: %+v, want %s", on, w.asking(t), state)
+			}
+		}
+	}
+	reads(false, hubAskOff)
+	reads(true, msgstore.HubWaitNoAnswer)
+	if v := w.asking(t); v.Since != since {
+		t.Fatalf("since %s, then %s", since, v.Since)
+	}
+	w.s.waits.stop()
+}
+
+// TestAskHubGivenUpHere: a request that this side ended is never read as a
+// hub that does not answer, whichever of the two is heard first.
+func TestAskHubGivenUpHere(t *testing.T) {
+	w := newHubWakeWorld(t)
+	w.hub.wait = func(context.Context, msgstore.HubWaitAsk) msgstore.HubWaitAnswer {
+		return msgstore.HubWaitAnswer{State: msgstore.HubWaitNoAnswer}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range 100 {
+		if a, open := w.s.askHub(ctx, w.db, msgstore.HubWaitAsk{Checkout: "/c", Session: "s", Base: fakeBase, Name: "w1"}, 0, nil); a != nil || open {
+			t.Fatalf("%+v, open %v", a, open)
+		}
 	}
 }

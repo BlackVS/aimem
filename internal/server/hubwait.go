@@ -48,7 +48,8 @@ func (h *hubWaits) open(name string) (over <-chan struct{}, done func()) {
 // hubWaitMessages answers when the messages that may wake the name are
 // others than the ones the caller knows (known, the mark of the answer it
 // had last), and at the wait's end with no message. The claim is proved
-// before the wait takes the place of another, and again at each look, so a
+// before the wait takes the place of another, which it does also when it is
+// answered at once, and again at each look, so a
 // claim that moved ends the wait with the refusal every call gets.
 func (s *Server) hubWaitMessages(w http.ResponseWriter, r *http.Request, by msgstore.HubActor) {
 	if !s.hubAgentOnly(w, by) {
@@ -87,14 +88,14 @@ func (s *Server) hubWaitMessages(w http.ResponseWriter, r *http.Request, by msgs
 			s.nameError(w, err)
 			return
 		}
-		if got.Mark != "" && got.Mark != req.Known {
-			s.ok(w, got)
-			return
-		}
 		if over == nil {
 			var done func()
 			over, done = s.hubWaits.open(name)
 			defer done()
+		}
+		if got.Mark != "" && got.Mark != req.Known {
+			s.ok(w, got)
+			return
 		}
 		left := time.Until(end)
 		if left > 0 {

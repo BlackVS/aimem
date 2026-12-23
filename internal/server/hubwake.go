@@ -53,8 +53,13 @@ type hubAsk struct {
 	code  string
 	since time.Time
 	fails int
-	next  time.Time // no request starts before it
-	at    int       // the name's points when the last request started
+	// paused is why no request may start, hubAskOff or hubAskInTurn. It
+	// covers state while it lasts and leaves it as it was.
+	paused      string
+	pausedSince time.Time
+	started     time.Time // when the last request started
+	next        time.Time // no request starts before it
+	at          int       // the name's points at the last look
 }
 
 // hubPointCount is the delivery points of one hub name: how many run now, and
@@ -102,6 +107,12 @@ func (a *hubAsk) set(state, code string, now time.Time) {
 	}
 }
 
+func (a *hubAsk) pause(why string, now time.Time) {
+	if a.paused != why {
+		a.paused, a.pausedSince = why, now
+	}
+}
+
 // failed plans the next request after one that gave nothing.
 func (a *hubAsk) failed(state, code string, now time.Time) {
 	a.set(state, code, now)
@@ -142,7 +153,7 @@ func (b *hubAskBoard) view(key string) hubAskView {
 	defer b.mu.Unlock()
 	var got *hubAsk
 	for k, a := range b.asks {
-		if k[0] != key || a.state == "" || a.open == 0 && time.Since(a.ended) > hubAskLinger {
+		if k[0] != key || a.state == "" && a.paused == "" || a.open == 0 && time.Since(a.ended) > hubAskLinger {
 			continue
 		}
 		if got == nil || got.state == msgstore.HubWaitUnclaimed {
@@ -151,6 +162,9 @@ func (b *hubAskBoard) view(key string) hubAskView {
 	}
 	if got == nil {
 		return hubAskView{State: hubAskNone}
+	}
+	if got.paused != "" {
+		return hubAskView{State: got.paused, Since: got.pausedSince.UTC().Format(time.RFC3339)}
 	}
 	return hubAskView{State: got.state, Code: got.code, Since: got.since.UTC().Format(time.RFC3339)}
 }
@@ -165,6 +179,7 @@ func (s *Server) waitHub(ctx context.Context, db *msgstore.Store, ask msgstore.H
 	defer done()
 	s.hubAsks.with(key, ask.Session, func(a *hubAsk, _ hubPointCount) { a.open++ })
 	defer s.hubAsks.with(key, ask.Session, func(a *hubAsk, _ hubPointCount) { a.open--; a.ended = time.Now() })
+	answered := false // the hub answered a request of this wait
 	for {
 		changed, stopped := s.waits.next()
 		on, err := s.hubWakeOn(db, ask)
@@ -182,20 +197,26 @@ func (s *Server) waitHub(ctx context.Context, db *msgstore.Store, ask msgstore.H
 		s.hubAsks.with(key, ask.Session, func(a *hubAsk, p hubPointCount) {
 			point = p.begun
 			if a.at != p.begun {
-				a.fails, a.next = 0, time.Time{}
+				// A point ends the pause after a failure, not the least
+				// time between two requests.
+				a.at, a.fails, a.next = p.begun, 0, a.started.Add(hubAskGap)
 			}
+			why := ""
+			if !on {
+				why = hubAskOff
+			} else if running {
+				why = hubAskInTurn
+			}
+			a.pause(why, now)
 			switch {
-			case !on:
-				a.set(hubAskOff, "", now)
-			case running:
-				a.set(hubAskInTurn, "", now)
-			case p.running > 0:
+			case why != "" || p.running > 0:
 			case a.next.After(now):
 				pause = min(pause, a.next.Sub(now))
-			case left < time.Second:
+			case left < time.Second && answered:
+				// The next wait asks.
 			default:
-				pause, a.at, a.next = 0, p.begun, now.Add(hubAskGap)
-				ask.Seconds = min(int(left/time.Second), msgstore.HubWaitMax)
+				pause, a.started, a.next = 0, now, now.Add(hubAskGap)
+				ask.Seconds = min(max(int(left/time.Second), 1), msgstore.HubWaitMax)
 				if a.fails > 0 {
 					// A short one first: its answer says at once that the
 					// hub is back.
@@ -226,7 +247,15 @@ func (s *Server) waitHub(ctx context.Context, db *msgstore.Store, ask msgstore.H
 			}
 			continue
 		}
-		got, open := s.askHub(ctx, db, ask, point, over)
+		// A request longer than the time left ends with this wait. Any other
+		// may outlast it by the margin of an answer that does not come, so
+		// that a silent hub is seen.
+		askCtx, done := ctx, context.CancelFunc(func() {})
+		if left < time.Second {
+			askCtx, done = context.WithDeadline(ctx, end)
+		}
+		got, open := s.askHub(askCtx, db, ask, point, over)
+		done()
 		if !open {
 			return false, nil
 		}
@@ -247,6 +276,7 @@ func (s *Server) waitHub(ctx context.Context, db *msgstore.Store, ask msgstore.H
 			continue
 		}
 		s.hubAsks.with(key, ask.Session, func(a *hubAsk, _ hubPointCount) { a.fails = 0; a.set(hubAskWaiting, "", now) })
+		answered = true
 		if len(got.Wait.Messages) == 0 {
 			continue
 		}
@@ -301,6 +331,9 @@ func (s *Server) askHub(ctx context.Context, db *msgstore.Store, ask msgstore.Hu
 		}
 		select {
 		case a := <-res:
+			if a.State == msgstore.HubWaitNoAnswer && ctx.Err() != nil {
+				return nil, false // given up here, not a silent hub
+			}
 			return &a, true
 		case <-changed:
 		case <-over:

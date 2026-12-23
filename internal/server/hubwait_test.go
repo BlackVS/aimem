@@ -86,6 +86,23 @@ func TestHubWait(t *testing.T) {
 	if n := g.s.waits.parked.Load(); n != 1 {
 		t.Fatalf("%d open waits after a refused one", n)
 	}
+	// One that is answered at once ends the open one too: without a known
+	// mark, and with the mark of another set.
+	for _, rest := range []string{`"wait_seconds":60`, `"wait_seconds":60,"known":"` + strings.Repeat("0", 32) + `"`} {
+		if got := hubWaitAnswer(t, <-g.hubWaitCall(t, h["w2"], rest)); got.Mark != w.Mark {
+			t.Fatalf("answered at once: %+v", got)
+		}
+		select {
+		case r := <-second:
+			if got := hubWaitAnswer(t, r); len(got.Messages) != 0 {
+				t.Fatalf("the open one beside it: %+v", got)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatal("a wait answered at once left the open one")
+		}
+		second = g.hubWaitCall(t, h["w2"], known)
+		parked(t, g.s, 1)
+	}
 	next := g.wakes(t, h["w1"], "q2")
 	if got := hubWaitAnswer(t, <-second); len(got.Messages) != 2 || got.Messages[1] != next {
 		t.Fatalf("the second: %+v", got)

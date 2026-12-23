@@ -1457,7 +1457,8 @@ The record has `woke (wake N)` and `over the bound` only. A message that
 comes through the hub while the session is in a turn, or while waking is
 off, leaves no record; when no delivery point gives it, it can still wake
 the session later. The record keeps the newest 200 entries of a name for
-30 days.
+30 days. It is trimmed when a wake is recorded, and entries of the last hour
+are kept whatever their number, because the bound counts them.
 
 How it works: the session's waiter asks the machine's service, and the
 service keeps one request open at the hub, for up to 60 seconds at a
@@ -1467,7 +1468,8 @@ subject or a text, and marks nothing. The service then records the wake
 and answers the waiter, unless a delivery point of the name ran
 meanwhile, which has given the messages already. When the hub does not
 answer or refuses, the service asks again after 2 seconds, then 4, and so
-on up to 60; a delivery point of the session resets that.
+on up to 60; a delivery point of the name resets that. Two requests of one
+session start at least a second apart in every case.
 
 The limits:
 

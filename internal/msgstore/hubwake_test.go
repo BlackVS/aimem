@@ -225,6 +225,27 @@ func TestHubWakeRows(t *testing.T) {
 	}
 }
 
+// TestHubWakeHourSlides: a wake counts toward the bound until an hour has
+// passed since it, to the second.
+func TestHubWakeHourSlides(t *testing.T) {
+	s, now := hubWakeStore(t)
+	if _, err := s.SetHubWake(wakeBase, "w1", true, "op"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetHubWakeBound(wakeBase, "w1", 1, "op"); err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range []struct {
+		step time.Duration
+		want WakeAnswer
+	}{{0, WakeYes}, {time.Hour - time.Second, WakeNothing}, {time.Second, WakeYes}} {
+		*now = now.Add(c.step)
+		if got := hubWoken(t, s, wakeBase, "w1", false, fmt.Sprintf("hub:c1#%d", i+1)); got != c.want {
+			t.Fatalf("step %d: %d, want %d", i, got, c.want)
+		}
+	}
+}
+
 // TestHubWakeRecordIsBounded: the newest 200 of a name for 30 days, except
 // that no wake of the last hour goes, which the bound counts.
 func TestHubWakeRecordIsBounded(t *testing.T) {
@@ -243,9 +264,14 @@ func TestHubWakeRecordIsBounded(t *testing.T) {
 	if r := hubRecords(t, s, wakeBase, "w1"); len(r) != 200 || r[0] != "hub:c2#1 woke" {
 		t.Fatalf("%d records, first %s", len(r), r[0])
 	}
-	*now = now.Add(30*24*time.Hour + time.Second)
+	*now = now.Add(30*24*time.Hour - time.Second)
+	hubWoken(t, s, wakeBase, "w1", false, "hub:c2#3")
+	if r := hubRecords(t, s, wakeBase, "w1"); !slices.Equal(r, []string{"hub:c2#3 woke", "hub:c2#1 woke"}) {
+		t.Fatalf("a second before 30 days: %d records", len(r))
+	}
+	*now = now.Add(2 * time.Second)
 	hubWoken(t, s, wakeBase, "w1", false, "hub:c2#2")
-	if r := hubRecords(t, s, wakeBase, "w1"); !slices.Equal(r, []string{"hub:c2#2 woke"}) {
+	if r := hubRecords(t, s, wakeBase, "w1"); !slices.Equal(r, []string{"hub:c2#2 woke", "hub:c2#3 woke"}) {
 		t.Fatalf("after 30 days: %d records", len(r))
 	}
 }
@@ -267,6 +293,11 @@ func TestHubWakeRefusals(t *testing.T) {
 	}
 	if n := count(t, s, "hub_wake_settings"); n != 0 {
 		t.Fatalf("%d settings", n)
+	}
+	for _, n := range []int{1, WakeBoundMax} {
+		if ws, err := s.SetHubWakeBound(wakeBase, "w1", n, "op"); err != nil || ws.PerHour != n {
+			t.Errorf("bound %d: %+v, %v", n, ws, err)
+		}
 	}
 	hub, _ := openHub(t)
 	if _, err := hub.SetHubWake(wakeBase, "w1", true, "op"); err == nil {

@@ -67,8 +67,16 @@ func (c *Channel) Wait(ctx context.Context, ask msgstore.HubWaitAsk) msgstore.Hu
 	case a.code != "":
 		return msgstore.HubWaitAnswer{State: msgstore.HubWaitRefused, Code: safeCode(a.code)}
 	}
-	var w msgstore.HubWait
-	if json.Unmarshal(a.body, &w) != nil || !w.Valid() {
+	// Both fields are required: a body without them is no answer of a hub.
+	var got struct {
+		Messages *[]string `json:"messages"`
+		Mark     *string   `json:"mark"`
+	}
+	if json.Unmarshal(a.body, &got) != nil || got.Messages == nil || got.Mark == nil {
+		return msgstore.HubWaitAnswer{State: msgstore.HubWaitNoAnswer}
+	}
+	w := msgstore.HubWait{Messages: *got.Messages, Mark: *got.Mark}
+	if !w.Valid() {
 		return msgstore.HubWaitAnswer{State: msgstore.HubWaitNoAnswer}
 	}
 	if len(w.Messages) > 0 && c.heldHandle(ctx, t, ask.Session) != handle {
