@@ -454,7 +454,7 @@ func TestTheRecordIsBounded(t *testing.T) {
 			}
 		}
 		entry("c", 7)
-		for i := range int64(boundLogRows + 3) {
+		for i := range int64(203) {
 			*c.now = c.now.Add(time.Second)
 			entry("a", i+1)
 		}
@@ -466,14 +466,14 @@ func TestTheRecordIsBounded(t *testing.T) {
 			}
 			return n
 		}
-		if rows(`actor = 'a'`) != boundLogRows || rows(`actor = 'a' AND conv <= 3`) != 0 || rows(`actor = 'c'`) != 1 || rows(`kind = 'rate'`) != 1 {
+		if rows(`actor = 'a'`) != 200 || rows(`actor = 'a' AND conv <= 3`) != 0 || rows(`actor = 'c'`) != 1 || rows(`kind = 'rate'`) != 1 {
 			t.Fatalf("%d of a, %d of c, %d changes", rows(`actor = 'a'`), rows(`actor = 'c'`), rows(`kind = 'rate'`))
 		}
-		for i := range boundLogRows + 3 {
+		for i := range 203 {
 			*c.now = c.now.Add(time.Second)
 			c.rate(t, "pair", "minute", 1+(i+1)%2)
 		}
-		if rows(`kind = 'rate'`) != boundLogRows || rows(`actor = 'a'`) != boundLogRows {
+		if rows(`kind = 'rate'`) != 200 || rows(`actor = 'a'`) != 200 {
 			t.Fatalf("%d changes, %d of a", rows(`kind = 'rate'`), rows(`actor = 'a'`))
 		}
 		seen, before := 0, int64(0)
@@ -492,10 +492,10 @@ func TestTheRecordIsBounded(t *testing.T) {
 				break
 			}
 		}
-		if seen != 2*boundLogRows+1 {
+		if seen != 401 {
 			t.Fatalf("the pages gave %d", seen)
 		}
-		*c.now = c.now.Add(boundLogAge)
+		*c.now = c.now.Add(30 * 24 * time.Hour)
 		if e, next, err := c.BoundLog(HubPage{Rows: 50}); err != nil || len(e) != 0 || next != 0 {
 			t.Fatalf("after 30 days: %d entries, %v", len(e), err)
 		}
@@ -523,6 +523,38 @@ func TestTheRecordNamesAtMost32(t *testing.T) {
 		}
 		if e := c.log(t, "refused"); len(e) != 1 || len(e[0].To) != 32 || e[0].Reached != 40 {
 			t.Fatalf("%+v", e)
+		}
+	})
+}
+
+// A burst is matched on all its names, also past the 32 that the entry keeps.
+func TestABurstIsMatchedOnEveryName(t *testing.T) {
+	onBothRates(t, func(t *testing.T, c *rateStore) {
+		group := func(n int, last string) []string {
+			var names []string
+			for i := range n - 1 {
+				names = append(names, fmt.Sprintf("n%02d", i))
+			}
+			return append(names, last)
+		}
+		refused := func(names []string) {
+			t.Helper()
+			if err := c.write(func(tx *sql.Tx) error {
+				return c.recordRefused(tx, c.Store.now(), "a", 1, names, over{Bound: Bounds[0], free: *c.now})
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i, n := range []int{32, 33} {
+			refused(group(n, "x"))
+			other := group(n, "x")
+			slices.Reverse(other)
+			refused(other)
+			refused(group(n, "y"))
+			e := c.log(t, "refused")
+			if len(e) != 2*(i+1) || e[0].Count != 1 || e[1].Count != 2 || e[0].Reached != n || e[1].Reached != n || len(e[0].To) != 32 {
+				t.Fatalf("%d names: %+v", n, e)
+			}
 		}
 	})
 }

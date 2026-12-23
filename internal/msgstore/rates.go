@@ -6,7 +6,9 @@ package msgstore
 // and nothing but its own bounds takes an entry out.
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,6 +51,7 @@ CREATE TABLE bound_log(
  count INTEGER NOT NULL,
  conv INTEGER NOT NULL,
  recipients TEXT NOT NULL,
+ recipients_sum TEXT NOT NULL,
  reached INTEGER NOT NULL,
  free_at TEXT NOT NULL,
  was INTEGER NOT NULL,
@@ -163,8 +166,8 @@ ON CONFLICT(bound) DO UPDATE SET lim = excluded.lim, set_at = excluded.set_at, s
 			if err := s.step("rate"); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(`INSERT INTO bound_log(kind, actor, bound, lim, first_at, last_at, count, conv, recipients, reached, free_at, was, lim_start, was_start)
-VALUES('rate',?,?,?,?,?,1,0,'[]',0,'',?,?,?)`, by, b.Name, lim, now, now, was.Limit, limit == 0, was.SetAt == ""); err != nil {
+			if _, err := tx.Exec(`INSERT INTO bound_log(kind, actor, bound, lim, first_at, last_at, count, conv, recipients, recipients_sum, reached, free_at, was, lim_start, was_start)
+VALUES('rate',?,?,?,?,?,1,0,'[]','',0,'',?,?,?)`, by, b.Name, lim, now, now, was.Limit, limit == 0, was.SetAt == ""); err != nil {
 				return err
 			}
 			if err := trimBoundLog(tx, now, "rate", ""); err != nil {
@@ -231,6 +234,10 @@ type BoundEntry struct {
 func (s *Store) recordRefused(tx *sql.Tx, now, from string, conv int64, names []string, o over) error {
 	to := slices.Clone(names)
 	slices.Sort(to)
+	// The burst is matched on all the names, of which the entry keeps 32. No
+	// name holds a line break (Reg.ValidName).
+	hash := sha256.Sum256([]byte(strings.Join(to, "\n")))
+	sum := hex.EncodeToString(hash[:])
 	to = to[:min(len(to), boundLogNames)]
 	raw, err := json.Marshal(to)
 	if err != nil {
@@ -242,8 +249,8 @@ func (s *Store) recordRefused(tx *sql.Tx, now, from string, conv int64, names []
 	}
 	free := o.free.Format(timeLayout)
 	res, err := tx.Exec(`UPDATE bound_log SET last_at = ?, count = count + 1, free_at = ? WHERE id = (
- SELECT id FROM bound_log WHERE kind = 'refused' AND actor = ? AND last_at > ? AND conv = ? AND recipients = ? AND reached = ? AND bound = ? AND lim = ? ORDER BY id DESC LIMIT 1)`,
-		now, free, from, since, conv, string(raw), len(names), o.Name, o.Limit)
+ SELECT id FROM bound_log WHERE kind = 'refused' AND actor = ? AND last_at > ? AND conv = ? AND recipients_sum = ? AND bound = ? AND lim = ? ORDER BY id DESC LIMIT 1)`,
+		now, free, from, since, conv, sum, o.Name, o.Limit)
 	if err != nil {
 		return err
 	}
@@ -253,8 +260,8 @@ func (s *Store) recordRefused(tx *sql.Tx, now, from string, conv int64, names []
 	if n, err := res.RowsAffected(); err != nil || n > 0 {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO bound_log(kind, actor, bound, lim, first_at, last_at, count, conv, recipients, reached, free_at, was, lim_start, was_start)
-VALUES('refused',?,?,?,?,?,1,?,?,?,?,0,0,0)`, from, o.Name, o.Limit, now, now, conv, string(raw), len(names), free); err != nil {
+	if _, err := tx.Exec(`INSERT INTO bound_log(kind, actor, bound, lim, first_at, last_at, count, conv, recipients, recipients_sum, reached, free_at, was, lim_start, was_start)
+VALUES('refused',?,?,?,?,?,1,?,?,?,?,?,0,0,0)`, from, o.Name, o.Limit, now, now, conv, string(raw), sum, len(names), free); err != nil {
 		return err
 	}
 	return trimBoundLog(tx, now, "refused", from)

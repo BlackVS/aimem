@@ -400,10 +400,15 @@ func conversationsRefused(args []string, env namesEnv) error {
 	if err := boundsDo(env, http.MethodGet, "/v1/bounds/record"+q, nil, &out, errNoRecord); err != nil {
 		return err
 	}
-	return printRecord(env, out)
+	return printRecord(env, out, q != "")
 }
 
-func printRecord(env namesEnv, out recordAnswer) error {
+// printRecord prints a page; older says that it was asked for with --before.
+func printRecord(env namesEnv, out recordAnswer, older bool) error {
+	if len(out.Entries) == 0 && older {
+		fmt.Fprintln(env.out, "no older entries")
+		return nil
+	}
 	if len(out.Entries) == 0 {
 		fmt.Fprintln(env.out, "no send was refused at a bound and no rate was changed in the last 30 days")
 		return nil

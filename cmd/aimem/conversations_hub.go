@@ -78,6 +78,10 @@ func conversationsHub(args []string, env namesEnv) error {
 		return err
 	}
 	pos, err := parseNames(fs, rest)
+	if err != nil && cmd == "bound" {
+		// The parser's error repeats what stands in place of the rate.
+		return errors.New("give KIND WINDOW N, and no options but --hub, --admin-token-file, --hub-ca-file and --hub-pin, each with its value")
+	}
 	if err != nil {
 		return err
 	}
@@ -210,7 +214,7 @@ func (c *hubNamesClient) rates(env namesEnv, cmd, tail, query string, body any) 
 		if err := c.hubCall(http.MethodGet, path+"/record"+query, nil, http.StatusOK, &out); err != nil {
 			return err
 		}
-		return printRecord(env, out)
+		return printRecord(env, out, query != "")
 	}
 	var out []msgstore.Bound
 	if err := c.hubCall(http.MethodGet, path, nil, http.StatusOK, &out); err != nil {

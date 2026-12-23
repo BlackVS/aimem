@@ -56,6 +56,9 @@ func TestConversationsRates(t *testing.T) {
 	if err != nil || strings.Count(out, "\n") != 3 || !strings.Contains(out, "refused 2 at the limit 1, in a new conversation to local:worker; free at ") || !strings.Contains(out, "rate set to 1, was 4 (start value)") || strings.Contains(out, "the subject") || strings.Contains(out, "the text") {
 		t.Fatalf("record:\n%s %v", out, err)
 	}
+	if out, err = w.conv("refused", "--before", "1"); err != nil || out != "no older entries\n" {
+		t.Fatalf("before the first entry: %q %v", out, err)
+	}
 	if out, err = w.conv("held"); err != nil || !strings.Contains(out, "no conversation is held") {
 		t.Fatalf("held: %q %v", out, err)
 	}
@@ -99,6 +102,16 @@ func TestConversationsRateArguments(t *testing.T) {
 			if err := runConversations(args, env); err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), "77") {
 				t.Errorf("%v: %v", args, err)
 			}
+		}
+	}
+	// Locally this is a rate, on a hub an option that is not known.
+	for _, args := range [][]string{{"bound", "pair", "hour", "-oops77"}, {"hub", "bound", "pair", "hour", "-oops77"}, {"hub", "bound", "pair", "hour", "--hub-pin=77", "--oops=77"}} {
+		want := rng
+		if args[0] == "hub" {
+			want = "give KIND WINDOW N, and no options but --hub,"
+		}
+		if err := runConversations(args, env); err == nil || !strings.HasPrefix(err.Error(), want) || strings.Contains(err.Error(), "77") {
+			t.Errorf("%v: %v", args, err)
 		}
 	}
 }
@@ -170,6 +183,9 @@ func TestConversationsHubRates(t *testing.T) {
 	_, id, ok := strings.Cut(out, "older entries: run this command again with --before ")
 	if !ok || strings.Count(out, "\n") != 52 {
 		t.Fatalf("a full page:\n%s", out)
+	}
+	if none := g.conversationsAdminOK(t, "refused", "--before", "1"); none != "no older entries\n" {
+		t.Fatalf("before the first entry: %q", none)
 	}
 	if out = g.conversationsAdminOK(t, "refused", "--before", strings.TrimSpace(id)); strings.Count(out, "\n") != 4 || strings.Contains(out, "older entries") {
 		t.Fatalf("the older page:\n%s", out)
