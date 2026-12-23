@@ -576,9 +576,10 @@ function Invoke-Upgrade($exe, $new) {
         $left = "$root.failed-$ts"
         $why = Move-StateRoot $restored $root 10
       }
-      if ($why -and -not (Test-Path -LiteralPath $root)) {
-        # Without a state root the next upgrade would start with an empty
-        # state. The copy that stays here stops it.
+      if ($why -and $left -ne $root) {
+        # The state root was renamed away. The next upgrade would take none,
+        # or the one that a hook has made since, as it is. The copy that
+        # stays here stops it.
         $why += "; the checked copy stays at $restored, and an upgrade stops until it is moved out of its directory"
       } elseif ($why) {
         # The state root is whole in its place and the backup holds the same:

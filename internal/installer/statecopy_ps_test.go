@@ -683,32 +683,36 @@ func TestPowerShellStateCopySeesADatabaseBesideAFileNamedKeys(t *testing.T) {
 }
 
 // Where the rollback renamed the state root away and cannot rename the
-// checked copy into its place, that copy stays: without a state root the
-// next upgrade would start with an empty state, and with the copy there it
-// stops.
+// checked copy into its place, that copy stays: the next upgrade would take
+// no state root, or the one a hook made in between, as it is, and with the
+// copy there it stops.
 func TestPowerShellRollbackWhoseLastRenameFails(t *testing.T) {
 	windowsOnly(t)
-	s := newSandbox(t, binary(t, "v0.0.1"), false)
-	out := runPowerShellUpgradeWith(t, s, binary(t, "broken"), "15", 0, []string{"SECOND_RENAME_FAILS=1"})
-	kept := s.siblings(t, ".restored-")
-	failed := s.siblings(t, ".failed-")
-	if exists(s.state) || len(kept) != 1 || len(failed) != 1 {
-		t.Fatalf("want the state root renamed away and the copy kept, found %v and %v:\n%s", kept, failed, out)
-	}
-	for _, want := range []string{"THROWN: the previous binary is back, but the state root could not be restored and the service is not started: ",
-		"the checked copy stays at " + kept[0], "is whole in " + failed[0]} {
-		if !strings.Contains(out, want) {
-			t.Errorf("want %q:\n%s", want, out)
-		}
-	}
-	if got, want := contents(t, kept[0]), contents(t, s.siblings(t, ".backup-")[0]); got != want {
-		t.Errorf("the kept copy holds\n%s\nwant\n%s", got, want)
-	}
-	if exists(filepath.Join(s.dir, "serve-3.out")) {
-		t.Error("want no service started")
-	}
-	out = runPowerShellUpgrade(t, s, binary(t, "v0.0.2"), "20")
-	if !strings.Contains(out, "THROWN: the rollback of an earlier upgrade did not finish: "+kept[0]) {
-		t.Errorf("want the next upgrade stopped:\n%s", out)
+	for _, how := range []string{"1", "hook"} {
+		t.Run(how, func(t *testing.T) {
+			s := newSandbox(t, binary(t, "v0.0.1"), false)
+			out := runPowerShellUpgradeWith(t, s, binary(t, "broken"), "15", 0, []string{"SECOND_RENAME_FAILS=" + how})
+			kept := s.siblings(t, ".restored-")
+			failed := s.siblings(t, ".failed-")
+			if exists(filepath.Join(s.state, "marker")) || len(kept) != 1 || len(failed) != 1 {
+				t.Fatalf("want the state root renamed away and the copy kept, found %v and %v:\n%s", kept, failed, out)
+			}
+			for _, want := range []string{"THROWN: the previous binary is back, but the state root could not be restored and the service is not started: ",
+				"the checked copy stays at " + kept[0], "is whole in " + failed[0]} {
+				if !strings.Contains(out, want) {
+					t.Errorf("want %q:\n%s", want, out)
+				}
+			}
+			if got, want := contents(t, kept[0]), contents(t, s.siblings(t, ".backup-")[0]); got != want {
+				t.Errorf("the kept copy holds\n%s\nwant\n%s", got, want)
+			}
+			if exists(filepath.Join(s.dir, "serve-3.out")) {
+				t.Error("want no service started")
+			}
+			out = runPowerShellUpgrade(t, s, binary(t, "v0.0.2"), "20")
+			if !strings.Contains(out, "THROWN: the rollback of an earlier upgrade did not finish: "+kept[0]) {
+				t.Errorf("want the next upgrade stopped:\n%s", out)
+			}
+		})
 	}
 }

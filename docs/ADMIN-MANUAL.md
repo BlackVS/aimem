@@ -163,7 +163,8 @@ state root open, the installer leaves the state root whole where it is
 and does not start the service. Its message says where both states are,
 gives the command that restores the earlier one by hand with its
 permissions, and says how to enable the scheduled sync again if it is
-disabled. A rollback that was itself interrupted leaves
+disabled. A rollback that was itself interrupted, or that moved the state
+root away and could not put the copy in its place, leaves
 `<state root>.restored-<UTC time>`, and the next upgrade stops until you
 have moved that directory away.
 

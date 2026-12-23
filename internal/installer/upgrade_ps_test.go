@@ -81,9 +81,14 @@ if ($env:ROBOCOPY_LIES) {
   }
 }
 # With SECOND_RENAME_FAILS the state root can be renamed away, and the copy
-# cannot be renamed into its place.
+# cannot be renamed into its place; with "hook" a hook of an open session has
+# made the state root again in between, with its queue in it.
 if ($env:SECOND_RENAME_FAILS) {
   function Move-StateRoot($from, $to, $tries) {
+    if ($from -like '*.restored-*' -and $env:SECOND_RENAME_FAILS -eq 'hook') {
+      $null = New-Item -ItemType Directory (Join-Path $to 'spool')
+      [IO.File]::WriteAllText((Join-Path $to 'spool\pending.jsonl'), 'x')
+    }
     if ($from -like '*.restored-*') { return "$from could not be renamed (stand-in)" }
     [IO.Directory]::Move($from, $to)
     return ''
