@@ -78,6 +78,9 @@ type Server struct {
 	// waits tells the open wake requests that something changed or that
 	// the service stops (wake.go).
 	waits        waitBoard
+	hubWaits     hubWaits    // as the hub: the open wait of each hub name
+	hubHeld      hubWaits    // as a session's machine: the open wait of each session for its hub name
+	hubAsks      hubAskBoard // the same machine's asking at the hub
 	turns        turnBoard
 	muxOnce      sync.Once
 	mux          http.Handler // route-table handler for in-process task dispatch
@@ -887,6 +890,7 @@ func (s *Server) ListenTCP(addr, token, certFile, keyFile string, extra map[stri
 		ReadHeaderTimeout: 30 * time.Second,
 		ReadTimeout:       15 * time.Minute, WriteTimeout: 15 * time.Minute,
 	}
+	srv.RegisterOnShutdown(s.waits.stop) // an open wait of a hub name would hold the shutdown
 	go func() {
 		var err error
 		if certFile != "" && keyFile != "" {

@@ -186,6 +186,7 @@ func (s *Server) disableTeamName(w http.ResponseWriter, r *http.Request) {
 		s.teamNameRefuse(w, r, peer, err, "name_disabled")
 		return
 	}
+	s.waits.signal()
 	s.teamNameDone(w, peer, "team.names.disable", o, n, false)
 }
 

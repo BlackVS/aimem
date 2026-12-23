@@ -194,6 +194,12 @@ type answer struct {
 
 // call sends one request to the hub with the owner's token, within ctx.
 func (c *Channel) call(ctx context.Context, t *target, method, path string, body any) answer {
+	return c.callWithin(ctx, t, method, path, body, 0)
+}
+
+// callWithin is call with the client's own bound replaced by within; 0
+// keeps it (ToolBound).
+func (c *Channel) callWithin(ctx context.Context, t *target, method, path string, body any, within time.Duration) answer {
 	hc, err := c.client(t.hub)
 	if err != nil {
 		// The entry's CA file or pin did not load (the error carries that
@@ -219,6 +225,10 @@ func (c *Channel) call(ctx context.Context, t *target, method, path string, body
 	req.Header.Set("Authorization", "Bearer "+t.hub.TaskToken)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if within > 0 {
+		own := *hc
+		own.Timeout, hc = within, &own
 	}
 	resp, err := hc.Do(req)
 	if err != nil {

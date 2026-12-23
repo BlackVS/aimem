@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -100,6 +101,43 @@ func FindHubBinding(root, dir string) (*HubBinding, error) {
 		}
 		d = parent
 	}
+}
+
+// HubBindings is the bindings of this machine's checkouts to the hub name
+// name, on any hub, by checkout, and how many hub binding files could not be
+// read, whatever name they hold.
+func HubBindings(root, name string) (out []HubBinding, unread int) {
+	dir := filepath.Join(KeysDir(root), "bindings")
+	files, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, 1
+	}
+	for _, f := range files {
+		if !strings.HasSuffix(f.Name(), ".hub.json") {
+			continue
+		}
+		p := filepath.Join(dir, f.Name())
+		var at struct {
+			Checkout string `json:"checkout"`
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil || json.Unmarshal(raw, &at) != nil || HubBindingPath(root, at.Checkout) != p {
+			unread++
+			continue
+		}
+		if _, err := os.Stat(at.Checkout); errors.Is(err, os.ErrNotExist) {
+			continue // the checkout was removed: no session runs there
+		}
+		b, err := LoadHubBinding(root, at.Checkout)
+		switch {
+		case err != nil || b == nil:
+			unread++
+		case b.Name == name:
+			out = append(out, *b)
+		}
+	}
+	slices.SortFunc(out, func(a, b HubBinding) int { return strings.Compare(a.Checkout, b.Checkout) })
+	return out, unread
 }
 
 // SaveHubBinding binds the checkout at dir to the hub name, atomically,

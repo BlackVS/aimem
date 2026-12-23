@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,11 +22,20 @@ type fakeHubChannel struct {
 	pid              int64
 	ask              msgstore.HubPointAsk
 	holderOf         procid.Process
+	wait             func(ctx context.Context, ask msgstore.HubWaitAsk) msgstore.HubWaitAnswer
+	during           func() // runs inside a point
+	pointAnswer      *msgstore.HubPointAnswer
 }
 
 func (f *fakeHubChannel) Point(ask msgstore.HubPointAsk) msgstore.HubPointAnswer {
 	f.point = append(f.point, ask.Point)
 	f.checkout, f.sessID, f.pid, f.deadline, f.ask = ask.Checkout, ask.Session, ask.PID, ask.Deadline, ask
+	if f.during != nil {
+		f.during()
+	}
+	if f.pointAnswer != nil {
+		return *f.pointAnswer
+	}
 	return msgstore.HubPointAnswer{Text: "the text", Refuse: true, Line: "the line"}
 }
 
@@ -50,7 +60,21 @@ func (f *fakeHubChannel) HolderIn(checkout string, p procid.Process) (string, er
 	return "s-now", nil
 }
 
-var hubChannelPaths = []string{"/v1/hub-channel/points/start", "/v1/hub-channel/messages", "/v1/hub-channel/messages/find", "/v1/hub-channel/directory", "/v1/hub-channel/holder"}
+// BoundName: every checkout but /local is bound to hub:w1.
+func (f *fakeHubChannel) BoundName(checkout string) (string, string, error) {
+	if checkout == "/local" {
+		return "", "", &msgstore.Refusal{Kind: "unbound", Reason: "bound to no hub name"}
+	}
+	return fakeBase, "w1", nil
+}
+
+func (f *fakeHubChannel) Wait(ctx context.Context, ask msgstore.HubWaitAsk) msgstore.HubWaitAnswer {
+	return f.wait(ctx, ask)
+}
+
+const fakeBase = "https://hub.test"
+
+var hubChannelPaths = []string{"/v1/hub-channel/points/start", "/v1/hub-channel/messages", "/v1/hub-channel/messages/find", "/v1/hub-channel/directory", "/v1/hub-channel/holder", "/v1/hub-channel/wait", "/v1/hub-channel/wake/on", "/v1/hub-channel/wake/off"}
 
 // TestHubChannelRoutesAreLocal: the hub channel's routes are served on the
 // socket's handler only; the TCP listener and the route table (and so the

@@ -247,6 +247,9 @@ func carriesPrefix(text string) bool {
 	return false
 }
 
+// Reason is a refusal's reason for a person's command, by its code.
+func Reason(code, addr string) string { return toolReason(code, addr) }
+
 // toolReason is a refused tool call's reason, by its code: the line a
 // point gives, without its opening.
 func toolReason(code, addr string) string {

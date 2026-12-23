@@ -17,6 +17,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sync/atomic"
 	"time"
 
@@ -73,12 +74,15 @@ var (
 // waiterEnv is what the waiter reads from its surroundings, so a test runs
 // it against a real service with short times.
 type waiterEnv struct {
-	wait   func(ctx context.Context, body any) (int, []byte, error)
-	root   string
-	dir    string
-	getenv func(string) string
-	in     io.Reader
-	self   procid.Process // this process, for the operator's list; zero: unknown
+	wait func(ctx context.Context, body any) (int, []byte, error)
+	// waitHub is the request in a checkout bound to a hub name; it answers
+	// for the hub name and the local one.
+	waitHub func(ctx context.Context, body any) (int, []byte, error)
+	root    string
+	dir     string
+	getenv  func(string) string
+	in      io.Reader
+	self    procid.Process // this process, for the operator's list; zero: unknown
 	// hostName is the program of the nearest ancestor that is not a
 	// shell: `codex` arms Codex's waiter. nil: unknown.
 	hostName func() string
@@ -120,7 +124,7 @@ func waiterCmd(args []string) error {
 		return nil
 	}
 	env := waiterEnv{
-		wait: socketWait, root: stateRoot(), dir: dir, getenv: os.Getenv, in: os.Stdin,
+		wait: socketWait, waitHub: socketHubWait, root: stateRoot(), dir: dir, getenv: os.Getenv, in: os.Stdin,
 		ask: waitAsk, life: waiterLife, tick: waiterTick, settle: waiterSettle, retry: waiterRetry, retryFor: waiterRetryFor,
 	}
 	if p, st := procid.Lookup(int64(os.Getpid())); st == procid.Alive {
@@ -233,9 +237,12 @@ func runWaiterFor(env waiterEnv) (bool, *codexTarget) {
 	} else if in.Cwd != "" {
 		env.dir = in.Cwd
 	}
-	id, err := msgstore.Resolve(env.root, env.dir, "", "", env.getenv)
-	if err != nil {
-		return false, nil // no name here, or one that cannot be read: nothing to wait for
+	names, ok := namesHere(env.root, env.dir, env.getenv)
+	if env.waitHub == nil {
+		names.checkout = ""
+	}
+	if !ok || names.local == "" && names.checkout == "" {
+		return false, nil // no name here, or none that can be read: nothing to wait for
 	}
 	if client == "codex" {
 		var ok bool
@@ -245,16 +252,16 @@ func runWaiterFor(env waiterEnv) (bool, *codexTarget) {
 	}
 	token := uuidv7.New()
 	start := time.Now()
-	var owed time.Time
+	var owed, hubOwed time.Time
 	if waitstate.Update(env.root, in.Session, waiterLockWait, func(s *waitstate.State, _ bool) bool {
 		s.Token, s.ArmedAt = token, start.UTC()
-		s.Session, s.Name, s.Client = in.Session, id.Name, client
+		s.Session, s.Name, s.Client = in.Session, names.local, client
 		// Codex's status at arming is not kept: arming runs inside Codex's
 		// Stop, while the turn still counts as running. The view shows the
 		// status read at a wake check (noteCodexStatus).
 		s.CodexStatus, s.CodexStatusAt = "", time.Time{}
 		s.PID, s.PIDStart = env.self.PID, env.self.Start
-		owed = s.OwedAt
+		owed, hubOwed = s.OwedAt, s.HubOwedAt
 		return true
 	}) != nil {
 		return false, nil
@@ -263,16 +270,48 @@ func runWaiterFor(env waiterEnv) (bool, *codexTarget) {
 	// A wake the service recorded while a turn ran, and that no delivery
 	// has given since (the end of a refused end's continuation does not
 	// ask): this waiter gives it first, if it is still owed then.
-	if !owed.IsZero() && giveOwed(env, in.Session, owed) {
-		return true, codex
+	var gave channels
+	if !owed.IsZero() || !hubOwed.IsZero() {
+		gave = giveOwed(env, in.Session, owed, hubOwed)
 	}
-	return waitLoop(env, id.Name, in.Session, token, start.Add(env.life)), codex
+	if !gave.any() {
+		gave = waitLoop(env, names, in.Session, token, start.Add(env.life))
+	}
+	if codex != nil {
+		codex.gave = gave
+	}
+	return gave.any(), codex
+}
+
+// channels says which of a session's two names a wake is for.
+type channels struct{ local, hub bool }
+
+func (c channels) any() bool { return c.local || c.hub }
+
+// checkoutNames are the names a session of a checkout may be woken for: the
+// local name, "" for none, and the checkout when it is bound to a hub name.
+type checkoutNames struct{ local, checkout string }
+
+// namesHere reads them; false when there is neither. A binding that cannot
+// be read counts as none for its own channel.
+func namesHere(root, dir string, getenv func(string) string) (checkoutNames, bool) {
+	var n checkoutNames
+	if id, err := msgstore.Resolve(root, dir, "", "", getenv); err == nil {
+		n.local = id.Name
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		if b, err := msgstore.FindHubBinding(root, abs); err == nil && b != nil {
+			n.checkout = abs
+		}
+	}
+	return n, n != checkoutNames{}
 }
 
 // waitLoop asks until a message may wake the name, and then decides by
 // the turn. A waiter whose token was replaced finishes its open request
 // and asks no more.
-func waitLoop(env waiterEnv, name, session, token string, end time.Time) bool {
+func waitLoop(env waiterEnv, names checkoutNames, session, token string, end time.Time) channels {
+	none := channels{}
 	var failing time.Time
 	// The open request's cancel, also on a panic out of env.wait: its watch
 	// would read the state file on every tick for the rest of the process.
@@ -281,11 +320,11 @@ func waitLoop(env waiterEnv, name, session, token string, end time.Time) bool {
 	for time.Now().Before(end) {
 		s, ok, err := waitstate.Read(env.root, session)
 		if err != nil || !ok || s.Token != token {
-			return false
+			return none
 		}
 		ask := min(env.ask, int(time.Until(end)/time.Second))
 		if ask < 1 {
-			return false
+			return none
 		}
 		ctx, c := context.WithCancel(context.Background())
 		cancel = c
@@ -294,21 +333,29 @@ func waitLoop(env waiterEnv, name, session, token string, end time.Time) bool {
 			defer quietOnPanic()
 			watchOpen(ctx, env, session, c, stopped)
 		}()
-		body := map[string]any{"name": name, "session": session, "wait_seconds": ask}
+		body := map[string]any{"session": session, "wait_seconds": ask}
+		if names.local != "" {
+			body["name"] = names.local
+		}
+		wait := env.wait
+		if names.checkout != "" {
+			body["checkout"] = names.checkout
+			wait = env.waitHub
+		}
 		if s.Turn == waitstate.Idle || s.Turn == waitstate.Running {
 			// The session's turn as its state says at this asking: the
 			// service reads a session in a turn as not to be woken, and
 			// an idle one clears a turn whose end it did not hear.
 			body["turn"] = s.Turn
 		}
-		code, data, err := env.wait(ctx, body)
+		code, data, err := wait(ctx, body)
 		// The answer's time, before the watch is waited for: the watch's
 		// read may hold it up to the lock's wait, and a delivery that began
 		// meanwhile came after the answer (EB7).
 		answered := stampNow()
 		cancel()
 		if <-stopped {
-			return false // the session ended, or its client is gone
+			return none // the session ended, or its client is gone
 		}
 		if err != nil || code >= 500 {
 			// The service restarts or is not running: ask again for a while.
@@ -316,25 +363,38 @@ func waitLoop(env waiterEnv, name, session, token string, end time.Time) bool {
 				failing = time.Now()
 			}
 			if time.Since(failing) >= env.retryFor || !env.sleep(env.retry) {
-				return false
+				return none
 			}
 			continue
 		}
 		failing = time.Time{}
+		if code != http.StatusOK && names.checkout != "" && names.local != "" {
+			// A service without the hub names' route, or a binding it
+			// refuses: the local name is waited for as in a checkout
+			// without a hub name.
+			names.checkout = ""
+			continue
+		}
 		if code != http.StatusOK {
-			return false // refused (the claim, the name, the store) or a service without the route
+			return none // refused (the claim, the name, the store) or a service without the route
 		}
 		var a struct {
 			Waits *bool `json:"waits"`
+			Local bool  `json:"local"`
+			Hub   bool  `json:"hub"`
 		}
 		if json.Unmarshal(data, &a) != nil || a.Waits == nil {
-			return false
+			return none
 		}
 		if *a.Waits {
-			return fire(env, session, answered)
+			from := channels{local: a.Local, hub: a.Hub}
+			if names.checkout == "" {
+				from = channels{local: true} // its route answers for one name
+			}
+			return fire(env, session, answered, from)
 		}
 	}
-	return false
+	return none
 }
 
 // watchOpen cancels the open request when the session's file is gone or
@@ -388,29 +448,44 @@ func watchOpen(ctx context.Context, env waiterEnv, session string, cancel func()
 // end of a refused end's continuation does not ask again. Equal times
 // count as an answer after the asking, toward a wake: one wake too many,
 // never one too few.
-func fire(env waiterEnv, session string, answered time.Time) bool {
-	return settled(env, session, func(s *waitstate.State) (wake, write bool) {
-		if s.AskedAt.After(answered) {
-			return false, false
-		}
+//
+// from is the channels the service recorded a wake for. Each is judged by
+// the deliveries of its own: one of the local name gives nothing that waits
+// at the hub.
+func fire(env waiterEnv, session string, answered time.Time, from channels) channels {
+	return settled(env, session, func(s *waitstate.State) (left channels, write bool) {
+		left.local = from.local && !s.AskedAt.After(answered)
+		left.hub = from.hub && !s.HubAskedAt.After(answered)
 		if s.Turn == waitstate.Idle {
-			return true, false
+			return left, false
 		}
-		if answered.After(s.OwedAt) {
-			s.OwedAt = answered.UTC()
-			return false, true
-		}
-		return false, false
+		return channels{}, owe(s, left, answered)
 	})
 }
 
-// giveOwed gives a wake owed since owed, the value read at arming, by the
-// same rule. The decision is made from the owed time as the state holds it
-// then: one that a delivery cleared, a later waiter replaced or another
+// owe records a wake of each channel of c as owed since at, and says
+// whether it changed the state.
+func owe(s *waitstate.State, c channels, at time.Time) (changed bool) {
+	if c.local && at.After(s.OwedAt) {
+		s.OwedAt, changed = at.UTC(), true
+	}
+	if c.hub && at.After(s.HubOwedAt) {
+		s.HubOwedAt, changed = at.UTC(), true
+	}
+	return changed
+}
+
+// giveOwed gives a wake owed since owed, or since hubOwed for the hub name,
+// the values read at arming, by the same rule. The decision is made from
+// the owed time as the state holds it then: one that a delivery cleared, a later waiter replaced or another
 // waiter gave is no longer this one, and gives no wake here.
-func giveOwed(env waiterEnv, session string, owed time.Time) bool {
-	return settled(env, session, func(s *waitstate.State) (wake, write bool) {
-		return s.Turn == waitstate.Idle && s.OwedAt.Equal(owed), false
+func giveOwed(env waiterEnv, session string, owed, hubOwed time.Time) channels {
+	return settled(env, session, func(s *waitstate.State) (wake channels, write bool) {
+		if s.Turn == waitstate.Idle {
+			wake.local = !owed.IsZero() && s.OwedAt.Equal(owed)
+			wake.hub = !hubOwed.IsZero() && s.HubOwedAt.Equal(hubOwed)
+		}
+		return wake, false
 	})
 }
 
@@ -419,9 +494,10 @@ func giveOwed(env waiterEnv, session string, owed time.Time) bool {
 // state under the lock. A wake marks the turn running and clears an owed
 // wake in the same write; otherwise the waiter leaves, keeping decide's
 // own change when write is set. A missing state file leaves at once.
-func settled(env waiterEnv, session string, decide func(*waitstate.State) (wake, write bool)) bool {
+func settled(env waiterEnv, session string, decide func(*waitstate.State) (wake channels, write bool)) channels {
 	for {
-		var wake, leave bool
+		var wake channels
+		var leave bool
 		var due time.Time
 		err := waitstate.Update(env.root, session, waiterLockWait, func(s *waitstate.State, ok bool) bool {
 			if !ok {
@@ -437,21 +513,22 @@ func settled(env waiterEnv, session string, decide func(*waitstate.State) (wake,
 				return false
 			}
 			var write bool
-			if wake, write = decide(s); !wake {
+			if wake, write = decide(s); !wake.any() {
 				leave = true
 				return write
 			}
-			s.Turn, s.TurnAt, s.OwedAt = waitstate.Running, time.Now().UTC(), time.Time{}
+			s.Turn, s.TurnAt = waitstate.Running, time.Now().UTC()
+			s.OwedAt, s.HubOwedAt = time.Time{}, time.Time{}
 			return true
 		})
 		if err != nil || leave {
-			return false
+			return channels{}
 		}
-		if wake {
-			return true
+		if wake.any() {
+			return wake
 		}
 		if !env.settleSleep(due) {
-			return false
+			return channels{}
 		}
 	}
 }
@@ -488,13 +565,22 @@ func (env waiterEnv) sleep(d time.Duration) bool {
 // usual 30 s bound would end a request of 60 s, so this one is bounded by
 // the request's own time and a margin.
 func socketWait(ctx context.Context, body any) (int, []byte, error) {
+	return socketWaitAt(ctx, "/v1/messages/wait", body)
+}
+
+// socketHubWait is socketWait in a checkout bound to a hub name.
+func socketHubWait(ctx context.Context, body any) (int, []byte, error) {
+	return socketWaitAt(ctx, "/v1/hub-channel/wait", body)
+}
+
+func socketWaitAt(ctx context.Context, path string, body any) (int, []byte, error) {
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return 0, nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, (waitAsk+30)*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://aimem/v1/messages/wait", bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://aimem"+path, bytes.NewReader(raw))
 	if err != nil {
 		return 0, nil, err
 	}
@@ -530,31 +616,39 @@ func markTurn(env deliverEnv, in hookInput, point string) {
 // it: the asking gave every message that waited then. An empty answer,
 // in time or rolled back at the service's deadline, records nothing. At a
 // refused end it also marks the turn running, in the same write, before
-// the hook answers.
-func markAsked(env deliverEnv, session string, asked time.Time, blocked bool) {
-	if asked.IsZero() && !blocked {
+// the hook answers. hubAsked is the same time of the hub name's delivery.
+func markAsked(env deliverEnv, session string, asked, hubAsked time.Time, blocked bool) {
+	if asked.IsZero() && hubAsked.IsZero() && !blocked {
 		return
 	}
 	if msgstore.ValidSession(session) != nil {
 		return
 	}
-	if _, err := msgstore.Resolve(env.root, env.dir, "", "", env.getenv); err != nil {
+	if _, ok := namesHere(env.root, env.dir, env.getenv); !ok {
 		return
 	}
 	waitstate.Update(env.root, session, turnLockWait, func(s *waitstate.State, _ bool) bool {
 		if blocked {
 			s.Turn, s.TurnAt = waitstate.Running, time.Now().UTC()
 		}
-		if !asked.IsZero() {
-			if asked.After(s.AskedAt) {
-				s.AskedAt = asked.UTC()
-			}
-			if !s.OwedAt.IsZero() && s.OwedAt.Before(asked) {
-				s.OwedAt = time.Time{}
-			}
-		}
+		gaveAll(asked, &s.AskedAt, &s.OwedAt)
+		gaveAll(hubAsked, &s.HubAskedAt, &s.HubOwedAt)
 		return true
 	})
+}
+
+// gaveAll notes in one channel's two times a delivery whose asking began at
+// asked; the zero time is no delivery.
+func gaveAll(asked time.Time, last, owed *time.Time) {
+	if asked.IsZero() {
+		return
+	}
+	if asked.After(*last) {
+		*last = asked.UTC()
+	}
+	if owed.Before(asked) {
+		*owed = time.Time{}
+	}
 }
 
 // setTurn writes the session's turn for a checkout with a name. It never
@@ -563,7 +657,7 @@ func setTurn(env deliverEnv, session, turn string) {
 	if msgstore.ValidSession(session) != nil {
 		return
 	}
-	if _, err := msgstore.Resolve(env.root, env.dir, "", "", env.getenv); err != nil {
+	if _, ok := namesHere(env.root, env.dir, env.getenv); !ok {
 		return
 	}
 	waitstate.Update(env.root, session, turnLockWait, func(s *waitstate.State, _ bool) bool {

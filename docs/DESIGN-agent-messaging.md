@@ -297,8 +297,8 @@ No model call is spent on asking whether something arrived.
 
 1. **To the recipient's machine.** The local service fetches the agent's unread messages from the
    registry (the hub, or itself). For the first version it fetches when a hook asks, with a short
-   timeout. Waking an idle session is section 6a; a held connection to the hub would be needed only to
-   wake through the hub, which section 6a leaves out.
+   timeout. Waking an idle session is section 6a; the wake through the hub holds one request open at the
+   hub while the session is idle (correction of 2026-12-23 there).
 2. **Into the session.** The client's hook asks the local service for the claimed name. Nothing
    waiting: the hook prints nothing, zero tokens. Something waiting: it puts it into the context.
 
@@ -661,7 +661,12 @@ Not shown yet, and said so:
 - what happens to a long unsent prompt in Codex when a wake arrives (in OpenCode 2.4.2 it stays, as
   in Claude Code).
 
-**Outside this section:** waking through the hub, a session whose client is not running, and the signs
+**Correction (2026-12-23): waking through the hub.** This section left it out. The recipient's machine
+now asks the hub while its session is idle and waking is on for the hub name there, and it decides,
+bounds and records the wake itself, by W1 to W4. The hub answers which messages may wake a name and
+writes nothing. docs/MESSAGES.md, "Waking through the hub", has the contract. OpenCode follows.
+
+**Outside this section:** a session whose client is not running, and the signs
 of W4 on Windows.
 
 ## 7. Search and retention

@@ -79,6 +79,15 @@ read the key file (docs/MESSAGES.md).
                           (default 20; an operator's command)
   wakes [NAME]            the waking settings and the record of wakes,
                           newest first, without any message text
+  wake on|off hub:NAME [--hub HUB]
+  wake bound hub:NAME N [--hub HUB]
+  wakes hub:NAME [--hub HUB]
+                          the same for a hub name whose session runs on this
+                          machine, kept here and apart from a local name of
+                          the same spelling; wakes also says how the service's
+                          asking at the hub goes. HUB defaults to the hub on
+                          which a checkout of this machine is bound to the
+                          name, else to the default hub
   hub <command>           a hub's registry of hub names over TLS: the
                           administrator registers, the owner sets the key
                           (aimem names hub help)

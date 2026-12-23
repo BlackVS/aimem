@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -43,6 +44,14 @@ func (f *hubChannelFake) HolderIn(checkout string, p procid.Process) (string, er
 		return "", nil
 	}
 	return f.holder, nil
+}
+
+func (f *hubChannelFake) BoundName(string) (string, string, error) {
+	return "", "", &msgstore.Refusal{Kind: "unbound", Reason: "none"}
+}
+
+func (f *hubChannelFake) Wait(context.Context, msgstore.HubWaitAsk) msgstore.HubWaitAnswer {
+	return msgstore.HubWaitAnswer{State: msgstore.HubWaitUnclaimed}
 }
 
 func (f *hubChannelFake) Point(msgstore.HubPointAsk) msgstore.HubPointAnswer {

@@ -451,7 +451,7 @@ func TestOrdinaryTokenGateMatrix(t *testing.T) {
 		"GET /v1/hub/names", "POST /v1/hub/names", "GET /v1/hub/names/{name}", "GET /v1/hub/names/{name}/events",
 		"PUT /v1/hub/names/{name}/state", "PUT /v1/hub/names/{name}/key", "DELETE /v1/hub/names/{name}/key",
 		"POST /v1/hub/names/{name}/claim", "POST /v1/hub/names/{name}/release",
-		"POST /v1/hub/messages", "POST /v1/hub/messages/deliver", "POST /v1/hub/messages/find",
+		"POST /v1/hub/messages", "POST /v1/hub/messages/deliver", "POST /v1/hub/messages/find", "POST /v1/hub/messages/wait",
 		"GET /v1/hub/conversations", "GET /v1/hub/conversations/{conv}", "POST /v1/hub/conversations/{conv}/participants",
 		"DELETE /v1/hub/conversations/{conv}/participants/{name}", "GET /v1/hub/holds", "POST /v1/hub/conversations/{conv}/release",
 		"GET /v1/hub/bounds", "PUT /v1/hub/bounds/{kind}/{window}", "GET /v1/hub/bounds/record",

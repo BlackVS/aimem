@@ -51,7 +51,7 @@ func agentBody(name, handle, rest string) string {
 }
 
 // hubMessageRoutesFor is every hub conversation route with a body its
-// rightful credential sends: w2's send, fetch, find and directory, and the
+// rightful credential sends: w2's send, fetch, find, directory and wait, and the
 // administrator's routes on hub:c1.
 func hubMessageRoutesFor(h map[string]string) [][3]string {
 	return [][3]string{
@@ -59,6 +59,7 @@ func hubMessageRoutesFor(h map[string]string) [][3]string {
 		{"POST", "/v1/hub/messages/deliver", agentBody("w2", h["w2"], `"fetch_key":"f-matrix","point":"prompt"`)},
 		{"POST", "/v1/hub/messages/find", agentBody("w2", h["w2"], `"message":"hub:c1#1"`)},
 		{"POST", "/v1/hub/messages/directory", agentBody("w2", h["w2"], "")},
+		{"POST", "/v1/hub/messages/wait", agentBody("w2", h["w2"], `"wait_seconds":1`)},
 		{"GET", "/v1/hub/conversations", ""},
 		{"GET", "/v1/hub/conversations/c1", ""},
 		{"POST", "/v1/hub/conversations/c1/participants", `{"name":"w3"}`},
@@ -202,7 +203,7 @@ func TestHubMessagesCredentialsByAction(t *testing.T) {
 	}
 	t.Run("the same owner without the live handle", func(t *testing.T) {
 		for label, handle := range map[string]string{"another name's": h["w1"], "empty": "", "a made one": msgstore.HandlePrefix + strings.Repeat("A", 43)} {
-			for _, rt := range hubMessageRoutesFor(map[string]string{"w2": handle})[:4] {
+			for _, rt := range hubMessageRoutesFor(map[string]string{"w2": handle})[:5] {
 				r := g.do(t, rt[0], rt[1], g.alice, rt[2])
 				if r.status != 403 || r.code() != "not_holder" || (handle != "" && strings.Contains(string(r.body), handle)) {
 					t.Fatalf("%s handle, %s: %d %s", label, rt[1], r.status, r.body)
