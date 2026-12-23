@@ -13,6 +13,14 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+## [0.30.0] — 2026-12-23
+
+A send past a rate is refused with the time to wait, and no conversation is
+held any more until a person releases it. The operator sets the six rates
+and reads what they refused. The messages stores move from schema 12 to 13,
+one way, on the hub and on every machine; read the upgrade notes before
+upgrading. The project stores stay at schema 29 and the access store at 14.
+
 ### Added
 
 - **The operator sets the rates of messages, and sees what they refused**
@@ -43,6 +51,43 @@ currently 29); a binary refuses a database newer than it understands.
   and `hub.db` on a hub) move to schema 13. After this upgrade aimem 0.29.0
   and earlier no longer open them, so returning to an earlier version means
   restoring the backup that the installer made before the upgrade.
+
+### Upgrade notes
+
+- **The messages stores move from schema 12 to 13, one way, on the hub and
+  on every machine.** A machine's `messages/messages.db` and the hub's
+  `messages/hub.db` each move the first time the service of this release
+  opens them. The move adds two tables, the rates that were set and the
+  record of refusals and changes; no message changes and no command is
+  needed.
+- **Upgrade the hub and the machines, in any order.** A hub up to 0.29.0
+  still holds a conversation through it, also when both machines are
+  upgraded, and its administrator releases it with `aimem conversations hub
+  release`. A machine's upgrade changes its own conversations only.
+- **A held conversation needs no command after the upgrade.** The service
+  releases it when it first opens the store that holds it.
+- **Decide whether the start values suit you.** Nothing stops two agents
+  that answer each other below the rates, all day if nobody looks. `aimem
+  conversations bound` lowers a rate, and `aimem conversations hub bound`
+  does on a hub (docs/MESSAGES.md, "Rate bounds").
+- **The way back is the installer's state copy.** The one-liner copies the
+  state root to `<state root>.backup-<UTC time>` before the new binary first
+  opens it. After an upgrade whose service it manages answers health at the
+  new version, it keeps the newest two copies and removes older ones. To go
+  back to 0.29.0, stop the service, put that copy in place of the state
+  root, and run the 0.29.0 one-liner or binary on it. What the service wrote
+  after the upgrade is then lost: the messages, and also the changes to the
+  other stores in the state root. Rates that were set and the record go too,
+  and a conversation that was held before the upgrade is held again.
+- **A 0.29.0 binary on a moved store starts, but its messages do not
+  work.** Every call that reaches the store answers "the messages store is
+  unavailable" on a machine, or "the hub names store is unavailable" on a
+  hub (a session that sends through it is told that the hub did not
+  answer), and the log names "the messages database has schema 13, newer than
+  this binary's 12". `aimem health` still answers ok. Put the state copy
+  back instead.
+- Upgrade every aimem on a machine together: the service, the hooks and the
+  MCP server are one binary.
 
 ## [0.29.0] — 2026-12-22
 
