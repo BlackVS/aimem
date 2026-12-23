@@ -182,6 +182,9 @@ func (s *Server) waitHub(ctx context.Context, db *msgstore.Store, ask msgstore.H
 	answered := false // the hub answered a request of this wait
 	for {
 		changed, stopped := s.waits.next()
+		if replaced(over) || ctx.Err() != nil {
+			return false, nil
+		}
 		on, err := s.hubWakeOn(db, ask)
 		if err != nil {
 			s.log.Error("hub wake setting", "name", msgstore.HubReg.Name(ask.Name), "err", err)
@@ -284,7 +287,9 @@ func (s *Server) waitHub(ctx context.Context, db *msgstore.Store, ask msgstore.H
 		// comes again at once.
 		stale := false
 		a, err := db.HubWake(ask.Base, ask.Name, got.Wait.Messages, func() bool {
-			stale = !s.hubAnswerStands(ask, point)
+			// Nor is it acted on for a waiter that asks no more here: the
+			// next request brings the messages again.
+			stale = !s.hubAnswerStands(ask, point) || replaced(over) || ctx.Err() != nil
 			return !stale
 		})
 		switch {

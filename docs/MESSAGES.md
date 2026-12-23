@@ -1294,8 +1294,8 @@ Waking is off for every name until the operator turns it on:
   reply" below.
 - `wake bound` is the most wakes of the name in an hour, from 1 to 360;
   the default is 20. The hour is a sliding one. Each reply that the name
-  asked for is marked important ("The reply rule" above) and counts as one
-  wake when it finds the session idle; a reply over the bound waits for the
+  asked for is marked important ("The reply rule" above) and counts as at
+  most one wake, when it finds the session idle; a reply over the bound waits for the
   session's next turn. Raise the bound for a name that asks many
   questions.
 - `wake off` stops waking the name. Any caller of the service may turn it
@@ -1461,12 +1461,15 @@ the session later. The record keeps the newest 200 entries of a name for
 are kept whatever their number, because the bound counts them.
 
 How it works: the session's waiter asks the machine's service, and the
-service keeps one request open at the hub, for up to 60 seconds at a
-time, only while waking is on and the session is idle. The hub answers
+service holds a request open at the hub, for up to 60 seconds at a
+time, only while waking is on and the session is idle. A later request
+takes the place of an earlier one, so that no more than one is held for a
+name. The hub answers
 with the addresses of the messages that may wake the name, never with a
 subject or a text, and marks nothing. The service then records the wake
-and answers the waiter, unless a delivery point of the name ran
-meanwhile, which has given the messages already. When the hub does not
+and answers the waiter, unless a delivery point of the name began before
+the wake was recorded, which may have given the messages, or the waiter
+asks no more here. When the hub does not
 answer or refuses, the service asks again after 2 seconds, then 4, and so
 on up to 60; a delivery point of the name resets that. Two requests of one
 session start at least a second apart in every case.

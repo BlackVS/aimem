@@ -15,16 +15,16 @@ import (
 	"aimem/internal/msgstore"
 )
 
-// hubWaits holds the open wait of each hub name. One name has one: a second
-// ends the first, so a client that lost its connection leaves none behind
-// beside its next one.
+// hubWaits holds the wait of each hub name that is in its place. A later one
+// takes the place, and the one before ends when it next looks, so a client
+// that lost its connection leaves none behind beside its next one.
 type hubWaits struct {
 	mu sync.Mutex
 	m  map[string]chan struct{}
 }
 
-// open makes a wait the name's only one: over is closed when a later one
-// takes its place, and done ends it.
+// open gives a wait the name's place: over is closed when a later one takes
+// it, and done leaves it.
 func (h *hubWaits) open(name string) (over <-chan struct{}, done func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -45,12 +45,24 @@ func (h *hubWaits) open(name string) (over <-chan struct{}, done func()) {
 	}
 }
 
+// replaced says whether a later wait took the place of the one with over.
+func replaced(over <-chan struct{}) bool {
+	select {
+	case <-over:
+		return true
+	default:
+		return false
+	}
+}
+
 // hubWaitMessages answers when the messages that may wake the name are
 // others than the ones the caller knows (known, the mark of the answer it
 // had last), and at the wait's end with no message. The claim is proved
 // before the wait takes the place of another, which it does also when it is
-// answered at once, and again at each look, so a
-// claim that moved ends the wait with the refusal every call gets.
+// answered at once, and again at each look, so a claim that moved ends the
+// wait with the refusal every call gets. Whether the wait was replaced is
+// read after each look and before its answer: what is answered was then
+// stored before the later wait took the place.
 func (s *Server) hubWaitMessages(w http.ResponseWriter, r *http.Request, by msgstore.HubActor) {
 	if !s.hubAgentOnly(w, by) {
 		return
@@ -93,12 +105,12 @@ func (s *Server) hubWaitMessages(w http.ResponseWriter, r *http.Request, by msgs
 			over, done = s.hubWaits.open(name)
 			defer done()
 		}
-		if got.Mark != "" && got.Mark != req.Known {
+		if !replaced(over) && got.Mark != "" && got.Mark != req.Known {
 			s.ok(w, got)
 			return
 		}
 		left := time.Until(end)
-		if left > 0 {
+		if left > 0 && !replaced(over) {
 			t := time.NewTimer(min(left, waitRecheck))
 			s.waits.parked.Add(1)
 			again := false

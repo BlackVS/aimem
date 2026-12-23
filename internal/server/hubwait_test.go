@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"database/sql"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -108,6 +109,58 @@ func TestHubWait(t *testing.T) {
 		t.Fatalf("the second: %+v", got)
 	}
 	g.assertNoSecretLeak(t)
+}
+
+// TestHubWaitReplacedAtItsLook: a later wait takes the place of one that
+// has begun to look and has read nothing yet, and then a message that may
+// wake is stored. The earlier one reads it and answers empty.
+func TestHubWaitReplacedAtItsLook(t *testing.T) {
+	g := newHubRig(t)
+	h := g.hubTalk(t)
+	defer func(d time.Duration) { waitRecheck = d }(waitRecheck)
+	waitRecheck = 10 * time.Millisecond
+	until := func(what string, ok func() bool) {
+		t.Helper()
+		for end := time.Now().Add(20 * time.Second); !ok(); time.Sleep(time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal(what)
+			}
+		}
+	}
+	open := g.hubWaitCall(t, h["w2"], `"wait_seconds":60`)
+	until("no wait took the place", func() bool {
+		g.s.hubWaits.mu.Lock()
+		defer g.s.hubWaits.mu.Unlock()
+		return g.s.hubWaits.m["w2"] != nil
+	})
+	db, err := sql.Open("sqlite", msgstore.HubPath(g.s.reg.Root())+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	exec := func(q string) {
+		t.Helper()
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// While this holds the store, no look gets past its read, so a wait that
+	// is not in its pause stays at it.
+	exec(`BEGIN EXCLUSIVE`)
+	until("the wait did not leave its pause", func() bool { return g.s.waits.parked.Load() == 0 })
+	time.Sleep(50 * time.Millisecond) // into the read; without it the test only checks less
+	_, done := g.s.hubWaits.open("w2")
+	defer done()
+	exec(`UPDATE messages SET reply_required = 1 WHERE conv = 1 AND seq = 1`)
+	exec(`COMMIT`)
+	if got := hubWaitAnswer(t, <-open); len(got.Messages) != 0 {
+		t.Fatalf("the replaced wait answered %+v", got)
+	}
+	// The message is one that a wait in its place answers.
+	if got := hubWaitAnswer(t, <-g.hubWaitCall(t, h["w2"], `"wait_seconds":60`)); len(got.Messages) != 1 {
+		t.Fatalf("the later wait: %+v", got)
+	}
 }
 
 // TestHubWaitEndsWithTheClaim: each change that ends a claim ends its open

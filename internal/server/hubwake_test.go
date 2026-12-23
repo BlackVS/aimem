@@ -620,6 +620,10 @@ func TestHubAskGap(t *testing.T) {
 				t.Errorf("point: %d %s", r.Code, r.Body)
 			}
 		},
+		"a later wait of the session": func(t *testing.T, w *hubWakeWorld, a *heldAsk) {
+			w.wait("s", "", "idle", 60)
+			<-a.ctx.Done()
+		},
 		"off and on": func(t *testing.T, w *hubWakeWorld, a *heldAsk) {
 			w.db.SetHubWake(fakeBase, "w1", false, "op")
 			w.s.waits.signal()
@@ -694,5 +698,33 @@ func TestAskHubGivenUpHere(t *testing.T) {
 		if a, open := w.s.askHub(ctx, w.db, msgstore.HubWaitAsk{Checkout: "/c", Session: "s", Base: fakeBase, Name: "w1"}, 0, nil); a != nil || open {
 			t.Fatalf("%+v, open %v", a, open)
 		}
+	}
+}
+
+// TestHubWakeForNobody: an answer that comes as its waiter is replaced or
+// gone records no wake. The answer and that end are ready together, so
+// either may be read first: many rounds, each right in both orders.
+func TestHubWakeForNobody(t *testing.T) {
+	w := newHubWakeWorld(t)
+	key := hubKey(fakeBase, "w1")
+	for i := range 80 {
+		session, ctx := fmt.Sprintf("s%d", i), t.Context()
+		ctx, cancel := context.WithCancel(ctx)
+		end := cancel
+		if i%2 == 0 {
+			end = func() { w.s.hubHeld.open(key + "\n" + session) }
+		}
+		w.hub.wait = func(context.Context, msgstore.HubWaitAsk) msgstore.HubWaitAnswer {
+			end()
+			return waiting('a', fmt.Sprintf("hub:c1#%d", i+1))
+		}
+		yes, err := w.s.waitHub(ctx, w.db, msgstore.HubWaitAsk{Checkout: "/c", Session: session, Base: fakeBase, Name: "w1"}, time.Now().Add(time.Minute))
+		cancel()
+		if err != nil || yes {
+			t.Fatalf("round %d: woke %v, %v", i, yes, err)
+		}
+	}
+	if rs, _ := w.db.HubWakes(fakeBase, "w1"); len(rs) != 0 {
+		t.Fatalf("%d wakes recorded for nobody", len(rs))
 	}
 }
