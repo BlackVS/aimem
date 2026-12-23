@@ -19,23 +19,6 @@ if ($env:CI -ne 'true' -or $env:OS -ne 'Windows_NT') {
 }
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
-# A user installs aimem without administrator rights. Where this account has
-# them, the whole check runs again without them (testdata/limited), and this
-# run only hands on its exit code.
-$me = New-Object Security.Principal.WindowsPrincipal ([Security.Principal.WindowsIdentity]::GetCurrent())
-if ($me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-  if ($env:AIMEM_CHECK_LIMITED) { throw 'FAIL: the check still runs with administrator rights' }
-  $limited = Join-Path $env:RUNNER_TEMP 'limited.exe'
-  & go build -o $limited ./internal/installer/testdata/limited
-  if ($LASTEXITCODE -ne 0) { throw 'FAIL: testdata/limited does not build' }
-  $env:AIMEM_CHECK_LIMITED = '1'
-  # The checkout may belong to Administrators, and git then refuses it to a
-  # user without those rights.
-  $env:GIT_CONFIG_COUNT = '1'; $env:GIT_CONFIG_KEY_0 = 'safe.directory'; $env:GIT_CONFIG_VALUE_0 = $root.Replace('\', '/')
-  'this account has administrator rights: the check runs again without them'
-  & $limited powershell -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath
-  exit $LASTEXITCODE
-}
 $versions = & bash scripts/upgrade-versions.sh
 if ($LASTEXITCODE -ne 0) { throw 'FAIL: scripts/upgrade-versions.sh could not derive the versions' }
 $cfg = @{}
@@ -271,14 +254,33 @@ try {
 
   # The user may modify the state root's directory but has no full control:
   # the state cannot be copied with its permissions, so the upgrade stops
-  # with nothing changed, and the command it prints opens the way.
+  # with nothing changed, and the command it prints opens the way. A runner's
+  # account is an administrator whose privileges let robocopy set permissions
+  # all the same, so the upgrade runs without them (testdata/limited). It
+  # keeps the group, without which the tasks cannot be registered here. A
+  # scratch copy first shows that the case is made: robocopy copies nothing.
   "--- $To where the state root cannot be copied: the upgrade must stop"
   $StateParent = Split-Path -Parent $StateRoot
   $Sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
   $before = @(Get-ChildItem -LiteralPath $StateParent -Directory -Force | ForEach-Object { $_.Name } | Sort-Object) -join ' '
   & icacls $StateParent /inheritance:r /grant:r "*${Sid}:(OI)(CI)M" '*S-1-5-18:(OI)(CI)F' | Out-Null
   if ($LASTEXITCODE -ne 0) { Fail 'icacls could not take full control away' }
-  $rc = Invoke-Logged (Join-Path $W 'rights.log') @('upgrade', '--release', $To) -Vars @{ AIMEM_BASE = (Join-Path $W 'export') }
+  $Limited = Join-Path $W 'limited.exe'
+  $r = Invoke-Exe 'go' @('build', '-o', $Limited, './internal/installer/testdata/limited') -Dir $root
+  if ($r.Code -ne 0) { $r.Err; Fail 'testdata/limited does not build' }
+  $scratch = Join-Path $W 'modify-only'
+  New-Item -ItemType Directory -Path (Join-Path $scratch 'from') | Out-Null
+  [IO.File]::WriteAllText((Join-Path $scratch 'from\file.txt'), 'x')
+  & icacls $scratch /inheritance:r /grant:r "*${Sid}:(OI)(CI)M" '*S-1-5-18:(OI)(CI)F' | Out-Null
+  if ($LASTEXITCODE -ne 0) { Fail 'icacls could not take full control of the scratch directory away' }
+  $r = Invoke-Exe $Limited @('-keep-admin', 'robocopy', (Join-Path $scratch 'from'), (Join-Path $scratch 'to'), '/E', '/COPY:DATS', '/DCOPY:DAT', '/R:1', '/W:1')
+  $n = @(Get-ChildItem -LiteralPath (Join-Path $scratch 'to') -Recurse -File -Force -ErrorAction SilentlyContinue).Count
+  "premise: without the privileges robocopy exited with $($r.Code) and copied $n of 1 files"
+  if ($n -ne 0 -or $r.Out -notmatch 'ERROR 5 ') { $r.Out + $r.Err; Fail 'the case was not made: robocopy was not refused the permissions' }
+  $r = Invoke-Exe $Limited @('-keep-admin', $Bin, 'upgrade', '--release', $To) -Vars @{ AIMEM_BASE = (Join-Path $W 'export') }
+  $rc = $r.Code
+  Set-Content (Join-Path $W 'rights.log') ($r.Out + $r.Err)
+  $r.Out + $r.Err
   if ($rc -eq 0) { Fail 'the upgrade without a state copy exited 0' }
   $said = [IO.File]::ReadAllText((Join-Path $W 'rights.log')) -replace '\s+', ' '
   if ($said -notlike '*could not copy the state root to*nothing was changed*') { Fail 'the upgrade did not say that nothing was changed' }

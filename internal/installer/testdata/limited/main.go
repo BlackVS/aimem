@@ -4,8 +4,9 @@
 // rights: the caller's token without its privileges, with the
 // Administrators group for denying only, at medium integrity, as a program
 // gets it that nobody started elevated. It exits with the command's code,
-// and with 2 where it cannot make that token. It is a tool of the tests and
-// of scripts/check-client-upgrade.ps1 only; no release holds it.
+// and with 2 where it cannot make that token. With -keep-admin only the
+// privileges go: the group and the integrity stay. It is a tool of the tests
+// and of scripts/check-client-upgrade.ps1 only; no release holds it.
 package main
 
 import (
@@ -25,16 +26,21 @@ const (
 )
 
 func main() {
-	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: limited COMMAND [ARGUMENT...]")
+	args := os.Args[1:]
+	keepAdmin := len(args) > 0 && args[0] == "-keep-admin"
+	if keepAdmin {
+		args = args[1:]
+	}
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "usage: limited [-keep-admin] COMMAND [ARGUMENT...]")
 		os.Exit(2)
 	}
-	token, err := limitedToken()
+	token, err := limitedToken(keepAdmin)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "limited:", err)
 		os.Exit(2)
 	}
-	cmd := exec.Command(os.Args[1], os.Args[2:]...)
+	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	// Without this Go gives a process with a token the account's default
 	// environment, and a caller's sandbox variables are lost.
@@ -51,14 +57,18 @@ func main() {
 	}
 }
 
-func limitedToken() (windows.Token, error) {
+func limitedToken(keepAdmin bool) (windows.Token, error) {
 	var own, limited windows.Token
 	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ALL_ACCESS, &own); err != nil {
 		return 0, fmt.Errorf("open the token: %w", err)
 	}
 	defer own.Close()
+	flags := uintptr(disableMaxPrivilege | luaToken)
+	if keepAdmin {
+		flags = disableMaxPrivilege
+	}
 	create := windows.NewLazySystemDLL("advapi32.dll").NewProc("CreateRestrictedToken")
-	if r, _, err := create.Call(uintptr(own), disableMaxPrivilege|luaToken, 0, 0, 0, 0, 0, 0, uintptr(unsafe.Pointer(&limited))); r == 0 {
+	if r, _, err := create.Call(uintptr(own), flags, 0, 0, 0, 0, 0, 0, uintptr(unsafe.Pointer(&limited))); r == 0 {
 		return 0, fmt.Errorf("restrict the token: %w", err)
 	}
 	user, err := own.GetTokenUser()
@@ -89,6 +99,9 @@ func limitedToken() (windows.Token, error) {
 	}
 	if err := set(limited, windows.TokenDefaultDacl, unsafe.Pointer(&acl), unsafe.Sizeof(acl)); err != nil {
 		return 0, fmt.Errorf("set the default permissions: %w", err)
+	}
+	if keepAdmin {
+		return limited, nil
 	}
 	medium, err := windows.CreateWellKnownSid(windows.WinMediumLabelSid)
 	if err != nil {
