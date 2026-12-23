@@ -255,8 +255,8 @@ try {
   # The user may modify the state root's directory but has no full control:
   # the state cannot be copied with its permissions, so the upgrade stops
   # with nothing changed, and the command it prints opens the way. A runner's
-  # account is an administrator whose privileges let robocopy set permissions
-  # all the same, so the upgrade runs without them (testdata/limited). It
+  # account is an administrator, so the upgrade runs without its privileges
+  # (testdata/limited), with which robocopy could set the permissions. It
   # keeps the group, without which the tasks cannot be registered here. A
   # scratch copy first shows that the case is made: robocopy copies nothing.
   "--- $To where the state root cannot be copied: the upgrade must stop"
@@ -265,6 +265,10 @@ try {
   $before = @(Get-ChildItem -LiteralPath $StateParent -Directory -Force | ForEach-Object { $_.Name } | Sort-Object) -join ' '
   & icacls $StateParent /inheritance:r /grant:r "*${Sid}:(OI)(CI)M" '*S-1-5-18:(OI)(CI)F' | Out-Null
   if ($LASTEXITCODE -ne 0) { Fail 'icacls could not take full control away' }
+  # The Administrators group can have an entry of its own there, which the
+  # line above leaves.
+  & icacls $StateParent /remove:g '*S-1-5-32-544' | Out-Null
+  if ($LASTEXITCODE -ne 0) { Fail "icacls could not take the Administrators group's entry away" }
   $Limited = Join-Path $W 'limited.exe'
   $r = Invoke-Exe 'go' @('build', '-o', $Limited, './internal/installer/testdata/limited') -Dir $root
   if ($r.Code -ne 0) { $r.Err; Fail 'testdata/limited does not build' }
@@ -277,58 +281,7 @@ try {
   $n = @(Get-ChildItem -LiteralPath (Join-Path $scratch 'to') -Recurse -File -Force -ErrorAction SilentlyContinue).Count
   "premise: without the privileges robocopy exited with $($r.Code) and copied $n of 1 files"
   if ($n -ne 0 -or $r.Out -notmatch 'ERROR 5 ') { $r.Out + $r.Err; Fail 'the case was not made: robocopy was not refused the permissions' }
-  # Diagnosis: the scratch directory and the state root's place side by side,
-  # seen with that token, and again from inside the upgrade right before it
-  # copies the state. It prints names of rights, groups and privileges only.
-  $Probe = Join-Path $W 'probe.ps1'
-  [IO.File]::WriteAllText($Probe, @'
-param($Where)
-function Get-Name($id) {
-  try { $n = $id.Translate([Security.Principal.NTAccount]).Value } catch { return '(an unknown account)' }
-  if ($id.Translate([Security.Principal.SecurityIdentifier]) -eq $me.User) { return 'the user' }
-  ($n -split '\\')[-1]
-}
-function Show-Rights($what, $dir) {
-  $acl = Get-Acl -LiteralPath $dir
-  $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
-  $full = @($rules | Where-Object { "$($_.AccessControlType)" -eq 'Allow' -and $_.FileSystemRights -eq 'FullControl' -and ($_.IdentityReference -eq $me.User -or $me.Groups -contains $_.IdentityReference) })
-  "probe ($Where): $what is owned by $(Get-Name $acl.GetOwner([Security.Principal.SecurityIdentifier])); inheritance cut: $($acl.AreAccessRulesProtected); full control for the token through: $(if ($full.Count) { ($full | ForEach-Object { Get-Name $_.IdentityReference } | Sort-Object -Unique) -join ', ' } else { 'nobody' })"
-  foreach ($r in $rules) { "probe ($Where):   $(Get-Name $r.IdentityReference): $($r.AccessControlType) $($r.FileSystemRights); inherited $($r.IsInherited); applies to $($r.InheritanceFlags) $($r.PropagationFlags)" }
-}
-$me = [Security.Principal.WindowsIdentity]::GetCurrent()
-$admin = (New-Object Security.Principal.WindowsPrincipal $me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-$priv = @(& "$env:SystemRoot\System32\whoami.exe" /priv /fo csv /nh | ConvertFrom-Csv -Header Name, What, State | ForEach-Object { "$($_.Name) $($_.State)" })
-"probe ($Where): the Administrators group counts: $admin; privileges: $($priv -join ', ')"
-foreach ($p in @(@('the scratch directory', 'SCRATCH', 'SCRATCH\from'), @('the place of the state root', 'PARENT', 'ROOT'))) {
-  $name, $place, $from = $p
-  Show-Rights $name $place
-  Show-Rights "what is copied in $name" $from
-  $want = @(Get-ChildItem -LiteralPath $from -Recurse -File -Force | Where-Object { $_.Name -ne 'aimem.sock' }).Count
-  foreach ($c in 'DAT', 'DATS') {
-    $to = Join-Path $place 'upgrade-check-probe'
-    $out = & robocopy $from $to /E "/COPY:$c" /DCOPY:DAT /XF aimem.sock /R:1 /W:1 /NFL /NDL /NJH /NJS /NP
-    $code = $LASTEXITCODE
-    $n = @(Get-ChildItem -LiteralPath $to -Recurse -File -Force -ErrorAction SilentlyContinue).Count
-    $err = @($out | Where-Object { $_ -match 'ERROR [0-9]+ .*$' } | ForEach-Object { $Matches[0] -replace ' \S:\\.*$', '' })
-    "probe ($Where): $name, /COPY:$c exited $code and copied $n of $want files$(if ($err.Count) { '; ' + $err[0] })"
-    if (Test-Path -LiteralPath $to) {
-      if ($c -eq 'DATS') { Show-Rights "the copy with /COPY:DATS" $to }
-      Remove-Item -LiteralPath $to -Recurse -Force
-    }
-  }
-}
-'@.Replace('SCRATCH', $scratch).Replace('PARENT', $StateParent).Replace("'ROOT'", "'$StateRoot'"))
-  $r = Invoke-Exe $Limited @('-keep-admin', 'powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Probe, 'directly')
-  $r.Out + $r.Err
-  Export-Tree (Join-Path $W 'probe-export') $Tree
-  $x = Join-Path $W "probe-export\aimem\$To"
-  $line = '    $why = Copy-StateRoot $root $backup'
-  $ps1 = [IO.File]::ReadAllText((Join-Path $x 'install.ps1'))
-  if (($ps1 -split [regex]::Escape($line)).Count -ne 2) { Fail 'install.ps1 has no single place for the probe' }
-  [IO.File]::WriteAllText((Join-Path $x 'install.ps1'), $ps1.Replace($line, "    & powershell -NoProfile -ExecutionPolicy Bypass -File '$Probe' 'inside the upgrade' | Out-Host`r`n$line"))
-  $sums = foreach ($n in 'install.sh', 'install.ps1', 'aimem-opencode.ts', $Asset) { "$(Sha (Join-Path $x $n))  $n" }
-  [IO.File]::WriteAllText((Join-Path $x 'SHA256SUMS'), (($sums -join "`n") + "`n"))
-  $r = Invoke-Exe $Limited @('-keep-admin', $Bin, 'upgrade', '--release', $To) -Vars @{ AIMEM_BASE = (Join-Path $W 'probe-export') }
+  $r = Invoke-Exe $Limited @('-keep-admin', $Bin, 'upgrade', '--release', $To) -Vars @{ AIMEM_BASE = (Join-Path $W 'export') }
   $rc = $r.Code
   Set-Content (Join-Path $W 'rights.log') ($r.Out + $r.Err)
   $r.Out + $r.Err
