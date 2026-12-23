@@ -206,7 +206,15 @@ try {
     }
     if ($env:STATE_GONE -ne 'there') { [IO.Directory]::Move($env:STATE, "$env:STATE.failed-20000101T000000Z") }
   }
+  $parent = Split-Path -Parent $env:STATE
+  if ($env:PARENT -eq 'absent') {
+    Stop-StandInServe
+    [IO.Directory]::Move($parent, (Join-Path $env:SANDBOX 'gone'))
+  }
+  $me = '*' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  if ($env:PARENT -eq 'unlisted') { & icacls.exe $parent /deny "${me}:(RD)" | Out-Null }
   try { Invoke-Upgrade $Exe $env:NEW_BINARY } catch { Write-Host "THROWN: $($_.Exception.Message)" }
+  finally { if ($env:PARENT -eq 'unlisted') { & icacls.exe $parent /remove:d $me | Out-Null } }
   if ($env:STATE_GONE -eq 'moved') {
     # What the stop says to do, and the upgrade again.
     Move-Item -LiteralPath "$env:STATE.restored-20000101T000000Z" (Join-Path $env:SANDBOX 'aside')

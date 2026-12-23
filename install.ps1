@@ -72,12 +72,14 @@ function Test-InstallationPath($full, $path) {
 # upgrade renamed it). It never selects by name alone: another
 # installation's service under the same OS user, run from another
 # directory, is left running (docs/DEVELOPMENT.md, "Processes and state in
-# tests"). A process whose path cannot be read is not ours to stop.
+# tests"). A process whose path cannot be read is not ours to stop. The
+# command is the first argument as the program reads it (Get-AimemVerb), so
+# `"serve"` is one and `remember -u serve` is not.
 function Select-ServeProcess($exe, $processes) {
   $full = Get-ComparablePath $exe
   @($processes | Where-Object {
     $path = Get-ComparablePath $_.ExecutablePath
-    $path -and ($_.CommandLine -match '\sserve(\s|$)') -and (Test-InstallationPath $full $path)
+    $path -and ((Get-AimemVerb $_.CommandLine $_.ExecutablePath) -ceq 'serve') -and (Test-InstallationPath $full $path)
   })
 }
 # Stop-AimemServe ends this installation's serve processes and returns when
@@ -502,10 +504,18 @@ function Remove-OldStateCopies($root) {
 # Get-UnfinishedRollback names the copy that a stopped rollback left beside
 # $root. A rollback renames it to $root as its last step, so one that is
 # there means that $root is absent, new and empty, or the failed release's.
+# The listing reads names only and is whole or throws; one that throws stops
+# the upgrade, for such a copy may be there. A missing directory holds none.
 function Get-UnfinishedRollback($root) {
   $re = '^' + [regex]::Escape("$(Split-Path -Leaf $root).restored-") + '[0-9]{8}T[0-9]{6}Z$'
-  Get-ChildItem -LiteralPath (Split-Path -Parent $root) -Directory -Force -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -match $re } | Sort-Object Name | Select-Object -Last 1 -ExpandProperty FullName
+  $parent = Split-Path -Parent $root
+  try { $dirs = [IO.Directory]::GetDirectories((Get-LongPath $parent)) } catch {
+    $e = $_.Exception.GetBaseException()
+    if ($e -is [IO.DirectoryNotFoundException]) { return }
+    Stop-Upgrade "could not list the directory '$parent' of the state root $root ($($e.Message.Trim())), so it is not known whether the rollback of an earlier upgrade left a copy there. Nothing was changed. Make that directory readable for your account and upgrade again"
+  }
+  $name = $dirs | ForEach-Object { [IO.Path]::GetFileName($_) } | Where-Object { $_ -match $re } | Sort-Object | Select-Object -Last 1
+  if ($name) { Join-Path $parent $name }
 }
 function Invoke-Upgrade($exe, $new) {
   $wait = if ($env:AIMEM_UPGRADE_WAIT) { [int]$env:AIMEM_UPGRADE_WAIT } else { 30 }

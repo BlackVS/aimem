@@ -484,13 +484,13 @@ func TestPowerShellRollbackWithAFileInUse(t *testing.T) {
 func TestPowerShellServeStopWaitsUntilItIsGone(t *testing.T) {
 	windowsOnly(t)
 	dir := t.TempDir()
-	script := "$ErrorActionPreference = 'Stop'\n" + extract(t, "install.ps1", "Get-ComparablePath") + extract(t, "install.ps1", "Select-ServeProcess") + `
+	script := "$ErrorActionPreference = 'Stop'\n" + extract(t, "install.ps1", "Get-ComparablePath") + extract(t, "install.ps1", "Select-ServeProcess") + extract(t, "install.ps1", "Select-SyncProcess") + `
 $exe = Join-Path $env:BOX 'bin\aimem.exe'
 $other = Join-Path $env:BOX 'other\aimem.exe'
 $p = foreach ($f in $exe, $other) {
   $null = New-Item -ItemType Directory (Split-Path -Parent $f)
   Copy-Item -LiteralPath $env:STUCK $f
-  $si = New-Object Diagnostics.ProcessStartInfo $f, 'serve'
+  $si = New-Object Diagnostics.ProcessStartInfo $f, '"serve"'
   $si.UseShellExecute = $false
   $si.CreateNoWindow = $true
   [Diagnostics.Process]::Start($si)
@@ -762,6 +762,72 @@ Write-Host "WAITS[$global:waits] RESULT[$why]"
 			}
 			if got := contents(t, at); got != before || exists(gone) {
 				t.Errorf("want the state root whole at %s and nothing at %s, found\n%s", at, gone, got)
+			}
+		})
+	}
+}
+
+// The look for a copy that a stopped rollback left: a directory that
+// cannot be listed stops the upgrade, a missing one holds no copy, and an
+// entry that cannot be opened hides nothing, since only names are read.
+func TestPowerShellLookForAnUnfinishedRollback(t *testing.T) {
+	windowsOnly(t)
+	const deny = "$me = '*' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value\n"
+	const look = "try { \"FOUND[$(Get-UnfinishedRollback $root)]\" } catch { \"THROWN: $($_.Exception.Message)\" }\n"
+	for name, c := range map[string]struct{ body, want string }{
+		"a copy": {"$root = $env:SRC\n" + look, `root.restored-20000101T000000Z]`},
+		"not listed": {deny + "$root = $env:SRC; $dir = Split-Path -Parent $root\n& icacls.exe $dir /deny \"${me}:(RD)\" | Out-Null\n" + look +
+			"& icacls.exe $dir /remove:d $me | Out-Null\n", "THROWN: could not list the directory '"},
+		"an entry not opened": {deny + "$root = $env:SRC; $copy = \"$root.restored-20000101T000000Z\"\n& icacls.exe $copy /deny \"${me}:(F)\" | Out-Null\n" + look +
+			"& icacls.exe $copy /remove:d $me | Out-Null\n", `root.restored-20000101T000000Z]`},
+		"no directory":            {"$root = Join-Path $env:SRC 'none\\none\\aimem'\n" + look, "FOUND[]"},
+		"a file as its directory": {"$root = Join-Path $env:SRC 'hub.json\\aimem'\n" + look, "THROWN: could not list the directory '"},
+		"a drive":                 {"$root = [IO.Path]::GetPathRoot($env:SRC)\n" + look, "THROWN: could not list the directory '' of the state root "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := stateRoot(t, "hub.json")
+			if err := os.Mkdir(filepath.Join(dir, "root.restored-20000101T000000Z"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if out := runStateCopy(t, dir, c.body); !strings.Contains(out, c.want) {
+				t.Errorf("want %q:\n%s", c.want, out)
+			}
+		})
+	}
+}
+
+// The same in a whole upgrade: it stops before it changes anything where
+// the state root's directory cannot be listed, and is a clean start where
+// that directory does not exist.
+func TestPowerShellUpgradeWhoseParentIsNotListed(t *testing.T) {
+	windowsOnly(t)
+	for _, parent := range []string{"unlisted", "absent"} {
+		t.Run(parent, func(t *testing.T) {
+			s := newSandbox(t, binary(t, "v0.0.1"), false)
+			state := filepath.Join(s.dir, "place", "aimem")
+			moveState(s, state, state)
+			env := []string{"PARENT=" + parent}
+			if parent == "unlisted" {
+				env = append(env, "STATE_GONE=there")
+			}
+			out := runPowerShellUpgradeWith(t, s, binary(t, "v0.0.2"), "20", 0, env)
+			if parent == "absent" {
+				if strings.Contains(out, "THROWN") || !strings.Contains(out, "service healthy at v0.0.2") || !strings.Contains(out, "so no backup is made") {
+					t.Errorf("want a clean start:\n%s", out)
+				}
+				return
+			}
+			if !strings.Contains(out, "THROWN: could not list the directory '"+filepath.Dir(state)+"'") || !strings.Contains(out, "Nothing was changed.") {
+				t.Errorf("want the upgrade stopped, and the directory named:\n%s", out)
+			}
+			if got := s.version(t); got != "aimem v0.0.1" {
+				t.Errorf("the installed binary is %q, want the old one", got)
+			}
+			if b, r := s.siblings(t, ".backup-"), s.siblings(t, ".restored-"); len(b) != 1 || len(r) != 1 || !exists(filepath.Join(state, "marker")) {
+				t.Errorf("want the state root and its two copies as they were, found %v and %v", b, r)
+			}
+			if exists(filepath.Join(s.dir, "serve-2.out")) {
+				t.Error("want no service started")
 			}
 		})
 	}

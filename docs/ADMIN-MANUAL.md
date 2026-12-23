@@ -163,10 +163,16 @@ state root open, the installer leaves the state root whole where it is
 and does not start the service. Its message says where both states are,
 gives the command that restores the earlier one by hand with its
 permissions, and says how to enable the scheduled sync again if it is
-disabled. A rollback that was itself interrupted, or that moved the state
-root away and could not put the copy in its place, leaves
+disabled. A rollback that was interrupted after it began its copy and
+before that copy took the state root's place, or that moved the state root
+away and could not put the copy there, leaves
 `<state root>.restored-<UTC time>`, and the next upgrade stops until you
-have moved that directory away.
+have moved that directory away. It also stops if it cannot list the
+directory that holds the state root, because it then cannot tell whether
+such a copy is there. A rollback that was interrupted before it began its
+copy leaves the failed release's state in the state root and the state
+from before the upgrade in the backup. The next upgrade does not notice
+this: put the backup back first.
 
 A schema move is one-way (a binary refuses a database newer than it
 understands), which is why the copy is taken before the new release

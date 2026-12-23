@@ -26,8 +26,16 @@ currently 29); a binary refuses a database newer than it understands.
   command. A log or a queue that an open session writes during the copy does
   not stop the upgrade; a database that changes does, and is named. A
   rollback checks the copy that it puts back in the same way and does not
-  start the service on an incomplete one. After a rollback that was
-  interrupted, the next upgrade stops and names the copies.
+  start the service on an incomplete one. Where a rollback that was
+  interrupted left `<state root>.restored-<UTC time>`, the next upgrade
+  stops and names the copies. It also stops where it cannot list the
+  directory that holds the state root. A rollback interrupted before it
+  began that copy leaves the failed release's state in the state root and
+  the earlier state in the backup, and the next upgrade does not notice it.
+- **On Windows, the upgrade ends every `aimem serve` of the installation
+  that it can see.** A service started as `aimem "serve"` was not found,
+  and a command such as `aimem remember -u serve` was ended as if it were
+  one. The installer now goes by the first argument.
 - **On Windows, a rollback that meets a file in use leaves the state root
   whole.** The installer moved the state root file by file when a program
   held one of its files open, stopped in the middle, and left the state in
