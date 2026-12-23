@@ -13,6 +13,16 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+## [0.31.0] — 2026-12-23
+
+A message through a hub can wake the idle Claude Code or Codex session it is
+for, on another machine too, once a person turns that on for the name. A
+reply that was asked for is now marked important, so where waking is on it
+wakes the agent that waits for it. The messages stores move from schema 13
+to 14, one way, on the hub and on every machine; read the upgrade notes
+before upgrading. The project stores stay at schema 29 and the access store
+at 14.
+
 ### Added
 
 - **A message through a hub wakes the idle session it is for**
@@ -49,16 +59,67 @@ currently 29); a binary refuses a database newer than it understands.
 ### Upgrade notes
 
 - **The messages stores move from schema 13 to 14, one way, on the hub and
-  on every machine.** The move adds two tables, the waking settings and the
-  record of wakes of hub names; no message changes and no command is needed.
-  aimem 0.30.0 and earlier refuse a store at schema 14, so going back to
-  them needs the state copy that the installer made before the upgrade.
+  on every machine.** A machine's `messages/messages.db` and the hub's
+  `messages/hub.db` each move the first time the service of this release
+  opens them. The move adds two tables, the waking settings and the record
+  of wakes of hub names; no message changes and no command is needed.
 - **Upgrade the hub and the machines, in any order.** Messages through the
   hub are delivered as before between the two releases; waking starts when
   both have this one.
-- A session that is open and idle during its machine's upgrade is woken for
-  its hub name after its next turn: the waiter it has runs the old release,
-  and the turn's end starts a new one.
+- **Waking for a hub name stays off until a person turns it on.** On the
+  machine where the session runs, `aimem names wake on hub:NAME` turns it
+  on, and `aimem names wakes hub:NAME` says how the asking at the hub goes.
+  Consider first who can then start a turn there with nobody present: every
+  hub user whose names may write to this one (docs/MESSAGES.md, "Waking
+  through the hub").
+- **A session that is open and idle during its machine's upgrade is woken
+  for its hub name after its next turn.** That turn's end starts a waiter of
+  this release.
+- **An asked reply counts toward the asker's bound of wakes.** This holds
+  for local names too, where waking is on. The bound is 20 wakes in an hour
+  at the start, and a reply over it waits for the asker's next turn. For a
+  name that asks many questions, raise it with `aimem names wake bound NAME
+  N`, or `aimem names wake bound hub:NAME N` for a hub name; N is from 1 to
+  360.
+- **The way back is the installer's state copy.** The one-liner copies the
+  state root to `<state root>.backup-<UTC time>` before the new binary first
+  opens it. After an upgrade whose service it manages answers health at the
+  new version, it keeps the newest two copies and removes older ones. To go
+  back to 0.30.0, stop the service, put that copy in place of the state
+  root, and run the 0.30.0 one-liner or binary on it. Put it in place by
+  renaming it: in a plain copy on Windows, aimem refused the hub name's
+  binding and the names' keys, because their owner-only permissions were
+  lost. What the service wrote after the upgrade is then lost: the messages,
+  the waking settings and record of hub names, and also the changes to the
+  other stores in the state root.
+- **On Windows, check a state root outside your user profile before the
+  upgrade.** Where the user may modify files but has no full control, the
+  installer can report a state backup that holds no files. This was seen by
+  running the installer's own copy step on a second drive; a whole upgrade
+  in such a place was not run. `aimem state-root` prints the place. If it is
+  outside your profile, stop the service, make a copy by hand, and compare
+  the number of files:
+
+  ```powershell
+  robocopy $src $dst /E /COPY:DAT /DCOPY:DAT /XF aimem.sock
+  (Get-ChildItem -Recurse -File -Force $src | Where-Object Name -ne 'aimem.sock').Count
+  (Get-ChildItem -Recurse -File -Force $dst).Count
+  ```
+
+  `$src` is the state root and `$dst` a new directory in your profile. This
+  was run on a scratch state root on such a drive: every file was copied,
+  and the service opened the copy. The copy does not keep the owner-only
+  permissions, so a service that ran on it refused the names' keys and the
+  hub name's binding, and said so.
+- **A 0.30.0 binary on a moved store starts, but its messages do not
+  work.** Every call that reaches the store answers "the messages store is
+  unavailable" on a machine, or "the hub names store is unavailable" on a
+  hub (a session that sends through it is told that the hub did not
+  answer), and the log names "the messages database has schema 14, newer
+  than this binary's 13". `aimem health` still answers ok. Put the state
+  copy back instead.
+- Upgrade every aimem on a machine together: the service, the hooks and the
+  MCP server are one binary.
 
 ## [0.30.0] — 2026-12-23
 
