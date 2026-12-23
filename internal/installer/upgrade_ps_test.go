@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -38,11 +39,13 @@ func runPowerShellUpgradeRefusing(t *testing.T, s *sandbox, newBinary, wait stri
 // runPowerShellUpgradeWith is runPowerShellUpgradeRefusing with extraEnv
 // added to the harness's environment (SERVE_FAILS=n makes stop n's serve
 // part throw, ROBOCOPY_LIES=n makes every copy from the n-th on copy nothing
-// and report success, HOLD=1 keeps a file of the state root open during the
+// and report success, STORE_WRITTEN=1 writes a database during every copy,
+// HOLD=1 keeps a file of the state root open during the
 // upgrade). STATE_GONE leaves what a rollback stopped before its last rename
 // leaves, with the state root "absent" or "there"; "moved" is "absent", and
 // then does what the stop says and upgrades again; "removed" is a state root
-// that a person removed, with only older copies beside it.
+// that a person removed, with only older copies beside it. LIMITED=1 runs it
+// all without administrator rights (testdata/limited).
 func runPowerShellUpgradeWith(t *testing.T, s *sandbox, newBinary, wait string, refuse int, extraEnv []string, stuck ...string) string {
 	t.Helper()
 	if runtime.GOOS != "windows" {
@@ -64,6 +67,9 @@ function Say($m) { Write-Host "==> $m" }
 		extract(t, "install.ps1", "Select-SyncProcess") +
 		extract(t, "install.ps1", "Stop-AimemSync") + `
 $Exe = Join-Path $env:SANDBOX 'bin\aimem.exe'
+if ($env:LIMITED -and (New-Object Security.Principal.WindowsPrincipal ([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+  throw 'LIMITED: the harness still has administrator rights'
+}
 # From call ROBOCOPY_LIES on, robocopy copies nothing and exits with 0, as it
 # does where the user may modify a directory but has no full control.
 if ($env:ROBOCOPY_LIES) {
@@ -72,6 +78,15 @@ if ($env:ROBOCOPY_LIES) {
     $global:copies++
     if ($global:copies -ge [int]$env:ROBOCOPY_LIES) { $null = New-Item -ItemType Directory $args[1]; $global:LASTEXITCODE = 0; return }
     & robocopy.exe @args
+  }
+}
+# With STORE_WRITTEN a program writes a database of the state root, and the
+# log beside it, during every copy.
+if ($env:STORE_WRITTEN) {
+  function robocopy {
+    & robocopy.exe @args; $code = $LASTEXITCODE
+    foreach ($f in 'written.db', 'adapter.log') { [IO.File]::AppendAllText((Join-Path $args[0] $f), 'x') }
+    $global:LASTEXITCODE = $code
   }
 }
 $global:svc = $null
@@ -193,7 +208,11 @@ try {
 	if err := os.WriteFile(file, []byte(script), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file)
+	argv := []string{ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file}
+	if slices.Contains(extraEnv, "LIMITED=1") {
+		argv = append([]string{binary(t, "limited")}, argv...)
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
 	// The sandbox USERPROFILE has no local application data folder, so
 	// PowerShell would write its module analysis cache relative to the
 	// working directory, which is this package in the tree. Name the

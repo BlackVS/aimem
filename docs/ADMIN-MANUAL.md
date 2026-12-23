@@ -127,10 +127,22 @@ On an existing installation the installer:
    can be torn. The copy is taken again from scratch, up to three
    times; after the third, the upgrade stops with tar's message and a
    hint (`lsof +D <state root>` lists the writers), starts the service
-   again and changes nothing. On Windows the installer compares the copy
-   with the state root, every file by its path and size. A copy that
-   differs is also taken again, up to three times, and then the upgrade
-   stops in the same way. One cause is a state root in a directory where
+   again and changes nothing. On Windows the installer lists the
+   state root before and after the copy, and compares the copy with both
+   lists. A backup that it keeps holds every file that stood still during
+   the copy (the same size and time of the last write in both lists), at
+   its size, and every database as it was. A database is a file whose name
+   ends in `.db`, and its log one that ends in `.db-wal` or `.db-journal`
+   and is not empty; a database under another name counts as any other
+   file. Any other file that changed during the copy, such as a log or the
+   queue of an open session, is in the backup but may lack its newest
+   lines or end in a cut one; one that appeared or disappeared may be
+   missing. `.db-shm` files do not count, because SQLite makes them again.
+   A copy that does not hold this is also taken again, up to three times.
+   Then the upgrade stops in the same way, and its message names up to
+   five of the files that are missing, differ or changed. If a database
+   changed, end the program that writes it and upgrade again. One cause of
+   missing files is a state root in a directory where
    your account may modify files but has no full control: Windows then
    refuses to copy the files' permissions. The message names the right
    and, unless that directory is the root of a drive or a share, the

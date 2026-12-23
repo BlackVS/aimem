@@ -335,23 +335,50 @@ function Get-LongPath($path) {
   if ($path.StartsWith('\\')) { return '\\?\UNC\' + $path.Substring(2) }
   '\\?\' + $path
 }
-# Get-StateFiles lists the files under $dir, relative path to size, without
-# the service socket. A directory it cannot read is an error.
+# Get-StateFiles lists the files under $dir, relative path to size and time
+# of the last write, without the service socket. A directory it cannot read
+# is an error. Refresh asks the file itself: the directory's own record of a
+# file that a program has open can be old.
 function Get-StateFiles($dir) {
   $base = Get-LongPath $dir
   $files = @{}
   foreach ($f in (New-Object IO.DirectoryInfo $base).GetFiles('*', 'AllDirectories')) {
-    if ($f.Name -ne 'aimem.sock') { $files[$f.FullName.Substring($base.Length).TrimStart('\')] = $f.Length }
+    if ($f.Name -eq 'aimem.sock') { continue }
+    $f.Refresh()
+    if (-not $f.Exists) { continue }
+    $files[$f.FullName.Substring($base.Length).TrimStart('\')] = @{ Size = $f.Length; Time = $f.LastWriteTimeUtc.Ticks }
   }
   $files
 }
-# Compare-StateCopy names the files that are not in both directories with
-# the same size.
-function Compare-StateCopy($src, $dst) {
-  $want = Get-StateFiles $src
-  $have = Get-StateFiles $dst
-  foreach ($name in $want.Keys) { if ($have[$name] -ne $want[$name]) { $name } }
-  foreach ($name in $have.Keys) { if (-not $want.ContainsKey($name)) { $name } }
+# Test-StoreFile tells whether $name is a database (.db) or a log of one
+# with content (.db-wal, .db-journal), by the ending of its name alone.
+function Test-StoreFile($name, $sizes) {
+  if ($name -like '*.db') { return $true }
+  ($name -like '*.db-wal' -or $name -like '*.db-journal') -and @($sizes | Where-Object { $_ -gt 0 }).Count -gt 0
+}
+# Compare-StateCopy says why the copy is not whole, or ''. $before and
+# $after are the state root's listings around the copy, $copy is the copy's.
+# Hooks of open sessions write logs and queues at any time, so a file that
+# changed only has to be there, and one that came or went need not. A
+# database that changed may be torn in the copy. SQLite makes a .db-shm
+# again, so it does not count.
+function Compare-StateCopy($before, $after, $copy) {
+  $changed = @(); $bad = @()
+  foreach ($name in @($before.Keys) + @($after.Keys) + @($copy.Keys) | Sort-Object -Unique) {
+    if ($name -like '*.db-shm') { continue }
+    $b = $before[$name]; $a = $after[$name]; $c = $copy[$name]
+    $still = $b -and $a -and $b.Size -eq $a.Size -and $b.Time -eq $a.Time
+    if (-not $still -and (Test-StoreFile $name @($b.Size, $a.Size, $c.Size))) { $changed += $name }
+    elseif ($still -and (-not $c -or $c.Size -ne $a.Size)) { $bad += $name }
+    elseif ($b -and $a -and -not $c) { $bad += $name }
+  }
+  $why = @()
+  if ($bad.Count) { $why += "$($bad.Count) file(s) are missing or differ: $(Join-Names $bad)" }
+  if ($changed.Count) { $why += "$($changed.Count) database file(s) changed during the copy: $(Join-Names $changed)" }
+  $why -join '; '
+}
+function Join-Names($names) {
+  "$(($names | Select-Object -First 5) -join ', ')$(if ($names.Count -gt 5) { ', ...' })"
 }
 # Remove-MadeCopy removes a copy that this run made. It returns '' or why
 # the copy is still there.
@@ -405,14 +432,14 @@ function Copy-StateRoot($src, $dst) {
       # robocopy, not Copy-Item: it skips the service socket (an AF_UNIX
       # socket file that Copy-Item and Compress-Archive die on), and
       # /COPY:DATS keeps the owner-only ACLs of the credential files.
+      $before = Get-StateFiles $src
       $null = & robocopy $src $dst /E /COPY:DATS /DCOPY:DAT /XF aimem.sock /R:1 /W:1 /NFL /NDL /NJH /NJS /NP
       $code = $LASTEXITCODE
       $why = "robocopy exited with $code"
       if ($code -lt 8) {
-        $bad = @(Compare-StateCopy $src $dst | Sort-Object)
-        if (-not $bad.Count) { return '' }
-        $why += ", and $($bad.Count) file(s) are missing or differ: $(($bad | Select-Object -First 5) -join ', ')"
-        if ($bad.Count -gt 5) { $why += ', ...' }
+        $differs = Compare-StateCopy $before (Get-StateFiles $src) (Get-StateFiles $dst)
+        if (-not $differs) { return '' }
+        $why += ", and $differs"
       }
     } catch { $why = $_.Exception.GetBaseException().Message }
     $stays = Remove-MadeCopy $dst
@@ -501,7 +528,10 @@ function Invoke-Upgrade($exe, $new) {
     $why = Copy-StateRoot $root $backup
     if ($why) {
       Start-AimemService
-      Stop-Upgrade "could not copy the state root to $backup; nothing was changed: $why. $(Get-RightsHint $root)"
+      $hint = @()
+      if ($why -like '*changed during the copy*') { $hint += "A program is writing a database$(Get-AimemList). End it, then upgrade again." }
+      if (-not $hint.Count -or $why -like '*missing or differ*') { $hint += Get-RightsHint $root }
+      Stop-Upgrade "could not copy the state root to $backup; nothing was changed: $why. $($hint -join ' ')"
     }
     Say "state backup: $backup"
   } else { Say "there is no state root at $root, so no backup is made" }

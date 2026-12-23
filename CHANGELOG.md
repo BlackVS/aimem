@@ -23,8 +23,10 @@ currently 29); a binary refuses a database newer than it understands.
   place gives full control. The installer now compares the copy with the
   state root, tries up to three times, and otherwise stops before it changes
   anything, names the missing right and, where it is safe to give, the
-  command. A rollback checks the copy that it puts back in the same way and
-  does not start the service on an incomplete one. After a rollback that was
+  command. A log or a queue that an open session writes during the copy does
+  not stop the upgrade; a database that changes does, and is named. A
+  rollback checks the copy that it puts back in the same way and does not
+  start the service on an incomplete one. After a rollback that was
   interrupted, the next upgrade stops and names the copies.
 - **On Windows, a rollback that meets a file in use leaves the state root
   whole.** The installer moved the state root file by file when a program

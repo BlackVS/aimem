@@ -19,6 +19,22 @@ if ($env:CI -ne 'true' -or $env:OS -ne 'Windows_NT') {
 }
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
+# A user installs aimem without administrator rights. Where this account has
+# them, the whole check runs again without them (testdata/limited), and this
+# run only hands on its exit code.
+$me = New-Object Security.Principal.WindowsPrincipal ([Security.Principal.WindowsIdentity]::GetCurrent())
+if ($me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+  if ($env:AIMEM_CHECK_LIMITED) { throw 'FAIL: the check still runs with administrator rights' }
+  $limited = Join-Path $env:RUNNER_TEMP 'limited.exe'
+  & go build -o $limited ./internal/installer/testdata/limited
+  if ($LASTEXITCODE -ne 0) { throw 'FAIL: testdata/limited does not build' }
+  $env:AIMEM_CHECK_LIMITED = '1'
+  # The checkout may belong to Administrators, and git then refuses it to a
+  # user without those rights.
+  $env:GIT_CONFIG_COUNT = '1'; $env:GIT_CONFIG_KEY_0 = 'safe.directory'; $env:GIT_CONFIG_VALUE_0 = $root.Replace('\', '/')
+  & $limited powershell -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath
+  exit $LASTEXITCODE
+}
 $versions = & bash scripts/upgrade-versions.sh
 if ($LASTEXITCODE -ne 0) { throw 'FAIL: scripts/upgrade-versions.sh could not derive the versions' }
 $cfg = @{}

@@ -139,7 +139,7 @@ func TestPowerShellStateCopyThatIsNotWhole(t *testing.T) {
 		{"one file missing", real + "Remove-Item -Force (Join-Path $env:DST 'a3'); $global:LASTEXITCODE = $c }", "robocopy exited with 1, and 1 file(s) are missing or differ: a3]"},
 		{"one file shorter", real + "[IO.File]::WriteAllText((Join-Path $env:DST 'messages\\messages.db'), 'x'); $global:LASTEXITCODE = $c }", "1 file(s) are missing or differ: messages\\messages.db]"},
 		{"an empty file missing", real + "Remove-Item -Force (Join-Path $env:DST 'empty'); $global:LASTEXITCODE = $c }", "1 file(s) are missing or differ: empty]"},
-		{"a file too many", real + "[IO.File]::WriteAllText((Join-Path $env:DST 'gone-wal'), ''); $global:LASTEXITCODE = $c }", "1 file(s) are missing or differ: gone-wal]"},
+		{"a database that is in neither listing", real + "[IO.File]::WriteAllText((Join-Path $env:DST 'gone.db'), ''); $global:LASTEXITCODE = $c }", "1 database file(s) changed during the copy: gone.db]"},
 		{"exit 8 with every file there", real + "$global:LASTEXITCODE = 8 }", "RESULT[robocopy exited with 8]"},
 		{"robocopy cannot be started", "function robocopy { throw 'no such program' }", "RESULT[no such program]"},
 	} {
@@ -259,7 +259,8 @@ func moveState(s *sandbox, spelled, state string) {
 
 // Where the user may modify the state root's directory but has no full
 // control, the upgrade stops before it changes anything, says which command
-// gives the right, and goes through once that command was run.
+// gives the right, and goes through once that command was run. It runs
+// without administrator rights, as a user's own upgrade does.
 func TestPowerShellUpgradeStopsWhereTheStateCannotBeCopied(t *testing.T) {
 	windowsOnly(t)
 	s := newSandbox(t, binary(t, "v0.0.1"), false)
@@ -268,8 +269,9 @@ func TestPowerShellUpgradeStopsWhereTheStateCannotBeCopied(t *testing.T) {
 		t.Fatal(err)
 	}
 	moveState(s, filepath.Join(place, "state"), filepath.Join(place, "state"))
+	powershell(t, s.dir, "$u = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; icacls . /grant \"*${u}:(OI)(CI)F\"; exit $LASTEXITCODE")
 	powershell(t, place, "$u = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; icacls . /inheritance:r /grant:r \"*${u}:(OI)(CI)M\" '*S-1-5-18:(OI)(CI)F'; exit $LASTEXITCODE")
-	out := runPowerShellUpgrade(t, s, binary(t, "v0.0.2"), "20")
+	out := runPowerShellUpgradeWith(t, s, binary(t, "v0.0.2"), "20", 0, []string{"LIMITED=1"})
 	if !strings.Contains(out, "THROWN: could not copy the state root to ") || !strings.Contains(out, "nothing was changed") {
 		t.Fatalf("want the upgrade stopped:\n%s", out)
 	}
@@ -290,7 +292,7 @@ func TestPowerShellUpgradeStopsWhereTheStateCannotBeCopied(t *testing.T) {
 		t.Fatalf("want the command that gives the right:\n%s", out)
 	}
 	powershell(t, place, m[1]+"; exit $LASTEXITCODE")
-	checkSuccess(t, s, runPowerShellUpgrade(t, s, binary(t, "v0.0.2"), "20"))
+	checkSuccess(t, s, runPowerShellUpgradeWith(t, s, binary(t, "v0.0.2"), "20", 0, []string{"LIMITED=1"}))
 }
 
 // A rollback whose copy is not whole puts nothing in place and starts no
@@ -512,5 +514,132 @@ try {
 	if out := string(b); err != nil || strings.Contains(out, "RETURNED") || !strings.Contains(out, "still runs 1s after it was told to end") ||
 		!strings.Contains(out, "GONE=True OTHER=True") {
 		t.Errorf("%v\n%s", err, out)
+	}
+}
+
+// The rule for a file that changes while the state root is copied: the
+// class of the file, by the ending of its name, crossed with what happened
+// between the listings before and after the copy. The change is made in
+// every try, after robocopy has passed the file.
+func TestPowerShellStateCopyWhileFilesChange(t *testing.T) {
+	windowsOnly(t)
+	const (
+		pass  = ""
+		store = " database file(s) changed during the copy: "
+		lost  = " file(s) are missing or differ: "
+	)
+	// FILE is the file and $global:n the number of the try; the "gone" files
+	// are there for the three tries to remove one each.
+	const (
+		still    = ""
+		dropped  = "Remove-Item -Force -LiteralPath (Join-Path $env:DST 'FILE')"
+		grew     = "[IO.File]::AppendAllText((Join-Path $env:SRC 'FILE'), 'x')"
+		shrank   = "[IO.File]::WriteAllText((Join-Path $env:SRC 'FILE'), 'y' * (9 - $global:n))"
+		touched  = "[IO.File]::SetLastWriteTimeUtc((Join-Path $env:SRC 'FILE'), [datetime]::UtcNow.AddHours($global:n))"
+		appeared = "[IO.File]::WriteAllText((Join-Path $env:SRC \"new$global:n-FILE\"), 'x')"
+		left     = "Remove-Item -Force -LiteralPath (Join-Path $env:SRC \"gone$global:n-FILE\")"
+	)
+	for _, c := range []struct{ name, file, act, want string }{
+		{"database unchanged", "a.db", still, pass},
+		{"database unchanged, not in the copy", "a.db", dropped, lost + "a.db"},
+		{"database changed in size", "a.db", grew, store + "a.db"},
+		{"database changed in time only", "a.db", touched, store + "a.db"},
+		{"database changed in size only", "a.db", "$w = [IO.File]::GetLastWriteTimeUtc((Join-Path $env:SRC 'FILE')); " + grew + "; [IO.File]::SetLastWriteTimeUtc((Join-Path $env:SRC 'FILE'), $w)", store + "a.db"},
+		{"database appeared", "a.db", appeared, store + "new3-a.db"},
+		{"database disappeared", "a.db", left, store + "gone3-a.db"},
+		{"database with its ending in capitals", "A.DB", grew, store + "A.DB"},
+		{"wal unchanged", "a.db-wal", still, pass},
+		{"wal unchanged, not in the copy", "a.db-wal", dropped, lost + "a.db-wal"},
+		{"wal changed", "a.db-wal", grew, store + "a.db-wal"},
+		{"wal appeared", "a.db-wal", appeared, store + "new3-a.db-wal"},
+		{"wal disappeared", "a.db-wal", left, store + "gone3-a.db-wal"},
+		{"wal emptied", "a.db-wal", "[IO.File]::WriteAllText((Join-Path $env:SRC \"gone$global:n-FILE\"), '')", store + "gone3-a.db-wal"},
+		{"empty wal appeared", "a.db-wal", strings.Replace(appeared, "'x'", "''", 1), pass},
+		{"rollback journal changed", "a.db-journal", grew, store + "a.db-journal"},
+		{"shm unchanged", "a.db-shm", still, pass},
+		{"shm unchanged, not in the copy", "a.db-shm", dropped, pass},
+		{"shm changed", "a.db-shm", grew, pass},
+		{"shm appeared", "a.db-shm", appeared, pass},
+		{"shm disappeared", "a.db-shm", left, pass},
+		{"other unchanged", "adapter.log", still, pass},
+		{"other unchanged, not in the copy", "adapter.log", dropped, lost + "adapter.log"},
+		{"other grew", "adapter.log", grew, pass},
+		{"other shrank", "waiter.json", shrank, pass},
+		{"other changed in time only", "waiter.json", touched, pass},
+		{"other changed, not in the copy", "adapter.log", grew + "; " + dropped, lost + "adapter.log"},
+		{"other appeared", "pending.jsonl", appeared, pass},
+		{"other disappeared", "waiter.json", left, pass},
+		{"database under another name", "store.sqlite", grew, pass},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			files := []string{c.file, "still.txt"}
+			if strings.Contains(c.act, "gone$") {
+				files = append(files, "gone1-"+c.file, "gone2-"+c.file, "gone3-"+c.file)
+			}
+			dir := stateRoot(t, files...)
+			out := runStateCopy(t, dir, "$global:n = 0\nfunction robocopy { & robocopy.exe @args; $c = $LASTEXITCODE; $global:n++; "+
+				strings.ReplaceAll(c.act, "FILE", c.file)+"; $global:LASTEXITCODE = $c }\n"+copyOnce)
+			if c.want == pass {
+				if !strings.Contains(out, "RESULT[]") || strings.Contains(out, "copying again") || !exists(filepath.Join(dir, "root.backup-x", "still.txt")) {
+					t.Errorf("want the copy taken at the first try:\n%s", out)
+				}
+				return
+			}
+			if !strings.Contains(out, c.want+"]") || !strings.Contains(out, "(try 2 of 3;") {
+				t.Errorf("want a stop after three tries with %q:\n%s", c.want, out)
+			}
+			if exists(filepath.Join(dir, "root.backup-x")) {
+				t.Error("want no copy left")
+			}
+		})
+	}
+}
+
+// A database that changed during the first try is copied again and taken.
+// An empty copy is refused also while a log changes.
+func TestPowerShellStateCopyRetriesAndStaysHonest(t *testing.T) {
+	windowsOnly(t)
+	dir := stateRoot(t, "a.db", "adapter.log")
+	out := runStateCopy(t, dir, "$global:n = 0\nfunction robocopy { & robocopy.exe @args; $c = $LASTEXITCODE; if ($global:n++ -eq 0) { [IO.File]::AppendAllText((Join-Path $env:SRC 'a.db'), 'x') }; $global:LASTEXITCODE = $c }\n"+copyOnce)
+	if !strings.Contains(out, "RESULT[]") || !strings.Contains(out, "(try 1 of 3;") || strings.Contains(out, "(try 2 of 3;") {
+		t.Errorf("want the second try taken:\n%s", out)
+	}
+	if got, want := contents(t, filepath.Join(dir, "root.backup-x")), contents(t, filepath.Join(dir, "root")); got != want {
+		t.Errorf("the copy holds\n%s\nwant\n%s", got, want)
+	}
+	dir = stateRoot(t, "a.db", "adapter.log", "hub.json")
+	out = runStateCopy(t, dir, "function robocopy { $null = New-Item -ItemType Directory $env:DST; [IO.File]::AppendAllText((Join-Path $env:SRC 'adapter.log'), 'x'); $global:LASTEXITCODE = 0 }\n"+copyOnce)
+	if !strings.Contains(out, "3 file(s) are missing or differ: a.db, adapter.log, hub.json]") {
+		t.Errorf("want the empty copy refused:\n%s", out)
+	}
+}
+
+// A database that a program writes during every copy stops the upgrade
+// before anything changes. The message names the database, not the log that
+// changed too, and asks to end the program; it does not blame the rights.
+func TestPowerShellUpgradeStopsWhileADatabaseIsWritten(t *testing.T) {
+	windowsOnly(t)
+	s := newSandbox(t, binary(t, "v0.0.1"), false)
+	if err := os.MkdirAll(s.state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"written.db", "adapter.log"} {
+		if err := os.WriteFile(filepath.Join(s.state, f), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := runPowerShellUpgradeWith(t, s, binary(t, "v0.0.2"), "20", 0, []string{"STORE_WRITTEN=1"})
+	if !strings.Contains(out, "nothing was changed: robocopy exited with 1, and 1 database file(s) changed during the copy: written.db. A program is writing a database") ||
+		!strings.Contains(out, "End it, then upgrade again.") || strings.Contains(out, "full control") {
+		t.Errorf("want the upgrade stopped with the database named:\n%s", out)
+	}
+	if got := s.version(t); got != "aimem v0.0.1" {
+		t.Errorf("the installed binary is %q, want the old one", got)
+	}
+	if b := s.siblings(t, ".backup-"); len(b) != 0 {
+		t.Errorf("want no backup left, found %v", b)
+	}
+	if !exists(filepath.Join(s.dir, "serve-2.out")) || exists(filepath.Join(s.dir, "serve-3.out")) {
+		t.Error("want the old service started again, once")
 	}
 }
