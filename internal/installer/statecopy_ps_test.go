@@ -769,7 +769,8 @@ Write-Host "WAITS[$global:waits] RESULT[$why]"
 
 // The look for a copy that a stopped rollback left: a directory that
 // cannot be listed stops the upgrade, a missing one holds no copy, and an
-// entry that cannot be opened hides nothing, since only names are read.
+// entry that cannot be opened hides nothing, since only names are read. A
+// state root that is a drive or a share itself has none, and stops it too.
 func TestPowerShellLookForAnUnfinishedRollback(t *testing.T) {
 	windowsOnly(t)
 	const deny = "$me = '*' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value\n"
@@ -782,7 +783,8 @@ func TestPowerShellLookForAnUnfinishedRollback(t *testing.T) {
 			"& icacls.exe $copy /remove:d $me | Out-Null\n", `root.restored-20000101T000000Z]`},
 		"no directory":            {"$root = Join-Path $env:SRC 'none\\none\\aimem'\n" + look, "FOUND[]"},
 		"a file as its directory": {"$root = Join-Path $env:SRC 'hub.json\\aimem'\n" + look, "THROWN: could not list the directory '"},
-		"a drive":                 {"$root = [IO.Path]::GetPathRoot($env:SRC)\n" + look, "THROWN: could not list the directory '' of the state root "},
+		"a drive":                 {"$root = 'X:\\'\n" + look, `THROWN: the state root X:\ is a drive or a share itself: `},
+		"a share":                 {"$root = '\\\\server\\share'\n" + look, `THROWN: the state root \\server\share is a drive or a share itself: `},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := stateRoot(t, "hub.json")

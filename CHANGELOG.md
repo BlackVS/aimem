@@ -32,6 +32,11 @@ currently 29); a binary refuses a database newer than it understands.
   directory that holds the state root. A rollback interrupted before it
   began that copy leaves the failed release's state in the state root and
   the earlier state in the backup, and the next upgrade does not notice it.
+- **On Windows, an installation whose state root is a drive or a share
+  itself cannot upgrade until its state root is a directory.** No copy can
+  stand beside such a state root, so a failed upgrade could not be rolled
+  back. The upgrade stops before it changes anything and says what to do:
+  move the state into a directory and set `AIMEM_STATE_DIR` to it.
 - **On Windows, the upgrade ends every `aimem serve` of the installation
   that it can see.** A service started as `aimem "serve"` was not found,
   and a command such as `aimem remember -u serve` was ended as if it were

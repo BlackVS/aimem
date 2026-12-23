@@ -506,9 +506,14 @@ function Remove-OldStateCopies($root) {
 # there means that $root is absent, new and empty, or the failed release's.
 # The listing reads names only and is whole or throws; one that throws stops
 # the upgrade, for such a copy may be there. A missing directory holds none.
+# A drive or a share itself has no directory beside it: a rollback would
+# rename it into itself, which Windows refuses, so the upgrade stops too.
 function Get-UnfinishedRollback($root) {
   $re = '^' + [regex]::Escape("$(Split-Path -Leaf $root).restored-") + '[0-9]{8}T[0-9]{6}Z$'
   $parent = Split-Path -Parent $root
+  if (-not $parent) {
+    Stop-Upgrade "the state root $root is a drive or a share itself: no copy can stand beside it, so an upgrade could not be rolled back. Nothing was changed. While no aimem runs, move aimem's files from there into a directory, set AIMEM_STATE_DIR to that directory where it names $root now (your environment or ~/.config/aimem/env), and upgrade again"
+  }
   try { $dirs = [IO.Directory]::GetDirectories((Get-LongPath $parent)) } catch {
     $e = $_.Exception.GetBaseException()
     if ($e -is [IO.DirectoryNotFoundException]) { return }
