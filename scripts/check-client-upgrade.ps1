@@ -306,9 +306,12 @@ try {
   if ((Sha $Bin) -ne (Sha $Tree)) { Fail "the installed binary is not the tree's build" }
   $m = Select-String -LiteralPath (Join-Path $W 'upgrade.log') -Pattern 'state backup: (.+)$'
   if (-not $m) { Fail 'the upgrade named no state backup' }
-  $copy = @(Get-ChildItem -LiteralPath $m.Matches[0].Groups[1].Value.Trim() -Recurse -File -Force)
-  if (-not @($copy | Where-Object { $_.Name -like '*.db' }).Count) { Fail 'the state backup holds no store' }
-  "ok: the state backup holds $($copy.Count) files"
+  # This client has made no store yet: its state is the hub binding, the
+  # queue's locks, a task credential and the file this check wrote.
+  $dir = $m.Matches[0].Groups[1].Value.Trim()
+  foreach ($n in 'hub.json', 'upgrade-check.txt') { if (-not (Test-Path -LiteralPath (Join-Path $dir $n))) { Fail "the state backup has no $n" } }
+  if ([IO.File]::ReadAllText((Join-Path $dir 'upgrade-check.txt')) -ne 'before') { Fail 'the state backup does not hold what the file held' }
+  "ok: the state backup holds $(@(Get-ChildItem -LiteralPath $dir -Recurse -File -Force).Count) files, the hub binding among them"
   if ((Sha $Plugin) -ne (Sha (Join-Path $root '.opencode\plugin\aimem.ts'))) { Fail "the OpenCode plugin is not the tree's" }
   if (-not (Select-String -LiteralPath (Join-Path $env:USERPROFILE '.claude\settings.json') -SimpleMatch 'aimem submit-claude')) {
     Fail 'the Claude Code hooks are gone after the upgrade'
