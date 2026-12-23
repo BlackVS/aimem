@@ -1444,8 +1444,8 @@ the record. The asking is one of these:
 | It says | What to do |
 | --- | --- |
 | an idle session's request is open at the hub | nothing: a message wakes it |
-| the session is in a turn | nothing: the turn's end gives what waits |
-| no idle session of this machine waits now | start the session, or let its turn end |
+| the session is in a turn | nothing: the turn's end gives what waits; after an interrupted turn, the next prompt does |
+| no idle session of this machine waits now | let a turn of its session end: the waiting starts there |
 | waking is off | `aimem names wake on hub:NAME` |
 | the hub does not answer since a time | look at the hub or the network; it is asked again at most a minute later |
 | this hub's release cannot wake | the hub's administrator upgrades it |
@@ -1461,7 +1461,7 @@ the session later. The record keeps the newest 200 entries of a name for
 are kept whatever their number, because the bound counts them.
 
 How it works: the session's waiter asks the machine's service, and the
-service holds a request open at the hub, for up to 60 seconds at a
+service has the hub hold a request, for up to 60 seconds at a
 time, only while waking is on and the session is idle. A later request
 takes the place of an earlier one, so that no more than one is held for a
 name. The hub answers
@@ -1479,9 +1479,15 @@ The limits:
 - A hub restored from a backup gives message numbers a second time. A new
   message with the number of one that woke the name before does not wake
   it; the next delivery point gives it as always.
-- A hub user's token is checked when a request starts, so a request that
-  was open when the token was revoked may still be answered, for at most
-  60 seconds, with addresses only.
+- A hub user's token is checked when a request starts, and the wait's time,
+  at most 60 seconds, begins when the request has been read. So a request
+  that was started with a valid token may still be answered after the token
+  is revoked, with addresses only: for the time its body takes to arrive and
+  the wait after it. The hub gives a whole request at most 15 minutes to
+  arrive.
+- A session waits from the end of its first turn, as for a local name. One
+  that stays idle for more than 23 hours, or whose machine's service does
+  not answer for more than 60 seconds, waits again after its next turn.
 - The hub, the machine's service and the session's waiter must each run a
   release with this feature. An older hub is named by `wakes`; with an
   older service the command says to upgrade it, and the session still
