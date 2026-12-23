@@ -643,3 +643,72 @@ func TestPowerShellUpgradeStopsWhileADatabaseIsWritten(t *testing.T) {
 		t.Error("want the old service started again, once")
 	}
 }
+
+// A file named like a member of the listing's type hides nothing: an empty
+// copy is refused, and a whole one is taken.
+func TestPowerShellStateCopyWithAFileNamedLikeAMember(t *testing.T) {
+	windowsOnly(t)
+	for _, name := range []string{"Keys", "keys", "Values", "Count", "Item", "psbase", "get_Keys", "GetEnumerator", "Size", "Time"} {
+		t.Run(name, func(t *testing.T) {
+			dir := stateRoot(t, name, "b.txt")
+			out := runStateCopy(t, dir, "function robocopy { $null = New-Item -ItemType Directory $env:DST; $global:LASTEXITCODE = 0 }\n"+copyOnce)
+			if !strings.Contains(out, "2 file(s) are missing or differ: b.txt, "+name+"]") {
+				t.Errorf("want the empty copy refused:\n%s", out)
+			}
+			dir = stateRoot(t, name, "b.txt")
+			if out := runStateCopy(t, dir, copyOnce); !strings.Contains(out, "RESULT[]") || strings.Contains(out, "copying again") {
+				t.Errorf("want the whole copy taken:\n%s", out)
+			}
+		})
+	}
+}
+
+// Beside a file named Keys, a database that only one of the three listings
+// holds is still seen.
+func TestPowerShellStateCopySeesADatabaseBesideAFileNamedKeys(t *testing.T) {
+	windowsOnly(t)
+	for name, act := range map[string]string{
+		"disappeared":      "Remove-Item -Force -LiteralPath (Join-Path $env:SRC \"$global:n.db\"); Remove-Item -Force -LiteralPath (Join-Path $env:DST \"$global:n.db\")",
+		"appeared":         "[IO.File]::WriteAllText((Join-Path $env:SRC \"new$global:n.db\"), 'x')",
+		"only in the copy": "[IO.File]::WriteAllText((Join-Path $env:DST 'extra.db'), 'x')",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := stateRoot(t, "Keys", "1.db", "2.db", "3.db")
+			out := runStateCopy(t, dir, "$global:n = 0\nfunction robocopy { & robocopy.exe @args; $c = $LASTEXITCODE; $global:n++; "+act+"; $global:LASTEXITCODE = $c }\n"+copyOnce)
+			if !strings.Contains(out, "1 database file(s) changed during the copy: ") || !strings.Contains(out, "(try 2 of 3;") {
+				t.Errorf("want a stop after three tries:\n%s", out)
+			}
+		})
+	}
+}
+
+// Where the rollback renamed the state root away and cannot rename the
+// checked copy into its place, that copy stays: without a state root the
+// next upgrade would start with an empty state, and with the copy there it
+// stops.
+func TestPowerShellRollbackWhoseLastRenameFails(t *testing.T) {
+	windowsOnly(t)
+	s := newSandbox(t, binary(t, "v0.0.1"), false)
+	out := runPowerShellUpgradeWith(t, s, binary(t, "broken"), "15", 0, []string{"SECOND_RENAME_FAILS=1"})
+	kept := s.siblings(t, ".restored-")
+	failed := s.siblings(t, ".failed-")
+	if exists(s.state) || len(kept) != 1 || len(failed) != 1 {
+		t.Fatalf("want the state root renamed away and the copy kept, found %v and %v:\n%s", kept, failed, out)
+	}
+	for _, want := range []string{"THROWN: the previous binary is back, but the state root could not be restored and the service is not started: ",
+		"the checked copy stays at " + kept[0], "is whole in " + failed[0]} {
+		if !strings.Contains(out, want) {
+			t.Errorf("want %q:\n%s", want, out)
+		}
+	}
+	if got, want := contents(t, kept[0]), contents(t, s.siblings(t, ".backup-")[0]); got != want {
+		t.Errorf("the kept copy holds\n%s\nwant\n%s", got, want)
+	}
+	if exists(filepath.Join(s.dir, "serve-3.out")) {
+		t.Error("want no service started")
+	}
+	out = runPowerShellUpgrade(t, s, binary(t, "v0.0.2"), "20")
+	if !strings.Contains(out, "THROWN: the rollback of an earlier upgrade did not finish: "+kept[0]) {
+		t.Errorf("want the next upgrade stopped:\n%s", out)
+	}
+}

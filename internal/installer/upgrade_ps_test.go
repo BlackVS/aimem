@@ -40,8 +40,8 @@ func runPowerShellUpgradeRefusing(t *testing.T, s *sandbox, newBinary, wait stri
 // added to the harness's environment (SERVE_FAILS=n makes stop n's serve
 // part throw, ROBOCOPY_LIES=n makes every copy from the n-th on copy nothing
 // and report success, STORE_WRITTEN=1 writes a database during every copy,
-// HOLD=1 keeps a file of the state root open during the
-// upgrade). STATE_GONE leaves what a rollback stopped before its last rename
+// HOLD=1 keeps a file of the state root open during the upgrade,
+// SECOND_RENAME_FAILS=1 is a rollback's last rename that fails). STATE_GONE leaves what a rollback stopped before its last rename
 // leaves, with the state root "absent" or "there"; "moved" is "absent", and
 // then does what the stop says and upgrades again; "removed" is a state root
 // that a person removed, with only older copies beside it. LIMITED=1 runs it
@@ -78,6 +78,15 @@ if ($env:ROBOCOPY_LIES) {
     $global:copies++
     if ($global:copies -ge [int]$env:ROBOCOPY_LIES) { $null = New-Item -ItemType Directory $args[1]; $global:LASTEXITCODE = 0; return }
     & robocopy.exe @args
+  }
+}
+# With SECOND_RENAME_FAILS the state root can be renamed away, and the copy
+# cannot be renamed into its place.
+if ($env:SECOND_RENAME_FAILS) {
+  function Move-StateRoot($from, $to, $tries) {
+    if ($from -like '*.restored-*') { return "$from could not be renamed (stand-in)" }
+    [IO.Directory]::Move($from, $to)
+    return ''
   }
 }
 # With STORE_WRITTEN a program writes a database of the state root, and the

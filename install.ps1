@@ -361,10 +361,11 @@ function Test-StoreFile($name, $sizes) {
 # Hooks of open sessions write logs and queues at any time, so a file that
 # changed only has to be there, and one that came or went need not. A
 # database that changed may be torn in the copy. SQLite makes a .db-shm
-# again, so it does not count.
+# again, so it does not count. The names are read by a call: for .Keys,
+# PowerShell would answer with the entry of a file named Keys.
 function Compare-StateCopy($before, $after, $copy) {
   $changed = @(); $bad = @()
-  foreach ($name in @($before.Keys) + @($after.Keys) + @($copy.Keys) | Sort-Object -Unique) {
+  foreach ($name in @($before.get_Keys()) + @($after.get_Keys()) + @($copy.get_Keys()) | Sort-Object -Unique) {
     if ($name -like '*.db-shm') { continue }
     $b = $before[$name]; $a = $after[$name]; $c = $copy[$name]
     $still = $b -and $a -and $b.Size -eq $a.Size -and $b.Time -eq $a.Time
@@ -575,9 +576,13 @@ function Invoke-Upgrade($exe, $new) {
         $left = "$root.failed-$ts"
         $why = Move-StateRoot $restored $root 10
       }
-      if ($why) {
-        # The backup holds the same: a copy left here would only stop the
-        # next upgrade.
+      if ($why -and -not (Test-Path -LiteralPath $root)) {
+        # Without a state root the next upgrade would start with an empty
+        # state. The copy that stays here stops it.
+        $why += "; the checked copy stays at $restored, and an upgrade stops until it is moved out of its directory"
+      } elseif ($why) {
+        # The state root is whole in its place and the backup holds the same:
+        # a copy left here would only stop the next upgrade.
         $stays = Remove-MadeCopy $restored
         if ($stays) { $why += "; $stays" }
       }
