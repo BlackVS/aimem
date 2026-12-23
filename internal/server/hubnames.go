@@ -417,6 +417,7 @@ func (s *Server) setHubNameState(w http.ResponseWriter, r *http.Request, by msgs
 		s.nameError(w, err)
 		return
 	}
+	s.waits.signal()
 	s.log.Info("hub name state", "name", n.Name, "state", n.State)
 	s.ok(w, n)
 }
@@ -446,6 +447,7 @@ func (s *Server) setHubNameKey(w http.ResponseWriter, r *http.Request, by msgsto
 		s.nameError(w, err)
 		return
 	}
+	s.waits.signal()
 	s.log.Info("hub name key set", "name", n.Name, "key_generation", n.KeyGeneration)
 	s.ok(w, n)
 }
@@ -464,6 +466,7 @@ func (s *Server) revokeHubNameKey(w http.ResponseWriter, r *http.Request, by msg
 		s.nameError(w, err)
 		return
 	}
+	s.waits.signal()
 	s.log.Info("hub name key revoked", "name", n.Name)
 	s.ok(w, n)
 }
@@ -494,6 +497,7 @@ func (s *Server) claimHubName(w http.ResponseWriter, r *http.Request, by msgstor
 		s.nameError(w, err)
 		return
 	}
+	s.waits.signal()
 	s.log.Info("hub name claimed", "name", n.Name, "claim_generation", n.Claim)
 	s.ok(w, n)
 }
@@ -523,6 +527,7 @@ func (s *Server) releaseHubName(w http.ResponseWriter, r *http.Request, by msgst
 		s.nameError(w, err)
 		return
 	}
+	s.waits.signal()
 	s.log.Info("hub name released", "name", n.Name, "claim_generation", n.Claim)
 	s.ok(w, n)
 }

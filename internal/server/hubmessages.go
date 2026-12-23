@@ -35,6 +35,7 @@ func (s *Server) hubMessageRoutes() []Route {
 		{"POST", hubMessagesPrefix, s.hubNames(s.hubSendMessage), false},
 		{"POST", hubMessagesPrefix + "/deliver", s.hubNames(s.hubDeliverMessages), false},
 		{"POST", hubMessagesPrefix + "/find", s.hubNames(s.hubFindMessages), false},
+		{"POST", hubMessagesPrefix + "/wait", s.hubNames(s.hubWaitMessages), false},
 		{"GET", hubConversationsPrefix, s.hubNames(s.hubListConversations), false},
 		{"GET", hubConversationsPrefix + "/{conv}", s.hubNames(s.hubShowConversation), false},
 		{"POST", hubConversationsPrefix + "/{conv}/participants", s.hubNames(s.hubAddParticipant), false},
@@ -53,6 +54,7 @@ var hubMessageOrdinaryRoutes = map[string]bool{
 	"POST " + hubMessagesPrefix:                                        true,
 	"POST " + hubMessagesPrefix + "/deliver":                           true,
 	"POST " + hubMessagesPrefix + "/find":                              true,
+	"POST " + hubMessagesPrefix + "/wait":                              true,
 	"GET " + hubConversationsPrefix:                                    true,
 	"GET " + hubConversationsPrefix + "/{conv}":                        true,
 	"POST " + hubConversationsPrefix + "/{conv}/participants":          true,
@@ -136,6 +138,7 @@ func (s *Server) hubSendMessage(w http.ResponseWriter, r *http.Request, by msgst
 		s.nameError(w, err)
 		return
 	}
+	s.waits.signal()
 	if !m.Repeated {
 		s.log.Info("hub message sent", "message", m.Address, "from", m.From, "recipients", len(m.Recipients), "undeliverable", len(m.Undeliverable()))
 	}
@@ -265,6 +268,7 @@ func (s *Server) hubAddParticipant(w http.ResponseWriter, r *http.Request, by ms
 		s.nameError(w, err)
 		return
 	}
+	s.waits.signal()
 	s.log.Info("hub participant added", "conversation", c.Address, "history", req.History)
 	s.ok(w, c)
 }
@@ -286,6 +290,7 @@ func (s *Server) hubRemoveParticipant(w http.ResponseWriter, r *http.Request, by
 		s.nameError(w, err)
 		return
 	}
+	s.waits.signal()
 	s.log.Info("hub participant removed", "conversation", c.Address)
 	s.ok(w, c)
 }

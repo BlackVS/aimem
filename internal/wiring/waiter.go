@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -88,6 +89,21 @@ func versionAtLeast(v, floor string) bool {
 		}
 	}
 	return true
+}
+
+// MessageWiring is what the checkout at dir lacks for a Claude Code session
+// there to get messages by itself, to be woken and to answer: the delivery
+// hook, the waiter's hook and the MCP registration, as `aimem wire --check`
+// reads them. It changes nothing.
+func MessageWiring(dir string) []Finding {
+	settings := filepath.Join(dir, ".claude", "settings.json")
+	var out []Finding
+	for _, f := range []Finding{checkDeliverHooks(dir, settings, false), checkWaiterHooks(dir, settings, false), checkMCPJSON(dir, filepath.Join(dir, ".mcp.json"), false)} {
+		if f.Level != "ok" {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // checkWaiterHooks verifies the message waiter's hooks in Claude Code's

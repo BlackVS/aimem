@@ -67,7 +67,8 @@ type codexTarget struct {
 	home    string // the Codex home the app server uses
 	socket  string
 	thread  string
-	version string // the app server's, once connected
+	version string   // the app server's, once connected
+	gave    channels // the names the wake is for
 }
 
 // codexDial connects and checks the version; tests replace it.
@@ -184,11 +185,7 @@ func codexWake(env waiterEnv, t *codexTarget) {
 	case st == codexapp.Active:
 		now := time.Now().UTC()
 		waitstate.Update(env.root, t.thread, waiterLockWait, func(s *waitstate.State, ok bool) bool {
-			if !ok || !now.After(s.OwedAt) {
-				return false
-			}
-			s.OwedAt = now
-			return true
+			return ok && owe(s, t.gave, now)
 		})
 	case st != codexapp.Idle:
 		// The thread unloaded since the arming, or failed: a fact about
@@ -203,7 +200,7 @@ func codexWake(env waiterEnv, t *codexTarget) {
 				// again and the turn is idle for the next waiter. An answer
 				// in an unknown form may have started a turn, so that one
 				// stays given.
-				unGive(env.root, t.thread)
+				unGive(env.root, t.thread, t.gave)
 			}
 			return
 		}
@@ -212,13 +209,14 @@ func codexWake(env waiterEnv, t *codexTarget) {
 }
 
 // unGive undoes the waiter's mark of a wake that was not given.
-func unGive(root, session string) {
+func unGive(root, session string, gave channels) {
 	now := time.Now().UTC()
 	waitstate.Update(root, session, waiterLockWait, func(s *waitstate.State, ok bool) bool {
 		if !ok {
 			return false
 		}
-		s.Turn, s.TurnAt, s.OwedAt = waitstate.Idle, now, now
+		s.Turn, s.TurnAt = waitstate.Idle, now
+		owe(s, gave, now)
 		return true
 	})
 }

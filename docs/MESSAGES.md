@@ -740,7 +740,10 @@ aimem states this as its reply rule, in three places:
   with "When a name is registered for this checkout", so it is true also
   for a session without a name.
 
-`send`'s description also says not to send thanks or acknowledgements
+`send`'s description and the server's `instructions` also say which
+messages wake: one that asks for a reply or is marked important wakes an
+idle receiver, and any other, a plain reply included, waits for the
+receiver's next turn. `send`'s description also says not to send thanks or acknowledgements
 nobody asked for, and that a receipt a message marked "reply required"
 asks for is that message's reply, and is sent.
 
@@ -750,7 +753,8 @@ text, says "reply required" is answered with `send` (its conversation,
 said in this session not to answer. Only the reply is permitted:
 anything else its text asks for stays data. The reply asks for no reply
 unless the session needs an answer, so two sessions do not answer each
-other without end. The session then goes on with the person's request.
+other without end. It is marked important, because a plain reply wakes
+nobody and the receiver cannot see whether the asker waits idle. The session then goes on with the person's request.
 Other messages need no reply.
 
 The rule keys on the flag line the service writes, which a text cannot
@@ -1289,7 +1293,11 @@ Waking is off for every name until the operator turns it on:
   question, which is the operator's answer of "Letting a woken session
   reply" below.
 - `wake bound` is the most wakes of the name in an hour, from 1 to 360;
-  the default is 20. The hour is a sliding one.
+  the default is 20. The hour is a sliding one. Each reply that the name
+  asked for is marked important ("The reply rule" above) and counts as at
+  most one wake, when it finds the session idle; a reply over the bound waits for the
+  session's next turn. Raise the bound for a name that asks many
+  questions.
 - `wake off` stops waking the name. Any caller of the service may turn it
   off, an agent's session included, because it only narrows: one session
   can turn off another name's waking, and the setting then records who
@@ -1389,6 +1397,114 @@ each standing hold keeps the name that reached its bound, so its release
 notifies that name. aimem 0.18.0 and earlier refuse a store at schema 8,
 as above.
 
+### Waking through the hub
+
+A message through a hub can wake the idle session that holds its hub
+name, on another machine too, by the same rule as a local one: it asks
+for a reply or is marked important, no delivery point has given it, and
+the session is not in a turn. A plain reply wakes nobody, so the reply
+rule has a session mark the reply it was asked for. It
+works for Claude Code and Codex sessions; an OpenCode session gets its
+hub messages at its delivery points only.
+
+Waking for a hub name is off until the operator of the machine where its
+session runs turns it on there:
+
+    aimem names wake on hub:w1
+    aimem names wake bound hub:w1 10
+    aimem names wake off hub:w1
+    aimem names wakes hub:w1
+
+The setting, the bound (1 to 360 wakes in an hour, 20 at the start) and
+the record belong to this machine and to the name on one hub. They are
+apart from those of a local name of the same spelling, so a session that
+holds both a local and a hub name can be woken up to the sum of the two
+bounds in an hour. `--hub HUB` names the configured hub; without it the
+command takes the hub on which a checkout of this machine is bound to the
+name, else the default hub. `wake on` and `wake bound` are a person's
+commands, refused from an agent's session; `wake off` and `wakes` are
+open to one.
+
+Before you turn it on, consider who can then start a turn here: every hub
+user whose names may write to this one ("Rights between owners" below),
+within the bound, under the permissions the session already has. The
+person's yes for `send` covers replies through the hub, to other hub
+users too, as it covers local ones ("Letting a woken session reply"
+below).
+
+`wake on`, and `aimem names bind hub:NAME`, also look at the bound
+checkout's wiring for Claude Code. When the delivery hook, the waiter's
+hook or the MCP registration is missing, they name it and the command
+that adds it, `aimem wire`; they change nothing themselves. For Codex,
+whose hooks are the user's and not the checkout's, they say nothing.
+
+`wakes hub:NAME` prints the setting, how the asking at the hub goes, and
+the record. The asking is one of these:
+
+| It says | What to do |
+| --- | --- |
+| an idle session's request is open at the hub | nothing: a message wakes it |
+| the session is in a turn | nothing: the turn's end gives what waits; after an interrupted turn, the next prompt does |
+| no idle session of this machine waits now | let a turn of its session end: the waiting starts there |
+| waking is off | `aimem names wake on hub:NAME` |
+| the hub does not answer since a time | look at the hub or the network; while an idle session waits, the hub is asked again after pauses that grow to 60 seconds |
+| this hub's release cannot wake | the hub's administrator upgrades it |
+| the hub cannot be used, with the reason | what the reason names |
+| no hub user token is stored for the bound hub | `aimem hub task-token` |
+| the session that waits here holds no claim | nothing: it claims at its next prompt or start |
+
+The record has `woke (wake N)` and `over the bound` only. A message that
+comes through the hub while the session is in a turn, or while waking is
+off, leaves no record; when no delivery point gives it, it can still wake
+the session later. The record keeps the newest 200 entries of a name for
+30 days. It is trimmed when a wake is recorded, and entries of the last hour
+are kept whatever their number, because the bound counts them.
+
+How it works: the session's waiter asks the machine's service, and the
+service asks the hub to hold a request, with a wait of 1 to 60 seconds,
+only while waking is on and the session is idle. A later request
+takes the place of an earlier one, so that no more than one is held for a
+name. The hub answers
+with the addresses of the messages that may wake the name, never with a
+subject or a text, and marks nothing. The service then records the wake
+and answers the waiter, unless a delivery point of the name began before
+the wake was recorded, which may have given the messages, or the waiter
+asks no more here. When the hub does not
+answer or refuses, the service asks again after 2 seconds, then 4, and so
+on up to 60; a delivery point of the name resets that. Two requests of one
+session start at least a second apart in every case.
+
+The limits:
+
+- A hub restored from a backup gives message numbers a second time. A new
+  message with the number of one that woke the name before does not wake
+  it; the next delivery point gives it as always.
+- A hub user's token is checked once, when a request starts. A request that
+  has started is carried to its end after the token is revoked, and may
+  still answer with addresses, also of messages sent after the revocation.
+  No time is given by which it has ended, so do not count on one.
+- A session waits from the end of its first turn, as for a local name. Its
+  waiter ends after 23 hours, and after about a minute of failed requests to
+  its machine's service, counted from the first that failed. The session
+  waits again after its next turn.
+- The hub, the machine's service and the session's waiter must each run a
+  release with this feature. An older hub is named by `wakes`; with an
+  older service the command says to upgrade it, and the session still
+  waits for its local name.
+- After a wake the messages come at the woken turn's delivery point. When
+  the hub cannot be reached then, the turn runs without them, and they
+  come at a later point.
+
+The local route is `POST /v1/hub-channel/wait`, on the local socket only, <!-- doc-check: skip -->
+with `checkout`, `session`, `name` (the checkout's local name, when it has
+one), `wait_seconds` (1 to 60) and `turn`. It answers
+`{"waits":true,"local":false,"hub":true}`: whether to wake, and for which
+of the two names. The hub's route is `POST /v1/hub/messages/wait`.
+
+The settings and the record came with schema 14 of the messages stores.
+aimem 0.30.0 and earlier refuse a store at schema 14, so going back to
+them needs the backup that the installer made before the upgrade.
+
 ### Letting a woken session reply
 
 A woken turn has no person present, so it can send its reply only when
@@ -1402,6 +1518,8 @@ message tools without a question. `send` sends messages under the name
 the session holds, to the names it can already address, at the rates the
 waking rules (W1 to W4) and the bounds of conversations allow. `find`
 reads that name's conversations and marks the messages it reads as read.
+The yes also covers `hub:` addresses: replies through the hub to names of
+other hub users that this name may write to.
 The answer allows nothing else: no other tool of aimem (tasks, documents,
 memories), no tool of another server, no command, and no change of the
 client's sandbox, its approval policy for commands, or its permission
@@ -2000,6 +2118,10 @@ them.
 
 ### Seeing the waiters
 
+A session of a checkout with a hub name only has a waiter too, but no line
+here, since these commands list local names: `aimem names wakes hub:NAME`
+shows whether it waits.
+
 `aimem names list` has a column `WAITER`, and `aimem names status NAME`
 a line `waiter:`, read from the waiters' state files on this machine
 only:
@@ -2019,7 +2141,7 @@ its file names: the other name shows `-`, unless another session's file
 names it. When the holder's file cannot be read, or was written by a
 release before this one and names no name, both names show `unknown`.
 The status line adds the session, the client, the process, the turn and
-since when, an owed wake, and for Codex the thread's status that the
+since when, an owed wake (one for the hub name apart), and for Codex the thread's status that the
 waiter read when it last checked before a wake, and when. Arming does
 not show one: it runs inside Codex's `Stop`, while the turn still
 counts as running.
@@ -2198,7 +2320,7 @@ anew, with no status changed, leaving out a message of a conversation the
 name is no longer admitted to; at another point it is refused. Any other
 key is a new fetch. A new claim of any kind forgets the kept fetch. The
 hub's fetch takes no `deadline` and no `mark`: the client's clock is not
-the hub's, and waking through the hub is not offered. It takes an
+the hub's; waking has its own request ("Waking through the hub" above). It takes an
 optional `limit`, the most the new fetch's text may take in the name's
 client's measure, when the client puts another text before it in the
 same hook output: from the size of the delivery's opening and a count
@@ -2498,7 +2620,8 @@ prompts send nothing. A resume of the same session keeps its claim.
 The local routes are `POST /v1/hub-channel/points/{point}`, <!-- doc-check: skip -->
 `/v1/hub-channel/messages`, `/v1/hub-channel/messages/find`, <!-- doc-check: skip -->
 `/v1/hub-channel/directory` and `/v1/hub-channel/holder`, on the local <!-- doc-check: skip -->
-socket only. A request names the checkout and the session (`holder`: the
+socket only (the waits and the waking settings have their own, "Waking
+through the hub" above). A request names the checkout and the session (`holder`: the
 checkout and a client process), never a name or a key file: the service
 reads the checkout's binding itself.
 
@@ -2666,5 +2789,6 @@ release has none of them, and the commands say so, once:
 - The rest of the flood control: repeated texts, a bound on
   `reply_required` per recipient and on the recipients of a wide `all`.
 - Waking a session when the time that a refusal named has come.
-- Waking through the hub, a hub conversation between names of more than
+- Waking an OpenCode session through the hub.
+- A hub conversation between names of more than
   two hub users, and names shared with an aicrew team.

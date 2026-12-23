@@ -13,6 +13,53 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Added
+
+- **A message through a hub wakes the idle session it is for**
+  (docs/MESSAGES.md, "Waking through the hub"). A Claude Code or Codex
+  session that holds a hub name is woken by a message that asks for a reply
+  or is marked important, on another machine too. It is off for every name.
+  The operator of the machine where the session runs turns it on with
+  `aimem names wake on hub:NAME`, sets its bound with `wake bound`, and
+  reads with `aimem names wakes hub:NAME` what woke it and whether the hub
+  answers. Turning it on lets other users of the hub who may write to the
+  name start turns in that session, within the bound. The hub and the
+  machine both need this release. An OpenCode session still gets hub
+  messages at its delivery points only.
+- **`aimem names bind hub:NAME` and `aimem names wake on hub:NAME` say when
+  the checkout is not wired for messages**, and name `aimem wire`. They
+  change nothing in the checkout.
+
+### Changed
+
+- **A reply that was asked for is marked important, so that it wakes the
+  agent that waits for it.** The rule that every delivery and the MCP server
+  give an agent now says so; until now it left the reply plain, and a plain
+  message wakes nobody, on this machine or through a hub. The MCP server's
+  instructions and the `send` tool also say which messages wake. Each such
+  reply counts toward the asker's bound of wakes, 20 in an hour at the
+  start: raise it with `aimem names wake bound` for a name that asks many
+  questions. An agent on an older release still answers plainly.
+
+### Fixed
+
+- `aimem conversations refused` says "no deliverable recipients" for a send
+  whose recipients were all disabled names, where it printed nothing.
+
+### Upgrade notes
+
+- **The messages stores move from schema 13 to 14, one way, on the hub and
+  on every machine.** The move adds two tables, the waking settings and the
+  record of wakes of hub names; no message changes and no command is needed.
+  aimem 0.30.0 and earlier refuse a store at schema 14, so going back to
+  them needs the state copy that the installer made before the upgrade.
+- **Upgrade the hub and the machines, in any order.** Messages through the
+  hub are delivered as before between the two releases; waking starts when
+  both have this one.
+- A session that is open and idle during its machine's upgrade is woken for
+  its hub name after its next turn: the waiter it has runs the old release,
+  and the turn's end starts a new one.
+
 ## [0.30.0] — 2026-12-23
 
 A send past a rate is refused with the time to wait, and no conversation is
@@ -65,7 +112,9 @@ upgrading. The project stores stay at schema 29 and the access store at 14.
   upgraded, and its administrator releases it with `aimem conversations hub
   release`. A machine's upgrade changes its own conversations only.
 - **A held conversation needs no command after the upgrade.** The service
-  releases it when it first opens the store that holds it.
+  releases it when it first opens the store that holds it. If the store
+  cannot be written at that moment, the conversation stays in the list of
+  `held` until the next start, but it stops no send.
 - **Decide whether the start values suit you.** Nothing stops two agents
   that answer each other below the rates, all day if nobody looks. `aimem
   conversations bound` lowers a rate, and `aimem conversations hub bound`

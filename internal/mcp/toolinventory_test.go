@@ -94,7 +94,7 @@ const holderByteAllowance = 2000
 // messageToolBudget is the messaging tools' own budget (the owner's decision
 // of 2026-12-03): a session with a resolved name lists the standalone set,
 // within standaloneByteLimit, plus send and find within this.
-const messageToolBudget = 3000
+const messageToolBudget = 3400
 
 // wantSets are the sets of docs/DESIGN-tool-sets.md §4 by name, built from
 // the groups and the named tools, so a tool added to a group joins its set.

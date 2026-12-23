@@ -8,6 +8,7 @@ package server
 // handle itself (HubChannel). None of the three is ever in an answer.
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -24,6 +25,8 @@ type HubChannel interface {
 	Find(checkout, session string, req msgstore.FindRequest) (msgstore.Thread, error)
 	Directory(checkout, session string) ([]msgstore.DirEntry, error)
 	HolderIn(checkout string, proc procid.Process) (string, error)
+	BoundName(checkout string) (base, name string, err error)
+	Wait(ctx context.Context, ask msgstore.HubWaitAsk) msgstore.HubWaitAnswer
 }
 
 // WithHubChannel gives the service its hub channel; without one the
@@ -39,11 +42,16 @@ func (s *Server) hubChannelRoutes() []Route {
 		{"POST", hubChannelPrefix + "/messages/find", s.hubChannelFind, false},
 		{"POST", hubChannelPrefix + "/directory", s.hubChannelDirectory, false},
 		{"POST", hubChannelPrefix + "/holder", s.hubChannelHolder, false},
+		{"POST", hubChannelPrefix + "/wait", s.hubChannelWait, false},
+		{"POST", hubChannelPrefix + "/wake/on", s.hubWakeOnRoute, false},
+		{"POST", hubChannelPrefix + "/wake/off", s.hubWakeOffRoute, false},
+		{"PUT", hubChannelPrefix + "/wake/bound", s.hubWakeBoundRoute, false},
+		{"GET", hubChannelPrefix + "/wakes", s.listHubWakes, false},
 	}
 }
 
 // hubPoints are the points a hook asks the hub channel at.
-var hubPoints = map[string]bool{msgstore.PointStart: true, msgstore.PointPrompt: true, msgstore.PointStop: true, "end": true}
+var hubPoints = map[string]bool{msgstore.PointStart: true, msgstore.PointPrompt: true, msgstore.PointStop: true, hubPointEnd: true}
 
 func (s *Server) noHubChannel(w http.ResponseWriter) bool {
 	if s.hub == nil {
@@ -98,8 +106,12 @@ func (s *Server) hubChannelPoint(w http.ResponseWriter, r *http.Request) {
 		s.nameError(w, &msgstore.Refusal{Kind: "invalid", Reason: "before_runes and before_bytes are the size of a hook's text"})
 		return
 	}
-	s.ok(w, s.hub.Point(msgstore.HubPointAsk{Checkout: req.Checkout, Session: req.Session, PID: req.PID, Point: point,
-		Turn: req.Turn, BeforeRunes: req.Runes, BeforeBytes: req.Bytes, Deadline: deadline}))
+	ask := msgstore.HubPointAsk{Checkout: req.Checkout, Session: req.Session, PID: req.PID, Point: point,
+		Turn: req.Turn, BeforeRunes: req.Runes, BeforeBytes: req.Bytes, Deadline: deadline}
+	ended := s.hubPointMarks(ask)
+	a := s.hub.Point(ask)
+	ended(a)
+	s.ok(w, a)
 }
 
 // hubChannelCall reads a tool call's body into v: the checkout and the

@@ -22,7 +22,7 @@ func hubPair(t *testing.T) (*Store, string, map[string]string) {
 	return s, root, handles
 }
 
-// hubActs runs a send, a fetch and a find as name with the session and the
+// hubActs runs a send, a fetch, a find and a wait as name with the session and the
 // handle given, and returns each answer's error.
 func hubActs(s *Store, name, session, handle string, by HubActor) []error {
 	other := map[string]string{"a": "b", "b": "a"}[name]
@@ -30,7 +30,8 @@ func hubActs(s *Store, name, session, handle string, by HubActor) []error {
 	_, e1 := s.HubSend(name, session, handle, by, SendRequest{Conversation: "hub:c1", To: []string{other}, Subject: "act " + id, Text: "t", IdempotencyKey: "act-" + id})
 	_, e2 := s.HubDeliver(name, session, handle, by, DeliverRequest{Point: PointPrompt}, "act-key")
 	_, e3 := s.HubFind(name, session, handle, by, FindRequest{Message: "hub:c1#1"})
-	return []error{e1, e2, e3}
+	_, e4 := s.HubWaiting(name, session, handle, by)
+	return []error{e1, e2, e3, e4}
 }
 
 // mustAllRefuse fails unless every error is the one not-holder answer for

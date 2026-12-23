@@ -185,9 +185,12 @@ func runDeliver(env deliverEnv) error {
 	// The hub channel after the local delivery, so its fetch knows the room
 	// the local text leaves in the one output. It settles nothing after
 	// the commit time, and the hook waits for it to its own deadline.
+	began := stampNow()
+	var hubAsked time.Time
 	h := <-hubAtPoint(env, hubAsk{session: in.Session, point: point, turn: turn, before: text,
 		by: env.deadline.Add(-deliverMargin), wait: env.deadline})
 	if h.Text != "" {
+		hubAsked = began
 		if text != "" {
 			text += "\n\n"
 		}
@@ -207,7 +210,7 @@ func runDeliver(env deliverEnv) error {
 	if marks {
 		// Before the hook answers: when the asking began, and at a refused
 		// end that the turn goes on, so no waiter wakes it.
-		markAsked(env, in.Session, asked, blocked)
+		markAsked(env, in.Session, asked, hubAsked, blocked)
 	}
 	if text == "" {
 		return nil

@@ -24,7 +24,9 @@ The messaging tools `send` and `find` (docs/DESIGN-agent-messaging.md,
 section 8) have a budget of their own, by the owner's decision of
 2026-12-03: 48,534 bytes stays the limit for a session with no resolved
 name, and a session with a name lists that set plus the messaging tools,
-which together stay within 3,000 bytes. No other tool's description is
+which together stay within 3,400 bytes (3,000 until 2026-12-23, when the
+owner raised it so that `send` can say which messages wake an idle
+receiver). No other tool's description is
 shortened to make room for them. The inventory test asserts both limits.
 Measured when the budget was set: the standalone set 46,746 bytes, `send`
 1,229 and `find` 659 (1,888 together), so a named session lists 48,634.

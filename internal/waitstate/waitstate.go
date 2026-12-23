@@ -18,7 +18,8 @@
 //     wake owed is older than that asking;
 //   - owed_at: the waiter, when it got true while a turn ran and no
 //     delivery has asked since (the wake is owed), and cleared when a
-//     waiter wakes the session.
+//     waiter wakes the session;
+//   - hub_asked_at and hub_owed_at: the same for the checkout's hub name.
 //
 // The files live under the state root in a directory only the current
 // user can read, one file per session, each only the user's. Every write is
@@ -57,6 +58,10 @@ type State struct {
 	ArmedAt time.Time `json:"armed_at,omitzero"`
 	AskedAt time.Time `json:"asked_at,omitzero"`
 	OwedAt  time.Time `json:"owed_at,omitzero"`
+	// The same two times of the session's hub name: a delivery of one
+	// channel gives nothing of the other's messages.
+	HubAskedAt time.Time `json:"hub_asked_at,omitzero"`
+	HubOwedAt  time.Time `json:"hub_owed_at,omitzero"`
 	// The operator's view (`aimem names list`): which session, name and
 	// client the armed waiter serves, and which process it is. A process
 	// is the waiter only while one with this id and this start time runs.

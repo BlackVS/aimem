@@ -246,3 +246,16 @@ func namesFind(t *testing.T, name string, req map[string]any) (int, string) {
 	}
 	return code, string(data)
 }
+
+// TestRecordWithoutRecipients: a refused send whose recipients were all
+// disabled names has none to print, and the record says so.
+func TestRecordWithoutRecipients(t *testing.T) {
+	var out bytes.Buffer
+	e := msgstore.BoundEntry{ID: 1, Kind: "refused", Bound: "name-hour", By: "a", Count: 1, Limit: 40, Conversation: "local:c1", FreeAt: "2026-12-23T10:00:00Z"}
+	if err := printRecord(namesEnv{out: &out}, recordAnswer{Entries: []msgstore.BoundEntry{e}}, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "in local:c1 to no deliverable recipients; free at 2026-12-23T10:00:00Z") {
+		t.Fatal(out.String())
+	}
+}

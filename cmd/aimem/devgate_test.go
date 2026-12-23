@@ -482,15 +482,21 @@ CREATE INDEX name_events_by_name ON name_events(name, id);
 `
 
 // undoMessagesTo takes a messages database (messages.db or hub.db) back to
-// version 12 (0.28.0's), 11, 10 (0.26.0's), 9 (H1's) or 8 (0.24.0's). The test URI turns no
+// version 13 (0.30.0's), 12 (0.28.0's), 11, 10 (0.26.0's), 9 (H1's) or 8 (0.24.0's). The test URI turns no
 // foreign keys on, as the rebuild of step 9 needs.
 var undoMessagesTo = map[int]string{
-	12: undoMessagesStep13 + `PRAGMA user_version = 12`,
-	11: undoMessagesStep13 + undoMessagesStep12 + `PRAGMA user_version = 11`,
-	10: undoMessagesStep13 + undoMessagesStep12 + undoMessagesStep11 + `PRAGMA user_version = 10`,
-	9:  undoMessagesStep13 + undoMessagesStep12 + undoMessagesStep11 + undoMessagesStep10 + `PRAGMA user_version = 9`,
-	8:  undoMessagesStep13 + undoMessagesStep12 + undoMessagesStep11 + undoMessagesStep10 + undoMessagesStep9,
+	13: undoMessagesStep14 + `PRAGMA user_version = 13`,
+	12: undoMessagesStep14 + undoMessagesStep13 + `PRAGMA user_version = 12`,
+	11: undoMessagesStep14 + undoMessagesStep13 + undoMessagesStep12 + `PRAGMA user_version = 11`,
+	10: undoMessagesStep14 + undoMessagesStep13 + undoMessagesStep12 + undoMessagesStep11 + `PRAGMA user_version = 10`,
+	9:  undoMessagesStep14 + undoMessagesStep13 + undoMessagesStep12 + undoMessagesStep11 + undoMessagesStep10 + `PRAGMA user_version = 9`,
+	8:  undoMessagesStep14 + undoMessagesStep13 + undoMessagesStep12 + undoMessagesStep11 + undoMessagesStep10 + undoMessagesStep9,
 }
+
+// undoMessagesStep14 takes a version 14 messages database back to version
+// 13: the waking settings and the record of wakes of hub names.
+const undoMessagesStep14 = `DROP TABLE hub_wake_settings; DROP TABLE hub_wakes;
+`
 
 // undoMessagesStep13 takes a version 13 messages database back to version
 // 12: the rates an operator set and the record.
@@ -532,8 +538,8 @@ PRAGMA user_version = 8`
 // older version to.
 func olderMessagesRoot(t *testing.T, to int) (string, string) {
 	t.Helper()
-	if msgstore.Schema != 13 {
-		t.Fatalf("the fixture undoes step 13; update it for schema %d", msgstore.Schema)
+	if msgstore.Schema != 14 {
+		t.Fatalf("the fixture undoes step 14; update it for schema %d", msgstore.Schema)
 	}
 	root := t.TempDir()
 	m, err := msgstore.Open(root)

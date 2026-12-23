@@ -167,6 +167,9 @@ func printWaiter(w io.Writer, l waiterLook) {
 	if !s.OwedAt.IsZero() {
 		line += "; a wake is owed since " + s.OwedAt.Local().Format(time.DateTime)
 	}
+	if !s.HubOwedAt.IsZero() {
+		line += "; a wake for its hub name is owed since " + s.HubOwedAt.Local().Format(time.DateTime)
+	}
 	if s.CodexStatus != "" {
 		line += fmt.Sprintf("; Codex said %s at its last wake check, %s", s.CodexStatus, s.CodexStatusAt.Local().Format(time.DateTime))
 	}

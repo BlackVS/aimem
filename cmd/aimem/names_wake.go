@@ -22,13 +22,20 @@ func namesWake(args []string, env namesEnv) error {
 	}
 	cmd, rest := args[0], args[1:]
 	fs := flag.NewFlagSet("wake "+cmd, flag.ContinueOnError)
+	hub := fs.String("hub", "", "the configured hub of a hub name")
 	pos, err := parseNames(fs, rest)
 	if err != nil {
 		return err
 	}
+	if *hub != "" && !isHubName(pos) {
+		return errors.New("--hub goes with a hub name: hub:NAME")
+	}
 	var ws msgstore.WakeSetting
 	switch cmd {
 	case "on", "off":
+		if isHubName(pos) && len(pos) == 1 {
+			return hubNamesWake(env, cmd, pos[0], *hub, 0)
+		}
 		name, err := oneName(pos, false)
 		if err != nil {
 			return err
@@ -40,12 +47,17 @@ func namesWake(args []string, env namesEnv) error {
 		if len(pos) != 2 {
 			return errors.New("give NAME and N, the wakes allowed in an hour")
 		}
-		name, err := oneName(pos[:1], false)
-		if err != nil {
-			return err
+		n, nerr := strconv.Atoi(pos[1])
+		if isHubName(pos) && nerr == nil {
+			return hubNamesWake(env, cmd, pos[0], *hub, n)
 		}
-		n, err := strconv.Atoi(pos[1])
-		if err != nil {
+		name := ""
+		if !isHubName(pos) {
+			if name, err = oneName(pos[:1], false); err != nil {
+				return err
+			}
+		}
+		if nerr != nil {
 			return fmt.Errorf("N is a whole number from 1 to %d, not %q", msgstore.WakeBoundMax, pos[1])
 		}
 		if err := namesDo(env, http.MethodPut, namePath(name, "/wake/bound"), map[string]int{"per_hour": n}, &ws); err != nil {
@@ -67,9 +79,16 @@ func onOff(on bool) string {
 
 func namesWakes(args []string, env namesEnv) error {
 	fs := flag.NewFlagSet("wakes", flag.ContinueOnError)
+	hub := fs.String("hub", "", "the configured hub of a hub name")
 	pos, err := parseNames(fs, args)
 	if err != nil {
 		return err
+	}
+	if isHubName(pos) && len(pos) == 1 {
+		return hubNamesWakes(env, pos[0], *hub)
+	}
+	if *hub != "" {
+		return errors.New("--hub goes with a hub name: hub:NAME")
 	}
 	name, err := oneName(pos, true)
 	if err != nil {

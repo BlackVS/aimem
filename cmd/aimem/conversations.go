@@ -434,6 +434,9 @@ func printRecord(env namesEnv, out recordAnswer, older bool) error {
 			if e.Reached > len(e.To) {
 				to += fmt.Sprintf(" and %d more", e.Reached-len(e.To))
 			}
+			if to == "" {
+				to = "no deliverable recipients" // every one was disabled
+			}
 			what = fmt.Sprintf("refused %d at the limit %d, in %s to %s; free at %s", e.Count, e.Limit, conv, to, e.FreeAt)
 		}
 		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n", e.ID, e.First, e.Last, e.Bound, e.By, what)

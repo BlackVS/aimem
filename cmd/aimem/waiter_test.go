@@ -546,7 +546,7 @@ func TestWaiterNotOwedWhenDelivered(t *testing.T) {
 		t.Fatalf("the end did not deliver B: %q", out)
 	}
 	env := w.waiter("Stop", "S1", nil)
-	if fire(env, "S1", answered) { // the waiter's late read, after its settle
+	if fire(env, "S1", answered, channels{local: true}).any() { // the waiter's late read, after its settle
 		t.Fatal("woke the turn a refused end continued")
 	}
 	if s, _, _ := waitstate.Read(w.root, "S1"); !s.OwedAt.IsZero() {
@@ -590,7 +590,7 @@ func TestWaiterNotWokenAfterDelivered(t *testing.T) {
 	if s, _, _ := waitstate.Read(w.root, "S1"); s.Turn != waitstate.Idle {
 		t.Fatalf("the continuation's end did not mark the session idle: %+v", s)
 	}
-	if fire(w.waiter("Stop", "S1", nil), "S1", answered) {
+	if fire(w.waiter("Stop", "S1", nil), "S1", answered, channels{local: true}).any() {
 		t.Fatal("woke an idle session for a message a later delivery gave")
 	}
 	if s, _, _ := waitstate.Read(w.root, "S1"); !s.OwedAt.IsZero() {
@@ -709,7 +709,7 @@ func TestWaiterEqualTimesWake(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if !fire(w.waiter("Stop", "S1", nil), "S1", at) {
+	if !fire(w.waiter("Stop", "S1", nil), "S1", at, channels{local: true}).any() {
 		t.Fatal("an answer at the asking's own time did not wake an idle session")
 	}
 }

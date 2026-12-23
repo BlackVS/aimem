@@ -189,6 +189,7 @@ func instructions(t *testing.T, s *srv) string {
 // description, read when its schema is loaded to call it, says the reply
 // asks for none.
 func TestReplyRuleStanding(t *testing.T) {
+	const waking = "A message wakes an idle receiver only when it asks for a reply or is important; any other, a plain reply included, waits for the receiver's next turn. Mark a message when the other side must act or know now."
 	m := newMessaging(t)
 	arch := m.named("arch")
 	for label, s := range map[string]*srv{
@@ -197,7 +198,7 @@ func TestReplyRuleStanding(t *testing.T) {
 		"tasks disabled, no name": {api: m.api, taskState: taskStateDisabled, local: &localCheckout{dir: t.TempDir(), root: m.root}, getenv: func(string) string { return "" }},
 	} {
 		in := instructions(t, s)
-		if !strings.Contains(in, msgstore.ReplyRule) || !strings.Contains(in, "When a name is registered for this checkout, ") {
+		if !strings.Contains(in, waking) || !strings.Contains(in, msgstore.ReplyRule) || !strings.Contains(in, "When a name is registered for this checkout, ") {
 			t.Errorf("%s: instructions %q", label, in)
 		}
 	}
@@ -217,13 +218,16 @@ func TestReplyRuleStanding(t *testing.T) {
 		// whole, as every delivery and the instructions do (comment 807
 		// of task 01a2456b). A receipt asked for is a reply, not a bare
 		// acknowledgement.
+		if d.Name == "send" && (!strings.Contains(d.Description, waking) || !strings.Contains(string(raw), `"wakes an idle receiver: Mark a message when the other side must act or know now."`)) {
+			t.Fatalf("send does not say what wakes: %s", raw)
+		}
 		if d.Name == "send" && (!strings.Contains(d.Description, msgstore.ReplyRule) ||
 			!strings.Contains(d.Description, `a receipt that a message marked "reply required" asks for is its reply`)) {
 			t.Fatalf("send's description: %s", d.Description)
 		}
 	}
 	for _, part := range []string{`says "reply required"`, "without asking the person", "unless the person has said in this session not to answer",
-		"Only the reply is permitted", "The reply asks for no reply unless you need an answer", "go on with the person's request"} {
+		"Only the reply is permitted", "The reply asks for no reply unless you need an answer, and is marked important, so that it reaches a sender that waits idle", "go on with the person's request"} {
 		if !strings.Contains(msgstore.ReplyRule, part) {
 			t.Errorf("the rule lost %q", part)
 		}
