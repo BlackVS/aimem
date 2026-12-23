@@ -85,6 +85,7 @@ if ($env:ROBOCOPY_LIES) {
 # made the state root again in between, with its queue in it.
 if ($env:SECOND_RENAME_FAILS) {
   function Move-StateRoot($from, $to, $tries) {
+    Write-Host "RENAME, UP TO $tries TRIES"
     if ($from -like '*.restored-*' -and $env:SECOND_RENAME_FAILS -eq 'hook') {
       $null = New-Item -ItemType Directory (Join-Path $to 'spool')
       [IO.File]::WriteAllText((Join-Path $to 'spool\pending.jsonl'), 'x')

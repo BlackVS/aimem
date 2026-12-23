@@ -697,6 +697,9 @@ func TestPowerShellRollbackWhoseLastRenameFails(t *testing.T) {
 			if exists(filepath.Join(s.state, "marker")) || len(kept) != 1 || len(failed) != 1 {
 				t.Fatalf("want the state root renamed away and the copy kept, found %v and %v:\n%s", kept, failed, out)
 			}
+			if n := strings.Count(out, "RENAME, UP TO 10 TRIES"); n != 2 {
+				t.Errorf("want both renames given 10 tries, found %d:\n%s", n, out)
+			}
 			for _, want := range []string{"THROWN: the previous binary is back, but the state root could not be restored and the service is not started: ",
 				"the checked copy stays at " + kept[0], "is whole in " + failed[0]} {
 				if !strings.Contains(out, want) {
@@ -712,6 +715,53 @@ func TestPowerShellRollbackWhoseLastRenameFails(t *testing.T) {
 			out = runPowerShellUpgrade(t, s, binary(t, "v0.0.2"), "20")
 			if !strings.Contains(out, "THROWN: the rollback of an earlier upgrade did not finish: "+kept[0]) {
 				t.Errorf("want the next upgrade stopped:\n%s", out)
+			}
+		})
+	}
+}
+
+// A rename that fails while a program holds a file open is tried again, a
+// second apart, up to the number of tries given, and then given up with
+// nothing moved. The wait is a stand-in that closes the file, so no try
+// depends on the machine's speed.
+func TestPowerShellStateRootRenameIsTriedAgain(t *testing.T) {
+	windowsOnly(t)
+	for name, c := range map[string]struct {
+		tries, closedAtWait, waits string
+		moved                      bool
+	}{
+		"free at the second try": {"10", "1", "1", true},
+		"free at the last try":   {"10", "9", "9", true},
+		"free one try too late":  {"10", "10", "9", false},
+		"one try":                {"1", "1", "0", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := stateRoot(t, "hub.json", "messages/messages.db")
+			root, moved := filepath.Join(dir, "root"), filepath.Join(dir, "root.backup-x")
+			before := contents(t, root)
+			out := runStateCopy(t, dir, `$global:waits = 0
+$global:held = [IO.File]::Open((Join-Path $env:SRC 'messages\messages.db'), 'Open', 'Read', 'ReadWrite')
+function Start-Sleep($Seconds) {
+  if ($Seconds -ne 1) { throw "a wait of $Seconds seconds" }
+  $global:waits++
+  if ($global:waits -eq `+c.closedAtWait+`) { $global:held.Dispose() }
+}
+$why = Move-StateRoot $env:SRC $env:DST `+c.tries+`
+$global:held.Dispose()
+Write-Host "WAITS[$global:waits] RESULT[$why]"
+`)
+			if !strings.Contains(out, "WAITS["+c.waits+"]") {
+				t.Errorf("want %s waits:\n%s", c.waits, out)
+			}
+			at, gone := root, moved
+			if c.moved {
+				at, gone = moved, root
+			}
+			if c.moved != strings.Contains(out, "RESULT[]") || c.moved == strings.Contains(out, " could not be renamed (") {
+				t.Errorf("want moved=%v:\n%s", c.moved, out)
+			}
+			if got := contents(t, at); got != before || exists(gone) {
+				t.Errorf("want the state root whole at %s and nothing at %s, found\n%s", at, gone, got)
 			}
 		})
 	}
