@@ -120,8 +120,10 @@ and the messages stores at 14.
   state root, and says why and what to do (docs/ADMIN-MANUAL.md).
 - **Upgrade the hub and the machines in any order.** Nothing in the messages
   between them changed.
-- **The way back needs no state copy.** No store moves, so the 0.31.0
-  one-liner or binary works on the same state root.
+- **The way back needs no state copy.** No store moves, so 0.31.0 works on
+  the same state root. On a machine run `aimem upgrade --release v0.31.0`;
+  the 0.31.0 client one-liner skips an aimem that is newer than itself. On a
+  hub run the 0.31.0 hub one-liner.
 
 ## [0.31.0] — 2026-12-23
 
