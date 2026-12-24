@@ -12,6 +12,8 @@ import (
 
 	"aimem/internal/codexapp"
 	"aimem/internal/codexapp/codexapptest"
+	"aimem/internal/msgstore"
+	"aimem/internal/procid"
 	"aimem/internal/waitstate"
 )
 
@@ -39,7 +41,9 @@ func newCodexWorld(t *testing.T) *codexWorld {
 		t.Fatal(err)
 	}
 	dialWithin(t, time.Minute)
-	return &codexWorld{namesWorld: w, fake: codexapptest.NewAt(t, sock), home: home}
+	fake := codexapptest.NewAt(t, sock)
+	fake.SetUserAgent("someclient/" + observedCodex[0] + " (x)")
+	return &codexWorld{namesWorld: w, fake: fake, home: home}
 }
 
 // dialWithin gives each use of the app server's socket d: an app server
@@ -229,7 +233,7 @@ func TestCodexWaiterRefusals(t *testing.T) {
 			var out bytes.Buffer
 			printCodexStatus(&out, c.root)
 			if !strings.Contains(out.String(), "wakes nothing since") || !strings.Contains(out.String(), tc.reason) ||
-				tc.name != "a socket not the user's" && tc.name != "a refused initialize" && !strings.Contains(out.String(), "app server 0.174.0, observed;") {
+				tc.name != "a socket not the user's" && tc.name != "a refused initialize" && !strings.Contains(out.String(), "app server "+observedCodex[0]+", observed;") {
 				t.Fatalf("names status line: %q", out.String())
 			}
 		})
@@ -256,6 +260,90 @@ func TestCodexWaiterSessionFacts(t *testing.T) {
 	}
 }
 
+// `aimem names list` says why a Codex session has no waiter, where the
+// platform shows it, and keeps "-" elsewhere: the reason stands in the
+// holder's own file, an earlier waiter that still runs is shown first, and
+// an arming clears it.
+func TestCodexNoWaiterReason(t *testing.T) {
+	defer func(f func(procid.Process) procid.State) { checkProcess = f }(checkProcess)
+	look := func(c *codexWorld) waiterLook {
+		return waiterLooks(c.root, []msgstore.Name{{Name: "b", Holder: "S1"}})["b"]
+	}
+	for _, tc := range []struct {
+		name string
+		set  func(c *codexWorld, env *waiterEnv)
+		want string
+	}{
+		{"not loaded", func(c *codexWorld, _ *waiterEnv) { c.fake.SetStatus(codexapp.NotLoaded) }, "none: not on Codex's shared app server"},
+		{"system error", func(c *codexWorld, _ *waiterEnv) { c.fake.SetStatus(codexapp.SystemError) }, "none: Codex reports an error for this session"},
+		{"an answer in another form", func(c *codexWorld, _ *waiterEnv) { c.fake.SetRaw("thread/read", `{}`) }, "none: Codex's control socket cannot be used (aimem names status NAME)"},
+		{"a refused socket", func(_ *codexWorld, env *waiterEnv) {
+			env.checkSocket = func(string) error { return os.ErrPermission }
+		}, "none: Codex's control socket cannot be used (aimem names status NAME)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCodexWorld(t)
+			env := c.stop()
+			tc.set(c, &env)
+			if a := waitFor(t, armedCodex(env)); a.wake || a.target != nil {
+				t.Fatalf("armed: %+v", a)
+			}
+			got := look(c)
+			if !showNoWaiter {
+				if s, _, _ := waitstate.Read(c.root, "S1"); s.NoWaiter != "" || s.Name != "" || got.column() != "-" {
+					t.Fatalf("this platform shows no reason: %+v %q", s, got.column())
+				}
+				return
+			}
+			if got.column() != tc.want {
+				t.Fatalf("list: %q, want %q", got.column(), tc.want)
+			}
+			var out bytes.Buffer
+			printWaiter(&out, got)
+			if !strings.HasPrefix(out.String(), "waiter: "+tc.want+", session S1, client codex, since 2") {
+				t.Fatalf("status: %q", out.String())
+			}
+			// Another session holds the name now: this file is not its reason.
+			if l := waiterLooks(c.root, []msgstore.Name{{Name: "b", Holder: "S2"}})["b"]; l.column() != "-" {
+				t.Fatalf("shown for another holder: %q", l.column())
+			}
+
+			// An earlier waiter of the session, still running, then gone.
+			waitstate.Update(c.root, "S1", time.Second, func(s *waitstate.State, _ bool) bool {
+				s.Token, s.PID, s.PIDStart, s.ArmedAt = "T", 7, "t7", time.Now()
+				return true
+			})
+			for st, want := range map[procid.State]string{procid.Alive: "armed since ", procid.Unknown: "unknown", procid.Gone: tc.want} {
+				checkProcess = func(procid.Process) procid.State { return st }
+				if l := look(c); !strings.HasPrefix(l.column(), want) {
+					t.Errorf("with a waiter in state %v: %q, want %q", st, l.column(), want)
+				}
+			}
+		})
+	}
+	t.Run("an arming clears it", func(t *testing.T) {
+		c := newCodexWorld(t)
+		waitstate.Update(c.root, "S1", time.Second, func(s *waitstate.State, _ bool) bool {
+			s.Session, s.Name, s.Client, s.NoWaiter, s.NoWaiterAt = "S1", "b", "codex", noWaiterSocket, time.Now()
+			return true
+		})
+		waitFor(t, armedCodex(c.stopLife(time.Second)))
+		if s, _, _ := waitstate.Read(c.root, "S1"); s.Token == "" || s.NoWaiter != "" || !s.NoWaiterAt.IsZero() {
+			t.Fatalf("after an arming: %+v", s)
+		}
+	})
+	t.Run("a word this aimem does not know", func(t *testing.T) {
+		c := newCodexWorld(t)
+		waitstate.Update(c.root, "S1", time.Second, func(s *waitstate.State, _ bool) bool {
+			s.Name, s.NoWaiter = "b", "later-word"
+			return true
+		})
+		if l := look(c); l.column() != "none" {
+			t.Fatalf("%q", l.column())
+		}
+	})
+}
+
 // A refusal is shown, and a later good arming replaces it: the line never
 // shows a fault that has gone.
 func TestCodexStatusRecovers(t *testing.T) {
@@ -271,7 +359,7 @@ func TestCodexStatusRecovers(t *testing.T) {
 	waitFor(t, armedCodex(c.stopLife(time.Second)))
 	out.Reset()
 	printCodexStatus(&out, c.root)
-	if !strings.Contains(out.String(), "app server 0.174.0, observed; answers in the known form since") || strings.Contains(out.String(), "wakes nothing") {
+	if !strings.Contains(out.String(), "app server "+observedCodex[0]+", observed; answers in the known form since") || strings.Contains(out.String(), "wakes nothing") {
 		t.Fatalf("after a good arming: %q", out.String())
 	}
 }
@@ -329,7 +417,7 @@ func TestCodexWaiterTurnStartAnswers(t *testing.T) {
 		if !refused && (s.Turn != waitstate.Running || !s.OwedAt.IsZero()) {
 			t.Fatalf("unknown form: turn %q owed %v", s.Turn, s.OwedAt)
 		}
-		if st := c.status(); !strings.Contains(st.Reason, "the turn could not be started") || st.Version != "0.174.0" {
+		if st := c.status(); !strings.Contains(st.Reason, "the turn could not be started") || st.Version != observedCodex[0] {
 			t.Fatalf("status %+v", st)
 		}
 	}

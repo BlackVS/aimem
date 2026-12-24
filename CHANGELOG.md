@@ -54,6 +54,20 @@ currently 29); a binary refuses a database newer than it understands.
   as one of the two that are kept: look into `<state root>.backup-<UTC
   time>` if your state root is not in the default place.
 
+### Added
+
+- **On Windows, a message wakes an idle Codex session**
+  (docs/MESSAGES.md, "The waiter in Codex"). It wakes a session of the
+  terminal client on Codex's shared app server, as it already does on Linux.
+  In the desktop app a message is delivered at the session's next turn.
+  Waking stays off until you turn it on with `aimem names wake on NAME`.
+  The client upgrade adds one `Stop` entry to `~/.codex/hooks.json`. Codex
+  does not run it until you review it: start Codex and trust the new hook.
+  Each idle session that waits takes about 106 MB of memory.
+- **On Windows, `aimem names list` says why a Codex session has no waiter**:
+  the session is not on Codex's shared app server, Codex reports an error for
+  it, or Codex's control socket cannot be used.
+
 ## [0.31.0] — 2026-12-23
 
 A message through a hub can wake the idle Claude Code or Codex session it is

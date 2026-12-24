@@ -31,6 +31,7 @@ func namesWake(args []string, env namesEnv) error {
 		return errors.New("--hub goes with a hub name: hub:NAME")
 	}
 	var ws msgstore.WakeSetting
+	var note string
 	switch cmd {
 	case "on", "off":
 		if isHubName(pos) && len(pos) == 1 {
@@ -42,6 +43,9 @@ func namesWake(args []string, env namesEnv) error {
 		}
 		if err := namesDo(env, http.MethodPost, namePath(name, "/wake/"+cmd), nil, &ws); err != nil {
 			return err
+		}
+		if cmd == "on" {
+			note = wakeNote(env, name)
 		}
 	case "bound":
 		if len(pos) != 2 {
@@ -67,7 +71,27 @@ func namesWake(args []string, env namesEnv) error {
 		return fmt.Errorf("unknown names wake command %q (aimem names help)", cmd)
 	}
 	fmt.Fprintf(env.out, "%s: waking %s, at most %d wakes in an hour\n", ws.Address, onOff(ws.On), ws.PerHour)
+	if note != "" {
+		fmt.Fprintln(env.out, note)
+	}
 	return nil
+}
+
+// codexNote is codexWakeNote, replaced by tests.
+var codexNote = codexWakeNote
+
+// wakeNote is the line that says which session of a name a message wakes,
+// where the name's client has some it does not; "" for none. The setting is
+// made already, so a name that cannot be read adds no line and no error.
+func wakeNote(env namesEnv, name string) string {
+	if codexNote == "" {
+		return ""
+	}
+	var n msgstore.Name
+	if namesDo(env, http.MethodGet, namePath(name, ""), nil, &n) != nil || n.Client != "codex" {
+		return ""
+	}
+	return codexNote
 }
 
 func onOff(on bool) string {

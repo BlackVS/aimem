@@ -13,6 +13,9 @@
 //     client, and its own process id and start time;
 //   - codex_status and codex_status_at: Codex's waiter, the status of the
 //     session's thread as Codex last answered it, and when;
+//   - no_waiter and no_waiter_at: Codex's waiter on Windows, why the turn's
+//     end armed none, with the session id, the name and the client; an
+//     arming clears both;
 //   - asked_at: `aimem deliver`, after the service answered its asking,
 //     with the time that asking began; it also clears owed_at when the
 //     wake owed is older than that asking;
@@ -73,6 +76,10 @@ type State struct {
 	// Codex's waiter: the thread's status as Codex last gave it.
 	CodexStatus   string    `json:"codex_status,omitempty"`
 	CodexStatusAt time.Time `json:"codex_status_at,omitzero"`
+	// Why the session's last turn's end armed no waiter, and when; an
+	// arming clears both.
+	NoWaiter   string    `json:"no_waiter,omitempty"`
+	NoWaiterAt time.Time `json:"no_waiter_at,omitzero"`
 }
 
 // Entry is one file as All found it: its state, or why it could not be

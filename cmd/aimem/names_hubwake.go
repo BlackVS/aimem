@@ -116,6 +116,9 @@ func hubNamesWake(env namesEnv, cmd, addr, hubFlag string, perHour int) error {
 	for _, b := range t.bound {
 		printMessageWiring(env, b)
 	}
+	if codexNote != "" && slices.ContainsFunc(t.bound, func(b msgstore.HubBinding) bool { return b.Client == "codex" }) {
+		fmt.Fprintln(env.out, codexNote)
+	}
 	return nil
 }
 

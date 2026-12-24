@@ -245,8 +245,9 @@ func runWaiterFor(env waiterEnv) (bool, *codexTarget) {
 		return false, nil // no name here, or none that can be read: nothing to wait for
 	}
 	if client == "codex" {
-		var ok bool
-		if codex, _, ok = codexArm(env, in); !ok {
+		var why string
+		if codex, why = codexArm(env, in); codex == nil {
+			noteNoWaiter(env, in.Session, names.local, why)
 			return false, nil
 		}
 	}
@@ -260,6 +261,7 @@ func runWaiterFor(env waiterEnv) (bool, *codexTarget) {
 		// Stop, while the turn still counts as running. The view shows the
 		// status read at a wake check (noteCodexStatus).
 		s.CodexStatus, s.CodexStatusAt = "", time.Time{}
+		s.NoWaiter, s.NoWaiterAt = "", time.Time{}
 		s.PID, s.PIDStart = env.self.PID, env.self.Start
 		owed, hubOwed = s.OwedAt, s.HubOwedAt
 		return true

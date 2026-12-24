@@ -12,6 +12,7 @@ import (
 // TestNamesWakeRequests: each command sends its request and prints the
 // answer; a bad N is refused before any request.
 func TestNamesWakeRequests(t *testing.T) {
+	setCodexNote(t, "")
 	var got []string
 	call := func(method, path string, body any) (int, []byte, error) {
 		b, _ := json.Marshal(body)
@@ -60,6 +61,49 @@ func TestNamesWakeRequests(t *testing.T) {
 	}
 	if strings.Index(out, "local:c1#2") > strings.Index(out, "local:c1#1") {
 		t.Fatalf("not newest first:\n%s", out)
+	}
+}
+
+func setCodexNote(t *testing.T, note string) {
+	old := codexNote
+	codexNote = note
+	t.Cleanup(func() { codexNote = old })
+}
+
+// Where the platform has a note for Codex's names, `wake on` prints it for
+// a name of Codex only, never at `off`, and a name that cannot be read
+// changes neither the setting nor the exit.
+func TestNamesWakeCodexNote(t *testing.T) {
+	setCodexNote(t, "THE NOTE")
+	const set = "local:b: waking on, at most 5 wakes in an hour\n"
+	for _, tc := range []struct {
+		name, sub string
+		code      int
+		body      string
+		want      string
+	}{
+		{"codex", "on", 200, `{"name":"b","client":"codex"}`, set + "THE NOTE\n"},
+		{"claude-code", "on", 200, `{"name":"b","client":"claude-code"}`, set},
+		{"opencode", "on", 200, `{"name":"b","client":"opencode"}`, set},
+		{"no client", "on", 200, `{"name":"b"}`, set},
+		{"off", "off", 200, `{"name":"b","client":"codex"}`, set},
+		{"not readable", "on", 500, `{}`, set},
+		{"not JSON", "on", 200, `x`, set},
+	} {
+		call := func(method, path string, _ any) (int, []byte, error) {
+			if method == "GET" {
+				if path != "/v1/names/b" {
+					t.Errorf("%s: read %s", tc.name, path)
+				}
+				return tc.code, []byte(tc.body), nil
+			}
+			return 200, []byte(`{"name":"b","address":"local:b","on":true,"per_hour":5}`), nil
+		}
+		var out bytes.Buffer
+		err := runNames([]string{"wake", tc.sub, "b"}, namesEnv{call: call, root: t.TempDir(), dir: t.TempDir(), getenv: func(string) string { return "" }, out: &out})
+		if err != nil || out.String() != tc.want {
+			t.Errorf("%s: %q %v, want %q", tc.name, out.String(), err, tc.want)
+		}
 	}
 }
 

@@ -20,7 +20,7 @@ import (
 
 // waiterLook is what the view found for one name.
 type waiterLook struct {
-	word  string // armed, ended or unknown; "" when no file names it
+	word  string // armed, ended, unknown or none (no waiter could be armed); "" when no file names it
 	state waitstate.State
 }
 
@@ -38,6 +38,9 @@ var checkProcess = procid.Check
 // "ended". A file without a process (an older waiter wrote it), a process
 // that cannot be looked at, a file that cannot be read, or files that
 // could not be read at all leave the names they may concern "unknown".
+//
+// "none" is the holder's file alone: its last turn's end could arm no
+// waiter, for the reason the file keeps, and no earlier one still runs.
 func waiterLooks(root string, names []msgstore.Name) map[string]waiterLook {
 	out := make(map[string]waiterLook, len(names))
 	ents, err := waitstate.All(root)
@@ -54,7 +57,7 @@ func waiterLooks(root string, names []msgstore.Name) map[string]waiterLook {
 			unreadable = true
 			continue
 		}
-		if e.State.Name != "" {
+		if e.State.Name != "" && (e.State.Token != "" || e.State.NoWaiter == "") {
 			byName[e.State.Name] = append(byName[e.State.Name], e.State)
 		}
 	}
@@ -99,10 +102,16 @@ func holderLook(root string, ents []waitstate.Entry, holder, name string) (waite
 		switch {
 		case e.Err != nil:
 			return waiterLook{word: "unknown"}, true
-		case e.State.Name != "" && e.State.Name != name, s.Token == "":
+		case e.State.Name != "" && e.State.Name != name, s.Token == "" && s.NoWaiter == "":
 			return waiterLook{}, false
 		}
-		return waiterLook{word: liveness(s), state: s}, true
+		l := waiterLook{word: "none", state: s}
+		if s.Token != "" {
+			if w := liveness(s); s.NoWaiter == "" || w != "ended" {
+				l.word = w
+			}
+		}
+		return l, true
 	}
 	return waiterLook{}, false
 }
@@ -142,6 +151,10 @@ func (l waiterLook) column() string {
 		return "-"
 	case "armed":
 		return "armed since " + l.state.ArmedAt.Local().Format(time.DateTime)
+	case "none":
+		if why := noWaiterReason(l.state.NoWaiter); why != "" {
+			return "none: " + why
+		}
 	}
 	return l.word
 }
@@ -158,6 +171,9 @@ func printWaiter(w io.Writer, l waiterLook) {
 			fmt.Fprintln(w, "waiter: unknown (a waiter's state file could not be read)")
 			return
 		}
+	case "none":
+		fmt.Fprintf(w, "waiter: %s, session %s, client %s, since %s\n", l.column(), s.Session, s.Client, s.NoWaiterAt.Local().Format(time.DateTime))
+		return
 	}
 	line := fmt.Sprintf("waiter: %s, session %s, client %s, process %d, armed at %s",
 		l.word, s.Session, s.Client, s.PID, s.ArmedAt.Local().Format(time.DateTime))
