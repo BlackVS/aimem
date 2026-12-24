@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// asTyped is the id releases up to 0.31.0 made from a path, whose last name
+// asTyped is the id releases up to 0.32.0 made from a path, whose last name
 // needs no change for the id.
 func asTyped(path string) string {
 	sum := sha256.Sum256([]byte("path:" + path))

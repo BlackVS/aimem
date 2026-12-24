@@ -128,7 +128,7 @@ into memories.
   spelling of the path gives the same id: either letter case, a short name
   such as `LONGPR~1`, forward slashes, the `\\?\` prefix. A path through a
   junction, a substituted drive or a share has an id of its own, as a path
-  through a symbolic link has on Linux. aimem 0.31.0 and earlier took
+  through a symbolic link has on Linux. aimem 0.32.0 and earlier took
   the path as it was typed, so `cd E:\ai\proj` and `cd E:\AI\proj` were
   two projects. What was saved under the other id stays there: aimem
   moves, merges and deletes nothing, on this machine or on a hub. Where

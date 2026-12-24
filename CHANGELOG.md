@@ -13,6 +13,20 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Fixed
+
+- **On Windows one directory is one project, however its path is typed.** A
+  directory outside git, or in a repository without a commit and a remote,
+  takes its project id from its path, and `cd E:\ai\proj` and
+  `cd E:\AI\proj` gave two ids: two journals, two sets of memories and two
+  handoffs on the hub. The id now comes from the path as the disk spells it.
+  If you typed the path in another way, the directory's id changes with this
+  upgrade. Nothing is moved or deleted: `aimem project-id` and the start of
+  a session name the project that this machine holds under the other id, and
+  `aimem wire . -p ID` pins the one you want (docs/USER-MANUAL.md, "a project
+  id made from the path"). A pinned project and a repository with a commit or
+  a remote keep their id, as does every project on Linux and macOS.
+
 ## [0.32.0] — 2026-12-24
 
 On Windows, a message can wake an idle Codex terminal session, once a person
@@ -92,17 +106,6 @@ and the messages stores at 14.
   program was started with. A session already refused sends again after its
   next session start; `docs/MESSAGES.md` names the two old MCP servers that
   still need the reconnect.
-- **On Windows one directory is one project, however its path is typed.** A
-  directory outside git, or in a repository without a commit and a remote,
-  takes its project id from its path, and `cd E:\ai\proj` and
-  `cd E:\AI\proj` gave two ids: two journals, two sets of memories and two
-  handoffs on the hub. The id now comes from the path as the disk spells it.
-  If you typed the path in another way, the directory's id changes with this
-  upgrade. Nothing is moved or deleted: `aimem project-id` and the start of
-  a session name the project that this machine holds under the other id, and
-  `aimem wire . -p ID` pins the one you want (docs/USER-MANUAL.md, "a project
-  id made from the path"). A pinned project and a repository with a commit or
-  a remote keep their id, as does every project on Linux and macOS.
 
 ### Upgrade notes
 
