@@ -390,14 +390,7 @@ func (s *Server) deliverMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if told {
-		d.Text = msgstore.WithoutHolds(d.Text)
-		// Taken before it is said: of two deliveries at once one says it.
-		if d.TakesLine(req) && s.refused.Take(name, call) {
-			if d.Text != "" {
-				d.Text += "\n\n"
-			}
-			d.Text += req.Keep
-		}
+		s.refused.Tell(&d, name, session, req)
 	}
 	// A stop that refused the turn's end sets nothing: the turn goes on,
 	// and the end of its continuation reaches the service only as the

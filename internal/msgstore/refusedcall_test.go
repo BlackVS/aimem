@@ -26,22 +26,83 @@ func TestRefusedCallsKeepOnlyAnotherSession(t *testing.T) {
 	if at, err := time.Parse(time.RFC3339, first.At); err != nil || !strings.HasSuffix(first.At, "Z") || time.Since(at) > time.Minute {
 		t.Fatalf("the time %q: %v", first.At, err)
 	}
-	// Many refusals are one entry, the last; one made since the line was
-	// composed stays, also within the same second.
+	// Many refusals are one entry, the last.
 	for range 100 {
 		r.Note("a", "send", other)
 	}
+	r.Note("a", "find", other)
 	if len(r.calls) != 1 {
 		t.Fatalf("%d entries", len(r.calls))
 	}
-	r.Take("a", first)
-	if _, ok := r.Get("a"); !ok {
-		t.Fatal("a later refusal went with the earlier one")
+	if c, ok := r.Take("a", "other"); ok {
+		t.Fatalf("another session took %+v", c)
 	}
-	last, _ := r.Get("a")
-	r.Take("a", last)
-	if _, ok := r.Get("a"); ok {
-		t.Fatal("said, and still there")
+	if c, ok := r.Take("a", "h"); !ok || c.Tool != "find" || c.Holder != "h" {
+		t.Fatalf("took %+v %v, not the last one", c, ok)
+	}
+	if c, ok := r.Take("a", "h"); ok {
+		t.Fatalf("taken twice: %+v", c)
+	}
+}
+
+// Every line of one name is equally long: the room is measured with the
+// entry a delivery read, and the line is of the entry it took.
+func TestRefusedCallLinesAreEquallyLong(t *testing.T) {
+	var r RefusedCalls
+	want := 0
+	for _, tool := range []string{"send", "find"} {
+		r.Note("a", tool, &Refusal{Kind: "not_holder", Holder: "h"})
+		c, _ := r.Take("a", "h")
+		if len(c.At) != len("2026-12-24T07:00:05Z") {
+			t.Fatalf("the time %q", c.At)
+		}
+		if n := len(c.Line("local:a")); want == 0 {
+			want = n
+		} else if n != want {
+			t.Fatalf("%s: %d, want %d", tool, n, want)
+		}
+	}
+}
+
+// A call refused after the delivery read the entry, and before it takes one,
+// is the call the delivery says, once, with its own tool and time.
+func TestTellSaysTheCallItTakes(t *testing.T) {
+	for _, waits := range []bool{false, true} {
+		s, _ := open(t)
+		for _, n := range []string{"a", "b"} {
+			register(t, s, n, "k")
+			if _, err := s.Claim(n, "k", "s-"+n, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if waits {
+			if _, err := s.Send("a", "s-a", SendRequest{To: []string{"b"}, Subject: "s", Text: "t", IdempotencyKey: "k"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var r RefusedCalls
+		note := func(tool, at string) {
+			r.Note("b", tool, &Refusal{Kind: "not_holder", Holder: "s-b"})
+			c := r.calls["b"]
+			c.At = at
+			r.calls["b"] = c
+		}
+		note("send", "2026-12-24T07:00:05Z")
+		read, _ := r.Get("b")
+		req := DeliverRequest{Point: PointPrompt, Keep: read.Line("local:b")}
+		d, err := s.Deliver("b", "s-b", req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		note("find", "2026-12-24T07:00:06Z")
+		r.Tell(&d, "b", "s-b", req)
+		if strings.Count(d.Text, "was refused at") != 1 || !strings.Contains(d.Text, "a call of `find` as local:b was refused at 2026-12-24T07:00:06Z") ||
+			strings.Contains(d.Text, holdsPhrase) || strings.HasPrefix(d.Text, DeliveryOpening) != waits {
+			t.Fatalf("messages wait: %v: %q", waits, d.Text)
+		}
+		if len(r.calls) != 0 {
+			t.Fatalf("an entry is left: %+v", r.calls)
+		}
 	}
 }
 

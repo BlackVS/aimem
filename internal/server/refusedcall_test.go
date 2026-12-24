@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"aimem/internal/msgstore"
 )
@@ -76,6 +77,31 @@ func TestRefusedCallToldAtTheNextPoint(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// The route keeps room for the line: messages that fill the delivery
+// alone leave the output within its limit when the line comes too.
+func TestRefusedCallKeepsRoomAtTheRoute(t *testing.T) {
+	deliver := func(n int, entry bool) string {
+		t.Helper()
+		s, db := wakeWorld(t)
+		for i, size := range []int{5000, n} { // one message holds at most 6000
+			if _, err := db.Send("a", "s-a", msgstore.SendRequest{To: []string{"b"}, Subject: "s", Text: strings.Repeat("x", size), IdempotencyKey: fmt.Sprint("k", i)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if entry {
+			callAs(t, s, "send", "older", 403)
+		}
+		return told(t, s, "s-b", "prompt").Text
+	}
+	n := 1 + msgstore.DeliveryLimit - utf8.RuneCountInString(deliver(1, false))
+	if full := deliver(n, false); utf8.RuneCountInString(full) != msgstore.DeliveryLimit || !strings.Contains(full, strings.Repeat("x", n)) {
+		t.Fatalf("%d characters do not fill the delivery: %d", n, utf8.RuneCountInString(full))
+	}
+	if d := deliver(n, true); utf8.RuneCountInString(d) > msgstore.DeliveryLimit || !strings.Contains(d, refusedLine("send")) {
+		t.Fatalf("%d characters: %q", utf8.RuneCountInString(d), d)
 	}
 }
 
@@ -223,6 +249,12 @@ func TestRefusedCallAfterATakeOver(t *testing.T) {
 	if d := told(t, s, "s-c", "start"); d.Text != "" {
 		t.Fatalf("another session's entry: %q", d.Text)
 	}
+	// It changes nothing of a delivery either: one that begins with no
+	// entry of its session is as it always was.
+	ask2b(t, s, "q")
+	if d := told(t, s, "s-c", "prompt"); !strings.Contains(d.Text, holdsPhrase) || strings.Contains(d.Text, "was refused at") {
+		t.Fatalf("another session's entry: %q", d.Text)
+	}
 	callAs(t, s, "send", "s-b", 403)
 	if d := told(t, s, "s-c", "prompt"); !strings.HasPrefix(d.Text, refusedLine("send")) {
 		t.Fatalf("%q", d.Text)
@@ -230,7 +262,8 @@ func TestRefusedCallAfterATakeOver(t *testing.T) {
 }
 
 // Many refusals are one line, a later refusal is said again (C5, C6), and
-// refusals made while deliveries run lose none: the last one is told.
+// refusals made while a delivery runs never silence it: with an entry there
+// when it begins, it gives one line.
 func TestRefusedCallsManyAndAtOnce(t *testing.T) {
 	s, _ := wakeWorld(t)
 	for range 2 {
@@ -244,21 +277,28 @@ func TestRefusedCallsManyAndAtOnce(t *testing.T) {
 			t.Fatalf("%q", d.Text)
 		}
 	}
+	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	for range 4 {
+	for range 3 {
 		wg.Go(func() {
-			for range 20 {
-				local(s, "POST", "/v1/messages/find", `{"name":"b","session":"older","status":"unread"}`)
-			}
-		})
-		wg.Go(func() { // the line can come once in each answer
-			for range 20 {
-				if w := deliverAt(s, "s-b", "prompt", ""); w.Code != 200 || strings.Count(w.Body.String(), "was refused at") > 1 {
-					t.Errorf("%d %s", w.Code, w.Body)
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					local(s, "POST", "/v1/messages/find", `{"name":"b","session":"older","status":"unread"}`)
 				}
 			}
 		})
 	}
+	for i := range 40 {
+		callAs(t, s, "send", "older", 403)
+		if w := deliverAt(s, "s-b", "prompt", ""); w.Code != 200 || strings.Count(w.Body.String(), "was refused at") != 1 {
+			t.Errorf("round %d: %d %s", i, w.Code, w.Body)
+			break
+		}
+	}
+	close(stop)
 	wg.Wait()
 	told(t, s, "s-b", "prompt")
 	callAs(t, s, "find", "older", 403)

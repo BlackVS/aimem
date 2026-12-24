@@ -133,7 +133,7 @@ func (c *Channel) tellRefused(t *target, r *pointRun) {
 	case err != nil:
 		return
 	case f == nil || f.Session != call.Holder || f.State == stateLost || f.State == stateEnding:
-		c.refused.Take(t.lockID, call)
+		c.refused.EndOf(t.lockID, call.Holder)
 		return
 	case f.Session != r.ask.Session || f.State != stateHeld:
 		return
@@ -142,11 +142,14 @@ func (c *Channel) tellRefused(t *target, r *pointRun) {
 		r.texts[i] = msgstore.WithoutHolds(text)
 		r.used -= r.size(text) - r.size(r.texts[i])
 	}
-	line, stop := call.Line(t.addr()), r.ask.Point == PointStop
-	if stop && len(r.texts) == 0 || !stop && r.quiet || !r.fits(line) || !c.refused.Take(t.lockID, call) {
+	stop := r.ask.Point == PointStop
+	if stop && len(r.texts) == 0 || !stop && r.quiet || !r.fits(call.Line(t.addr())) {
 		return
 	}
-	if stop {
+	if call, ok = c.refused.Take(t.lockID, call.Holder); !ok {
+		return
+	}
+	if line := call.Line(t.addr()); stop {
 		r.give(line)
 	} else {
 		r.line(line)

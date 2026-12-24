@@ -760,7 +760,8 @@ the holder's next delivery carries one more line, after the messages:
   the call: another session in the same checkout is refused in the same way.
 - Only the session that held the name at the refusal gets it. It comes at a
   start or a prompt, also when no message waits. At the end of a turn it
-  comes only with messages that refuse the stop, and never refuses one.
+  comes only with messages of that name that refuse the stop, and never
+  refuses one.
 - It is said once for any number of refusals; a refusal after it is said
   again. It is dropped when a `send` or `find` of the holder succeeds or the
   name changes hands.
