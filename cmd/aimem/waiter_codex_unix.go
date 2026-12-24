@@ -9,6 +9,17 @@ import (
 	"syscall"
 )
 
+// observedCodex are the app server versions the waiter was observed on, on
+// Linux (waiter_codex.go, codexWord).
+var observedCodex = []string{"0.174.0"}
+
+// showNoWaiter: on Linux and macOS `aimem names list` does not say why a
+// Codex session has no waiter (noWaiterReason).
+const showNoWaiter = false
+
+// codexWakeNote: `aimem names wake on` adds nothing here.
+const codexWakeNote = ""
+
 // checkCodexSocket checks the control socket as Codex itself does
 // (unix_socket.rs, rust-v0.172.0), and as the lab saw it on app server
 // 0.174.0: the socket, through its link, is a socket of this user that no

@@ -611,8 +611,8 @@ As built (2026-12-08, Codex's waiter; the guide is docs/MESSAGES.md, "The waiter
 - Versions by form (the owner, 2026-12-08, criterion 5 as it now reads): any app server version is
   woken whose answers have the known form, checked at every wake: `initialize` answers a result;
   `thread/read` a thread with the id asked for and a status type among `idle`, `active`, `notLoaded`,
-  `systemError`; only `idle` wakes. The observed versions (0.174.0) are one list in the code and one
-  in docs/MESSAGES.md; `aimem names status` says whether the server's version is among them. A change
+  `systemError`; only `idle` wakes. The observed versions are one list for each platform in the code
+  (Linux 0.174.0, Windows 0.180.0) and one in docs/MESSAGES.md; `aimem names status` says whether the server's version is among them. A change
   of meaning behind an unchanged form is not detected by the waiter; the lab run on the current Codex
   before each release finds it.
 - Two sources must say idle: the state file, as for Claude Code, and `thread/read` just before the
@@ -633,6 +633,13 @@ As built (2026-12-08, Codex's waiter; the guide is docs/MESSAGES.md, "The waiter
 - The fault model (the owner, 2026-12-08). Codex's app server is the person's own process, behind a socket that only that user can reach (the checks at arming and at every wake: a socket with no permission bits for the group or for others, of the same user, in a directory that others cannot write). It is not an adversary of the waiter. An answer in a form the waiter does not know is a fault of that process or a change of its interface, and the waiter owes one thing there: to fail safe. Failing safe means that it starts no turn on such an answer to a status read, and that after `turn/start` it gives at most one wake more than the messages ask for, inside the hourly bound of wakes for the name. The closed table of members against kinds of JSON value is the form the waiter knows. A malformed answer that no Codex
   version is known to send is a defect of the waiter only where it does not fail safe so; elsewhere it
   belongs to the surface "the form of Codex's answers".
+- On Windows (2026-12-24, Codex CLI and app server 0.180.0), the terminal client only. A socket has no
+  permission bits there, so the check is Codex's own rule for the socket's directory, stated in the guide:
+  owned by this account, protected, one entry with full control for this account. It guards against another
+  account that answers on the socket; another program of the same account, and an administrator, are outside
+  the fault model. It is stricter than Codex in one point: a home on a share is refused. A waiter that could
+  not be armed leaves its reason in the session's own state file, and `aimem names list` shows it; this is on
+  Windows only. The desktop app's sessions are not on the shared app server and are not woken.
 
 **What the probes showed.** The architect ran them on the lab container on 2026-12-06, on aimem
 v0.16.0 and builds of its main branch after it.

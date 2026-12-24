@@ -472,7 +472,12 @@ accepts) is refused as a session that does not hold the name.
 it does not, why: no session id, another session's claim, a disabled name,
 a revoked key, or no claim yet. Without `--session` it reads the id the
 name's client gives its processes. It exits non-zero when the session does
-not hold the name.
+not hold the name. Codex and OpenCode give their processes no session id,
+so for their names it needs `--session` to say that a session holds one.
+
+While any session holds the name, the command prints the holder's `waiter:`
+line and the `Codex waiter` lines ("Seeing the waiters" below), also in a
+plain terminal, and only then why this session does not hold the name.
 
 ## Conversations
 
@@ -1946,9 +1951,9 @@ request arms no waiter (`unsupported`), and delivers as before.
 
 In a Codex session the same `aimem waiter` waits in the background and
 wakes the session with a turn started on Codex's app-server control
-socket. The client install (`install.sh`) adds it to Codex's user hooks,
-`~/.codex/hooks.json`, beside the delivery's entries, with the bare
-command `aimem waiter` at two events:
+socket. The client install (`install.sh`, and `install.ps1` on Windows)
+adds it to Codex's user hooks, `~/.codex/hooks.json`, beside the
+delivery's entries, with the bare command `aimem waiter` at two events:
 
 | Event | Entry | What the waiter does |
 | --- | --- | --- |
@@ -1961,19 +1966,23 @@ files' lock; a removal that does not get it in time leaves the file, and
 the armed waiter then ends with the app server or at its life's end.
 
 Codex runs none of these entries until a person has reviewed them in
-Codex, as for every new hook. `install.ps1` adds only the `SessionEnd`
-entry, which removes the turn state that `aimem deliver` writes for each
-Codex session. It does not add the `Stop` entry: the waiter was not
-observed with Codex on Windows, and there it wakes nothing. It was not
-observed on macOS either, where `install.sh` adds it. Waking stays off
-until the operator turns it on for the name.
+Codex, as for every new hook. The waiter was observed with Codex on Linux
+and on Windows; it was not observed on macOS, where `install.sh` adds it
+too. Waking stays off until the operator turns it on for the name.
 
-After an upgrade that adds the `SessionEnd` entry, the entries that were
+**On Windows, a message wakes a terminal session on Codex's shared app
+server; in the desktop app it is delivered at the session's next turn.**
+`aimem names wake on` says so for a name of Codex there. A session is not
+on the shared app server when it runs in `codex exec` or was started with
+`--no-daemon`, and it is not woken either.
+
+After an upgrade that adds a waiter's entry, the entries that were
 already trusted stay trusted, and only the new entry waits for a
 person's review (codex-cli 0.171.0 on Windows, read through the app
 server's `hooks/list`). `codex exec` says nothing about the entry it
-does not run. Until the entry is reviewed, each Codex session leaves its
-small turn-state file in the state root's `waiters` directory.
+does not run. Until the `SessionEnd` entry is reviewed, each Codex session
+leaves its small turn-state file in the state root's `waiters` directory;
+until the `Stop` entry is, no session is woken.
 
 The waiter knows it runs under Codex because its nearest ancestor that
 is not a shell is a program named `codex`: Codex runs every hook from
@@ -2020,6 +2029,18 @@ socket, through its link, is a socket of this user with no permission
 bits for the group or for others, in a directory of this user that no
 one else may write.
 
+On Windows a socket has no such bits, and the directory
+`app-server-control` decides. The waiter accepts it in the one form in
+which Codex makes it: a directory and not a link, owned by this user,
+that inherits no permissions and has a single entry, which gives this user
+full control of it and of what is made in it. The socket in it must be a
+socket and not a link. A Codex home that is itself a link is followed, and
+the directory behind it is judged. A Codex home on a share is refused,
+because there another machine says who the owner is. If you changed the
+directory's permissions, and `aimem names status` says that it `is not
+this user's alone`, end Codex, remove the directory, and start Codex: it
+makes the directory where there is none.
+
 The waiter wakes on any app server version whose answers have the
 form it knows, and checks that form at its arming and at every wake:
 
@@ -2038,10 +2059,11 @@ refusing; any other error, or an error and a result together, is an
 answer in a form aimem does not know.
 
 The waiter was observed on these app server versions: 0.174.0 (with
-Codex CLI 0.172.0). The version is the text after the first `/` of
+Codex CLI 0.172.0) on Linux, and 0.180.0 (with Codex CLI 0.180.0) on
+Windows. The version is the text after the first `/` of
 `initialize`'s `userAgent`, whose prefix names the app server's first
 client. `aimem names status` says whether the version it talks to is
-among these or is woken on the form. The form check does not detect a
+among these for its platform or is woken on the form. The form check does not detect a
 change of meaning behind an unchanged form, for example a status that
 keeps its name but means something else: the lab run on the current
 Codex before each aimem release looks for that, and it may show at a
@@ -2076,9 +2098,10 @@ known form again. `aimem names status` prints a line for each Codex
 home, such as `Codex waiter (<home>): app server 0.174.0, observed;
 wakes nothing since <time>: <reason>`, or `...; answers in the known
 form since <time>`. A thread that is not loaded or in a system error is
-a fact about one session, `codex exec` for example, and is recorded
-nowhere: the home's other sessions are still woken. Nothing reaches the
-terminal.
+a fact about one session, `codex exec` for example, and is not recorded
+for the home: its other sessions are still woken. On Windows `aimem names
+list` shows why a session has no waiter ("Seeing the waiters" below).
+Nothing reaches the terminal.
 
 **Known limit: a session whose terminal has closed.** No read of the
 control socket tells whether a terminal shows a thread. After a `/quit`,
@@ -2112,6 +2135,13 @@ is not lost. A session whose turns end less than about 7 seconds apart
 for a minute can fill the slots; Codex then queues the next background
 hook, the person's own included, for up to 60 seconds, and drops none.
 
+On Windows an armed waiter takes about 106 MB of memory (measured with
+Codex 0.180.0): about 53 MB for `aimem` and as much for the PowerShell
+that Codex runs it in. There is one for each idle session, and more for a
+short time after quick turns. The waiter stays under that PowerShell
+because Codex ends every process of a hook when the hook's own process
+ends.
+
 To take the waiter out, remove from `~/.codex/hooks.json` the entries
 whose command is exactly `aimem waiter`; the client uninstall removes
 them.
@@ -2132,7 +2162,18 @@ only:
 - `ended`: the process that armed the waiter shown is gone.
 - `unknown`: a state file could not be read, its lock could not be
   taken, or it names no process. It is never shown as no waiter.
+- `none: <reason>`, for a Codex session on Windows: its last turn's end
+  could arm no waiter, and no earlier one runs. The reason is `not on
+  Codex's shared app server`, `Codex reports an error for this session`,
+  or `Codex's control socket cannot be used (aimem names status NAME)`;
+  for the last, the line `Codex waiter` of that command says what is
+  wrong.
 - `-`: no state file names the name.
+
+The status line shows the waiter of the session that holds the name and no
+other: it says `none on this machine` when that session has none for this
+name, also while a former holder's waiter still runs, and when the
+session's waiter waits only for its checkout's hub name.
 
 When two sessions' files name the same name, the column shows the file
 of the session that holds the name's claim, else the newest armed one.

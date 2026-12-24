@@ -404,6 +404,7 @@ func TestHubDeliveryMarksTheTurn(t *testing.T) {
 // TestNamesWakeHub: which hub the commands mean, what they ask the service
 // and what they say.
 func TestNamesWakeHub(t *testing.T) {
+	setCodexNote(t, "THE NOTE")
 	root, dir := t.TempDir(), t.TempDir()
 	configure := func(token string) {
 		raw, _ := json.Marshal(map[string]any{"hubs": map[string]any{
@@ -453,6 +454,19 @@ func TestNamesWakeHub(t *testing.T) {
 	}
 	if out, err = run("wake", "on", "hub:w1"); err != nil || strings.Contains(out, "not fully wired") {
 		t.Fatalf("a wired checkout: %v\n%s", err, out)
+	}
+	if strings.Contains(out, "THE NOTE") {
+		t.Fatalf("the note for Codex at another client's name:\n%s", out)
+	}
+	codexDir := t.TempDir()
+	if _, _, err := msgstore.SaveHubBinding(root, codexDir, msgstore.HubBinding{Hub: "h", Base: "https://hub.test", Name: "w1", KeyFile: filepath.Join(t.TempDir(), "w1.key"), Client: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = run("wake", "on", "hub:w1"); err != nil || strings.Count(out, "THE NOTE\n") != 1 {
+		t.Fatalf("a checkout of Codex: %v\n%s", err, out)
+	}
+	if out, err = run("wake", "off", "hub:w1"); err != nil || strings.Contains(out, "THE NOTE") {
+		t.Fatalf("wake off: %v\n%s", err, out)
 	}
 	if _, err = run("wake", "bound", "hub:w1", "5", "--hub", "h2"); err != nil || last() != `PUT /v1/hub-channel/wake/bound {"hub_base":"https://hub2.test","name":"w1","per_hour":5}` {
 		t.Fatalf("%v %s", err, last())

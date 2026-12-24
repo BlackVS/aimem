@@ -33,7 +33,7 @@ CODEX_DELIVER_CMD='aimem deliver'
 # Codex's message waiter (docs/MESSAGES.md, "The waiter in Codex"): an
 # async entry at Codex's Stop that lives up to a day and wakes the session
 # with a turn on Codex's control socket, and an entry at its end that
-# removes the session's state. Not on Windows, where it was not observed.
+# removes the session's state. install.ps1 adds the same two on Windows.
 CODEX_WAITER_CMD='aimem waiter'
 
 say() { printf '==> %s\n' "$*"; }
