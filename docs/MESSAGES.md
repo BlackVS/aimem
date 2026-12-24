@@ -2172,7 +2172,8 @@ only:
 
 The status line shows the waiter of the session that holds the name and no
 other: it says `none on this machine` when that session has none for this
-name, also while a former holder's waiter still runs.
+name, also while a former holder's waiter still runs, and when the
+session's waiter waits only for its checkout's hub name.
 
 When two sessions' files name the same name, the column shows the file
 of the session that holds the name's claim, else the newest armed one.

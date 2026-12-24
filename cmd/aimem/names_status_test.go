@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -75,6 +76,18 @@ func TestNamesStatusCallers(t *testing.T) {
 			putState(t, w.root, "S1", waitstate.State{Token: "T", Name: "a", Client: "codex", PID: 7, PIDStart: "s", ArmedAt: at})
 			putState(t, w.root, "S0", waitstate.State{Token: "T", Name: "b", Client: "codex", PID: 7, PIDStart: "s", ArmedAt: at})
 		}, "waiter: none on this machine\n" + codexLine},
+		{"held, the holder waits for a hub name alone", true, func(w *namesWorld) {
+			putState(t, w.root, "S1", waitstate.State{Token: "T", Client: "codex", PID: 7, PIDStart: "s", ArmedAt: at})
+		}, "waiter: none on this machine\n" + codexLine},
+		{"held, an older release's file", true, func(w *namesWorld) {
+			if err := os.MkdirAll(waitstate.Dir(w.root), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(waitstate.Path(w.root, "S1"), []byte(`{"turn":"idle","turn_at":"2026-12-07T10:00:00Z","token":"t1","armed_at":"2026-12-07T10:00:01Z"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "waiter: unknown, session S1, client , process 0, armed at " + time.Date(2026, 12, 7, 10, 0, 1, 0, time.UTC).Local().Format(time.DateTime) +
+			"; turn idle since " + time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC).Local().Format(time.DateTime) + "\n" + codexLine},
 		{"not held", false, func(w *namesWorld) {
 			putState(t, w.root, "S1", waitstate.State{Token: "T", Name: "b", Client: "codex", PID: 7, PIDStart: "s", ArmedAt: at})
 		}, ""},
@@ -203,5 +216,172 @@ func setCodexStatusTime(t *testing.T, root string, at time.Time) {
 	b, _ = json.Marshal(s)
 	if err := os.WriteFile(files[0], b, 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The closed table of the status's reading: every combination of the
+// fields of the holder's file that decide it, and the states outside the
+// file. An empty name with a reason is written by no code path: a reason is
+// kept only with a local name.
+func TestHolderWaiterStates(t *testing.T) {
+	defer func(f func(procid.Process) procid.State) { checkProcess = f }(checkProcess)
+	state := map[string]procid.State{"alive": procid.Alive, "gone": procid.Gone, "unknown": procid.Unknown}
+	const reason = "none: Codex's control socket cannot be used (aimem names status NAME)"
+	rows := 0
+	for _, c := range []struct {
+		name, token, why, process string
+		want                      string
+	}{
+		{"b", "", "", "none", "-"},
+		{"b", "", "socket", "none", reason},
+		{"b", "T", "", "none", "unknown"},
+		{"b", "T", "", "alive", "armed"},
+		{"b", "T", "", "gone", "ended"},
+		{"b", "T", "", "unknown", "unknown"},
+		{"b", "T", "socket", "none", "unknown"},
+		{"b", "T", "socket", "alive", "armed"},
+		{"b", "T", "socket", "gone", reason},
+		{"b", "T", "socket", "unknown", "unknown"},
+		{"a", "", "", "none", "-"},
+		{"a", "", "socket", "none", "-"},
+		{"a", "T", "", "none", "-"},
+		{"a", "T", "", "alive", "-"},
+		{"a", "T", "", "gone", "-"},
+		{"a", "T", "", "unknown", "-"},
+		{"a", "T", "socket", "none", "-"},
+		{"a", "T", "socket", "alive", "-"},
+		{"a", "T", "socket", "gone", "-"},
+		{"a", "T", "socket", "unknown", "-"},
+		{"", "", "", "none", "-"},
+		{"", "", "socket", "none", reason},
+		{"", "T", "", "none", "unknown"},
+		{"", "T", "", "alive", "-"},
+		{"", "T", "", "gone", "-"},
+		{"", "T", "", "unknown", "-"},
+		{"", "T", "socket", "none", "unknown"},
+		{"", "T", "socket", "alive", "-"},
+		{"", "T", "socket", "gone", "-"},
+		{"", "T", "socket", "unknown", "-"},
+	} {
+		rows++
+		root := t.TempDir()
+		s := waitstate.State{Name: c.name, Token: c.token, NoWaiter: c.why, ArmedAt: time.Now()}
+		if c.process != "none" {
+			s.PID, s.PIDStart = 7, "s"
+		}
+		checkProcess = func(procid.Process) procid.State { return state[c.process] }
+		putState(t, root, "H", s)
+		// Another session's armed file never speaks for the holder.
+		putState(t, root, "OTHER", waitstate.State{Name: "b", Token: "T", PID: 8, PIDStart: "s", ArmedAt: time.Now()})
+		got, _, _ := strings.Cut(holderWaiter(root, "H", "b").column(), " since ")
+		if got != c.want {
+			t.Errorf("name %q, token %q, reason %q, process %s: %q, want %q", c.name, c.token, c.why, c.process, got, c.want)
+		}
+	}
+	if rows != 30 {
+		t.Fatalf("%d rows, want 30", rows)
+	}
+
+	root := t.TempDir()
+	if got := holderWaiter(root, "H", "b").column(); got != "-" {
+		t.Errorf("no file: %q", got)
+	}
+	putState(t, root, "OTHER", waitstate.State{Name: "b"})
+	if err := os.WriteFile(waitstate.Path(root, "H"), []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := holderWaiter(root, "H", "b").column(); got != "unknown" {
+		t.Errorf("an unreadable file: %q", got)
+	}
+	root = t.TempDir()
+	if err := os.WriteFile(waitstate.Dir(root), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := holderWaiter(root, "H", "b").column(); got != "unknown" {
+		t.Errorf("a directory that cannot be listed: %q", got)
+	}
+}
+
+// Every way a session comes to hold a local name, with the file that its own
+// waiter writes at the end of a turn: the status says "armed" for exactly
+// the name that waiter waits for.
+func TestNamesStatusWaysToHold(t *testing.T) {
+	lockWaits(t, hangGuard)
+	self, st := procid.Lookup(int64(os.Getpid()))
+	if st != procid.Alive {
+		t.Fatalf("this process: %v", st)
+	}
+	bind := func(w *namesWorld, name string) { w.ok("bind", name) }
+	claim := func(w *namesWorld, name, session string, more ...string) {
+		w.ok(append([]string{"claim", name, "--session", session}, more...)...)
+	}
+	for _, tc := range []struct {
+		name string
+		set  func(w *namesWorld)
+		arms []string          // the sessions whose turn ends, in this order
+		want map[string]string // the name, and what its status says
+	}{
+		{"the checkout's binding", func(w *namesWorld) { bind(w, "b"); claim(w, "b", "S1") }, []string{"S1"},
+			map[string]string{"b": "armed, session S1"}},
+		{"a claim by hand, in a checkout with no binding", func(w *namesWorld) { claim(w, "b", "S1") }, nil,
+			map[string]string{"b": "none on this machine"}},
+		{"two local names in one session", func(w *namesWorld) { bind(w, "a"); claim(w, "a", "S1"); claim(w, "b", "S1") }, []string{"S1"},
+			map[string]string{"a": "armed, session S1", "b": "none on this machine"}},
+		{"AIMEM_NAME over the binding", func(w *namesWorld) {
+			bind(w, "a")
+			w.env[msgstore.NameEnv] = "b"
+			claim(w, "a", "S1")
+			claim(w, "b", "S1")
+		}, []string{"S1"}, map[string]string{"a": "none on this machine", "b": "armed, session S1"}},
+		{"a claim by hand, in a checkout bound to a hub name", func(w *namesWorld) { bindTestHub(t, w.root, w.checkout); claim(w, "b", "S1") }, []string{"S1"},
+			map[string]string{"b": "none on this machine"}},
+		{"a hub name bound beside the local one", func(w *namesWorld) {
+			bindTestHub(t, w.root, w.checkout)
+			bind(w, "b")
+			claim(w, "b", "S1")
+		}, []string{"S1"}, map[string]string{"b": "armed, session S1"}},
+		{"a take-over, before the new holder's turn ends", func(w *namesWorld) {
+			bind(w, "b")
+			claim(w, "b", "S1")
+			putState(t, w.root, "S1", waitstate.State{Token: "T", Name: "b", PID: self.PID, PIDStart: self.Start, ArmedAt: time.Now()})
+			claim(w, "b", "S2", "--take-over")
+		}, nil, map[string]string{"b": "none on this machine"}},
+		{"a take-over, after the new holder's turn ended", func(w *namesWorld) {
+			bind(w, "b")
+			claim(w, "b", "S1")
+			putState(t, w.root, "S1", waitstate.State{Token: "T", Name: "b", PID: self.PID, PIDStart: self.Start, ArmedAt: time.Now()})
+			claim(w, "b", "S2", "--take-over")
+		}, []string{"S2"}, map[string]string{"b": "armed, session S2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newNamesWorld(t)
+			w.env["CLAUDE_CODE_ENTRYPOINT"] = interactiveEntrypoint
+			for _, n := range []string{"a", "b"} {
+				w.ok("register", n, "--client", "claude-code", "--role", "r")
+			}
+			tc.set(w)
+			for _, s := range tc.arms {
+				env := w.waiter("Stop", s, map[string]any{"cwd": w.checkout})
+				env.self = self
+				env.waitHub = func(ctx context.Context, _ any) (int, []byte, error) {
+					<-ctx.Done()
+					return 0, nil, ctx.Err()
+				}
+				ch := armed(env)
+				w.armedAt(s, "")
+				defer func() {
+					waitstate.Remove(w.root, s, hangGuard)
+					if answer(t, ch) {
+						t.Error("the waiter woke the session")
+					}
+				}()
+			}
+			for n, want := range tc.want {
+				out, err := w.run("status", n)
+				if !strings.HasPrefix(out, "waiter: "+want) || err == nil {
+					t.Errorf("%s: %q %v, want %q", n, out, err, want)
+				}
+			}
+		})
 	}
 }

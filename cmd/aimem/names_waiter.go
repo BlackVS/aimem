@@ -89,6 +89,13 @@ func holderWaiter(root, holder, name string) waiterLook {
 		return waiterLook{word: "unknown"}
 	}
 	l, _ := holderLook(root, ents, holder, name)
+	if l.state.Name == "" && l.state.PID != 0 {
+		// A waiter that recorded its process also records the local name it
+		// waits for: this one waits for the checkout's hub name alone. A
+		// file without a process may be an older release's, which kept no
+		// name, so it stays unknown.
+		return waiterLook{}
+	}
 	return l
 }
 
