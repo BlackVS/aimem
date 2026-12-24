@@ -605,7 +605,10 @@ func projectID(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Println(id)
+	fmt.Println(id) // alone on the standard output: scripts read it
+	if line := otherSpellingLine(dir); line != "" {
+		fmt.Fprintln(os.Stderr, line)
+	}
 	return nil
 }
 
@@ -664,7 +667,7 @@ func sessionStartCmd(args []string) error {
 	parts.hub = hubHandoffNotice()
 	// Opt-in recalled knowledge rides along (FEATURE-PROPOSALS #6);
 	// empty unless .aimem.json sets "session_facts".
-	parts.extra = sessionFactsNotice() + docsLocalNotice()
+	parts.extra = otherSpellingNotice() + sessionFactsNotice() + docsLocalNotice()
 	// The user's team roles on the hub, one bounded read; no line when it
 	// cannot be read.
 	parts.extra += rolesNotice()

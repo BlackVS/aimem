@@ -1,8 +1,9 @@
 // Package ident derives the stable, filesystem-safe project identity used to
 // key per-project journals: an explicit name pinned in .aimem.json when set,
 // else normalized git remote URL when present, else the repository root
-// commit, else the absolute path — derived sources suffixed with a short
-// content hash so distinct sources never collide after slugging.
+// commit, else the absolute path as the disk spells it — derived sources
+// suffixed with a short content hash so distinct sources never collide after
+// slugging.
 package ident
 
 import (
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -37,17 +39,20 @@ func ProjectID(dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var source, label string
 	if out, err := gitOut(abs, "remote", "get-url", "origin"); err == nil && out != "" {
-		source = NormalizeRemote(out)
-		label = source
-	} else if out, err := gitOut(abs, "rev-list", "--max-parents=0", "--all", "--max-count=1"); err == nil && out != "" {
-		source = "root-commit:" + out
-		label = out[:min(12, len(out))]
-	} else {
-		source = "path:" + abs
-		label = filepath.Base(abs)
+		source := NormalizeRemote(out)
+		return derivedID(source, source), nil
 	}
+	if out, err := gitOut(abs, "rev-list", "--max-parents=0", "--all", "--max-count=1"); err == nil && out != "" {
+		return derivedID("root-commit:"+out, out[:min(12, len(out))]), nil
+	}
+	path, _ := spelled(abs)
+	return pathID(path), nil
+}
+
+func pathID(path string) string { return derivedID("path:"+path, filepath.Base(path)) }
+
+func derivedID(source, label string) string {
 	sum := sha256.Sum256([]byte(source))
 	slug := strings.Trim(nonSlug.ReplaceAllString(label, "-"), "-.")
 	if len(slug) > 40 {
@@ -56,7 +61,74 @@ func ProjectID(dir string) (string, error) {
 	if slug == "" {
 		slug = "project"
 	}
-	return slug + "-" + hex.EncodeToString(sum[:6]), nil
+	return slug + "-" + hex.EncodeToString(sum[:6])
+}
+
+// spelledNames is how many of a path's last names OtherSpellings tries in
+// both letter cases.
+const spelledNames = 12
+
+// OtherSpellings picks from ids those that an earlier release made from
+// another spelling of dir's path on Windows, where it took the path as
+// typed: the spelling dir has now, and every mix of names in their own and
+// in lower case, with the drive letter in either case. It returns none for
+// a directory whose id is not made from its path, a pinned one included.
+func OtherSpellings(dir string, ids []string) []string {
+	dir = ProjectDir(dir)
+	typed, err := filepath.Abs(dir)
+	if err != nil {
+		return nil
+	}
+	path, drive := spelled(typed)
+	if pin, err := projectPin(dir); err != nil || pin != "" || !drive {
+		return nil
+	}
+	own := pathID(path)
+	out := matchSpellings(path, own, pathID(typed), ids)
+	if len(out) == 0 {
+		return nil // before git is asked: most sessions end here
+	}
+	if id, err := ProjectID(dir); err != nil || id != own {
+		return nil
+	}
+	return out
+}
+
+func matchSpellings(path, own, earlier string, ids []string) []string {
+	var out, rest []string
+	for _, id := range ids {
+		switch {
+		case id == own:
+		case id == earlier:
+			out = append(out, id)
+		case len(id) == len(own) && strings.EqualFold(id[:len(id)-12], own[:len(own)-12]): // the same name before the hash
+			rest = append(rest, id)
+		}
+	}
+	if len(rest) == 0 {
+		return out
+	}
+	names := strings.Split(path[3:], `\`)
+	n := min(len(names), spelledNames)
+	made := map[string]bool{}
+	for mix := range 1 << n {
+		try := slices.Clone(names)
+		for i := range n {
+			if mix&(1<<i) != 0 {
+				k := len(names) - 1 - i
+				try[k] = strings.ToLower(try[k])
+			}
+		}
+		tail := path[1:3] + strings.Join(try, `\`)
+		made[pathID(path[:1]+tail)] = true
+		made[pathID(strings.ToLower(path[:1])+tail)] = true
+	}
+	for _, id := range rest {
+		if made[id] {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 func gitOut(dir string, args ...string) (string, error) {
