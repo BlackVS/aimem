@@ -13,6 +13,47 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Data integrity
+
+- **On Windows, a state backup counts as made only when it holds the state
+  root's files.** Where the user may modify a directory but has no full
+  control of it, the installer's copy failed at its first step, copied no
+  file, and was reported as a backup; the upgrade then went on. The cause is
+  the rights, on any drive and inside the user profile too; the default
+  place gives full control. The installer now compares the copy with the
+  state root, tries up to three times, and otherwise stops before it changes
+  anything, names the missing right and, where it is safe to give, the
+  command. A log or a queue that an open session writes during the copy does
+  not stop the upgrade; a database that changes does, and is named. A
+  rollback checks the copy that it puts back in the same way and does not
+  start the service on an incomplete one. Where a rollback that was
+  interrupted left `<state root>.restored-<UTC time>`, the next upgrade
+  stops and names the copies. It also stops where it cannot list the
+  directory that holds the state root. A rollback interrupted before it
+  began that copy leaves the failed release's state in the state root and
+  the earlier state in the backup, and the next upgrade does not notice it.
+- **On Windows, an installation whose state root is a drive or a share
+  itself cannot upgrade until its state root is a directory.** No copy can
+  stand beside such a state root, so a failed upgrade could not be rolled
+  back. The upgrade stops before it changes anything and says what to do:
+  move the state into a directory and set `AIMEM_STATE_DIR` to it.
+- **On Windows, the upgrade ends every `aimem serve` of the installation
+  that it can see.** A service started as `aimem "serve"` was not found,
+  and a command such as `aimem remember -u serve` was ended as if it were
+  one. The installer now goes by the first argument.
+- **On Windows, a rollback that meets a file in use leaves the state root
+  whole.** The installer moved the state root file by file when a program
+  held one of its files open, stopped in the middle, and left the state in
+  two halves. It now renames the directory in one step or not at all, first
+  makes sure that the service it stopped is gone, and otherwise says where
+  both states are, how to restore the earlier one with its permissions, and
+  that the scheduled sync is disabled.
+- On Windows, a state root with `[` or `]` in its path was upgraded without
+  a backup and without a word. It is now backed up as any other.
+- A backup that an earlier installer left empty is not repaired. It counts
+  as one of the two that are kept: look into `<state root>.backup-<UTC
+  time>` if your state root is not in the default place.
+
 ## [0.31.0] — 2026-12-23
 
 A message through a hub can wake the idle Claude Code or Codex session it is

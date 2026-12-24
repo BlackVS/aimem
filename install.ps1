@@ -72,13 +72,28 @@ function Test-InstallationPath($full, $path) {
 # upgrade renamed it). It never selects by name alone: another
 # installation's service under the same OS user, run from another
 # directory, is left running (docs/DEVELOPMENT.md, "Processes and state in
-# tests"). A process whose path cannot be read is not ours to stop.
+# tests"). A process whose path cannot be read is not ours to stop. The
+# command is the first argument as the program reads it (Get-AimemVerb), so
+# `"serve"` is one and `remember -u serve` is not.
 function Select-ServeProcess($exe, $processes) {
   $full = Get-ComparablePath $exe
   @($processes | Where-Object {
     $path = Get-ComparablePath $_.ExecutablePath
-    $path -and ($_.CommandLine -match '\sserve(\s|$)') -and (Test-InstallationPath $full $path)
+    $path -and ((Get-AimemVerb $_.CommandLine $_.ExecutablePath) -ceq 'serve') -and (Test-InstallationPath $full $path)
   })
+}
+# Stop-AimemServe ends this installation's serve processes and returns when
+# a new listing shows none. It throws when one is still there after $seconds:
+# a service that still runs has files of the state root open.
+function Stop-AimemServe($exe, $seconds) {
+  $deadline = (Get-Date).AddSeconds($seconds)
+  while ($true) {
+    $found = @(Select-ServeProcess $exe (Get-CimInstance Win32_Process -Filter "Name LIKE 'aimem.exe%'"))
+    if (-not $found.Count) { return }
+    if ((Get-Date) -ge $deadline) { throw "aimem serve (PID $($found[0].ProcessId)) still runs ${seconds}s after it was told to end" }
+    $found | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Milliseconds 200
+  }
 }
 # END Select-ServeProcess
 
@@ -315,12 +330,137 @@ function Get-StateRoot($exe, $health) {
   $base = if ($env:XDG_STATE_HOME) { $env:XDG_STATE_HOME } else { Join-Path $env:USERPROFILE '.local\state' }
   Join-Path $base 'aimem'
 }
+# Get-LongPath spells an absolute path so that .NET reads names past 260
+# characters: \\?\C:\dir, or \\?\UNC\server\share\dir for a share.
+function Get-LongPath($path) {
+  if ($path.StartsWith('\\?\')) { return $path }
+  if ($path.StartsWith('\\')) { return '\\?\UNC\' + $path.Substring(2) }
+  '\\?\' + $path
+}
+# Get-StateFiles lists the files under $dir, relative path to size and time
+# of the last write, without the service socket. A directory it cannot read
+# is an error. Refresh asks the file itself: the directory's own record of a
+# file that a program has open can be old.
+function Get-StateFiles($dir) {
+  $base = Get-LongPath $dir
+  $files = @{}
+  foreach ($f in (New-Object IO.DirectoryInfo $base).GetFiles('*', 'AllDirectories')) {
+    if ($f.Name -eq 'aimem.sock') { continue }
+    $f.Refresh()
+    if (-not $f.Exists) { continue }
+    $files[$f.FullName.Substring($base.Length).TrimStart('\')] = @{ Size = $f.Length; Time = $f.LastWriteTimeUtc.Ticks }
+  }
+  $files
+}
+# Test-StoreFile tells whether $name is a database (.db) or a log of one
+# with content (.db-wal, .db-journal), by the ending of its name alone.
+function Test-StoreFile($name, $sizes) {
+  if ($name -like '*.db') { return $true }
+  ($name -like '*.db-wal' -or $name -like '*.db-journal') -and @($sizes | Where-Object { $_ -gt 0 }).Count -gt 0
+}
+# Compare-StateCopy says why the copy is not whole, or ''. $before and
+# $after are the state root's listings around the copy, $copy is the copy's.
+# Hooks of open sessions write logs and queues at any time, so a file that
+# changed only has to be there, and one that came or went need not. A
+# database that changed may be torn in the copy. SQLite makes a .db-shm
+# again, so it does not count. The names are read by a call: for .Keys,
+# PowerShell would answer with the entry of a file named Keys.
+function Compare-StateCopy($before, $after, $copy) {
+  $changed = @(); $bad = @()
+  foreach ($name in @($before.get_Keys()) + @($after.get_Keys()) + @($copy.get_Keys()) | Sort-Object -Unique) {
+    if ($name -like '*.db-shm') { continue }
+    $b = $before[$name]; $a = $after[$name]; $c = $copy[$name]
+    $still = $b -and $a -and $b.Size -eq $a.Size -and $b.Time -eq $a.Time
+    if (-not $still -and (Test-StoreFile $name @($b.Size, $a.Size, $c.Size))) { $changed += $name }
+    elseif ($still -and (-not $c -or $c.Size -ne $a.Size)) { $bad += $name }
+    elseif ($b -and $a -and -not $c) { $bad += $name }
+  }
+  $why = @()
+  if ($bad.Count) { $why += "$($bad.Count) file(s) are missing or differ: $(Join-Names $bad)" }
+  if ($changed.Count) { $why += "$($changed.Count) database file(s) changed during the copy: $(Join-Names $changed)" }
+  $why -join '; '
+}
+function Join-Names($names) {
+  "$(($names | Select-Object -First 5) -join ', ')$(if ($names.Count -gt 5) { ', ...' })"
+}
+# Remove-MadeCopy removes a copy that this run made. It returns '' or why
+# the copy is still there.
+function Remove-MadeCopy($dir) {
+  $long = Get-LongPath $dir
+  if (-not [IO.Directory]::Exists($long)) { return '' }
+  try { Clear-ReadOnly $long; [IO.Directory]::Delete($long, $true); '' }
+  catch { "the copy $dir could not be removed: $($_.Exception.GetBaseException().Message)" }
+}
+# Move-StateRoot renames a directory: one rename, which happens whole or not
+# at all. (Move-Item moves file by file where the rename fails, and stops in
+# the middle at a file in use.) Windows refuses the rename while a file in
+# the directory is open, so it is tried once a second, $tries times. It
+# returns '' or the reason.
+function Move-StateRoot($from, $to, $tries) {
+  for ($try = 1; ; $try++) {
+    try { [IO.Directory]::Move((Get-LongPath $from), (Get-LongPath $to)); return '' }
+    catch { $why = $_.Exception.GetBaseException().Message }
+    if ($try -ge $tries) { return "$from could not be renamed ($why). A program may have a file in it open$(Get-AimemList)" }
+    Start-Sleep -Seconds 1
+  }
+}
+# Get-AimemList names the aimem processes that run now, for a message about
+# a file in use. Which of them holds a file, if any, is not known.
+function Get-AimemList {
+  try {
+    $l = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'aimem.exe%'" -ErrorAction Stop |
+      ForEach-Object { "PID $($_.ProcessId) $(Get-AimemVerb $_.CommandLine $_.ExecutablePath)".TrimEnd() })
+    if ($l.Count) { "; aimem processes that run now: $($l -join ', ')" }
+  } catch {}
+}
+# Stop-Upgrade ends the upgrade with $msg. A plain line first: the thrown
+# message reaches the reader inside an error record, broken over lines.
+function Stop-Upgrade($msg) {
+  Write-Host $msg
+  throw $msg
+}
+# Copy-StateRoot copies the state root $src to $dst, a path that does not
+# exist yet. It returns '' when the copy is whole, else the reason, and then
+# leaves nothing at $dst. robocopy's exit code alone does not say it: where
+# the user may modify a directory but has no full control, /COPY:DATS fails
+# at the first directory, copies no file and exits with 0. A program of the
+# user can write the state root during the copy, so a copy that is not whole
+# is made again, three tries in all, as in install.sh.
 function Copy-StateRoot($src, $dst) {
-  # robocopy, not Copy-Item: it skips the service socket (an AF_UNIX
-  # socket file that Copy-Item and Compress-Archive die on), and
-  # /COPY:DATS keeps the owner-only ACLs of the credential files.
-  $null = & robocopy $src $dst /E /COPY:DATS /DCOPY:DAT /XF aimem.sock /R:1 /W:1 /NFL /NDL /NJH /NJS /NP
-  $LASTEXITCODE -lt 8
+  $long = Get-LongPath $dst
+  for ($try = 1; ; $try++) {
+    # Only what this call made is ever removed.
+    if ([IO.Directory]::Exists($long) -or [IO.File]::Exists($long)) { return "$dst exists already; it was left as it is" }
+    try {
+      # robocopy, not Copy-Item: it skips the service socket (an AF_UNIX
+      # socket file that Copy-Item and Compress-Archive die on), and
+      # /COPY:DATS keeps the owner-only ACLs of the credential files.
+      $before = Get-StateFiles $src
+      $null = & robocopy $src $dst /E /COPY:DATS /DCOPY:DAT /XF aimem.sock /R:1 /W:1 /NFL /NDL /NJH /NJS /NP
+      $code = $LASTEXITCODE
+      $why = "robocopy exited with $code"
+      if ($code -lt 8) {
+        $differs = Compare-StateCopy $before (Get-StateFiles $src) (Get-StateFiles $dst)
+        if (-not $differs) { return '' }
+        $why += ", and $differs"
+      }
+    } catch { $why = $_.Exception.GetBaseException().Message }
+    $stays = Remove-MadeCopy $dst
+    if ($stays) { return "$why; $stays" }
+    if ($try -ge 3) { return $why }
+    Say "the copy of the state root is not whole (try $try of 3; $why); copying again"
+    Start-Sleep -Seconds 2
+  }
+}
+# Get-RightsHint says which right a copy beside the state root needs, and the
+# command that grants it. The command carries no path. On the root of a
+# drive or a share it would open everything there, so only the right is named.
+function Get-RightsHint($root) {
+  $parent = Split-Path -Parent $root
+  $hint = "A copy needs full control of $parent for your account; the right to modify is not enough."
+  if ([IO.Path]::GetPathRoot($parent).TrimEnd('\') -eq $parent.TrimEnd('\')) { return $hint }
+  $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  "$hint If that is the cause, open PowerShell in that directory and run: icacls . /grant `"*${sid}:(OI)(CI)F`" (it covers everything in the directory), then upgrade again."
 }
 # Clear-ReadOnly clears the read-only attribute of every file and directory
 # under $dir (git writes its pack files read-only, and robocopy /COPY:DATS
@@ -361,36 +501,65 @@ function Remove-OldStateCopies($root) {
     }
   }
 }
+# Get-UnfinishedRollback names the copy that a stopped rollback left beside
+# $root. A rollback renames it to $root as its last step, so one that is
+# there means that $root is absent, new and empty, or the failed release's.
+# The listing reads names only and is whole or throws; one that throws stops
+# the upgrade, for such a copy may be there. A missing directory holds none.
+# A drive or a share itself has no directory beside it: a rollback would
+# rename it into itself, which Windows refuses, so the upgrade stops too.
+function Get-UnfinishedRollback($root) {
+  $re = '^' + [regex]::Escape("$(Split-Path -Leaf $root).restored-") + '[0-9]{8}T[0-9]{6}Z$'
+  $parent = Split-Path -Parent $root
+  if (-not $parent) {
+    Stop-Upgrade "the state root $root is a drive or a share itself: no copy can stand beside it, so an upgrade could not be rolled back. Nothing was changed. While no aimem runs, move aimem's files from there into a directory, set AIMEM_STATE_DIR to that directory where it names $root now (your environment or ~/.config/aimem/env), and upgrade again"
+  }
+  try { $dirs = [IO.Directory]::GetDirectories((Get-LongPath $parent)) } catch {
+    $e = $_.Exception.GetBaseException()
+    if ($e -is [IO.DirectoryNotFoundException]) { return }
+    Stop-Upgrade "could not list the directory '$parent' of the state root $root ($($e.Message.Trim())), so it is not known whether the rollback of an earlier upgrade left a copy there. Nothing was changed. Make that directory readable for your account and upgrade again"
+  }
+  $name = $dirs | ForEach-Object { [IO.Path]::GetFileName($_) } | Where-Object { $_ -match $re } | Sort-Object | Select-Object -Last 1
+  if ($name) { Join-Path $parent $name }
+}
 function Invoke-Upgrade($exe, $new) {
   $wait = if ($env:AIMEM_UPGRADE_WAIT) { [int]$env:AIMEM_UPGRADE_WAIT } else { 30 }
   $oldV = Get-AimemVersion $exe
   $newV = Get-AimemVersion $new
-  $root = Get-StateRoot $exe (Get-AimemHealth $exe)
+  $root = [IO.Path]::GetFullPath((Get-StateRoot $exe (Get-AimemHealth $exe)))
+  if ($root -ne [IO.Path]::GetPathRoot($root)) { $root = $root.TrimEnd('\') }
   $ts = (Get-Date).ToUniversalTime().ToString("yyyyMMdd'T'HHmmss'Z'")
+  $unfinished = Get-UnfinishedRollback $root
+  if ($unfinished) {
+    Stop-Upgrade "the rollback of an earlier upgrade did not finish: $unfinished is still there, so $root may be missing, empty or the failed release's. Nothing was changed. The state from before that upgrade is in $($unfinished -replace '\.restored-([^.]+)$', '.backup-$1'). To go on, move $unfinished out of its directory and upgrade again: the upgrade then takes $root as it is, and starts with an empty state if it is missing. To have the earlier state, first put that backup at $root"
+  }
   Say "upgrading aimem $oldV -> $newV (state root $root)"
   try { Stop-AimemService } catch {
     Start-AimemService
     throw "the service could not be stopped for the upgrade; the binary and the state root are unchanged: $($_.Exception.Message)"
   }
   $backup = $null
-  if (Test-Path $root) {
+  if (Test-Path -LiteralPath $root) {
     $backup = "$root.backup-$ts"
-    if (-not (Copy-StateRoot $root $backup)) {
-      Remove-Item -Recurse -Force $backup -ErrorAction SilentlyContinue
+    $why = Copy-StateRoot $root $backup
+    if ($why) {
       Start-AimemService
-      throw "could not copy the state root to $backup; nothing was changed"
+      $hint = @()
+      if ($why -like '*changed during the copy*') { $hint += "A program is writing a database$(Get-AimemList). End it, then upgrade again." }
+      if (-not $hint.Count -or $why -like '*missing or differ*') { $hint += Get-RightsHint $root }
+      Stop-Upgrade "could not copy the state root to $backup; nothing was changed: $why. $($hint -join ' ')"
     }
     Say "state backup: $backup"
-  }
+  } else { Say "there is no state root at $root, so no backup is made" }
   # A running aimem.exe (an `aimem mcp` inside an agent session) blocks
   # Copy-Item over it, but Windows allows RENAMING an in-use exe: park the
   # old file under a unique name and drop the new one in.
   $park = "$exe.old-$ts"
-  try { Move-Item $exe $park } catch {
+  try { Move-Item -LiteralPath $exe $park } catch {
     Start-AimemService
     throw "cannot replace $exe (still locked even for rename): $_"
   }
-  Copy-Item $new $exe -Force
+  Copy-Item -LiteralPath $new $exe -Force
   Start-AimemService
   if (Wait-AimemHealth $exe $newV $wait) {
     Say "upgraded aimem $oldV -> $newV; service healthy at $newV"
@@ -402,17 +571,44 @@ function Invoke-Upgrade($exe, $new) {
   }
   Write-Warning "aimem $newV did not answer health at its version within ${wait}s; rolling back"
   try { Stop-AimemService } catch {
-    if (-not $_.Exception.Data['AimemSyncRefusal']) { throw }
+    if (-not $_.Exception.Data['AimemSyncRefusal']) {
+      $was = if ($backup) { " The state from before the upgrade is in $backup." } else { '' }
+      Stop-Upgrade "the rollback stopped before it put anything back: $($_.Exception.Message). $exe is still aimem $newV, and $root is as it left it.$was$(Get-SyncNotice)"
+    }
     Write-Warning "rolling back while the sync stop could not finish: $($_.Exception.Message)"
   }
-  Move-Item $exe "$exe.failed-$ts" -Force
-  Move-Item $park $exe
+  Move-Item -LiteralPath $exe "$exe.failed-$ts" -Force
+  Move-Item -LiteralPath $park $exe
   if ($backup) {
-    try {
-      Move-Item $root "$root.failed-$ts"
-      if (-not (Copy-StateRoot $backup $root)) { throw 'robocopy failed' }
-    } catch {
-      throw "the previous binary is back, but the state root could not be restored ($_): copy $backup to $root by hand before starting the service"
+    # The copy is made and checked beside the state root and then renamed
+    # into place, so an incomplete one never stands at $root.
+    $restored = "$root.restored-$ts"
+    $why = Copy-StateRoot $backup $restored
+    $left = $root
+    if (-not $why) {
+      $why = Move-StateRoot $root "$root.failed-$ts" 10
+      if (-not $why) {
+        $left = "$root.failed-$ts"
+        $why = Move-StateRoot $restored $root 10
+      }
+      if ($why -and $left -ne $root) {
+        # The state root was renamed away. The next upgrade would take none,
+        # or the one that a hook has made since, as it is. The copy that
+        # stays here stops it.
+        $why += "; the checked copy stays at $restored, and an upgrade stops until it is moved out of its directory"
+      } elseif ($why) {
+        # The state root is whole in its place and the backup holds the same:
+        # a copy left here would only stop the next upgrade.
+        $stays = Remove-MadeCopy $restored
+        if ($stays) { $why += "; $stays" }
+      }
+    }
+    if ($why) {
+      Stop-Upgrade ("the previous binary is back, but the state root could not be restored and the service is not started: $why. " +
+        "The state from before the upgrade is whole in $backup (BACKUP below), and what the failed upgrade left is whole in $left. " +
+        "To restore it by hand: close the programs that use $root (ROOT below); if ROOT is there, rename it; " +
+        'then run, with the two paths in place of the two words: robocopy "BACKUP" "ROOT" /E /COPY:DATS /DCOPY:DAT /XF aimem.sock ; ' +
+        "check that ROOT holds the files; then run: Start-ScheduledTask -TaskName aimem-serve$(Get-SyncNotice)")
     }
   }
   Start-AimemService
@@ -422,10 +618,7 @@ function Invoke-Upgrade($exe, $new) {
   } else {
     "ROLLED BACK: the previous binary and state are restored$kept, but the service does not answer health; check it."
   }
-  # A plain line first: the thrown message reaches the reader inside an
-  # error record, which `aimem upgrade` cannot read as one line.
-  Write-Host $msg
-  throw $msg
+  Stop-Upgrade $msg
 }
 # END Invoke-Upgrade
 
@@ -446,11 +639,16 @@ function Stop-AimemService {
     # child, which keeps serving through the socket. Stop this
     # installation's serve processes by executable path, never by name.
     Stop-ScheduledTask 'aimem-serve' -ErrorAction SilentlyContinue
-    $candidates = Get-CimInstance Win32_Process -Filter "Name LIKE 'aimem.exe%'"
-    Select-ServeProcess $Exe $candidates | ForEach-Object {
-      Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
-      Wait-Process -Id $_.ProcessId -Timeout 10 -ErrorAction SilentlyContinue
-    }
+    Stop-AimemServe $Exe 30
+  }
+}
+# Get-SyncNotice says that the scheduled sync is disabled, when it is: an
+# upgrade that ends without starting the service leaves it so, because a
+# sync would open the state root.
+function Get-SyncNotice {
+  $sync = Get-ScheduledTask -TaskName 'aimem-sync' -ErrorAction SilentlyContinue
+  if ($sync -and $sync.State -eq 'Disabled') {
+    ' The scheduled sync is disabled; once the service answers again, run: Enable-ScheduledTask -TaskName aimem-sync'
   }
 }
 function Start-AimemService {
