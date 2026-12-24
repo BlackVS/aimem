@@ -68,6 +68,13 @@ func TestNamesStatusCallers(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, "waiter: unknown (a waiter's state file could not be read)\n" + codexLine},
+		{"held, a former holder's armed file", true, func(w *namesWorld) {
+			putState(t, w.root, "S0", waitstate.State{Token: "T", Name: "b", Client: "codex", PID: 7, PIDStart: "s", ArmedAt: at})
+		}, "waiter: none on this machine\n" + codexLine},
+		{"held, the holder's file names another name", true, func(w *namesWorld) {
+			putState(t, w.root, "S1", waitstate.State{Token: "T", Name: "a", Client: "codex", PID: 7, PIDStart: "s", ArmedAt: at})
+			putState(t, w.root, "S0", waitstate.State{Token: "T", Name: "b", Client: "codex", PID: 7, PIDStart: "s", ArmedAt: at})
+		}, "waiter: none on this machine\n" + codexLine},
 		{"not held", false, func(w *namesWorld) {
 			putState(t, w.root, "S1", waitstate.State{Token: "T", Name: "b", Client: "codex", PID: 7, PIDStart: "s", ArmedAt: at})
 		}, ""},
@@ -112,6 +119,34 @@ func TestNamesStatusCallers(t *testing.T) {
 			})
 		}
 	}
+
+	// After a take-over the list falls back to the newest armed file that
+	// names the name, as the guide says; the status does not.
+	t.Run("a take-over, the list and the status", func(t *testing.T) {
+		w := newNamesWorld(t)
+		w.ok("register", "b", "--client", "codex", "--role", "r")
+		w.ok("claim", "b", "--session", "S1")
+		putState(t, w.root, "S1", waitstate.State{Token: "T", Name: "b", Client: "codex", PID: 7, PIDStart: "s", ArmedAt: at})
+		w.ok("claim", "b", "--session", "S2", "--take-over")
+		if out := w.ok("list"); !strings.Contains(out, "armed since "+when) {
+			t.Errorf("list: %s", out)
+		}
+		if out := w.ok("status", "b", "--session", "S2"); out != "this session (S2) holds local:b\nwaiter: none on this machine\n" {
+			t.Errorf("status: %q", out)
+		}
+	})
+
+	t.Run("the state files cannot be listed", func(t *testing.T) {
+		w := newNamesWorld(t)
+		w.ok("register", "b", "--client", "codex", "--role", "r")
+		w.ok("claim", "b", "--session", "S1")
+		if err := os.WriteFile(waitstate.Dir(w.root), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out := w.ok("status", "b", "--session", "S1"); !strings.Contains(out, "waiter: unknown") {
+			t.Errorf("status: %q", out)
+		}
+	})
 
 	t.Run("a name nobody registered", func(t *testing.T) {
 		w := newNamesWorld(t)

@@ -79,6 +79,19 @@ func waiterLooks(root string, names []msgstore.Name) map[string]waiterLook {
 	return out
 }
 
+// holderWaiter is the waiter of the session that holds the name, from that
+// session's own file alone: what `aimem names status` shows. Unlike the
+// list, it never lets another session's file, a former holder's for
+// example, speak for the name.
+func holderWaiter(root, holder, name string) waiterLook {
+	ents, err := waitstate.All(root)
+	if err != nil {
+		return waiterLook{word: "unknown"}
+	}
+	l, _ := holderLook(root, ents, holder, name)
+	return l
+}
+
 // holderLook reads the holder's own file, found by its session's file
 // name, which a state file keeps whatever it holds: an unreadable file,
 // or one with an armed waiter but no process (written before the waiter

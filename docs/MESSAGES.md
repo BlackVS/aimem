@@ -2170,6 +2170,10 @@ only:
   wrong.
 - `-`: no state file names the name.
 
+The status line shows the waiter of the session that holds the name and no
+other: it says `none on this machine` when that session has none for this
+name, also while a former holder's waiter still runs.
+
 When two sessions' files name the same name, the column shows the file
 of the session that holds the name's claim, else the newest armed one.
 A session that holds two names has one waiter, which waits for the name

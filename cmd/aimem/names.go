@@ -864,7 +864,7 @@ func namesStatus(args []string, env namesEnv) error {
 // printWaiterView writes the local view of a held name: its holder's waiter
 // and the Codex homes.
 func printWaiterView(env namesEnv, name, holder string) {
-	printWaiter(env.out, waiterLooks(env.root, []msgstore.Name{{Name: name, Holder: holder}})[name])
+	printWaiter(env.out, holderWaiter(env.root, holder, name))
 	printCodexStatus(env.out, env.root)
 }
 
