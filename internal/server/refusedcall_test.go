@@ -1,0 +1,265 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+
+	"aimem/internal/msgstore"
+)
+
+const holdsPhrase = ", the name this session holds"
+
+// refusedLine is how b's line begins for tool.
+func refusedLine(tool string) string {
+	return "aimem: a call of `" + tool + "` as local:b was refused at "
+}
+
+// callAs makes b's call of tool as session, and checks its code.
+func callAs(t *testing.T, s *Server, tool, session string, code int) {
+	t.Helper()
+	path, args := "/v1/messages/find", `"status":"unread"`
+	if tool == "send" {
+		path, args = "/v1/messages", `"to":["a"],"subject":"s","text":"t","idempotency_key":"k-`+session+`"`
+	}
+	if w := local(s, "POST", path, fmt.Sprintf(`{"name":"b","session":%q,%s}`, session, args)); w.Code != code {
+		t.Fatalf("%s as %q: %d %s", tool, session, w.Code, w.Body)
+	}
+}
+
+// told is the text b's delivery gives session at point.
+func told(t *testing.T, s *Server, session, point string) msgstore.Delivery {
+	t.Helper()
+	w := deliverAt(s, session, point, "")
+	var d msgstore.Delivery
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &d) != nil {
+		t.Fatalf("deliver: %d %s", w.Code, w.Body)
+	}
+	return d
+}
+
+// Rows A1, A2, A4 and B1 to B6: after a refused send or find the holder's next
+// point that shows a text carries the line, once.
+func TestRefusedCallToldAtTheNextPoint(t *testing.T) {
+	for _, tool := range []string{"send", "find"} {
+		for _, caller := range []string{"older", "a b"} {
+			for _, c := range []struct {
+				point   string
+				waiting bool
+			}{{"start", true}, {"start", false}, {"prompt", true}, {"prompt", false}, {"stop", true}} {
+				t.Run(fmt.Sprint(tool, "/", caller, "/", c.point, "/", c.waiting), func(t *testing.T) {
+					s, _ := wakeWorld(t)
+					callAs(t, s, tool, caller, 403)
+					if c.waiting {
+						ask2b(t, s, "q")
+					}
+					d := told(t, s, "s-b", c.point)
+					at := strings.Index(d.Text, refusedLine(tool))
+					if at < 0 || strings.Contains(d.Text, holdsPhrase) || strings.Contains(d.Text, caller) || strings.Contains(d.Text[at:], "\n") {
+						t.Fatalf("%q", d.Text)
+					}
+					if c.waiting != (at > 0) || c.waiting != strings.Contains(d.Text[:at], "| secret text\n\n") {
+						t.Fatalf("the line is not after the messages: %q", d.Text)
+					}
+					if d.Refuse != (c.point == "stop") {
+						t.Fatalf("refuse %v", d.Refuse)
+					}
+					ask2b(t, s, "later")
+					if d := told(t, s, "s-b", "prompt"); strings.Contains(d.Text, "was refused at") || !strings.Contains(d.Text, holdsPhrase) {
+						t.Fatalf("said twice, or the opening stays changed: %q", d.Text)
+					}
+				})
+			}
+		}
+	}
+}
+
+// Row B6: an end of a turn that nothing refuses says nothing, and the entry
+// waits for the prompt.
+func TestRefusedCallNeverRefusesAStop(t *testing.T) {
+	s, _ := wakeWorld(t)
+	callAs(t, s, "send", "older", 403)
+	if d := told(t, s, "s-b", "stop"); d.Text != "" || d.Refuse {
+		t.Fatalf("%+v", d)
+	}
+	if d := told(t, s, "s-b", "prompt"); !strings.HasPrefix(d.Text, refusedLine("send")) {
+		t.Fatalf("%+v", d)
+	}
+}
+
+// Row B8: past the hook's deadline nothing is said, and the entry stays.
+func TestRefusedCallPastTheDeadline(t *testing.T) {
+	s, _ := wakeWorld(t)
+	callAs(t, s, "send", "older", 403)
+	w := local(s, "POST", "/v1/messages/deliver", `{"name":"b","session":"s-b","point":"prompt","deadline":"2000-01-01T00:00:00Z"}`)
+	if w.Code != 200 || strings.Contains(w.Body.String(), "refused") {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if d := told(t, s, "s-b", "prompt"); d.Text == "" {
+		t.Fatal("the entry went unsaid")
+	}
+}
+
+// Row B9: a session that does not hold the name gets its refusal, and the
+// holder is told after it.
+func TestRefusedCallOnlyToItsHolder(t *testing.T) {
+	s, _ := wakeWorld(t)
+	callAs(t, s, "find", "older", 403)
+	if w := deliverAt(s, "older", "prompt", ""); w.Code != 403 || strings.Contains(w.Body.String(), "was refused at") {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if d := told(t, s, "s-b", "prompt"); d.Text == "" {
+		t.Fatal("the holder was not told")
+	}
+}
+
+// Rows A5, A6 and A8: these refusals make no entry.
+func TestRefusedCallNoEntry(t *testing.T) {
+	for label, call := range map[string]func(*testing.T, *Server, *msgstore.Store){
+		"no session id": func(t *testing.T, s *Server, _ *msgstore.Store) { callAs(t, s, "send", "", 403) },
+		"an empty name": func(t *testing.T, s *Server, _ *msgstore.Store) {
+			local(s, "POST", "/v1/messages/find", `{"name":"","session":"older","status":"unread"}`)
+		},
+		"no such name": func(t *testing.T, s *Server, _ *msgstore.Store) {
+			local(s, "POST", "/v1/messages/find", `{"name":"zz","session":"older","status":"unread"}`)
+		},
+		"an odd field": func(t *testing.T, s *Server, _ *msgstore.Store) {
+			local(s, "POST", "/v1/messages/find", `{"name":"b","session":"older","odd":1}`)
+		},
+		"a wait":     func(t *testing.T, s *Server, _ *msgstore.Store) { waitOnce(s, "older", "") },
+		"a delivery": func(t *testing.T, s *Server, _ *msgstore.Store) { deliverAt(s, "older", "prompt", "") },
+		"nobody's name": func(t *testing.T, s *Server, db *msgstore.Store) {
+			if _, err := db.EndClaim("b", "k-b", "s-b"); err != nil {
+				t.Fatal(err)
+			}
+			callAs(t, s, "send", "older", 403)
+			if _, err := db.Claim("b", "k-b", "s-b", false); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(label, func(t *testing.T) {
+			s, db := wakeWorld(t)
+			call(t, s, db)
+			if d := told(t, s, "s-b", "prompt"); d.Text != "" {
+				t.Fatalf("%q", d.Text)
+			}
+		})
+	}
+}
+
+// Section 5: what ends the entry, and what does not.
+func TestRefusedCallEnds(t *testing.T) {
+	const claim = `{"key":"k-b","session":%q,"take_over":true}`
+	post := func(path, body string) func(*testing.T, *Server) {
+		return func(t *testing.T, s *Server) {
+			t.Helper()
+			if w := local(s, "POST", path, body); w.Code != 200 {
+				t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+			}
+		}
+	}
+	back := post("/v1/names/b/claim", fmt.Sprintf(claim, "s-b"))
+	for _, c := range []struct {
+		label string
+		do    []func(*testing.T, *Server)
+		stays bool
+	}{
+		{"the holder's send", []func(*testing.T, *Server){func(t *testing.T, s *Server) { callAs(t, s, "send", "s-b", 200) }}, false},
+		{"the holder's find", []func(*testing.T, *Server){func(t *testing.T, s *Server) { callAs(t, s, "find", "s-b", 200) }}, false},
+		{"a take-over, and back", []func(*testing.T, *Server){post("/v1/names/b/claim", fmt.Sprintf(claim, "s-c")), back}, false},
+		{"a release", []func(*testing.T, *Server){post("/v1/names/b/release", `{"key":"k-b","session":"s-b"}`), back}, false},
+		{"disabled and enabled", []func(*testing.T, *Server){func(t *testing.T, s *Server) {
+			for _, st := range []string{"disabled", "active"} {
+				if w := local(s, "PUT", "/v1/names/b/state", `{"state":"`+st+`"}`); w.Code != 200 {
+					t.Fatalf("%s: %d %s", st, w.Code, w.Body)
+				}
+			}
+		}, back}, false},
+		{"a reissued key", []func(*testing.T, *Server){func(t *testing.T, s *Server) {
+			if w := local(s, "PUT", "/v1/names/b/key", `{"key_digest":"`+msgstore.Digest("k-b")+`"}`); w.Code != 200 {
+				t.Fatalf("%d %s", w.Code, w.Body)
+			}
+		}, back}, false},
+		{"the same session claims again", []func(*testing.T, *Server){back}, true},
+	} {
+		t.Run(c.label, func(t *testing.T) {
+			s, _ := wakeWorld(t)
+			callAs(t, s, "find", "older", 403)
+			for _, do := range c.do {
+				do(t, s)
+			}
+			if d := told(t, s, "s-b", "start"); (d.Text != "") != c.stays {
+				t.Fatalf("stays %v, but: %q", c.stays, d.Text)
+			}
+		})
+	}
+}
+
+// After a take-over the new holder is told of a call the old one makes
+// (row A3), and nothing of a call refused before it.
+func TestRefusedCallAfterATakeOver(t *testing.T) {
+	s, db := wakeWorld(t)
+	callAs(t, s, "find", "older", 403)
+	// past the route, so that no event ends the entry
+	if _, err := db.Claim("b", "k-b", "s-c", true); err != nil {
+		t.Fatal(err)
+	}
+	if d := told(t, s, "s-c", "start"); d.Text != "" {
+		t.Fatalf("another session's entry: %q", d.Text)
+	}
+	callAs(t, s, "send", "s-b", 403)
+	if d := told(t, s, "s-c", "prompt"); !strings.HasPrefix(d.Text, refusedLine("send")) {
+		t.Fatalf("%q", d.Text)
+	}
+}
+
+// Many refusals are one line, a later refusal is said again (C5, C6), and
+// refusals made while deliveries run lose none: the last one is told.
+func TestRefusedCallsManyAndAtOnce(t *testing.T) {
+	s, _ := wakeWorld(t)
+	for range 2 {
+		for range 20 {
+			callAs(t, s, "send", "older", 403)
+		}
+		if d := told(t, s, "s-b", "prompt"); strings.Count(d.Text, "was refused at") != 1 {
+			t.Fatalf("%q", d.Text)
+		}
+		if d := told(t, s, "s-b", "prompt"); d.Text != "" {
+			t.Fatalf("%q", d.Text)
+		}
+	}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 20 {
+				local(s, "POST", "/v1/messages/find", `{"name":"b","session":"older","status":"unread"}`)
+			}
+		})
+		wg.Go(func() {
+			for range 20 {
+				if w := deliverAt(s, "s-b", "prompt", ""); w.Code != 200 || strings.Count(w.Body.String(), "was refused at") > 1 {
+					t.Errorf("%d %s", w.Code, w.Body)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	told(t, s, "s-b", "prompt")
+	callAs(t, s, "find", "older", 403)
+	if d := told(t, s, "s-b", "prompt"); strings.Count(d.Text, "was refused at") != 1 {
+		t.Fatalf("%q", d.Text)
+	}
+}
+
+// No request carries the line the service keeps room for.
+func TestDeliverTakesNoKeep(t *testing.T) {
+	s, _ := wakeWorld(t)
+	for _, k := range []string{"keep", "Keep"} {
+		if w := local(s, "POST", "/v1/messages/deliver", `{"name":"b","session":"s-b","point":"prompt","`+k+`":"x"}`); w.Code != 400 {
+			t.Fatalf("%s: %d %s", k, w.Code, w.Body)
+		}
+	}
+}

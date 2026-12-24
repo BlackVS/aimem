@@ -82,6 +82,7 @@ type Server struct {
 	hubHeld      hubWaits    // as a session's machine: the open wait of each session for its hub name
 	hubAsks      hubAskBoard // the same machine's asking at the hub
 	turns        turnBoard
+	refused      msgstore.RefusedCalls // send and find of a local name, refused since its holder was last told
 	muxOnce      sync.Once
 	mux          http.Handler // route-table handler for in-process task dispatch
 	ordOnce      sync.Once

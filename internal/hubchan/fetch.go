@@ -95,15 +95,57 @@ func (r *pointRun) give(text string) {
 // hook's separator before the first line, which is one character more than
 // the one between two lines.
 func (r *pointRun) offer(l string) bool {
-	if l == "" || r.quiet || r.used+r.sep()+r.size(l) > msgstore.DeliveryLimit {
-		return false
-	}
-	if !r.ask.Deadline.IsZero() && !time.Now().Before(r.ask.Deadline) {
+	if l == "" || r.quiet || !r.fits(l) {
 		return false
 	}
 	r.used += r.sep() + r.size(l)
 	r.lines = append(r.lines, l)
 	return true
+}
+
+// fits reports whether l fits in what is left and the hook still waits for
+// the answer.
+func (r *pointRun) fits(l string) bool {
+	return r.size(l) <= r.room() && (r.ask.Deadline.IsZero() || time.Now().Before(r.ask.Deadline))
+}
+
+// tellRefused gives the session that holds the name the line of its last
+// refused call, under the name's lock. The entry of a name that changed
+// hands, or that nobody holds now, ends; while the claim file cannot say so
+// the entry stays and nothing is said. The line comes after a delivery that
+// is already made: where it does not fit it waits for a later point, since
+// room kept beforehand would ask the hub for a limit, which an older hub
+// refuses, and hold the messages back. At the end of a turn it goes only
+// with a text that refuses the end anyway.
+func (c *Channel) tellRefused(t *target, r *pointRun) {
+	call, ok := c.refused.Get(t.lockID)
+	if !ok {
+		return
+	}
+	f, err := readClaim(t.claim)
+	switch {
+	case err != nil:
+		return
+	case f == nil || f.Session != call.Holder || f.State == stateLost || f.State == stateEnding:
+		c.refused.Drop(t.lockID)
+		return
+	case f.Session != r.ask.Session || f.State != stateHeld:
+		return
+	}
+	for i, text := range r.texts {
+		r.texts[i] = msgstore.WithoutHolds(text)
+		r.used -= r.size(text) - r.size(r.texts[i])
+	}
+	line := call.Line(t.addr())
+	if r.ask.Point == PointStop {
+		if len(r.texts) == 0 || !r.fits(line) {
+			return
+		}
+		r.give(line)
+	} else if !r.offer(line) {
+		return
+	}
+	c.refused.Said(t.lockID, call)
 }
 
 // say gives the line of code once per session: it is marked as said only

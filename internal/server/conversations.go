@@ -341,9 +341,11 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	m, err := db.Send(name, session, req)
 	if err != nil {
+		s.refused.Note(name, "send", err)
 		s.nameError(w, err)
 		return
 	}
+	s.refused.Drop(name)
 	if !m.Repeated {
 		s.log.Info("message sent", "message", m.Address, "from", m.From, "recipients", len(m.Recipients), "undeliverable", len(m.Undeliverable()))
 	}
@@ -374,6 +376,10 @@ func (s *Server) deliverMessages(w http.ResponseWriter, r *http.Request) {
 	if req.Mark == msgstore.MarkRunning {
 		s.turns.set(name, session, msgstore.MarkRunning)
 	}
+	call, told := s.refused.Get(name)
+	if told = told && call.Holder == session; told {
+		req.Keep = call.Line(msgstore.Address(name))
+	}
 	d, err := db.Deliver(name, session, req)
 	if err != nil {
 		var ref *msgstore.Refusal
@@ -382,6 +388,9 @@ func (s *Server) deliverMessages(w http.ResponseWriter, r *http.Request) {
 		}
 		s.nameError(w, err)
 		return
+	}
+	if told && d.WithRefusedCall(req.Keep, req) {
+		s.refused.Said(name, call)
 	}
 	// A stop that refused the turn's end sets nothing: the turn goes on,
 	// and the end of its continuation reaches the service only as the
@@ -405,9 +414,11 @@ func (s *Server) findMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	th, err := db.Find(name, session, req)
 	if err != nil {
+		s.refused.Note(name, "find", err)
 		s.nameError(w, err)
 		return
 	}
+	s.refused.Drop(name)
 	if th.Messages == nil {
 		th.Messages = []msgstore.Message{}
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"unicode/utf8"
@@ -98,6 +99,13 @@ func (c *Channel) toolCall(checkout, session, path string, send bool, req any, o
 	} else if err != nil {
 		return err
 	}
+	tool := "find"
+	switch {
+	case send:
+		tool = "send"
+	case path == directoryPath:
+		tool = "" // the list of names: its refusal is not told, as on the local channel
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), ToolBound)
 	defer cancel()
 	// The lock is held only to read the claim: the hub call itself would
@@ -109,6 +117,9 @@ func (c *Channel) toolCall(checkout, session, path string, send bool, req any, o
 	f, rerr := readClaim(t.claim)
 	unlock()
 	if why := holds(t, f, rerr, session, startsLater(f, rerr)); why != nil {
+		if tool != "" {
+			c.refused.Note(t.lockID, tool, why)
+		}
 		return why
 	}
 	body := map[string]json.RawMessage{}
@@ -139,6 +150,9 @@ func (c *Channel) toolCall(checkout, session, path string, send bool, req any, o
 	if json.Unmarshal(a.body, out) != nil {
 		return refusal("hub_unavailable", "the hub's answer could not be read; try again")
 	}
+	if tool != "" {
+		c.refused.Drop(t.lockID)
+	}
 	return nil
 }
 
@@ -150,7 +164,8 @@ func holds(t *target, f *claimFile, rerr error, session string, later bool) erro
 	case later:
 		return refusal("not_holder", "this session holds no claim of %s; its next prompt claims it", t.addr())
 	case rerr == nil && f != nil && f.Session != session && (f.State == stateHeld || f.State == stateWanted) && t.b.Client == msgstore.ClaudeCode:
-		return refusal("held", "this session does not act as %s: %s.\n%s", t.addr(), msgstore.OtherSession(session, f.Session), msgstore.ReconnectStep)
+		return &msgstore.Refusal{Kind: "held", Holder: f.Session, Reason: fmt.Sprintf("this session does not act as %s: %s.\n%s",
+			t.addr(), msgstore.OtherSession(session, f.Session), msgstore.ReconnectStep)}
 	case rerr == nil && f != nil && f.Session != session && (f.State == stateHeld || f.State == stateWanted):
 		return refusal("held", "%s", toolReason("held", t.addr()))
 	case rerr != nil, f == nil, f.Session != session, f.State == stateEnding:

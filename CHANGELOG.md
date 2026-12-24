@@ -26,6 +26,15 @@ currently 29); a binary refuses a database newer than it understands.
   `aimem wire . -p ID` pins the one you want (docs/USER-MANUAL.md, "a project
   id made from the path"). A pinned project and a repository with a commit or
   a remote keep their id, as does every project on Linux and macOS.
+- **A Claude Code session is told when its `send` and `find` do not work.**
+  Messages could arrive under "the name this session holds" while the
+  session's own `send` was refused, because its MCP server still had an
+  older session id. After such a refusal the next delivery says so once,
+  with the time and the cure (/mcp, aimem, Reconnect), and its opening no
+  longer says that the session holds the name. The line also comes when
+  another session in the checkout made the call, and says what to do then:
+  nothing. It needs the local service of this release, restarted after the
+  upgrade (docs/MESSAGES.md, "After a refused `send` or `find`").
 
 ## [0.32.0] — 2026-12-24
 
