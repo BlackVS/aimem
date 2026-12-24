@@ -128,19 +128,19 @@ into memories.
   spelling of the path gives the same id: either letter case, a short name
   such as `LONGPR~1`, forward slashes, the `\\?\` prefix. A path through a
   junction, a substituted drive or a share has an id of its own, as a path
-  through a symbolic link has on Linux. aimem 0.31.0 and earlier took the
-  path as it was typed, so `cd E:\ai\proj` and `cd E:\AI\proj` were two
-  projects. What was saved under the other id stays there: aimem moves,
-  merges and deletes nothing, on this machine or on a hub. Where this
-  machine's store holds such a project, `aimem project-id` and the start of
-  a Claude Code or Codex session name it; in OpenCode only
-  `aimem project-id` does. `aimem recall -p ID -q TEXT`
-  searches it. To choose, pin one of the ids: `aimem wire . -p ID`
-  writes it into `.aimem.json`. It also wires the directory: it adds what
-  is missing of the hooks and the handoff file. Pinning the id you keep
-  ends the notice. aimem does not
-  recognise every earlier spelling: a short name or a name in upper case is
-  found only when the path is typed that way again.
+  through a symbolic link has on Linux. aimem 0.31.0 and earlier took
+  the path as it was typed, so `cd E:\ai\proj` and `cd E:\AI\proj` were
+  two projects. What was saved under the other id stays there: aimem
+  moves, merges and deletes nothing, on this machine or on a hub. Where
+  this machine's store holds such a project, `aimem project-id` and the
+  start of a Claude Code or Codex session name it; in OpenCode only
+  `aimem project-id` does. `aimem recall -p ID -q TEXT` searches it. To
+  choose, pin one of the ids: `aimem wire . -p ID`, run in the directory
+  that the line names, writes it into `.aimem.json`. It also wires the
+  directory: it adds what is missing of the hooks and the handoff file.
+  Pinning the id you keep ends the notice. aimem does not recognise
+  every earlier spelling: a short name or a name in upper case is found
+  only when the path is typed that way again.
 
 ## The handoff file (`docs/SESSION-STATE.md`)
 

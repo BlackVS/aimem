@@ -71,8 +71,10 @@ const spelledNames = 12
 // OtherSpellings picks from ids those that an earlier release made from
 // another spelling of dir's path on Windows, where it took the path as
 // typed: the spelling dir has now, and every mix of names in their own and
-// in lower case, with the drive letter in either case. It returns none for
-// a directory whose id is not made from its path, a pinned one included.
+// in lower case, with the drive letter in either case. Such a path counts
+// only when the disk spells it as dir's: Windows can hold a second
+// directory that differs only in case. It returns none for a directory
+// whose id is not made from its path, a pinned one included.
 func OtherSpellings(dir string, ids []string) []string {
 	dir = ProjectDir(dir)
 	typed, err := filepath.Abs(dir)
@@ -84,7 +86,12 @@ func OtherSpellings(dir string, ids []string) []string {
 		return nil
 	}
 	own := pathID(path)
-	out := matchSpellings(path, own, pathID(typed), ids)
+	var out []string
+	for _, m := range matchSpellings(path, typed, ids) {
+		if disk, _ := spelled(m.path); disk == path {
+			out = append(out, m.id)
+		}
+	}
 	if len(out) == 0 {
 		return nil // before git is asked: most sessions end here
 	}
@@ -94,13 +101,20 @@ func OtherSpellings(dir string, ids []string) []string {
 	return out
 }
 
-func matchSpellings(path, own, earlier string, ids []string) []string {
-	var out, rest []string
+// spelling is a spelling of a path and the id it gives.
+type spelling struct{ id, path string }
+
+// matchSpellings finds which of ids are made from a spelling of path other
+// than path itself: typed, or one of the mixes that OtherSpellings names.
+func matchSpellings(path, typed string, ids []string) []spelling {
+	own, earlier := pathID(path), pathID(typed)
+	var out []spelling
+	var rest []string
 	for _, id := range ids {
 		switch {
 		case id == own:
 		case id == earlier:
-			out = append(out, id)
+			out = append(out, spelling{id, typed})
 		case len(id) == len(own) && strings.EqualFold(id[:len(id)-12], own[:len(own)-12]): // the same name before the hash
 			rest = append(rest, id)
 		}
@@ -110,7 +124,7 @@ func matchSpellings(path, own, earlier string, ids []string) []string {
 	}
 	names := strings.Split(path[3:], `\`)
 	n := min(len(names), spelledNames)
-	made := map[string]bool{}
+	made := map[string]string{}
 	for mix := range 1 << n {
 		try := slices.Clone(names)
 		for i := range n {
@@ -120,12 +134,13 @@ func matchSpellings(path, own, earlier string, ids []string) []string {
 			}
 		}
 		tail := path[1:3] + strings.Join(try, `\`)
-		made[pathID(path[:1]+tail)] = true
-		made[pathID(strings.ToLower(path[:1])+tail)] = true
+		for _, p := range []string{path[:1] + tail, strings.ToLower(path[:1]) + tail} {
+			made[pathID(p)] = p
+		}
 	}
 	for _, id := range rest {
-		if made[id] {
-			out = append(out, id)
+		if p := made[id]; p != "" {
+			out = append(out, spelling{id, p})
 		}
 	}
 	return out

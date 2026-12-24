@@ -108,7 +108,8 @@ func TestJunctionKeepsItsID(t *testing.T) {
 	}
 }
 
-// Two directories that differ only in case are two projects.
+// Two directories that differ only in case are two projects, and neither
+// is told of the other's data, also when both have a store.
 func TestTwoDirectoriesThatDifferInCase(t *testing.T) {
 	top := tempDir(t)
 	if out, err := exec.Command("fsutil", "file", "setCaseSensitiveInfo", top, "enable").CombinedOutput(); err != nil {
@@ -118,9 +119,20 @@ func TestTwoDirectoriesThatDifferInCase(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(top, "proj"), 0o700); err != nil {
 		t.Skipf("no case-sensitive directory here: %v", err)
 	}
-	for _, dir := range []string{upper, filepath.Join(top, "proj")} {
+	lower := filepath.Join(top, "proj")
+	for _, dir := range []string{upper, lower} {
 		if got := idOf(t, dir); got != asTyped(dir) {
 			t.Errorf("%s: %s, want %s", dir, got, asTyped(dir))
+		}
+		for _, ids := range [][]string{{asTyped(upper)}, {asTyped(lower)}, {asTyped(upper), asTyped(lower)}} {
+			if got := OtherSpellings(dir, ids); got != nil {
+				t.Errorf("%s: %v is named", dir, got)
+			}
+		}
+		// Only the names above are free to be spelled in another way.
+		above := filepath.Join(strings.ToLower(top), filepath.Base(dir))
+		if got := OtherSpellings(dir, []string{asTyped(upper), asTyped(lower), asTyped(above)}); !slices.Equal(got, []string{asTyped(above)}) {
+			t.Errorf("%s: %v, want %s", dir, got, asTyped(above))
 		}
 	}
 }
@@ -150,6 +162,14 @@ func TestSpellingWindowsDoesNotTell(t *testing.T) {
 		if got, _ := spelled(c.in); got != c.want {
 			t.Errorf("%s: %s, want %s", c.name, got, c.want)
 		}
+	}
+
+	// Below such a directory another spelling may be another directory: only
+	// the one that is typed now is named.
+	proj := filepath.Join(closed, "Proj")
+	ids := []string{asTyped(filepath.Join(closed, "proj")), asTyped(lowerDrive(proj))}
+	if got := OtherSpellings(proj, ids); !slices.Equal(got, ids[1:]) {
+		t.Errorf("below a directory that may not be listed: %v, want %v", got, ids[1:])
 	}
 }
 
@@ -198,8 +218,7 @@ func TestOtherSpellings(t *testing.T) {
 	check("a repository with a commit", other)
 }
 
-// The search at its edges. The directories do not exist, so every name
-// stays as it is written here.
+// The search at its edges, before the disk is asked about what it found.
 func TestOtherSpellingsEdges(t *testing.T) {
 	const twelve = `Q:\Aa\Bb\Cc\Dd\Ee\Ff\Gg\Hh\Ii\Jj\Kk\Proj`
 	root := func(path string) string { return pathID(path) } // no last name: the id begins with "project"
@@ -218,7 +237,12 @@ func TestOtherSpellingsEdges(t *testing.T) {
 		{"the first of thirteen, typed", `Q:\xx` + twelve[2:], []string{asTyped(`q:\xx` + twelve[2:])}, []string{asTyped(`q:\xx` + twelve[2:])}},
 		{"an empty store", twelve, nil, nil},
 	} {
-		if got := OtherSpellings(c.dir, c.ids); !slices.Equal(got, c.want) {
+		path, _ := spelled(c.dir)
+		var got []string
+		for _, m := range matchSpellings(path, c.dir, c.ids) {
+			got = append(got, m.id)
+		}
+		if !slices.Equal(got, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}
