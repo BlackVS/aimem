@@ -472,7 +472,12 @@ accepts) is refused as a session that does not hold the name.
 it does not, why: no session id, another session's claim, a disabled name,
 a revoked key, or no claim yet. Without `--session` it reads the id the
 name's client gives its processes. It exits non-zero when the session does
-not hold the name.
+not hold the name. Codex and OpenCode give their processes no session id,
+so for their names it needs `--session` to say that a session holds one.
+
+While any session holds the name, the command prints the holder's `waiter:`
+line and the `Codex waiter` lines ("Seeing the waiters" below), also in a
+plain terminal, and only then why this session does not hold the name.
 
 ## Conversations
 

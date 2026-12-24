@@ -73,10 +73,10 @@ func codexCommands(t *testing.T, path string) map[string][]string {
 	return out
 }
 
-// install.ps1's Codex hooks: the delivery's entries, and at a session's
-// end the waiter's entry too, which removes the turn state the delivery
-// writes; no waiter entry at Stop. A second install changes nothing, and
-// the uninstall, run twice, leaves only the person's own entry.
+// install.ps1's Codex hooks: the delivery's entries, and the waiter's, an
+// async one at Stop that arms it and one at a session's end that removes
+// the turn state the delivery writes. A second install changes nothing, and
+// the uninstall, run twice, leaves only the person's own entries.
 func TestPowerShellCodexHooks(t *testing.T) {
 	ps := powerShell(t)
 	script := read(t, "install.ps1")

@@ -845,16 +845,27 @@ func namesStatus(args []string, env namesEnv) error {
 		return err
 	}
 	if !h.Holds {
+		// A person who reads the list in a plain terminal is sent here for
+		// the reason, so the holder's view comes before the refusal.
+		var n msgstore.Name
+		if namesDo(env, http.MethodGet, namePath(id.Name, ""), nil, &n) == nil && n.Holder != "" {
+			printWaiterView(env, id.Name, n.Holder)
+		}
 		return withBoundAbove(env, id.BoundAt, fmt.Errorf("this session does not hold %s: %s", h.Address, h.Reason))
 	}
 	fmt.Fprintf(env.out, "this session (%s) holds %s\n", sid, h.Address)
-	// The local view needs only the name and its holder, both known here.
-	printWaiter(env.out, waiterLooks(env.root, []msgstore.Name{{Name: id.Name, Holder: sid}})[id.Name])
-	printCodexStatus(env.out, env.root)
+	printWaiterView(env, id.Name, sid)
 	if line := boundAbove(env, id.BoundAt); line != "" {
 		fmt.Fprintln(env.out, line)
 	}
 	return nil
+}
+
+// printWaiterView writes the local view of a held name: its holder's waiter
+// and the Codex homes.
+func printWaiterView(env namesEnv, name, holder string) {
+	printWaiter(env.out, waiterLooks(env.root, []msgstore.Name{{Name: name, Holder: holder}})[name])
+	printCodexStatus(env.out, env.root)
 }
 
 // boundAbove is the line that names the directory a binding was found in,

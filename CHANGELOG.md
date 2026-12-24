@@ -67,6 +67,9 @@ currently 29); a binary refuses a database newer than it understands.
 - **On Windows, `aimem names list` says why a Codex session has no waiter**:
   the session is not on Codex's shared app server, Codex reports an error for
   it, or Codex's control socket cannot be used.
+- **`aimem names status NAME` shows the waiter of the session that holds the
+  name from any terminal**, and what Codex's control socket answered. It
+  still ends with an error when your own session does not hold the name.
 
 ## [0.31.0] — 2026-12-23
 
