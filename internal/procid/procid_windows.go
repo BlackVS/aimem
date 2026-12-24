@@ -3,7 +3,6 @@ package procid
 import (
 	"errors"
 	"strconv"
-	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -15,7 +14,10 @@ const stillActive = 259
 // lookup opens the process. Windows answers an id with no process by
 // ERROR_INVALID_PARAMETER; a process that exited while a handle to it is
 // open still opens, so its exit code is read too. The start time is the
-// creation time.
+// creation time. The program's name is the one it was started with, as on
+// Linux and macOS: the image's path (QueryFullProcessImageName) follows a
+// rename of the file, and Claude Code's update renames the file of a
+// running client.
 func lookup(pid int64) (info, State) {
 	if pid > 0xFFFFFFFF {
 		return info{}, Unknown
@@ -39,31 +41,27 @@ func lookup(pid int64) (info, State) {
 	if windows.GetProcessTimes(h, &c, &x, &k, &u) != nil {
 		return info{}, Unknown
 	}
-	buf := make([]uint16, windows.MAX_LONG_PATH)
-	n := uint32(len(buf))
-	if windows.QueryFullProcessImageName(h, 0, &buf[0], &n) != nil {
-		return info{}, Unknown
-	}
-	exe := windows.UTF16ToString(buf[:n])
-	ppid, ok := parentOf(uint32(pid))
+	ppid, exe, ok := snapshotEntry(uint32(pid))
 	if !ok {
 		return info{}, Unknown
 	}
-	return info{Process: Process{PID: pid, Start: strconv.FormatInt(c.Nanoseconds(), 10), Exe: exe[strings.LastIndexByte(exe, '\\')+1:]}, ppid: int64(ppid)}, Alive
+	return info{Process: Process{PID: pid, Start: strconv.FormatInt(c.Nanoseconds(), 10), Exe: exe}, ppid: int64(ppid)}, Alive
 }
 
-func parentOf(pid uint32) (uint32, bool) {
+// snapshotEntry gives the parent and the program's name of a process from
+// the system's snapshot.
+func snapshotEntry(pid uint32) (ppid uint32, exe string, ok bool) {
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
-		return 0, false
+		return 0, "", false
 	}
 	defer windows.CloseHandle(snap)
 	var pe windows.ProcessEntry32
 	pe.Size = uint32(unsafe.Sizeof(pe))
 	for err = windows.Process32First(snap, &pe); err == nil; err = windows.Process32Next(snap, &pe) {
 		if pe.ProcessID == pid {
-			return pe.ParentProcessID, true
+			return pe.ParentProcessID, windows.UTF16ToString(pe.ExeFile[:]), true
 		}
 	}
-	return 0, false
+	return 0, "", false
 }

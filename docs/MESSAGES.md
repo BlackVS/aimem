@@ -272,7 +272,8 @@ clients.
 - **A holder whose client is gone.** The start hook gives the service
   its client's process: the nearest process above the hook that is not
   a shell, and only when it runs Claude Code's program (`claude`, or
-  `node` for an install that runs it as a script). The service reads that
+  `node` for an install that runs it as a script), read as the program's
+  name when the process started. The service reads that
   process's start time itself and records both. When a later claim finds
   the name held, and the holder's recorded process no longer runs, or
   its process id now belongs to a process with another start time, the
@@ -350,6 +351,23 @@ stays refused to them. The service still checks the call's session against
 the claim, so a call is refused when the name changes hands in between. A
 hub name follows the same rule, with the claim this machine recorded for
 it.
+
+**When Claude Code updates itself, a running session needs nothing.** On
+Windows the update renames the file of a running client (`claude.exe`
+becomes `claude.exe.old.` and two numbers). aimem reads the name that the
+program was started with, so it goes on finding the client. aimem 0.31.0 and
+earlier read the file's name of the moment: at the next session start after
+the update, a compaction included, they recorded no client process, and a
+session that had changed in its client was refused `send` and `find` until a
+person reconnected the MCP server.
+
+**When aimem is upgraded, the MCP server of a running session stays the
+old program** until the person reconnects it or restarts the client. The
+session goes on sending with a server of aimem 0.29.0 or later. A session
+that was refused for the reason above sends again after its next session
+start. Two old servers need the reconnect once the client changes its
+session: one of aimem 0.28.0 or earlier, and on Windows one of 0.29.0 to
+0.31.0 that started after the client's file was renamed.
 
 A refused call names both ids, and says what to do:
 

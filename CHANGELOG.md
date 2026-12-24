@@ -71,6 +71,19 @@ currently 29); a binary refuses a database newer than it understands.
   name from any terminal**, and what Codex's control socket answered. It
   still ends with an error when your own session does not hold the name.
 
+### Fixed
+
+- **A Claude Code session on Windows keeps `send` and `find` after Claude
+  Code updates itself.** The update renames the file of the running client,
+  and aimem no longer recognised the client by its program's name. The next
+  session start, a compaction included, then recorded no client process,
+  and a session that had changed in its client (`/resume`, `/clear`,
+  `/branch`) was refused `send` and `find`, for local and hub names, until a
+  person reconnected the MCP server. aimem now reads the name that the
+  program was started with. A session already refused sends again after its
+  next session start; `docs/MESSAGES.md` names the two old MCP servers that
+  still need the reconnect.
+
 ## [0.31.0] — 2026-12-23
 
 A message through a hub can wake the idle Claude Code or Codex session it is

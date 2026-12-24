@@ -6,15 +6,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httputil"
-	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
 	"aimem/internal/msgstore"
 	"aimem/internal/procid"
+	"aimem/internal/procid/procidtest"
 	"aimem/internal/teamsession"
 )
 
@@ -23,59 +21,12 @@ import (
 // made as the session that holds the name in the server's own client
 // process, and as nobody else's. The service looks at real processes here.
 
-const claudeHelper = "AIMEM_MCP_TEST_CLAUDE"
-
-// claudeProcess is a running process whose program is called program: a
-// copy of this test binary that waits for its input to end. stop ends it.
+// claudeProcess is a running process whose program is called program. stop
+// ends it.
 func claudeProcess(t *testing.T, program string) (p procid.Process, stop func()) {
 	t.Helper()
-	switch runtime.GOOS {
-	case "linux", "darwin", "windows":
-	default:
-		t.Skip("no process lookup on " + runtime.GOOS)
-	}
-	if runtime.GOOS == "windows" {
-		program += ".exe"
-	}
-	exe := filepath.Join(t.TempDir(), program)
-	src, err := os.Open(os.Args[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer src.Close()
-	dst, err := os.OpenFile(exe, os.O_CREATE|os.O_WRONLY, 0o700)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := io.Copy(dst, src); err != nil {
-		t.Fatal(err)
-	}
-	if err := dst.Close(); err != nil {
-		t.Fatal(err)
-	}
-	c := exec.Command(exe)
-	c.Env = append(os.Environ(), claudeHelper+"=1")
-	in, err := c.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := c.Start(); err != nil {
-		t.Fatal(err)
-	}
-	stopped := false
-	stop = func() {
-		if !stopped {
-			stopped = true
-			in.Close()
-			c.Wait()
-		}
-	}
-	t.Cleanup(stop)
-	p, st := procid.Lookup(int64(c.Process.Pid))
-	if st != procid.Alive {
-		t.Fatalf("the process reads as %v", st)
-	}
-	return p, stop
+	c := procidtest.Start(t, program)
+	return c.Process, c.Stop
 }
 
 // start is the session-start hook's claim of name in the client process p;
