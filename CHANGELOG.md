@@ -13,6 +13,15 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+## [0.32.0] — 2026-12-24
+
+On Windows, a message can wake an idle Codex terminal session, once a person
+turns that on for the name, and a Claude Code session keeps `send` and
+`find` after Claude Code updates itself. The Windows installer counts a
+state backup as made only when it holds the state root's files. No store
+moves to a new schema: the project stores stay at 29, the access store at 14
+and the messages stores at 14.
+
 ### Data integrity
 
 - **On Windows, a state backup counts as made only when it holds the state
@@ -83,6 +92,36 @@ currently 29); a binary refuses a database newer than it understands.
   program was started with. A session already refused sends again after its
   next session start; `docs/MESSAGES.md` names the two old MCP servers that
   still need the reconnect.
+
+### Upgrade notes
+
+- **Codex on Windows: review the new hook, then turn waking on for a name.**
+  The client upgrade adds one `Stop` entry, `aimem waiter`, to
+  `~/.codex/hooks.json`. Codex does not run it until you have reviewed it:
+  start Codex and trust the new hook. The entries that you trusted before
+  stay trusted. Waking stays off for every name until you run
+  `aimem names wake on NAME`, or `aimem names wake on hub:NAME` for a hub
+  name.
+- **Only a terminal session on Codex's shared app server is woken.** In the
+  desktop app, in `codex exec` and in a session started with `--no-daemon`,
+  a message is delivered at the session's next turn, as before.
+- **Each waiter that is armed on Windows takes about 106 MB of memory**, one
+  for each idle Codex session, and more for a short time after quick turns.
+- **A running Claude Code session keeps its old MCP server until you
+  reconnect it (`/mcp`, aimem, Reconnect) or restart the client.** The
+  session goes on sending with a server of aimem 0.29.0 or later, and one
+  that was refused `send` after Claude Code's own update sends again after
+  its next session start. Two old servers need the reconnect once the client
+  changes its session (`/resume`, `/clear`, `/branch`): one of aimem 0.28.0
+  or earlier, and on Windows one of 0.29.0 to 0.31.0 that started after
+  Claude Code had updated itself under the running client.
+- **On Windows the upgrade can now stop where an earlier one went on.** It
+  stops before it changes anything when it cannot make a whole copy of the
+  state root, and says why and what to do (docs/ADMIN-MANUAL.md).
+- **Upgrade the hub and the machines in any order.** Nothing in the messages
+  between them changed.
+- **The way back needs no state copy.** No store moves, so the 0.31.0
+  one-liner or binary works on the same state root.
 
 ## [0.31.0] — 2026-12-23
 
@@ -163,25 +202,6 @@ at 14.
   lost. What the service wrote after the upgrade is then lost: the messages,
   the waking settings and record of hub names, and also the changes to the
   other stores in the state root.
-- **On Windows, check a state root outside your user profile before the
-  upgrade.** Where the user may modify files but has no full control, the
-  installer can report a state backup that holds no files. This was seen by
-  running the installer's own copy step on a second drive; a whole upgrade
-  in such a place was not run. `aimem state-root` prints the place. If it is
-  outside your profile, stop the service, make a copy by hand, and compare
-  the number of files:
-
-  ```powershell
-  robocopy $src $dst /E /COPY:DAT /DCOPY:DAT /XF aimem.sock
-  (Get-ChildItem -Recurse -File -Force $src | Where-Object Name -ne 'aimem.sock').Count
-  (Get-ChildItem -Recurse -File -Force $dst).Count
-  ```
-
-  `$src` is the state root and `$dst` a new directory in your profile. This
-  was run on a scratch state root on such a drive: every file was copied,
-  and the service opened the copy. The copy does not keep the owner-only
-  permissions, so a service that ran on it refused the names' keys and the
-  hub name's binding, and said so.
 - **A 0.30.0 binary on a moved store starts, but its messages do not
   work.** Every call that reaches the store answers "the messages store is
   unavailable" on a machine, or "the hub names store is unavailable" on a
