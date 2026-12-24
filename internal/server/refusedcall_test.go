@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -185,6 +186,16 @@ func TestRefusedCallEnds(t *testing.T) {
 				t.Fatalf("%d %s", w.Code, w.Body)
 			}
 		}, back}, false},
+		{"a revoked key", []func(*testing.T, *Server){func(t *testing.T, s *Server) {
+			if w := local(s, "DELETE", "/v1/names/b/key", ""); w.Code != 200 {
+				t.Fatalf("%d %s", w.Code, w.Body)
+			}
+			// the new key past its route, which would end the entry too
+			db, _ := s.messages(httptest.NewRecorder())
+			if _, err := db.SetKey("b", msgstore.Digest("k-b")); err != nil {
+				t.Fatal(err)
+			}
+		}, back}, false},
 		{"the same session claims again", []func(*testing.T, *Server){back}, true},
 	} {
 		t.Run(c.label, func(t *testing.T) {
@@ -311,6 +322,28 @@ func TestRefusedCallOfTheNewHolderStays(t *testing.T) {
 				t.Fatalf("the new holder was not told: %q", d.Text)
 			}
 		})
+	}
+}
+
+// The same for a former holder's find that succeeds late. Its handler logs
+// nothing to run the take-over at, so the store alone is set back to the
+// former holder, past the route: the find then ends as a late one does, as
+// a success of s-b with the entry already naming s-c.
+func TestRefusedCallLateLocalFind(t *testing.T) {
+	s, db := wakeWorld(t)
+	claim := func(session string) {
+		t.Helper()
+		if _, err := db.Claim("b", "k-b", session, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claim("s-c")
+	callAs(t, s, "find", "older", 403)
+	claim("s-b")
+	callAs(t, s, "find", "s-b", 200)
+	claim("s-c")
+	if d := told(t, s, "s-c", "prompt"); !strings.HasPrefix(d.Text, refusedLine("find")) {
+		t.Fatalf("the new holder was not told: %q", d.Text)
 	}
 }
 
