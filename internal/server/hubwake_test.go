@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"aimem/internal/msgstore"
@@ -70,6 +71,17 @@ func (w *hubWakeWorld) asked(t *testing.T) *heldAsk {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the hub was not asked")
 		return nil
+	}
+}
+
+// givenUp waits until the service gives the request up. Its limit is a
+// synctest bubble's time, which passes only while nothing can run.
+func (a *heldAsk) givenUp(t *testing.T, why string) {
+	t.Helper()
+	select {
+	case <-a.ctx.Done():
+	case <-time.After(20 * time.Second):
+		t.Fatalf("%s, and the open request goes on", why)
 	}
 }
 
@@ -195,8 +207,11 @@ func TestHubWakeBesideALocalName(t *testing.T) {
 
 // TestHubWakeAsksOnlyWhenIdleAndOn: the hub is asked only while waking is on
 // and no turn runs, and a request open when that ends is given up.
-func TestHubWakeAsksOnlyWhenIdleAndOn(t *testing.T) {
+func TestHubWakeAsksOnlyWhenIdleAndOn(t *testing.T) { synctest.Test(t, hubWakeAsksOnlyWhenIdleAndOn) }
+
+func hubWakeAsksOnlyWhenIdleAndOn(t *testing.T) {
 	w := newHubWakeWorld(t)
+	t.Cleanup(w.s.waits.stop)
 	w.db.SetHubWake(fakeBase, "w1", false, "op")
 	open := w.wait("s", "", "idle", 60)
 	parked(t, w.s, 1)
@@ -209,7 +224,7 @@ func TestHubWakeAsksOnlyWhenIdleAndOn(t *testing.T) {
 	a := w.asked(t)
 	// A prompt begins a turn: the open request ends.
 	hubPoint(t, w.s, "prompt")
-	<-a.ctx.Done()
+	a.givenUp(t, "a turn began")
 	parked(t, w.s, 1)
 	w.notAsked(t)
 	if v := w.asking(t); v.State != hubAskInTurn {
@@ -222,7 +237,7 @@ func TestHubWakeAsksOnlyWhenIdleAndOn(t *testing.T) {
 	if r := local(w.s, "POST", "/v1/hub-channel/wake/off", `{"hub_base":"`+fakeBase+`","name":"w1"}`); r.Code != 200 {
 		t.Fatalf("off: %d %s", r.Code, r.Body)
 	}
-	<-a.ctx.Done()
+	a.givenUp(t, "waking was turned off")
 	w.s.waits.stop()
 	want(t, "the service stops", open, noneWoke)
 }
@@ -436,16 +451,19 @@ func TestHubWakeSettingRoutes(t *testing.T) {
 
 // TestHubWakeWaitsForARunningPoint: while a delivery point of the name
 // runs, the hub is not asked, also when the session reads idle.
-func TestHubWakeWaitsForARunningPoint(t *testing.T) {
+func TestHubWakeWaitsForARunningPoint(t *testing.T) { synctest.Test(t, hubWakeWaitsForARunningPoint) }
+
+func hubWakeWaitsForARunningPoint(t *testing.T) {
 	w := newHubWakeWorld(t)
+	t.Cleanup(w.s.waits.stop)
 	open := w.wait("s", "", "idle", 60)
 	a := w.asked(t)
 	// The least time between two requests is over, so only the point holds
 	// the next one back.
 	w.s.hubAsks.with(hubKey(fakeBase, "w1"), "s", func(a *hubAsk, _ hubPointCount) { a.started = time.Time{} })
 	w.hub.during = func() {
-		<-a.ctx.Done()
-		parked(t, w.s, 1)
+		a.givenUp(t, "a point began")
+		synctest.Wait() // the wait has decided whether to ask again
 		w.notAsked(t)
 	}
 	hubPoint(t, w.s, "start")
@@ -561,52 +579,52 @@ func TestHubWakeStoreFails(t *testing.T) {
 }
 
 // TestHubWaitOfOneSecond: the least wait asks the hub, so a message that
-// waits already wakes, and its request ends with the wait. A wait the hub
-// has answered does not ask again for what is left of a second.
-func TestHubWaitOfOneSecond(t *testing.T) {
-	w := newHubWakeWorld(t)
-	// A slow machine may use up a wait before its request starts, so each
-	// case opens waits until one is asked for.
-	ask := func(seconds int) (<-chan string, *heldAsk) {
-		t.Helper()
-		for range 20 {
-			open := w.wait("s", "", "idle", seconds)
-			select {
-			case a := <-w.asks:
-				return open, a
-			case <-open:
-			}
-		}
-		t.Fatalf("20 waits of %d seconds never asked the hub", seconds)
-		return nil, nil
-	}
-	for try := 0; ; try++ {
-		open, a := ask(1)
-		if a.Seconds != 1 {
-			t.Fatalf("asked for %d seconds", a.Seconds)
-		}
-		a.answer <- waiting('a', "hub:c1#1")
-		if got := <-open; got == hubWoke {
-			break
-		} else if try == 20 {
-			t.Fatalf("a waiting message: %s", got)
-		}
-	}
+// waits already wakes. With less than a second left, a request ends with its
+// wait, and a wait the hub has answered does not ask again. The time stands
+// still while the service runs (synctest), so the time left is the one set
+// here on any machine.
+func TestHubWaitOfOneSecond(t *testing.T) { synctest.Test(t, hubWaitOfOneSecond) }
 
-	open, b := ask(1)
-	want(t, "nothing waits", open, noneWoke)
-	select {
-	case <-b.ctx.Done():
-	case <-time.After(20 * time.Second):
+func hubWaitOfOneSecond(t *testing.T) {
+	w := newHubWakeWorld(t)
+	t.Cleanup(w.s.waits.stop)
+	open := w.wait("s", "", "idle", 1)
+	a := w.asked(t)
+	if a.Seconds != 1 {
+		t.Fatalf("asked for %d seconds", a.Seconds)
+	}
+	a.answer <- waiting('a', "hub:c1#1")
+	want(t, "a waiting message", open, hubWoke)
+
+	// waitFor is a wait with left to go, begun when a request may start.
+	waitFor := func(left time.Duration) <-chan string {
+		time.Sleep(hubAskGap)
+		w.s.turns.set(hubKey(fakeBase, "w1"), "s", msgstore.MarkIdle)
+		done, end := make(chan string, 1), time.Now().Add(left)
+		go func() {
+			woke, err := w.s.waitHub(t.Context(), w.db, msgstore.HubWaitAsk{Checkout: "/c", Session: "s", Base: fakeBase, Name: "w1"}, end)
+			done <- fmt.Sprintf("woke %v, error %v, %v after its end", woke, err, time.Since(end))
+		}()
+		return done
+	}
+	const ended = "woke false, error <nil>, 0s after its end"
+
+	open = waitFor(500 * time.Millisecond)
+	b := w.asked(t)
+	if b.Seconds != 1 {
+		t.Fatalf("asked for %d seconds with less than one left", b.Seconds)
+	}
+	want(t, "nothing waits", open, ended)
+	if b.ctx.Err() == nil {
 		t.Fatal("the request outlived its wait")
 	}
 	if v := w.asking(t); v.State != hubAskWaiting {
 		t.Fatalf("a request that its wait ended reads as %+v", v)
 	}
 
-	open, c := ask(2)
-	c.answer <- msgstore.HubWaitAnswer{State: msgstore.HubWaitAnswered}
-	want(t, "answered", open, noneWoke)
+	open = waitFor(hubAskGap + 500*time.Millisecond)
+	w.asked(t).answer <- msgstore.HubWaitAnswer{State: msgstore.HubWaitAnswered}
+	want(t, "answered", open, ended)
 	w.notAsked(t)
 }
 
