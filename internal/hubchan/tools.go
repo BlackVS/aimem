@@ -151,7 +151,7 @@ func (c *Channel) toolCall(checkout, session, path string, send bool, req any, o
 		return refusal("hub_unavailable", "the hub's answer could not be read; try again")
 	}
 	if tool != "" {
-		c.refused.Drop(t.lockID)
+		c.refused.EndOf(t.lockID, session)
 	}
 	return nil
 }
@@ -208,6 +208,7 @@ func (c *Channel) lost(ctx context.Context, t *target, session, handle, code str
 	}
 	f.State, f.Handle, f.Lost = stateLost, "", code
 	writeClaim(t.claim, f)
+	c.refused.EndOf(t.lockID, session)
 }
 
 // nameCodes are the refusals about the name, its key or the token: the

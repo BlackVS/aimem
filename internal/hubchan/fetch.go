@@ -91,16 +91,22 @@ func (r *pointRun) give(text string) {
 // offer gives a line when the client shows one at this point, it fits in
 // what is left, and the hook still waits for the answer (ask.Deadline, the
 // clock check settle has for a text), and reports whether it was given.
-// Every line passes here. It is counted with the separator of a text, the
+// Every line of a claim passes here; tellRefused makes the same checks
+// before it takes its entry. It is counted with the separator of a text, the
 // hook's separator before the first line, which is one character more than
 // the one between two lines.
 func (r *pointRun) offer(l string) bool {
 	if l == "" || r.quiet || !r.fits(l) {
 		return false
 	}
+	r.line(l)
+	return true
+}
+
+// line adds a line of the claim.
+func (r *pointRun) line(l string) {
 	r.used += r.sep() + r.size(l)
 	r.lines = append(r.lines, l)
-	return true
 }
 
 // fits reports whether l fits in what is left and the hook still waits for
@@ -127,7 +133,7 @@ func (c *Channel) tellRefused(t *target, r *pointRun) {
 	case err != nil:
 		return
 	case f == nil || f.Session != call.Holder || f.State == stateLost || f.State == stateEnding:
-		c.refused.Drop(t.lockID)
+		c.refused.Take(t.lockID, call)
 		return
 	case f.Session != r.ask.Session || f.State != stateHeld:
 		return
@@ -136,16 +142,15 @@ func (c *Channel) tellRefused(t *target, r *pointRun) {
 		r.texts[i] = msgstore.WithoutHolds(text)
 		r.used -= r.size(text) - r.size(r.texts[i])
 	}
-	line := call.Line(t.addr())
-	if r.ask.Point == PointStop {
-		if len(r.texts) == 0 || !r.fits(line) {
-			return
-		}
-		r.give(line)
-	} else if !r.offer(line) {
+	line, stop := call.Line(t.addr()), r.ask.Point == PointStop
+	if stop && len(r.texts) == 0 || !stop && r.quiet || !r.fits(line) || !c.refused.Take(t.lockID, call) {
 		return
 	}
-	c.refused.Said(t.lockID, call)
+	if stop {
+		r.give(line)
+	} else {
+		r.line(line)
+	}
 }
 
 // say gives the line of code once per session: it is marked as said only

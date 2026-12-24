@@ -36,8 +36,10 @@ func (c RefusedCall) Line(addr string) string {
 }
 
 // RefusedCalls keeps the last refused call of each name until its holder
-// is told. It is memory only, and holds at most one entry for a name that a
-// person registered or bound: a refusal without a holder makes none.
+// is told. An entry belongs to the session it names, its Holder: only an
+// event of that session, or a claim by another, ends it. It is memory
+// only, and holds at most one entry for a name that a person registered or
+// bound: a refusal without a holder makes none.
 type RefusedCalls struct {
 	mu    sync.Mutex
 	n     uint64
@@ -68,22 +70,40 @@ func (r *RefusedCalls) Get(key string) (RefusedCall, bool) {
 	return c, ok
 }
 
-// Drop ends the name's entry: its holder's call succeeded, or the name
-// changed hands.
+// Drop ends the name's entry, whoever it is for: nobody holds the name now.
 func (r *RefusedCalls) Drop(key string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.calls, key)
+	r.end(key, func(RefusedCall) bool { return true })
 }
 
-// Said ends the entry c once its line was given. A call refused since is
-// another entry, and stays.
-func (r *RefusedCalls) Said(key string, c RefusedCall) {
+// EndOf ends the entry for holder: its own call succeeded, or its claim
+// ended.
+func (r *RefusedCalls) EndOf(key, holder string) {
+	r.end(key, func(c RefusedCall) bool { return c.Holder == holder })
+}
+
+// EndOthers ends the entry for any other session than holder, which now
+// claims the name. One already made for holder stays.
+func (r *RefusedCalls) EndOthers(key, holder string) {
+	r.end(key, func(c RefusedCall) bool { return c.Holder != holder })
+}
+
+// Take ends the entry c and reports whether it was still there, so that of
+// several deliveries that read it one gives its line. A call refused since
+// is another entry, and stays.
+func (r *RefusedCalls) Take(key string, c RefusedCall) bool {
+	return r.end(key, func(now RefusedCall) bool { return now == c })
+}
+
+// end deletes the name's entry when which says so.
+func (r *RefusedCalls) end(key string, which func(RefusedCall) bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.calls[key] == c {
-		delete(r.calls, key)
+	c, ok := r.calls[key]
+	if !ok || !which(c) {
+		return false
 	}
+	delete(r.calls, key)
+	return true
 }
 
 // WithoutHolds is a delivery's text whose opening does not say that the
@@ -104,23 +124,16 @@ func WithoutHolds(text string) string {
 	return out
 }
 
-// WithRefusedCall puts the line of a refused call after a local delivery's
-// text, and reports whether it did. At the end of a turn it goes only with
-// a text that refuses the end anyway. The deadline is the hook's: a line it
-// would no longer print is not given.
-func (d *Delivery) WithRefusedCall(line string, req DeliverRequest) bool {
-	d.Text = WithoutHolds(d.Text)
+// TakesLine reports whether a line may go after this local delivery: at the
+// end of a turn only with a text that refuses the end anyway, and never past
+// the hook's deadline, when the hook would no longer print it.
+func (d Delivery) TakesLine(req DeliverRequest) bool {
 	if d.Text == "" && req.Point == PointStop {
 		return false
 	}
-	if req.Deadline != "" {
-		if by, err := time.Parse(time.RFC3339Nano, req.Deadline); err != nil || !time.Now().Before(by) {
-			return false
-		}
+	if req.Deadline == "" {
+		return true
 	}
-	if d.Text != "" {
-		d.Text += "\n\n"
-	}
-	d.Text += line
-	return true
+	by, err := time.Parse(time.RFC3339Nano, req.Deadline)
+	return err == nil && time.Now().Before(by)
 }

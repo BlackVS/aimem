@@ -2,9 +2,11 @@ package hubchan
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
+	"aimem/internal/adapter"
 	"aimem/internal/msgstore"
 )
 
@@ -178,6 +180,11 @@ func TestHubRefusedCallEnds(t *testing.T) {
 				w.t.Fatalf("said too late: %q", l)
 			}
 		}, true},
+		{"an ask during a turn, which shows no line", func(w *world) {
+			if a := w.ask(msgstore.HubPointAsk{Session: sessA, PID: 7, Point: PointPrompt, Turn: msgstore.TurnContext}); a.Line+a.Text != "" {
+				w.t.Fatalf("%+v", a)
+			}
+		}, true},
 		{"a claim still wanted", func(w *world) {
 			w.setFile(&claimFile{Session: sessA, State: stateWanted})
 			w.hub.set(routeClaim, reply{status: 500})
@@ -237,5 +244,61 @@ func TestHubRefusedCallWithoutRoom(t *testing.T) {
 				t.Fatalf("%s, %d over, the next prompt: %q", point, over, l)
 			}
 		}
+	}
+}
+
+// lateAnswer runs do after the hub answered a find and before the channel
+// has the answer.
+type lateAnswer struct {
+	http.RoundTripper
+	do func()
+}
+
+func (a lateAnswer) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := a.RoundTripper.RoundTrip(r)
+	if strings.HasSuffix(r.URL.Path, "/find") {
+		a.do()
+	}
+	return resp, err
+}
+
+// A find of the former holder that succeeds late leaves the entry made for
+// the new holder meanwhile.
+func TestHubRefusedCallLateSuccess(t *testing.T) {
+	w := newWorld(t, "")
+	w.setFile(&claimFile{Session: sessA, Handle: handleA, State: stateHeld})
+	w.hub.set(routeFind, reply{status: 200, body: `{"messages":[]}`})
+	client := w.ch.client
+	w.ch.client = func(h *adapter.HubConfig) (*http.Client, error) {
+		c, err := client(h)
+		own := *c
+		own.Transport = lateAnswer{c.Transport, func() {
+			w.setFile(&claimFile{Session: sessB, Handle: handleB, State: stateHeld})
+			w.refusedCall("send", "older")
+		}}
+		return &own, err
+	}
+	if _, err := w.ch.Find(w.checkout, sessA, msgstore.FindRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	w.ch.client = client
+	if l := w.point(sessB, 7, PointPrompt); !strings.HasPrefix(l, hubLine("send")) {
+		t.Fatalf("the new holder was not told: %q", l)
+	}
+}
+
+// A claim lost at a tool call ends its entry, also when the same session's
+// next point is a start that claims the name again.
+func TestHubRefusedCallLostThenStart(t *testing.T) {
+	w := refusedWorld(t, "send")
+	w.hub.set(routeFind, refused(403, "not_holder", "x"))
+	if _, err := w.ch.Find(w.checkout, sessA, msgstore.FindRequest{}); err == nil || w.file().State != stateLost {
+		t.Fatalf("%v, the claim file %+v", err, w.file())
+	}
+	w.hub.set(routeGet, holder(""))
+	w.hub.set(routeClaim, claimed(handleB))
+	l := w.point(sessA, 7, PointStart)
+	if w.file().State != stateHeld || strings.Contains(l, "was refused at") {
+		t.Fatalf("state %s, line %q", w.file().State, l)
 	}
 }

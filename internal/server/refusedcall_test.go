@@ -1,8 +1,10 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -238,7 +240,7 @@ func TestRefusedCallsManyAndAtOnce(t *testing.T) {
 				local(s, "POST", "/v1/messages/find", `{"name":"b","session":"older","status":"unread"}`)
 			}
 		})
-		wg.Go(func() {
+		wg.Go(func() { // the line can come once in each answer
 			for range 20 {
 				if w := deliverAt(s, "s-b", "prompt", ""); w.Code != 200 || strings.Count(w.Body.String(), "was refused at") > 1 {
 					t.Errorf("%d %s", w.Code, w.Body)
@@ -260,6 +262,72 @@ func TestDeliverTakesNoKeep(t *testing.T) {
 	for _, k := range []string{"keep", "Keep"} {
 		if w := local(s, "POST", "/v1/messages/deliver", `{"name":"b","session":"s-b","point":"prompt","`+k+`":"x"}`); w.Code != 400 {
 			t.Fatalf("%s: %d %s", k, w.Code, w.Body)
+		}
+	}
+}
+
+// onLog runs do once, when the service logs msg: an event of another
+// session inside a handler, after the store's commit.
+type onLog struct {
+	slog.Handler
+	msg string
+	do  func()
+}
+
+func (h *onLog) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *onLog) Handle(_ context.Context, r slog.Record) error {
+	if do := h.do; do != nil && r.Message == h.msg {
+		h.do = nil
+		do()
+	}
+	return nil
+}
+
+// An entry made for the new holder while the handler of another session's
+// take-over, release or successful send still runs stays, and is told.
+func TestRefusedCallOfTheNewHolderStays(t *testing.T) {
+	const take = `{"key":"k-b","session":"s-c","take_over":true}`
+	for _, c := range []struct{ label, msg, path, body string }{
+		{"the take-over itself", "name claimed", "/v1/names/b/claim", take},
+		{"the former holder's release", "name released", "/v1/names/b/release", `{"key":"k-b","session":"s-b"}`},
+		{"the former holder's send", "message sent", "/v1/messages", `{"name":"b","session":"s-b","to":["a"],"subject":"s","text":"t","idempotency_key":"k"}`},
+	} {
+		t.Run(c.label, func(t *testing.T) {
+			s, _ := wakeWorld(t)
+			ran := false
+			s.log = slog.New(&onLog{Handler: s.log.Handler(), msg: c.msg, do: func() {
+				if ran = true; c.msg != "name claimed" {
+					if w := local(s, "POST", "/v1/names/b/claim", take); w.Code != 200 {
+						t.Errorf("claim: %d %s", w.Code, w.Body)
+					}
+				}
+				callAs(t, s, "find", "older", 403)
+			}})
+			if w := local(s, "POST", c.path, c.body); w.Code != 200 || !ran {
+				t.Fatalf("%d %s, ran %v", w.Code, w.Body, ran)
+			}
+			if d := told(t, s, "s-c", "prompt"); !strings.HasPrefix(d.Text, refusedLine("find")) {
+				t.Fatalf("the new holder was not told: %q", d.Text)
+			}
+		})
+	}
+}
+
+// Two deliveries of the holder at once: the line comes once over both
+// answers together.
+func TestRefusedCallOnceOverTwoDeliveries(t *testing.T) {
+	s, _ := wakeWorld(t)
+	for i := range 50 {
+		callAs(t, s, "send", "older", 403)
+		texts := make([]string, 2)
+		var wg sync.WaitGroup
+		for j := range texts {
+			wg.Go(func() { texts[j] = deliverAt(s, "s-b", "prompt", "").Body.String() })
+		}
+		wg.Wait()
+		if n := strings.Count(texts[0]+texts[1], "was refused at"); n != 1 {
+			t.Fatalf("round %d: said %d times: %q", i, n, texts)
 		}
 	}
 }

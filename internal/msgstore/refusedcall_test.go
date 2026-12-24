@@ -34,12 +34,12 @@ func TestRefusedCallsKeepOnlyAnotherSession(t *testing.T) {
 	if len(r.calls) != 1 {
 		t.Fatalf("%d entries", len(r.calls))
 	}
-	r.Said("a", first)
+	r.Take("a", first)
 	if _, ok := r.Get("a"); !ok {
 		t.Fatal("a later refusal went with the earlier one")
 	}
 	last, _ := r.Get("a")
-	r.Said("a", last)
+	r.Take("a", last)
 	if _, ok := r.Get("a"); ok {
 		t.Fatal("said, and still there")
 	}

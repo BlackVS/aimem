@@ -345,10 +345,10 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) {
 		s.nameError(w, err)
 		return
 	}
-	s.refused.Drop(name)
 	if !m.Repeated {
 		s.log.Info("message sent", "message", m.Address, "from", m.From, "recipients", len(m.Recipients), "undeliverable", len(m.Undeliverable()))
 	}
+	s.refused.EndOf(name, session)
 	s.waits.signal()
 	s.ok(w, m)
 }
@@ -389,8 +389,15 @@ func (s *Server) deliverMessages(w http.ResponseWriter, r *http.Request) {
 		s.nameError(w, err)
 		return
 	}
-	if told && d.WithRefusedCall(req.Keep, req) {
-		s.refused.Said(name, call)
+	if told {
+		d.Text = msgstore.WithoutHolds(d.Text)
+		// Taken before it is said: of two deliveries at once one says it.
+		if d.TakesLine(req) && s.refused.Take(name, call) {
+			if d.Text != "" {
+				d.Text += "\n\n"
+			}
+			d.Text += req.Keep
+		}
 	}
 	// A stop that refused the turn's end sets nothing: the turn goes on,
 	// and the end of its continuation reaches the service only as the
@@ -418,7 +425,7 @@ func (s *Server) findMessages(w http.ResponseWriter, r *http.Request) {
 		s.nameError(w, err)
 		return
 	}
-	s.refused.Drop(name)
+	s.refused.EndOf(name, session)
 	if th.Messages == nil {
 		th.Messages = []msgstore.Message{}
 	}
