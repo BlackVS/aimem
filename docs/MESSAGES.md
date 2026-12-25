@@ -1495,8 +1495,7 @@ name, on another machine too, by the same rule as a local one: it asks
 for a reply or is marked important, no delivery point has given it, and
 the session is not in a turn. A plain reply wakes nobody, so the reply
 rule has a session mark the reply it was asked for. It
-works for Claude Code and Codex sessions; an OpenCode session gets its
-hub messages at its delivery points only.
+works for Claude Code, Codex and OpenCode 2.x sessions.
 
 Waking for a hub name is off until the operator of the machine where its
 session runs turns it on there:
@@ -1563,8 +1562,9 @@ name. The hub answers
 with the addresses of the messages that may wake the name, never with a
 subject or a text, and marks nothing. The service then records the wake
 and answers the waiter, unless a delivery point of the name began before
-the wake was recorded, which may have given the messages, or the waiter
-asks no more here. When the hub does not
+the wake was recorded, which may have given the messages, the waiter
+asks no more here, or the checkout is no longer bound to that name on that
+hub. Then nothing is recorded. When the hub does not
 answer or refuses, the service asks again after 2 seconds, then 4, and so
 on up to 60; a delivery point of the name resets that. Two requests of one
 session start at least a second apart in every case.
@@ -1579,10 +1579,12 @@ The limits:
   still answer with addresses, also of messages sent after the revocation.
   No time is given by which it has ended, so do not count on one.
 - A session waits from its start in Claude Code 2.1.358 or later, and
-  otherwise only after its first turn, as for a local name. Its
-  waiter ends after 23 hours, and after about a minute of failed requests to
-  its machine's service, counted from the first that failed. The session
-  waits again after its next turn.
+  otherwise only after its first turn, as for a local name. In Claude Code
+  and Codex its waiter starts no request later than 23 hours after it was
+  armed (an answer to the last one can still wake the session), and ends
+  after about a minute of failed requests to its machine's service, counted
+  from the first that failed. The session waits again after its next turn.
+  The waiter in OpenCode has neither end ("The waiter in OpenCode" below).
 - The hub, the machine's service and the session's waiter must each run a
   release with this feature. An older hub is named by `wakes`; with an
   older service the command says to upgrade it, and the session still
@@ -1957,10 +1959,11 @@ the turn there too before it asks for anything. It asks at once, and when
 10 seconds after its arming the file has no mark, it ends its open request
 and leaves.
 
-A session that stays idle longer than 23 hours is not woken until its
-next turn ends. After a turn that ended in an API error (`StopFailure`,
-whose exit code Claude Code ignores) no waiter is armed until the next
-turn ends.
+A waiter starts no request later than 23 hours after it was armed; an
+answer to its last one can still wake the session. After that an idle
+session is not woken until its next turn ends. After a turn that ended in
+an API error (`StopFailure`, whose exit code Claude Code ignores) no
+waiter is armed until the next turn ends.
 
 Only an interactive session is woken. A headless session (`claude -p`,
 one-shot or kept open with stream-json input) is not: Claude Code
@@ -1988,24 +1991,34 @@ The plugin for OpenCode 1.x has no waiter.
 The plugin arms one waiter per session. It arms it at the first ask
 that the service answers as the session's name: an ask that gives
 nothing or a delivery, at a prompt, before a model request or at a
-turn's end. An ask that gets a line instead (the name held by another
-session, not claimed by this one) arms nothing. A session waits only
+turn's end. An ask at a prompt that gets a line instead (a name held by
+another session, or not claimed by this one) arms it too, because the
+session may hold the other of the checkout's two names, the local or the
+hub one. Where it holds neither, the waiter ends after one short run,
+once for each such prompt. A line before a model request or at a turn's
+end arms nothing. A session waits only
 after its first turn in a running plugin, since the first prompt's ask
 takes the name's claim and a wait needs it (read in the plugin's code).
 `aimem names wakes` and `aimem names wake on` say so for a name of
 OpenCode.
 
 The waiter runs `aimem waiter --once` again and again. That command
-resolves the checkout's name as the delivery does, asks
-`POST /v1/messages/wait` once with `wait_seconds` 60 and prints one <!-- doc-check: skip -->
-word:
+resolves the checkout's names as the delivery does and waits for them in
+one request. When the session holds the checkout's hub name, that is
+`POST /v1/hub-channel/wait` with `wait_seconds` 50, for the hub name and <!-- doc-check: skip -->
+the local one together. Otherwise it is `POST /v1/messages/wait` with <!-- doc-check: skip -->
+`wait_seconds` 60, for the local name. When the first route refuses or is
+missing (400, 403, 404 or 409) and the checkout has a local name, the same
+run then asks the second one, and the word is that answer's;
+`aimem names wakes hub:NAME` still says that nothing waits for the hub
+name, or that the service must be upgraded. The command prints one word:
 
 | Word | When | What the waiter does |
 | --- | --- | --- |
 | `waits` | the service answered true and recorded the wake | wakes the session (below), then asks again |
 | `none` | the service answered false | asks again; after an answer within 3 seconds, only after a pause |
-| `refused` | 400 or 403: the session does not hold the name (taken over, the name disabled, its key changed), or the request was refused; also a name (`AIMEM_NAME` or the checkout's binding) that could not be read | ends; the session's next ask answered as the name arms it again |
-| `unsupported` | 404 or an answer that is not the route's (a service without the request), no name in the checkout, a team conversation, or an `aimem` without `--once` | ends, and the plugin arms no waiter until it is loaded again |
+| `refused` | 400 or 403: the session does not hold the name (taken over, the name disabled, its key changed), or the request was refused; also a name (`AIMEM_NAME` or the checkout's binding) that could not be read, and in a checkout with a hub name only a session that does not hold it, or a service without the request for hub names | ends; the session's next prompt, or its next ask answered as the name, arms it again |
+| `unsupported` | 404 for a local name or an answer that is not the route's (a service without the request), no name in the checkout, a team conversation, or an `aimem` without `--once` | ends, and the plugin arms no waiter until it is loaded again |
 | `unavailable` | no service, a 5xx, a 429, any other status, a run past 75 seconds, or no `aimem` found | asks again after a pause of 2 seconds, doubling up to 30, for as long as the plugin runs |
 
 The pause after a quick `none` keeps the waiter from spinning where the
@@ -2082,7 +2095,9 @@ command ends its request when its standard input ends, and the plugin
 kills one still running 2 seconds later. On Linux a child whose OpenCode
 was killed saw its input end at once (observed on the lab). On Windows
 this was not observed with OpenCode's own runtime; there the bound is
-the request itself: one `--once` run asks once, for at most 60 seconds.
+the request itself: one `--once` run asks for at most 60 seconds, and
+with both names, when the hub name's request was refused, once more for the
+local name.
 
 When the person interrupts a turn (Esc) after a wake's line joined it,
 the line is not lost: about 20 ms after the turn ends as interrupted, the
@@ -3000,6 +3015,5 @@ release has none of them, and the commands say so, once:
 - The rest of the flood control: repeated texts, a bound on
   `reply_required` per recipient and on the recipients of a wide `all`.
 - Waking a session when the time that a refusal named has come.
-- Waking an OpenCode session through the hub.
 - A hub conversation between names of more than
   two hub users, and names shared with an aicrew team.

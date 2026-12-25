@@ -965,16 +965,32 @@ test('waiter: one waiter per session, whatever the number of asks', async () => 
   await waitFor(() => waiterEnded().length === 2, 'both ended at teardown');
 });
 
-test('waiter: a line instead of a delivery arms nothing; the ask after the claim came back arms', async () => {
+// A line says that the session does not act as one of its names. It may hold
+// the other one, a hub name beside a local name that another session holds,
+// so a prompt asks once; the requests of its turn do not.
+test('waiter: a prompt that got a line arms, and the requests after it do not; a hub message wakes that session', async () => {
   const held = 'aimem: this session gets no messages from other agents: the name local:b is held by another session.';
-  const w = await world([{out: context(held)}, {out: context(notHolderLine)}, {out: context(delivery('mine again'))}]);
-  await w.prompt('w3'); // the start finds the name held
-  await w.prompt('w3'); // still not the name's
-  await new Promise((r) => setTimeout(r, 300));
-  assert.equal(waiterRuns().length, 0);
-  await w.prompt('w3'); // the start again: claimed, and a delivery
-  await waitFor(() => waiterRuns().length === 1, 'the waiter after the claim');
-  await w.stop();
+  const errors = [];
+  const saved = console.error;
+  console.error = (...a) => errors.push(a.join(' '));
+  try {
+    const w = await world([{out: context(held)}, {out: context(notHolderLine)}, {out: context(notHolderLine)}, {out: context(held)}],
+      {waits: [{out: 'refused\n'}, {out: 'waits\n'}]});
+    await w.prompt('w3'); // neither name is the session's: refused
+    await waitFor(() => waiterRuns().length === 1, 'the request after a line at a prompt');
+    await new Promise((r) => setTimeout(r, 300));
+    await w.request('w3');
+    await w.request('w3');
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(waiterRuns().length, 1, 'one short run for one prompt');
+    assert.equal(wakes(w).length, 0);
+    await w.prompt('w3'); // the hub name is the session's now, the local one is not
+    await waitFor(() => wakes(w).length === 1, 'the wake for the hub name');
+    await w.stop();
+  } finally {
+    console.error = saved;
+  }
+  assert.deepEqual(errors, [], 'a refused run logs nothing');
 });
 
 test('waiter: refused ends it; the next ask answered as the name arms it again (disable and enable, a take-over that came back)', async () => {

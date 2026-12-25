@@ -26,7 +26,7 @@ func TestOpenCodePluginPutsInAHubDeliveryBehindALine(t *testing.T) {
 		"if (a.text && (a.start || carriesDelivery(a.text))) {\n          await putIn(sid, a.text)",
 		// the prompt hook's reclaim and the waiter's arm
 		"if (!a.start && a.text && !isDelivery(a.text)) {",
-		"if (a.ok && claimed.has(sid) && (!a.text || isDelivery(a.text))) arm(sid)",
+		"if (a.ok && claimed.has(sid) && (!a.text || isDelivery(a.text) || point === \"prompt\")) arm(sid)",
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("the plugin no longer has:\n%s", want)

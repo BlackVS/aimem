@@ -684,7 +684,7 @@ Not shown yet, and said so:
 **Correction (2026-12-23): waking through the hub.** This section left it out. The recipient's machine
 now asks the hub while its session is idle and waking is on for the hub name there, and it decides,
 bounds and records the wake itself, by W1 to W4. The hub answers which messages may wake a name and
-writes nothing. docs/MESSAGES.md, "Waking through the hub", has the contract. OpenCode follows.
+writes nothing. docs/MESSAGES.md, "Waking through the hub", has the contract.
 
 **Outside this section:** a session whose client is not running, and the signs
 of W4 on Windows.

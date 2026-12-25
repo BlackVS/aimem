@@ -109,6 +109,30 @@ func TestWaitNotAsked(t *testing.T) {
 	}
 }
 
+// TestWaitForAFormerBinding: a wait that began for another name, or for the
+// name on another hub, than the checkout is bound to now asks the hub
+// nothing, and so does one of a checkout that is bound to none.
+func TestWaitForAFormerBinding(t *testing.T) {
+	w := newWorld(t, "")
+	w.setFile(&claimFile{Session: sessA, Handle: handleA, State: stateHeld})
+	base, name, err := w.ch.BoundName(w.checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ask := range []msgstore.HubWaitAsk{
+		{Checkout: w.checkout, Session: sessA, Base: base, Name: name + "x", Seconds: 1},
+		{Checkout: w.checkout, Session: sessA, Base: "https://other.test", Name: name, Seconds: 1},
+		{Checkout: t.TempDir(), Session: sessA, Base: base, Name: name, Seconds: 1},
+	} {
+		if a := w.ch.Wait(context.Background(), ask); a.State != msgstore.HubWaitUnclaimed {
+			t.Errorf("%+v: %+v", ask, a)
+		}
+	}
+	if got := w.hub.all(); len(got) != 0 {
+		t.Fatalf("the hub was asked: %+v", got)
+	}
+}
+
 // TestWaitClaimMoves: a hub that says the handle holds nothing makes the
 // claim lost, and a claim that changed while the request was open drops the
 // answer's messages.

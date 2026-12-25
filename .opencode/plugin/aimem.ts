@@ -1091,10 +1091,13 @@ async function setupV2(ctx: any) {
       }
     }
     // An ask the service answered as the session's name (nothing, or a
-    // delivery; a line says the session does not act as it) arms the
-    // session's waiter when it has none: at the start, and again after a
-    // waiter ended (a refusal, a failed wake) at any later point.
-    if (a.ok && claimed.has(sid) && (!a.text || isDelivery(a.text))) arm(sid)
+    // delivery) arms the session's waiter when it has none: at the start,
+    // and again after a waiter ended (a refusal, a failed wake) at any later
+    // point. A line says that the session does not act as one of its names;
+    // it may hold the other one (a local and a hub name), so a prompt that
+    // got a line arms too, and `aimem waiter --once` refuses a session that
+    // holds neither.
+    if (a.ok && claimed.has(sid) && (!a.text || isDelivery(a.text) || point === "prompt")) arm(sid)
     return { ...a, start }
   }
   const remember = (sid: string, text: string) => {
@@ -1137,8 +1140,8 @@ async function setupV2(ctx: any) {
   // sees only the line, the delivery goes in as an item at that step's
   // end, and the next step has the message (the lab, 2.4.2; pinned by the
   // harness). The waiter ends on `refused` or a wake call that failed (the
-  // next ask answered as the name arms it again), and on `unsupported`,
-  // after which this instance arms none. Teardown stops every waiter.
+  // next prompt, or the next ask answered as the name, arms it again), and
+  // on `unsupported`, after which this instance arms none. Teardown stops every waiter.
   const waiters = new Map<string, AbortController>()
   let waitUnsupported = false
   const pause = (ms: number, signal: AbortSignal) =>
