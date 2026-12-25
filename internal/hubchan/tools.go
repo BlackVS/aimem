@@ -77,6 +77,20 @@ func (c *Channel) HolderIn(checkout string, proc procid.Process) (string, error)
 	return f.Session, nil
 }
 
+// LocalHolder is the session that holds the binding's hub name by this
+// machine's own claim file, "" when none does or it cannot be read.
+func LocalHolder(root string, b msgstore.HubBinding) string {
+	p, err := claimPath(root, b.Hub, b.Base, b.Name)
+	if err != nil {
+		return ""
+	}
+	f, err := readClaim(p)
+	if err != nil || f == nil || f.State != stateHeld {
+		return ""
+	}
+	return f.Session
+}
+
 // ErrUnbound is the refusal of a tool call in a checkout bound to no hub
 // name.
 var ErrUnbound = refusal("unbound", "this checkout is bound to no hub name: an operator binds one with `aimem names bind hub:NAME`")

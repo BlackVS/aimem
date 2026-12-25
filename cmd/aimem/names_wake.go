@@ -80,18 +80,18 @@ func namesWake(args []string, env namesEnv) error {
 // codexNote is codexWakeNote, replaced by tests.
 var codexNote = codexWakeNote
 
-// wakeNote is the line that says which session of a name a message wakes,
+// wakeNote is the lines that say which session of a name a message wakes,
 // where the name's client has some it does not; "" for none. The setting is
 // made already, so a name that cannot be read adds no line and no error.
 func wakeNote(env namesEnv, name string) string {
-	if codexNote == "" {
-		return ""
-	}
 	var n msgstore.Name
-	if namesDo(env, http.MethodGet, namePath(name, ""), nil, &n) != nil || n.Client != "codex" {
+	if namesDo(env, http.MethodGet, namePath(name, ""), nil, &n) != nil || !waitsAfterFirstTurn(n.Client) {
 		return ""
 	}
-	return codexNote
+	if n.Client == "codex" && codexNote != "" {
+		return firstTurnOnly + "\n" + codexNote
+	}
+	return firstTurnOnly
 }
 
 func onOff(on bool) string {
@@ -143,6 +143,11 @@ func namesWakes(args []string, env namesEnv) error {
 		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\n", s.Address, onOff(s.On), s.PerHour, at, by)
 	}
 	tw.Flush()
+	if name != "" {
+		if line := waitingLine(env, name); line != "" {
+			fmt.Fprintln(env.out, line)
+		}
+	}
 	fmt.Fprintln(env.out)
 	if len(out.Wakes) == 0 {
 		fmt.Fprintln(env.out, "no wakes are recorded")
@@ -154,6 +159,27 @@ func namesWakes(args []string, env namesEnv) error {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.At, msgstore.Address(r.Name), r.Conversation, r.Message, wakeResult(r))
 	}
 	return tw.Flush()
+}
+
+// waitingLine says from when a session of a local name waits. For Claude
+// Code it is "" where one waits now or that is not known; OpenCode's waiter
+// keeps no state file, so for it and for Codex the line is always there.
+func waitingLine(env namesEnv, name string) string {
+	var n msgstore.Name
+	if namesDo(env, http.MethodGet, namePath(name, ""), nil, &n) != nil {
+		return ""
+	}
+	if waitsAfterFirstTurn(n.Client) {
+		return firstTurnOnly
+	}
+	if n.Client != msgstore.ClaudeCode {
+		return ""
+	}
+	switch holderWaiter(env.root, n.Holder, name).word {
+	case "armed", "unknown":
+		return ""
+	}
+	return "no idle session of this machine waits for " + n.Address + " now; " + waitsFrom(env.root, n.Holder, n.Client)
 }
 
 // wakeResult is a record's RESULT: what the message did to the name, by

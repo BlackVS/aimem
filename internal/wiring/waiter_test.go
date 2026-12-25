@@ -33,7 +33,7 @@ func TestWaiterEntries(t *testing.T) {
 	withClaudeVersion(t, WaiterFloor)
 	dir := t.TempDir()
 	r := Check(dir, Options{Repair: true})
-	if f := waiterFinding(t, r); f.Level != "ok" || !f.Repaired || !strings.Contains(f.Detail, "added at Stop, SessionEnd") {
+	if f := waiterFinding(t, r); f.Level != "ok" || !f.Repaired || !strings.Contains(f.Detail, "added at SessionStart, Stop, SessionEnd") {
 		t.Fatalf("%+v", f)
 	}
 	path := filepath.Join(dir, ".claude", "settings.json")
@@ -46,7 +46,7 @@ func TestWaiterEntries(t *testing.T) {
 	if err := json.Unmarshal([]byte(first), &s); err != nil {
 		t.Fatal(err)
 	}
-	for _, ev := range []string{"Stop", "SessionEnd"} {
+	for _, ev := range []string{"SessionStart", "Stop", "SessionEnd"} {
 		n := 0
 		for _, e := range s.Hooks[ev] {
 			if len(e.Hooks) == 1 && e.Hooks[0]["command"] == guardedWaiterCommand {
@@ -65,7 +65,7 @@ func TestWaiterEntries(t *testing.T) {
 	for ev, entries := range s.Hooks {
 		for _, e := range entries {
 			for _, h := range e.Hooks {
-				if h["command"] == guardedWaiterCommand && ev != "Stop" && ev != "SessionEnd" {
+				if h["command"] == guardedWaiterCommand && ev != "SessionStart" && ev != "Stop" && ev != "SessionEnd" {
 					t.Fatalf("a waiter entry at %s", ev)
 				}
 			}
@@ -82,6 +82,57 @@ func TestWaiterEntries(t *testing.T) {
 	// delivery's, is no journal hook.
 	if r := Check(dir, Options{}); r.Failed() {
 		t.Fatalf("a project-level Stop hook reported: %+v", r.Findings)
+	}
+}
+
+// A project wired by an earlier release gets the start's entry, once.
+func TestWaiterEntryAddedAtTheStart(t *testing.T) {
+	withClaudeVersion(t, WaiterFloor)
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".claude", "settings.json")
+	stop, _ := json.Marshal(waiterEntry("Stop"))
+	end, _ := json.Marshal(waiterEntry("SessionEnd"))
+	write(t, path, `{"hooks":{"Stop":[`+string(stop)+`],"SessionEnd":[`+string(end)+`]}}`)
+	if WaiterAtStart(dir) {
+		t.Fatal("an entry at the start was read")
+	}
+	if f := waiterFinding(t, Check(dir, Options{Repair: true})); !strings.HasSuffix(f.Detail, "added at SessionStart") {
+		t.Fatalf("%+v", f)
+	}
+	if !WaiterAtStart(dir) || strings.Count(read(t, path), "exec aimem waiter; exit 0") != 3 {
+		t.Fatalf("%s", read(t, path))
+	}
+}
+
+// The start's entry counts only when every one runs in the background.
+func TestWaiterAtStart(t *testing.T) {
+	entry := func(more string) string {
+		c, _ := json.Marshal(guardedWaiterCommand)
+		return `{"hooks":[{"type":"command","command":` + string(c) + more + `}]}`
+	}
+	bg, plain := entry(`,"asyncRewake":true`), entry("")
+	for _, c := range []struct {
+		label, settings string
+		want            bool
+	}{
+		{"in the background", `{"hooks":{"SessionStart":[` + bg + `]}}`, true},
+		{"beside another command", `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"x"}]},` + bg + `]}}`, true},
+		{"plain", `{"hooks":{"SessionStart":[` + plain + `]}}`, false},
+		{"both", `{"hooks":{"SessionStart":[` + bg + `,` + plain + `]}}`, false},
+		{"asyncRewake false", `{"hooks":{"SessionStart":[` + entry(`,"asyncRewake":false`) + `]}}`, false},
+		{"another event", `{"hooks":{"Stop":[` + bg + `]}}`, false},
+		{"no hooks", `{}`, false},
+		{"not JSON", `x`, false},
+		{"another form", `{"hooks":{"SessionStart":{}}}`, false},
+	} {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, ".claude", "settings.json"), c.settings)
+		if got := WaiterAtStart(dir); got != c.want {
+			t.Errorf("%s: %v", c.label, got)
+		}
+	}
+	if WaiterAtStart(t.TempDir()) {
+		t.Error("no settings.json: true")
 	}
 }
 
@@ -118,7 +169,7 @@ func TestWaiterCheckOnly(t *testing.T) {
 	withClaudeVersion(t, WaiterFloor)
 	dir := t.TempDir()
 	f := waiterFinding(t, Check(dir, Options{}))
-	if f.Level != "warn" || f.Repaired || !strings.Contains(f.Detail, "missing at Stop, SessionEnd") {
+	if f.Level != "warn" || f.Repaired || !strings.Contains(f.Detail, "missing at SessionStart, Stop, SessionEnd") {
 		t.Fatalf("%+v", f)
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".claude", "settings.json")); !os.IsNotExist(err) {
@@ -134,11 +185,11 @@ func TestWaiterExactCommand(t *testing.T) {
 	own := `{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "timeout 5 aimem waiter"}]}]}}`
 	write(t, filepath.Join(dir, ".claude", "settings.json"), own)
 	f := waiterFinding(t, Check(dir, Options{Repair: true, AllowProjectStopHooks: true}))
-	if !f.Repaired || !strings.Contains(f.Detail, "added at Stop, SessionEnd") {
+	if !f.Repaired || !strings.Contains(f.Detail, "added at SessionStart, Stop, SessionEnd") {
 		t.Fatalf("%+v", f)
 	}
 	after := read(t, filepath.Join(dir, ".claude", "settings.json"))
-	if !strings.Contains(after, "timeout 5 aimem waiter") || strings.Count(after, guardedWaiterCommand) != 2 {
+	if !strings.Contains(after, "timeout 5 aimem waiter") || strings.Count(after, guardedWaiterCommand) != 3 {
 		t.Fatalf("%s", after)
 	}
 }

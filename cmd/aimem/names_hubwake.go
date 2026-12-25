@@ -116,10 +116,38 @@ func hubNamesWake(env namesEnv, cmd, addr, hubFlag string, perHour int) error {
 	for _, b := range t.bound {
 		printMessageWiring(env, b)
 	}
+	if slices.ContainsFunc(t.bound, func(b msgstore.HubBinding) bool { return waitsAfterFirstTurn(b.Client) }) {
+		fmt.Fprintln(env.out, firstTurnNote(t.bound))
+	}
 	if codexNote != "" && slices.ContainsFunc(t.bound, func(b msgstore.HubBinding) bool { return b.Client == "codex" }) {
 		fmt.Fprintln(env.out, codexNote)
 	}
 	return nil
+}
+
+// firstTurnNote is the line of `wake on` for a hub name with a checkout of
+// Codex or OpenCode; it names the client where another one is bound too.
+func firstTurnNote(bound []msgstore.HubBinding) string {
+	var after []string
+	other := false
+	for _, b := range bound {
+		if !waitsAfterFirstTurn(b.Client) {
+			other = true
+		} else if c := clientTitle(b.Client); !slices.Contains(after, c) {
+			after = append(after, c)
+		}
+	}
+	if !other {
+		return firstTurnOnly
+	}
+	return strings.Join(after, " and ") + ": " + firstTurnOnly
+}
+
+func clientTitle(client string) string {
+	if client == "codex" {
+		return "Codex"
+	}
+	return "OpenCode"
 }
 
 // printMessageWiring says what the bound checkout lacks for its session to
@@ -164,7 +192,7 @@ func hubNamesWakes(env namesEnv, addr, hubFlag string) error {
 	if len(t.bound) == 0 {
 		fmt.Fprintf(env.out, "no checkout of this machine is bound to %s on this hub\n", t.addr())
 	}
-	fmt.Fprintln(env.out, askingLine(t, out.Asking))
+	fmt.Fprintln(env.out, askingLine(env.root, t, out.Asking))
 	if len(out.Wakes) == 0 {
 		fmt.Fprintln(env.out, "no wakes are recorded")
 		return nil
@@ -186,7 +214,7 @@ type hubAsking struct {
 
 // askingLine says it in one line, with what to do. That no token is stored
 // is read here, when the command runs: it holds also while nobody asks.
-func askingLine(t hubWakeTarget, a hubAsking) string {
+func askingLine(root string, t hubWakeTarget, a hubAsking) string {
 	if t.entry != nil && t.entry.TaskToken == "" {
 		return "not asking: " + hubchan.Reason("token_missing", t.addr())
 	}
@@ -210,5 +238,15 @@ func askingLine(t hubWakeTarget, a hubAsking) string {
 	case msgstore.HubWaitUnclaimed:
 		return "not asking: the session that waits here holds no claim of " + t.addr() + "; it claims at its next prompt or start"
 	}
-	return "not asking: no idle session of this machine waits for " + t.addr() + " now; a session waits from the end of its turn"
+	holder, client := "", ""
+	for _, b := range t.bound {
+		if h := hubchan.LocalHolder(root, b); h != "" {
+			holder, client = h, b.Client
+			break
+		}
+		if client == "" || waitsAfterFirstTurn(client) {
+			client = b.Client // with no holder, what holds for all of them
+		}
+	}
+	return "not asking: no idle session of this machine waits for " + t.addr() + " now; " + waitsFrom(root, holder, client)
 }

@@ -149,3 +149,32 @@ func TestHubChannelRoutes(t *testing.T) {
 		t.Fatalf("a find: %d %s %+v", w.Code, w.Body, f.find)
 	}
 }
+
+// TestHubPointClaimOnly: the field goes to the channel at a start, is false
+// where it is absent, and is refused at every other point and in any other
+// form.
+func TestHubPointClaimOnly(t *testing.T) {
+	for _, c := range []struct {
+		point, field string
+		code         int
+		want         bool
+	}{
+		{"start", ``, 200, false},
+		{"start", `,"claim_only":false`, 200, false},
+		{"start", `,"claim_only":true`, 200, true},
+		{"prompt", `,"claim_only":false`, 200, false},
+		{"prompt", `,"claim_only":true`, 400, false},
+		{"stop", `,"claim_only":true`, 400, false},
+		{"end", `,"claim_only":true`, 400, false},
+		{"start", `,"claim_only":"true"`, 400, false},
+		{"start", `,"claim_only":1`, 400, false},
+	} {
+		s, _ := wakeWorld(t)
+		f := &fakeHubChannel{pointAnswer: &msgstore.HubPointAnswer{}}
+		s.WithHubChannel(f)
+		r := local(s, "POST", "/v1/hub-channel/points/"+c.point, `{"checkout":"/c","session":"s"`+c.field+`}`)
+		if r.Code != c.code || f.ask.ClaimOnly != c.want || (len(f.point) == 1) != (c.code == 200) {
+			t.Errorf("%s%s: %d %s, %+v", c.point, c.field, r.Code, r.Body, f.ask)
+		}
+	}
+}

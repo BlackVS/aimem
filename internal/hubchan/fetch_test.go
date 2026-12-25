@@ -285,6 +285,48 @@ func TestPendingFetchKeepsTheClaimBack(t *testing.T) {
 	})
 }
 
+// A start that only claims sends no new fetch: the next point's brings the
+// messages. A fetch left pending is repeated before the claim as at any
+// start, since its messages may be marked, and its text is given.
+func TestStartThatOnlyClaims(t *testing.T) {
+	for _, resumed := range []bool{false, true} {
+		w := newWorld(t, "")
+		if resumed {
+			w.held(fetchState{})
+		}
+		w.hub.set(routeClaim, claimed(handleA))
+		w.hub.set(routeFetch, delivered(hubText, false))
+		a := w.ask(msgstore.HubPointAsk{Session: sessA, PID: 41, Point: PointStart, ClaimOnly: true})
+		if a != (msgstore.HubPointAnswer{}) || len(w.hub.requests(routeClaim)) != 1 || len(w.hub.requests(routeFetch)) != 0 {
+			t.Fatalf("resumed %v: %+v, %+v", resumed, a, w.hub.all())
+		}
+		if f := w.file(); f.State != stateHeld || f.Fetch.pending() {
+			t.Fatalf("resumed %v: %+v", resumed, f)
+		}
+		if a := w.ask(msgstore.HubPointAsk{Session: sessA, Point: PointPrompt}); a.Text != hubText || len(w.hub.requests(routeFetch)) != 1 {
+			t.Fatalf("resumed %v, the prompt: %+v", resumed, a)
+		}
+	}
+	t.Run("a refused claim gives its line and no fetch", func(t *testing.T) {
+		w := newWorld(t, "")
+		w.hub.set(routeClaim, refused(409, "held", "x"))
+		a := w.ask(msgstore.HubPointAsk{Session: sessA, PID: 41, Point: PointStart, ClaimOnly: true})
+		if a.Text != "" || a.Line != lineFor("held", "hub:w1") || len(w.hub.requests(routeFetch)) != 0 {
+			t.Fatalf("%+v", a)
+		}
+	})
+	t.Run("a pending fetch", func(t *testing.T) {
+		w := newWorld(t, "")
+		w.held(pendingOf(sessA, handleA, PointPrompt))
+		w.hub.set(routeFetch, delivered(hubText, false))
+		w.hub.set(routeClaim, claimed(handleB))
+		a := w.ask(msgstore.HubPointAsk{Session: sessA, PID: 41, Point: PointStart, ClaimOnly: true})
+		if a.Text != hubText || len(w.hub.requests(routeFetch)) != 1 || len(w.hub.requests(routeClaim)) != 1 {
+			t.Fatalf("%+v, %+v", a, w.hub.all())
+		}
+	})
+}
+
 // S6: the order within the point's bound; what the bound leaves goes on at
 // the next point. A new fetch carries limit only when a text comes before
 // it, and is not sent when even a delivery's opening has no room.

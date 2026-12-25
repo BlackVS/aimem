@@ -73,6 +73,10 @@ type State struct {
 	Client   string `json:"client,omitempty"`
 	PID      int64  `json:"pid,omitempty"`
 	PIDStart string `json:"pid_start,omitempty"`
+	// Start says that the session's start armed this waiter, and NotAtStart
+	// why its last start armed none; the next arming clears NotAtStart.
+	Start      bool   `json:"start,omitempty"`
+	NotAtStart string `json:"not_at_start,omitempty"`
 	// Codex's waiter: the thread's status as Codex last gave it.
 	CodexStatus   string    `json:"codex_status,omitempty"`
 	CodexStatusAt time.Time `json:"codex_status_at,omitzero"`

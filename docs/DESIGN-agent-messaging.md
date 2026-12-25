@@ -569,6 +569,19 @@ Code"):
 - One waiter per session: arming a new one makes the old one finish its open request and ask no more.
   `SessionEnd`, or the end of the client's process, ends a waiter at once.
 
+As built (2026-12-25, a session woken before its first turn; this corrects "at `Stop` only" above):
+
+- Claude Code 2.1.358 runs an `asyncRewake` hook at `SessionStart` in the background, and its exit code 2
+  starts a turn in a session that has had none (observed on Linux and Windows, new, resumed and after
+  `/clear`; 2.1.341 on Linux did the same).
+  `aimem waiter` is now armed there too, except after a compaction, and leaves at once unless `AI_AGENT`
+  names 2.1.358 or later. No older client was run with this check.
+- While waking is on for the name and that waiter runs, the start claims the name and gives no message:
+  the woken turn or the first prompt gives everything once. W1 to W3 and the hourly bound are unchanged.
+  Without a waiter the start delivers as before.
+- Codex and OpenCode sessions still wait only after their first turn; `aimem names wakes` and `aimem names
+  wake on` say so.
+
 As built (2026-12-07, OpenCode's waiter; the guide is docs/MESSAGES.md, "The waiter in OpenCode"):
 
 - The OpenCode 2.x plugin holds one waiter per session in its own memory. It is armed at an ask the

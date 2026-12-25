@@ -277,7 +277,7 @@ func TestDeliverHookSendsItsDeadline(t *testing.T) {
 	env := deliverEnv{call: call, root: root, dir: t.TempDir(), getenv: getenv,
 		in: strings.NewReader(`{"hook_event_name":"UserPromptSubmit","session_id":"S"}`), out: &bytes.Buffer{}, deadline: time.Now().Add(time.Minute)}
 	env.deadline = deadline
-	deliverAsk(env, "S", msgstore.PointPrompt, "", "")
+	deliverAsk(env, "S", msgstore.PointPrompt, "", "", startWait{})
 	if got["deadline"] != deadline.Add(-deliverMargin).Format(time.RFC3339Nano) || got["point"] != "prompt" {
 		t.Fatalf("request: %v", got)
 	}

@@ -1182,9 +1182,9 @@ func TestWaiterPrunesKilledSessions(t *testing.T) {
 	}
 }
 
-// A start arms nothing, from any source: the waiter leaves at once, so an
-// entry at SessionStart (an earlier wiring, a hand edit) never holds a
-// session's start (B1). A compaction's start also leaves the turn.
+// A start whose client version is not known arms nothing, from any source:
+// the waiter leaves at once, so its entry never holds a session's start
+// (B1). waiter_start_test.go has the starts that arm.
 func TestWaiterStartArmsNothing(t *testing.T) {
 	w := waiterWorld(t, true)
 	w.mail(true, "waits at the start")

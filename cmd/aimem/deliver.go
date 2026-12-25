@@ -176,18 +176,19 @@ func runDeliver(env deliverEnv) error {
 	if point != msgstore.PointStop && (in.AimemPoint == msgstore.TurnPrompt || in.AimemPoint == msgstore.TurnContext) {
 		turn = in.AimemPoint
 	}
+	left := newStartWait(env, in)
 	var text string
 	var refuse bool
 	var asked time.Time
 	if !env.team {
-		text, refuse, asked = deliverText(env, in.Session, point, turn, turnMark(in, point, marks))
+		text, refuse, asked = deliverText(env, in.Session, point, turn, turnMark(in, point, marks), left)
 	}
 	// The hub channel after the local delivery, so its fetch knows the room
 	// the local text leaves in the one output. It settles nothing after
 	// the commit time, and the hook waits for it to its own deadline.
 	began := stampNow()
 	var hubAsked time.Time
-	h := <-hubAtPoint(env, hubAsk{session: in.Session, point: point, turn: turn, before: text,
+	h := <-hubAtPoint(env, hubAsk{session: in.Session, point: point, turn: turn, before: text, left: left,
 		by: env.deadline.Add(-deliverMargin), wait: env.deadline})
 	if h.Text != "" {
 		hubAsked = began
@@ -234,9 +235,11 @@ const hubPointEnd = "end"
 
 // hubAsk is one ask of the hub channel: by is when the service stops,
 // wait when the hook stops waiting for its answer. before is the text the
-// hook puts before the hub's.
+// hook puts before the hub's, left the start's decision to leave messages
+// to the waiter.
 type hubAsk struct {
 	session, point, turn, before string
+	left                         startWait
 	by, wait                     time.Time
 }
 
@@ -254,7 +257,8 @@ func hubAtPoint(env deliverEnv, ask hubAsk) <-chan msgstore.HubPointAnswer {
 		out <- msgstore.HubPointAnswer{}
 		return out
 	}
-	if b, err := msgstore.FindHubBinding(env.root, dir); err == nil && b == nil {
+	b, err := msgstore.FindHubBinding(env.root, dir)
+	if err == nil && b == nil {
 		out <- msgstore.HubPointAnswer{} // no hub name here: nothing to ask
 		return out
 	}
@@ -276,7 +280,16 @@ func hubAtPoint(env deliverEnv, ask hubAsk) <-chan msgstore.HubPointAnswer {
 	}
 	done := make(chan msgstore.HubPointAnswer, 1)
 	go func() {
+		if b != nil && ask.left.leaves(func() bool { return hubWakeOn(env, b) }) {
+			req["claim_only"] = true
+		}
 		code, data, err := env.call(http.MethodPost, "/v1/hub-channel/points/"+ask.point, req)
+		if _, sent := req["claim_only"]; sent && err == nil && code == http.StatusBadRequest {
+			// A service older than the field refuses it as unknown: the
+			// start fetches, as that service knows it.
+			delete(req, "claim_only")
+			code, data, err = env.call(http.MethodPost, "/v1/hub-channel/points/"+ask.point, req)
+		}
 		var a msgstore.HubPointAnswer
 		if err != nil || code != http.StatusOK || json.Unmarshal(data, &a) != nil {
 			done <- msgstore.HubPointAnswer{} // an older service, or none running: nothing
@@ -328,7 +341,7 @@ func turnMark(in hookInput, point string, marks bool) string {
 // delivery, one line on why there is none, or "". asked is when the
 // asking that the service answered began, zero when none was answered in
 // time.
-func deliverText(env deliverEnv, session, point, turn, mark string) (string, bool, time.Time) {
+func deliverText(env deliverEnv, session, point, turn, mark string, left startWait) (string, bool, time.Time) {
 	type answer struct {
 		text   string
 		refuse bool
@@ -336,7 +349,7 @@ func deliverText(env deliverEnv, session, point, turn, mark string) (string, boo
 	}
 	done := make(chan answer, 1)
 	go func() {
-		t, r, at := deliverAsk(env, session, point, turn, mark)
+		t, r, at := deliverAsk(env, session, point, turn, mark, left)
 		done <- answer{t, r, at}
 	}()
 	wait := time.Until(env.deadline)
@@ -351,7 +364,7 @@ func deliverText(env deliverEnv, session, point, turn, mark string) (string, boo
 	}
 }
 
-func deliverAsk(env deliverEnv, session, point, turn, mark string) (string, bool, time.Time) {
+func deliverAsk(env deliverEnv, session, point, turn, mark string, left startWait) (string, bool, time.Time) {
 	id, err := msgstore.Resolve(env.root, env.dir, "", "", env.getenv)
 	if errors.Is(err, msgstore.ErrNoName) {
 		return "", false, time.Time{} // the checkout configures no name: messaging is not used here
@@ -368,6 +381,9 @@ func deliverAsk(env deliverEnv, session, point, turn, mark string) (string, bool
 	if point == msgstore.PointStart {
 		if line, ok := claimAtStart(env, id, session); !ok {
 			return line, false, time.Time{}
+		}
+		if left.leaves(func() bool { return localWakeOn(env, id.Name) }) {
+			return "", false, time.Time{} // the woken turn or the first prompt gives them
 		}
 	}
 	// The service commits only before this time, so an answer the hook
