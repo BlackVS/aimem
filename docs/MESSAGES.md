@@ -1564,10 +1564,13 @@ subject or a text, and marks nothing. The service then records the wake
 and answers the waiter, unless a delivery point of the name began before
 the wake was recorded, which may have given the messages, the waiter
 asks no more here, or the checkout is no longer bound to that name on that
-hub. Then nothing is recorded. When the hub does not
-answer or refuses, the service asks again after 2 seconds, then 4, and so
-on up to 60; a delivery point of the name resets that. Two requests of one
-session start at least a second apart in every case.
+hub. Then nothing is recorded. The binding is read just before the
+record, so a change between the two still costs one wake, whose turn gets
+nothing; the message comes after the checkout is bound to the name again.
+When the hub does not answer or refuses, the service asks again after 2
+seconds, then 4, and so on up to 60; a delivery point of the name resets
+that. Two requests of one session start at least a second apart in every
+case.
 
 The limits:
 
@@ -2057,6 +2060,20 @@ message needs. The same holds for any delivery the plugin makes before a
 model request in any turn: it comes one step late, which is why its text
 says that it arrived before your next step. (Observed on the lab with
 OpenCode 2.4.2, in all five wakes of the run.)
+
+After a wake the plugin asks again at once, and says that the session is
+in a turn until the session has gone idle since the wake. The woken
+turn's first ask brings the messages for both of the checkout's names, so
+one for the other name wakes the session no second time. The plugin says
+so for at most 30 seconds when the woken turn has not asked by then; after
+that it says again what it reads. A wake that started no turn therefore
+does not keep the session asleep. The 30 seconds are checked when the
+plugin asks, and a request already open runs to its end (about 60 seconds),
+so while the service answers, another message can wake the session again
+after at most about 90 seconds. The message of the lost wake wakes nobody
+again, since the service wakes once for a message, for every client; it
+comes at the next delivery point. When `time.idle` cannot be read, the
+request says idle, and a second wake is possible.
 
 The plugin does not record the line as the person's request in the
 journal, also when two wakes wait to be taken into the session.

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -606,6 +607,60 @@ func TestHubWakeAnswerMeetsAPoint(t *testing.T) {
 	}
 	b.answer <- waiting('a', "hub:c1#1")
 	want(t, "the next request", open, hubWoke)
+}
+
+// hangingBinding is a hub channel whose every lookup of the binding, while
+// hang is set, waits for a release of its own.
+type hangingBinding struct {
+	*fakeHubChannel
+	hang            atomic.Bool
+	inside, release chan struct{}
+}
+
+func (h *hangingBinding) BoundName(checkout string) (string, string, error) {
+	if h.hang.Load() {
+		h.inside <- struct{}{}
+		<-h.release
+	}
+	return h.fakeHubChannel.BoundName(checkout)
+}
+
+// TestHubWakeLookupHangs: while a lookup of the binding for a record hangs,
+// as on a network drive that went away, other writes to the messages go on;
+// the wake is recorded once the lookup answers.
+func TestHubWakeLookupHangs(t *testing.T) {
+	w := newHubWakeWorld(t)
+	h := &hangingBinding{fakeHubChannel: w.hub, inside: make(chan struct{}), release: make(chan struct{})}
+	w.s.WithHubChannel(h)
+	open := w.wait("s", "", "idle", 60)
+	a := w.asked(t)
+	h.hang.Store(true)
+	a.answer <- waiting('a', "hub:c1#1")
+	for lookups := 0; ; lookups++ {
+		select {
+		case <-h.inside:
+		case r := <-open:
+			rs, err := w.db.HubWakes(fakeBase, "w1")
+			if r != hubWoke || lookups == 0 || err != nil || len(rs) != 1 {
+				t.Fatalf("after %d lookups: %s, records %+v, %v", lookups, r, rs, err)
+			}
+			return
+		}
+		wrote := make(chan error, 1)
+		go func() {
+			_, err := w.db.SetHubWake(fakeBase, "w9", true, "op")
+			wrote <- err
+		}()
+		select {
+		case err := <-wrote:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(30 * time.Second): // reached only by a write that is held
+			t.Errorf("another write waits for lookup %d", lookups+1)
+		}
+		h.release <- struct{}{}
+	}
 }
 
 // TestHubWakeBindingMoves: the checkout's binding changes between the hub's

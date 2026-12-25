@@ -1164,6 +1164,13 @@ async function setupV2(ctx: any) {
   // documentation does not describe it). A failed read, a missing field or
   // one of another shape gives undefined: `aimem waiter --once` then asks
   // with idle, so the service reads the session idle, never running.
+  // After the waiter's own wake the session reads running too, until it
+  // went idle since: the woken turn's first ask brings what waits under
+  // both of the checkout's names, and an idle said before it would wake the
+  // session a second time for the other name. That lasts for
+  // WAIT_BACKOFF_MAX_MS, so a wake that started no turn holds back no later
+  // one for longer.
+  const wokenAt = new Map<string, number>()
   const turnNow = async (sid: string): Promise<"running" | "idle" | undefined> => {
     try {
       const res: any = await ctx.session.get({ sessionID: sid })
@@ -1171,15 +1178,22 @@ async function setupV2(ctx: any) {
       const idle = info?.time?.idle
       if (typeof idle !== "number" || !Number.isFinite(idle)) return undefined
       const since = lastAsk.get(sid)
-      return since !== undefined && idle < since ? "running" : "idle"
+      if (since !== undefined && idle < since) return "running"
+      const woken = wokenAt.get(sid)
+      if (woken === undefined || idle >= woken) return "idle"
+      const past = Date.now() - woken // below 0: the machine's clock was set back
+      return past >= 0 && past < WAIT_BACKOFF_MAX_MS ? "running" : "idle"
     } catch {
       return undefined
     }
   }
   const wake = async (sid: string): Promise<boolean> => {
     remember(sid, WAKE_LINE) // before the call: its item may be enqueued before it returns
+    const at = Date.now() // before the call too: the woken turn may end before it returns
     try {
       await ctx.session.synthetic({ sessionID: sid, text: WAKE_LINE, resume: true })
+      wokenAt.set(sid, at)
+      bounded(wokenAt)
       return true
     } catch (err) {
       usedUp(sid, WAKE_LINE)

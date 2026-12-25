@@ -295,12 +295,16 @@ func (s *Server) waitHub(ctx context.Context, db *msgstore.Store, ask msgstore.H
 		// known moves only with a record: an answer that was not acted on
 		// comes again at once.
 		stale := false
+		// Read before the record's transaction: the lookup goes to the
+		// checkout's own path, and a drive that hangs there would hold every
+		// other write to the messages.
+		bound := s.stillBound(ask)
 		a, err := db.HubWake(ask.Base, ask.Name, got.Wait.Messages, func() bool {
 			// Nor is it acted on for a waiter that asks no more here: the
 			// next request brings the messages again. Nor for a checkout
 			// that is no longer bound to the name: the woken turn would
 			// not fetch them.
-			stale = !s.hubAnswerStands(ask, point) || replaced(over) || ctx.Err() != nil || !s.stillBound(ask)
+			stale = !s.hubAnswerStands(ask, point) || replaced(over) || ctx.Err() != nil || !bound
 			return !stale
 		})
 		switch {

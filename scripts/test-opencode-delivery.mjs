@@ -67,15 +67,15 @@ const callsIn = (file) => fs.existsSync(file)
 const calls = () => callsIn(logFile);
 const delivers = () => calls().filter((c) => c.args[0] === 'deliver').map((c) => ({...c, input: JSON.parse(c.stdin)}));
 const waitFor = async (cond, what, ms = 5000) => {
-  const until = Date.now() + ms;
+  const until = performance.now() + ms; // a case may set Date.now itself
   while (!cond()) {
-    if (Date.now() > until) throw new Error(`timed out waiting for ${what}`);
+    if (performance.now() > until) throw new Error(`timed out waiting for ${what}`);
     await new Promise((r) => setTimeout(r, 20));
   }
 };
 
 // world starts the plugin with a fake OpenCode 2.x context.
-async function world(script, {launch = project, owner = launch, channels = true, reject = false, promptHook = true, recall = {}, waits = []} = {}) {
+async function world(script, {launch = project, owner = launch, channels = true, reject = false, promptHook = true, recall = {}, waits = [], idle = async () => undefined} = {}) {
   const dir = fs.mkdtempSync(path.join(tmp, 'case-'));
   logFile = path.join(dir, 'calls.jsonl');
   process.env.FAKE_AIMEM_LOG = logFile;
@@ -95,7 +95,7 @@ async function world(script, {launch = project, owner = launch, channels = true,
       if (name === 'prompt' && !promptHook) throw new Error('no prompt hook');
       hooks[name] = fn;
     },
-    get: async () => ({location: {directory: owner}}),
+    get: async () => ({location: {directory: owner}, time: {idle: await idle()}}),
     context: async () => [],
   };
   if (channels) {
@@ -1101,6 +1101,84 @@ test('waiter: two wakes queued before either is delivered are both the plugin\'s
   assert.equal(payload.event.user_request, '', 'the line is not the person\'s request');
   await w.stop();
 });
+
+// What each asking says of the turn after a wake. The plugin's clock stands
+// still between the askings: before each one, its step sets the clock and
+// the session's idle time, so no row depends on the machine's speed. The
+// wake is made at WOKEN; `said` is the turn of each request in order.
+const WOKEN = 1_000_000;
+const afterWake = async ({steps, waits, said, woken = 1}) => {
+  const now = Date.now;
+  let clock = WOKEN - 2;
+  Date.now = () => clock;
+  let w;
+  try {
+    const all = [() => WOKEN - 1, ...steps];
+    w = await world([], {
+      waits: [{out: 'waits\n'}, ...waits],
+      idle: async () => {
+        const n = waiterRuns().length;
+        if (n === 0 && delivers().length) clock = WOKEN; // the first ask is made: the first request follows
+        return all[Math.min(n, all.length - 1)]({at: (ms) => { clock = WOKEN + ms; }, ask: () => w.request('wt')});
+      },
+    });
+    await w.prompt('wt');
+    await waitFor(() => waiterRuns().length === said.length, 'the last request', 20_000);
+    assert.deepEqual(waiterRuns().map((c) => JSON.parse(c.stdin).turn), said);
+    assert.equal(wakes(w).length, woken);
+  } finally {
+    await w?.stop();
+    Date.now = now;
+  }
+};
+const none = {out: 'none\n'};
+const asleep = WOKEN - 1; // the session's idle time from before the wake
+
+test('waiter: until the woken turn asks, the next request says running; after its ask that says it, without a limit of time', () => afterWake({
+  steps: [
+    () => asleep,
+    async ({at, ask}) => { at(1_000); await ask(); at(31_000); return asleep; },
+  ],
+  waits: [none],
+  said: ['idle', 'running', 'running'],
+}));
+
+test('waiter: a wake that started no turn says running for 30 seconds, then idle; each wake begins its own 30 seconds', () => afterWake({
+  steps: [
+    ({at}) => { at(29_999); return asleep; },
+    ({at}) => { at(30_000); return asleep; }, // answered by a second wake, at this time
+    ({at}) => { at(59_999); return asleep; },
+    ({at}) => { at(60_000); return asleep; },
+  ],
+  waits: [none, {out: 'waits\n'}, none],
+  said: ['idle', 'running', 'idle', 'running', 'idle'],
+  woken: 2,
+}));
+
+test('waiter: a woken turn that failed before its first ask, or after it, with no ask at its end, says idle at the next request', async () => {
+  await afterWake({
+    steps: [() => asleep, ({at}) => { at(5_000); return WOKEN + 3_000; }],
+    waits: [none],
+    said: ['idle', 'running', 'idle'],
+  });
+  await afterWake({
+    steps: [() => asleep, async ({at, ask}) => { at(1_000); await ask(); at(5_000); return WOKEN + 3_000; }],
+    waits: [none],
+    said: ['idle', 'running', 'idle'],
+  });
+});
+
+test('waiter: a clock set back after a wake does not hold the session back', () => afterWake({
+  steps: [({at}) => { at(-3_600_000); return asleep; }],
+  waits: [],
+  said: ['idle', 'idle'],
+}));
+
+test('waiter: an idle time that cannot be read says nothing of the turn, after a wake too', () => afterWake({
+  steps: [() => undefined],
+  waits: [],
+  said: ['idle', undefined],
+}));
 
 // The order in a woken turn as it is (the lab, OpenCode 2.4.2): a wake
 // fires no prompt hook, so the context hook is the first ask, and its
