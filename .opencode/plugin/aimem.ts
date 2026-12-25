@@ -1198,7 +1198,8 @@ async function setupV2(ctx: any) {
   // After the waiter's own wake this says running before the woken turn's
   // first ask, which brings what waits under both of the checkout's names:
   // an idle said there would wake the session a second time for the other
-  // name. A wake that started no turn says it for WAIT_BACKOFF_MAX_MS only.
+  // name. A wake that started no turn says it for WAIT_BACKOFF_MAX_MS from
+  // just before the wake call, and no longer.
   const turnNow = async (sid: string): Promise<"running" | "idle" | undefined> => {
     const idle = await idleOf(sid)
     const t = inTurn.get(sid)
@@ -1209,8 +1210,9 @@ async function setupV2(ctx: any) {
   const wake = async (sid: string): Promise<boolean> => {
     remember(sid, WAKE_LINE) // before the call: its item may be enqueued before it returns
     // Both before the call too: the woken turn may end before it returns.
-    const until = performance.now() + WAIT_BACKOFF_MAX_MS
+    // The limit counts from the call, so the read's own time is not in it.
     const idle = await idleOf(sid)
+    const until = performance.now() + WAIT_BACKOFF_MAX_MS
     try {
       await ctx.session.synthetic({ sessionID: sid, text: WAKE_LINE, resume: true })
       const t = turnOf(sid)

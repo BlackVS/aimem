@@ -102,7 +102,7 @@ async function world(script, {launch = project, owner = launch, channels = true,
   if (channels) {
     session.synthetic = async (a) => {
       synthetic.push(a);
-      onSynthetic(a);
+      await onSynthetic(a);
       if (reject) throw new Error('synthetic refused');
       return {id: `in${synthetic.length}`, ...a};
     };
@@ -1138,7 +1138,7 @@ const turnRow = async ({steps, waits, said, woken = 1, promptHook = true, firstA
     w = await world([], {
       promptHook,
       waits,
-      onSynthetic: (a) => { if (a.resume) inWake?.(api); },
+      onSynthetic: (a) => (a.resume && inWake ? run(inWake) : undefined),
       idle: async () => {
         if (!owned) { owned = true; return idle === FAILS ? undefined : idle; } // whose session it is
         const n = waiterRuns().length;
@@ -1218,6 +1218,14 @@ test('turn: a wake that started no turn says running for 30 seconds, then idle; 
   woken: 2,
 }));
 
+test('turn: the 30 seconds count from just before the wake call: neither the read before it nor the call itself moves them', () => turnRow({
+  steps: [ended(2_000), ({mono}) => mono(30_009), ({mono}) => mono(30_010)],
+  atWake: ({mono}) => mono(10), // the read takes 10 ms
+  inWake: ({mono}) => mono(5_000), // the call returns at 5 seconds
+  waits: [waitsNow, none],
+  said: ['idle', 'running', 'idle'],
+}));
+
 test('turn: a woken turn that failed before its first ask, or after it, says idle at the next request', async () => {
   await turnRow({steps: [ended(2_000), stays, ended(3_000)], waits: [waitsNow, none], said: ['idle', 'running', 'idle']});
   await turnRow({
@@ -1293,6 +1301,36 @@ test('turn: a woken turn that ended before the wake call returned says idle', ()
   inWake: ({set}) => set(3_000),
   waits: [waitsNow],
   said: ['idle', 'idle'],
+}));
+
+test('turn: a woken turn that asked, or was interrupted, before the wake call returned keeps what is known of it', async () => {
+  await turnRow({
+    steps: [ended(2_000), ({mono}) => mono(HOUR), ended(3_000)],
+    inWake: ({ask}) => ask(),
+    waits: [waitsNow, none],
+    said: ['idle', 'running', 'idle'],
+  });
+  await turnRow({
+    steps: [ended(2_000)],
+    inWake: async ({ask, set, emit}) => {
+      await ask();
+      set(3_000);
+      emit('session.execution.interrupted');
+      await new Promise((r) => setTimeout(r, 200));
+    },
+    waits: [waitsNow],
+    said: ['idle', 'idle'],
+  });
+});
+
+test('turn: an interruption handled only after the next turn\'s first ask says nothing until that turn\'s next ask', () => turnRow({
+  steps: [ended(2_000), async ({ask, emit}) => {
+    await ask();
+    emit('session.execution.interrupted'); // of the turn before
+    await new Promise((r) => setTimeout(r, 200));
+  }, async ({ask}) => { await ask(); }, ended(3_000)],
+  waits: [waitsNow, none, none],
+  said: ['idle', undefined, 'running', 'idle'],
 }));
 
 test('turn: a wake whose line joins the person\'s running turn puts no limit of time on it', () => turnRow({

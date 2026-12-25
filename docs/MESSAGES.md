@@ -2070,13 +2070,15 @@ After a wake the plugin asks again at once, and says that the session is
 in a turn until `time.idle` has changed since the wake. The woken turn's
 first ask brings the messages for both of the checkout's names, so one
 for the other name wakes the session no second time. The plugin says so
-for at most 30 seconds, by a clock that nobody can set back, when the
-woken turn has not asked by then; after
+for at most 30 seconds, counted from just before the wake by a clock that
+nobody can set back, when the woken turn has not asked by then; after
 that it says again what it reads. A wake that started no turn therefore
 does not keep the session asleep. The 30 seconds are checked when the
 plugin asks, and a request already open runs to its end (about 60 seconds),
 so while the service answers, another message can wake the session again
-after at most about 90 seconds. The message of the lost wake wakes nobody
+after at most about 90 seconds. With both names it can be about 110, when
+the hub refuses in the middle of a request and the local name is asked
+for once more. The message of the lost wake wakes nobody
 again, since the service wakes once for a message, for every client; it
 comes at the next delivery point. When `time.idle` cannot be read, the
 request says idle, and a second wake is possible.
