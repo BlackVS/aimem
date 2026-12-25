@@ -198,7 +198,8 @@ func settledText(addr string) string {
 
 // advance takes a session's claim file through the order of a point: the
 // pending repeat, the claim when it is wanted, a new fetch. Each step
-// stops the rest when it leaves the fetch pending or the bound ends.
+// stops the rest when it leaves the fetch pending or the bound ends. A
+// start that only claims stops before the new fetch.
 func (c *Channel) advance(ctx context.Context, t *target, f *claimFile, r *pointRun) {
 	if f.NoChannelAt != "" {
 		return
@@ -212,7 +213,7 @@ func (c *Channel) advance(ctx context.Context, t *target, f *claimFile, r *point
 	if f.State == stateWanted {
 		c.claim(ctx, t, f, r)
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || r.ask.ClaimOnly {
 		return
 	}
 	c.fetch(ctx, t, f, r)

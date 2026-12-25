@@ -26,13 +26,50 @@ const guardedWaiterCommand = "command -v aimem >/dev/null 2>&1 && aimem waiter -
 const waiterTimeout = 86400
 
 // waiterArming are the events that arm a waiter, in the background with
-// asyncRewake: a turn's end only. Claude Code 2.1.337 holds a session's
-// start until an asyncRewake hook at SessionStart ends. waiterEvents adds
-// SessionEnd, which only removes the session's state file.
+// asyncRewake: a session's start and a turn's end. Claude Code 2.1.337
+// holds the start until an asyncRewake hook there ends, so the waiter
+// itself leaves at once on a version it does not know to run it in the
+// background. waiterEvents adds SessionEnd, which only removes the
+// session's state file.
 var (
-	waiterArming = []string{"Stop"}
-	waiterEvents = []string{"Stop", "SessionEnd"}
+	waiterArming = []string{"SessionStart", "Stop"}
+	waiterEvents = []string{"SessionStart", "Stop", "SessionEnd"}
 )
+
+// WaiterAtStart reports whether the project at dir runs the waiter at a
+// session's start in the background: its settings.json has the entry, and
+// every one there has asyncRewake. One without it, a hand edit, would hold
+// the start for as long as a waiter waits.
+func WaiterAtStart(dir string) bool {
+	obj, _, _, err := readObject(dir, filepath.Join(dir, ".claude", "settings.json"))
+	if err != nil {
+		return false
+	}
+	var hooks struct {
+		SessionStart []struct {
+			Hooks []struct {
+				hookCommand
+				AsyncRewake bool `json:"asyncRewake"`
+			} `json:"hooks"`
+		}
+	}
+	if json.Unmarshal(obj["hooks"], &hooks) != nil {
+		return false
+	}
+	found := false
+	for _, e := range hooks.SessionStart {
+		for _, h := range e.Hooks {
+			if h.Type != "command" || h.Command != guardedWaiterCommand {
+				continue
+			}
+			if !h.AsyncRewake {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
+}
 
 // WaiterFloor is the Claude Code version the waiter was observed on. The
 // client documents no first version of asyncRewake, so this is an observed

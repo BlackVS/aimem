@@ -3,7 +3,8 @@ package main
 // aimem waiter: the hook that wakes an idle Claude Code session when the
 // local service says that a message may wake its name (docs/MESSAGES.md,
 // "The waiter in Claude Code"; docs/DESIGN-agent-messaging.md, section 6a).
-// Claude Code runs it in the background (asyncRewake) at each turn's end. It asks POST /v1/messages/wait again and again;
+// Claude Code runs it in the background (asyncRewake) at a session's start
+// and at each turn's end. It asks POST /v1/messages/wait again and again;
 // on {"waits":true} it prints waiterLine and exits with code 2, which
 // starts a turn, and the ordinary delivery gives the message at that
 // turn's end. Everything else ends it quietly with code 0. At SessionEnd
@@ -26,6 +27,7 @@ import (
 	"aimem/internal/teamsession"
 	"aimem/internal/uuidv7"
 	"aimem/internal/waitstate"
+	"aimem/internal/wiring"
 )
 
 // stampNow is the clock of the two times the waiter's rule compares: the
@@ -200,6 +202,7 @@ func runWaiterFor(env waiterEnv) (bool, *codexTarget) {
 	var in hookInput
 	var client string
 	var codex *codexTarget
+	atStart := false
 	if json.Unmarshal(raw, &in) != nil || msgstore.ValidSession(in.Session) != nil {
 		return false, nil
 	}
@@ -226,10 +229,12 @@ func runWaiterFor(env waiterEnv) (bool, *codexTarget) {
 			// its life.
 			return false, nil
 		}
+	case "SessionStart":
+		if !interactiveStart(in, env.getenv, env.hostName) {
+			return false, nil
+		}
+		client, atStart = "claude", true
 	default:
-		// Only a turn's end arms a waiter. Claude Code 2.1.337 holds a
-		// session's start until an asyncRewake hook at SessionStart ends,
-		// so an entry there (an earlier wiring, a hand edit) leaves at once.
 		return false, nil
 	}
 	if pd := env.getenv("CLAUDE_PROJECT_DIR"); pd != "" {
@@ -243,6 +248,16 @@ func runWaiterFor(env waiterEnv) (bool, *codexTarget) {
 	}
 	if !ok || names.local == "" && names.checkout == "" {
 		return false, nil // no name here, or none that can be read: nothing to wait for
+	}
+	if atStart {
+		switch {
+		case !startsInBackground(env.getenv("AI_AGENT")):
+			// Claude Code 2.1.337 holds the start until this hook ends.
+			noteNotAtStart(env, in.Session, notAtStartClient)
+			return false, nil
+		case !wiring.WaiterAtStart(env.dir):
+			return false, nil // not run in the background: a hand edit
+		}
 	}
 	if client == "codex" {
 		var why string
@@ -263,12 +278,24 @@ func runWaiterFor(env waiterEnv) (bool, *codexTarget) {
 		s.CodexStatus, s.CodexStatusAt = "", time.Time{}
 		s.NoWaiter, s.NoWaiterAt = "", time.Time{}
 		s.PID, s.PIDStart = env.self.PID, env.self.Start
+		s.Start, s.NotAtStart = atStart, ""
 		owed, hubOwed = s.OwedAt, s.HubOwedAt
 		return true
 	}) != nil {
 		return false, nil
 	}
 	waitstate.Prune(env.root, start.Add(-staleState), waiterLockWait)
+	if atStart {
+		if !env.settlePast(start) {
+			return false, nil
+		}
+		// The start's delivery marks the turn before it does anything else,
+		// and SessionEnd removes the file. No mark by now: this waiter was
+		// armed after its session's end, or could wake nobody (settled).
+		if s, _, err := waitstate.Read(env.root, in.Session); err == nil && s.Turn == "" {
+			return false, nil
+		}
+	}
 	// A wake the service recorded while a turn ran, and that no delivery
 	// has given since (the end of a refused end's continuation does not
 	// ask): this waiter gives it first, if it is still owed then.
@@ -541,6 +568,19 @@ func (env waiterEnv) settleNow() time.Time {
 		return env.now()
 	}
 	return time.Now()
+}
+
+// settlePast waits until the settle after from has passed; false when the
+// client went away meanwhile. A start's waiter asks nothing before it: the
+// start's delivery, which claims the name, runs beside it, and a refusal
+// before that claim would end the waiter for good.
+func (env waiterEnv) settlePast(from time.Time) bool {
+	for due := from.Add(env.settle); env.settleNow().Before(due); {
+		if !env.settleSleep(due) {
+			return false
+		}
+	}
+	return true
 }
 
 // settleSleep waits until due; false when the client went away meanwhile.

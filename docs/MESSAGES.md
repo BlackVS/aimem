@@ -704,7 +704,7 @@ points and puts what waits into the context:
 
 | Point | Hook | What is put in |
 | --- | --- | --- |
-| The session's start (also a resume, `/clear` and a compaction) | `SessionStart` | Everything waiting |
+| The session's start (also a resume, `/clear` and a compaction) | `SessionStart` | Everything waiting; nothing where the session's own waiter gives it ("What waits at the start" below) |
 | A new prompt from the person | `UserPromptSubmit` | What is still waiting |
 | The end of a turn | `Stop` | Only a message with `reply_required` or `important`, and the one repeat of a message left unanswered in this turn (below): the stop is refused once, with the messages as its reason |
 
@@ -1495,13 +1495,17 @@ the record. The asking is one of these:
 | --- | --- |
 | an idle session's request is open at the hub | nothing: a message wakes it |
 | the session is in a turn | nothing: the turn's end gives what waits; after an interrupted turn, the next prompt does |
-| no idle session of this machine waits now | let a turn of its session end: the waiting starts there |
+| no idle session of this machine waits now, and from when one does | what the line says: a Claude Code session waits from its start or only after its first turn, a Codex or OpenCode session only after its first turn |
 | waking is off | `aimem names wake on hub:NAME` |
 | the hub does not answer since a time | look at the hub or the network; while an idle session waits, the hub is asked again after pauses that grow to 60 seconds |
 | this hub's release cannot wake | the hub's administrator upgrades it |
 | the hub cannot be used, with the reason | what the reason names |
 | no hub user token is stored for the bound hub | `aimem hub task-token` |
 | the session that waits here holds no claim | nothing: it claims at its next prompt or start |
+
+A time after "since" is from when a session has asked, or waited in that
+state, without a break of more than 3 seconds: after a longer one it starts
+again.
 
 The record has `woke (wake N)` and `over the bound` only. A message that
 comes through the hub while the session is in a turn, or while waking is
@@ -1533,7 +1537,8 @@ The limits:
   has started is carried to its end after the token is revoked, and may
   still answer with addresses, also of messages sent after the revocation.
   No time is given by which it has ended, so do not count on one.
-- A session waits from the end of its first turn, as for a local name. Its
+- A session waits from its start in Claude Code 2.1.358 or later, and
+  otherwise only after its first turn, as for a local name. Its
   waiter ends after 23 hours, and after about a minute of failed requests to
   its machine's service, counted from the first that failed. The session
   waits again after its next turn.
@@ -1712,20 +1717,62 @@ In a Claude Code session the hook `aimem waiter` waits in the background
 for a message that may wake the session's name, and wakes the session
 when one does. `aimem wire` adds it to a project's
 `.claude/settings.json` beside the delivery hook, with one command at
-two events:
+three events:
 
 | Event | Entry | What the waiter does |
 | --- | --- | --- |
+| `SessionStart` | in the background, `asyncRewake`, timeout 86400 s | arms a waiter, not after a compaction, and only where the client is known to run it in the background (below) |
 | `Stop` | in the background, `asyncRewake`, timeout 86400 s | arms a waiter |
 | `SessionEnd` | plain | removes the session's state file; an armed waiter ends |
 
-A session is woken only after its first turn has ended, a resumed
-session included. What waits when a session starts is given by the
-start's own delivery. There is no waiter at `SessionStart`: Claude Code
-2.1.337 does not run an `asyncRewake` hook there in the background, and
-the session's start would wait for the waiter's whole life. An entry at
-`SessionStart` with this command, left by an earlier wiring or a hand
-edit, ends at once; delete it by hand.
+**From when a session waits.** In Claude Code 2.1.358 or later a session
+waits from its start, a resume and `/clear` included, before it has had a
+turn. In any other version it waits only after its first turn has ended.
+Claude Code 2.1.337 held a session's start until an `asyncRewake` hook at
+`SessionStart` ended, so the waiter first reads the client's version from
+`AI_AGENT` (`claude-code_2-1-358_harness` in 2.1.358; Claude Code does not
+document the variable). When it is absent, empty, of another form or
+below 2.1.358, the waiter leaves at once and the start is not held. The
+background start was observed with 2.1.358 on Linux and on Windows, and
+with 2.1.341 on Linux; the floor is the version seen on both, so on
+Linux 2.1.341 to 2.1.357 wait after the first turn although 2.1.341 could
+do more. It was not observed on macOS, and no older client was run with
+this check. A client that was started from inside another Claude Code
+session, and does not set the variable itself, would show that session's
+version.
+
+A project wired by an earlier release has no entry at `SessionStart`: run
+`aimem wire` in it once more. Until then its sessions wait after their
+first turn. An entry there that a hand edit left without `asyncRewake`
+arms nothing, since it would hold the start.
+
+`aimem names wakes NAME` says from when a session waits, while none waits:
+
+| It says | When |
+| --- | --- |
+| "its session waits only after its first turn, since its Claude Code is not known to be 2.1.358 or later" | the session that holds the name started, and its version was refused |
+| "a session waits after its first turn; Claude Code 2.1.358 or later from its start" | no session holds the name, or none of its starts recorded a refusal |
+| "a session waits only after its first turn" | the name is registered for Codex or OpenCode |
+
+**What waits at the start.** While waking is on for the name and the
+session's start has armed a waiter, the start claims the name and gives no
+message. About 10 seconds after the start the waiter asks for the first
+time. A message that may wake the name then starts a turn, and that turn
+gives everything that waits, once. If the person's first prompt comes
+sooner, it gives everything. A message that may not wake the name, such
+as an ordinary one, waits for the first prompt or for a turn that another
+message starts; `find` reads it at any time. When the waiter ends before
+it wakes the session, or waking is turned off meanwhile, the first prompt
+gives what waits.
+
+The start gives the messages itself, as in earlier releases, when waking
+is off for the name, after a compaction, in a headless session, when the
+version was refused, when the project has no entry at `SessionStart`, and
+when no waiter runs within 2 seconds. A checkout with a local name and a
+hub name decides for each by its own setting. One case gives a hub
+message at the start all the same: a fetch that got no answer at an
+earlier point is asked again first, because the hub may have marked its
+messages as given.
 
 The command is `command -v aimem >/dev/null 2>&1 && aimem waiter
 --supported >/dev/null 2>&1 && exec aimem waiter; exit 0`. Unlike the
@@ -1773,6 +1820,8 @@ state file for each session under the state root, in the directory
 | `turn`: `running` | `aimem deliver` | a new prompt, before it asks the service; a turn's end it refuses, before it answers |
 | `turn`: `running` | `aimem waiter` | when it wakes the session |
 | `token`, `armed_at` | `aimem waiter` | when it is armed |
+| `start` | `aimem waiter` | when it is armed: whether a session's start armed it |
+| `not_at_start` | `aimem waiter` | at a start whose client version it refused; the next arming clears it |
 | `asked_at` | `aimem deliver` | after an answer that gave a message, at any point, with the time that asking began |
 | `owed_at`: set | `aimem waiter` | when it gets true while a turn runs, and the answer came after the latest asking that gave a message began |
 | `owed_at`: cleared | `aimem deliver` | when its asking gave a message and began after the owed answer came |
@@ -1845,9 +1894,23 @@ turn, and of two waiters open at once only one wakes the session.
 
 When the session ends, `SessionEnd` removes the state file and the
 waiter ends at once. A session whose client is killed gives no
-`SessionEnd`: the waiter watches the client's process and ends with it.
+`SessionEnd`, and the client leaves the waiter's process running (seen
+on Linux and on Windows). The waiter ends itself: on Windows it waits for
+the client's process to end, on Linux and macOS it looks every 2 seconds
+whether its parent is still the client. A message that wakes in those 2
+seconds wakes nobody and has its wake recorded; the next session gives it
+at its first prompt or in a turn that another message starts.
 Its state file, about 200 bytes, is removed at the next arming of any
 waiter once it has not changed for 48 hours.
+
+A waiter armed at a start sends its first request only when 10 seconds
+have passed, because the start's delivery runs beside it and claims the
+name, and a request before the claim would be refused.
+By then the start's delivery has marked the session's `turn`. When the
+state file has no such mark, the waiter ends without a request: its hook
+ran so late that the session had ended before it, as after a `/clear`
+right after a start, or the mark could not be written. What waits is then
+given at the next prompt or start.
 
 A session that stays idle longer than 23 hours is not woken until its
 next turn ends. After a turn that ended in an API error (`StopFailure`,
@@ -1881,9 +1944,11 @@ The plugin arms one waiter per session. It arms it at the first ask
 that the service answers as the session's name: an ask that gives
 nothing or a delivery, at a prompt, before a model request or at a
 turn's end. An ask that gets a line instead (the name held by another
-session, not claimed by this one) arms nothing. A session is woken only
-after its first prompt in a running plugin, since that prompt's ask
-takes the name's claim and a wait needs it.
+session, not claimed by this one) arms nothing. A session waits only
+after its first turn in a running plugin, since the first prompt's ask
+takes the name's claim and a wait needs it (read in the plugin's code).
+`aimem names wakes` and `aimem names wake on` say so for a name of
+OpenCode.
 
 The waiter runs `aimem waiter --once` again and again. That command
 resolves the checkout's name as the delivery does, asks
@@ -2004,6 +2069,11 @@ delivery's entries, with the bare command `aimem waiter` at two events:
 | --- | --- | --- |
 | `Stop` | `async`, timeout 86400 s | arms a waiter |
 | `SessionEnd` | plain, timeout 3 s | removes the session's state file; an armed waiter ends |
+
+**A session waits only after its first turn.** In a resumed session Codex
+runs no hook before the first new turn, so nothing claims the name and
+nothing can arm a waiter (observed). A new session was not observed.
+`aimem names wakes` and `aimem names wake on` say so for a name of Codex.
 
 Codex clamps a `SessionEnd` hook to 3 seconds, so the entry asks for
 exactly that. Inside it the waiter waits at most 2 seconds for the state
@@ -2215,10 +2285,16 @@ only:
   wrong.
 - `-`: no state file names the name.
 
+When a Codex session's checkout is bound to another name, the next turn's
+end ends the waiter of the former name, also when it can arm none for the
+new one: that waiter finishes its open request, up to 60 seconds, and asks
+no more. The former name shows `-` from that turn's end on.
+
 The status line shows the waiter of the session that holds the name and no
 other: it says `none on this machine` when that session has none for this
 name, also while a former holder's waiter still runs, and when the
-session's waiter waits only for its checkout's hub name.
+session's waiter waits only for its checkout's hub name. For such a waiter
+the column shows `-`, unless another session's file names the name.
 
 When two sessions' files name the same name, the column shows the file
 of the session that holds the name's claim, else the newest armed one.
@@ -2570,7 +2646,11 @@ hub:NAME` run in that directory removes it.
 
 Then a session in the checkout:
 
-- **At its start** the service claims the name on the hub. When an
+- **At its start** the service claims the name on the hub. Where the
+  session's waiter gives the messages ("What waits at the start" above),
+  the hook asks with `claim_only`, and the service sends no new fetch; a
+  service older than that field refuses it, and the hook asks again
+  without it. When an
   earlier session of the checkout still holds it, the service takes the
   claim over only when that session's client process is gone, its end
   began, or its own claim was refused for a reason that proves nothing

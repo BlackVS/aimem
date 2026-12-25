@@ -331,6 +331,10 @@ type HubPointAsk struct {
 	// before the hub's in the same output, in both measures: the service
 	// counts it in the measure of the hub name's client.
 	BeforeRunes, BeforeBytes int
+	// ClaimOnly, at a start, leaves the messages for a later point: no new
+	// fetch goes out. One left pending is still repeated, since its messages
+	// may be marked already.
+	ClaimOnly bool
 	// Deadline is when the service stops: nothing is settled past it.
 	Deadline time.Time
 }

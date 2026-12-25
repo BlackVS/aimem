@@ -158,14 +158,26 @@ func noWaiterReason(word string) string {
 }
 
 // noteNoWaiter keeps in the session's state file why no waiter was armed at
-// this turn's end. An earlier waiter's own fields stay: it may still run.
+// this turn's end. An earlier waiter of the same name may still run, so its
+// fields stay. One that waits for another name than the checkout's present
+// one ends as at an arming that works: its token is gone, so it finishes
+// its open request and asks no more, and a wake it still decides waits for
+// this turn's end (settled).
 func noteNoWaiter(env waiterEnv, session, name, why string) {
-	if !showNoWaiter || name == "" {
-		return // the list shows local names only
-	}
+	now := time.Now().UTC()
 	waitstate.Update(env.root, session, waiterLockWait, func(s *waitstate.State, _ bool) bool {
+		polls, known := waiterName(*s)
+		ends := s.Token != "" && known && polls != name
+		if ends {
+			s.Token, s.ArmedAt = "", now
+			s.Name, s.Client, s.PID, s.PIDStart = "", "", 0, ""
+			s.CodexStatus, s.CodexStatusAt = "", time.Time{}
+		}
+		if !showNoWaiter || name == "" { // the list shows local names only
+			return ends
+		}
 		s.Session, s.Name, s.Client = session, name, "codex"
-		s.NoWaiter, s.NoWaiterAt = why, time.Now().UTC()
+		s.NoWaiter, s.NoWaiterAt = why, now
 		return true
 	})
 }

@@ -84,6 +84,9 @@ func (s *Server) hubChannelPoint(w http.ResponseWriter, r *http.Request) {
 		Turn     string `json:"turn"`
 		Runes    int    `json:"before_runes"`
 		Bytes    int    `json:"before_bytes"`
+		// ClaimOnly is given at a start only, by a hook whose session has a
+		// waiter: the woken turn or the first prompt fetches the messages.
+		ClaimOnly bool `json:"claim_only"`
 	}
 	if err := decodeName(w, r, &req); err != nil {
 		s.nameError(w, err)
@@ -102,12 +105,15 @@ func (s *Server) hubChannelPoint(w http.ResponseWriter, r *http.Request) {
 	case req.Turn != "" && req.Turn != msgstore.TurnPrompt && req.Turn != msgstore.TurnContext:
 		s.nameError(w, &msgstore.Refusal{Kind: "invalid", Reason: "turn is prompt or context"})
 		return
+	case req.ClaimOnly && point != msgstore.PointStart:
+		s.nameError(w, &msgstore.Refusal{Kind: "invalid", Reason: "claim_only goes with a start"})
+		return
 	case req.Runes < 0 || req.Bytes < 0 || req.Runes > msgstore.DeliveryLimit*4 || req.Bytes > msgstore.DeliveryLimit*4:
 		s.nameError(w, &msgstore.Refusal{Kind: "invalid", Reason: "before_runes and before_bytes are the size of a hook's text"})
 		return
 	}
 	ask := msgstore.HubPointAsk{Checkout: req.Checkout, Session: req.Session, PID: req.PID, Point: point,
-		Turn: req.Turn, BeforeRunes: req.Runes, BeforeBytes: req.Bytes, Deadline: deadline}
+		Turn: req.Turn, BeforeRunes: req.Runes, BeforeBytes: req.Bytes, ClaimOnly: req.ClaimOnly, Deadline: deadline}
 	ended := s.hubPointMarks(ask)
 	a := s.hub.Point(ask)
 	ended(a)

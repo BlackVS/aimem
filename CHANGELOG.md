@@ -13,6 +13,25 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Changed
+
+- **A Claude Code session can be woken before its first turn.** A session
+  that had just started or resumed was deaf until a person gave it a first
+  prompt. With Claude Code 2.1.358 or later it now waits from its start,
+  for local and hub names alike, where a person has turned waking on. Run
+  `aimem wire` once more in each project: it adds the waiter's entry at
+  `SessionStart`. An older client, or one whose version cannot be read, is
+  woken after its first turn as before. This was observed on Linux and
+  Windows, not on macOS.
+- **With waking on, such a start no longer puts waiting messages into the
+  context.** The session wakes itself about 10 seconds after the start for a
+  message that may wake it, and that turn gives everything that waits. An
+  ordinary message waits for the first prompt. Without a waiter, and with
+  waking off, the start gives the messages as before.
+- **`aimem names wakes` says from when a session waits**, and `aimem names
+  wake on` says for Codex and OpenCode that a session waits only after its
+  first turn.
+
 ### Fixed
 
 - **On Windows one directory is one project, however its path is typed.** A
@@ -35,6 +54,14 @@ currently 29); a binary refuses a database newer than it understands.
   another session in the checkout made the call, and says what to do then:
   nothing. It needs the local service of this release, restarted after the
   upgrade (docs/MESSAGES.md, "After a refused `send` or `find`").
+- **The views of waiting sessions say what is true now.** `aimem names wakes
+  hub:NAME` could show a "since" of the day before, when nobody had asked in
+  between; the time now starts again after a break. `aimem names list` no
+  longer shows `armed` for a local name that a session claimed by hand while
+  its waiter waits for a hub name only. After a Codex session's checkout was
+  bound to another name, a turn's end that could arm no waiter left the
+  former name's waiter running and showed its process under the new name;
+  that waiter now ends.
 
 ## [0.32.0] — 2026-12-24
 
