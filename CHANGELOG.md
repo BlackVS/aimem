@@ -13,6 +13,15 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+## [0.33.0] — 2026-12-25
+
+A message can wake a Claude Code session before its first turn, once a
+person has turned waking on for the name. A Claude Code session is told when
+its own `send` and `find` were refused. On Windows one directory is one
+project, however its path is typed. No store moves to a new schema: the
+project stores stay at 29, the access store at 14 and the messages stores at
+14.
+
 ### Changed
 
 - **A Claude Code session can be woken before its first turn.** A session
@@ -62,6 +71,38 @@ currently 29); a binary refuses a database newer than it understands.
   bound to another name, a turn's end that could arm no waiter left the
   former name's waiter running and showed its process under the new name;
   that waiter now ends.
+
+### Upgrade notes
+
+- **Run `aimem wire` once in each project whose Claude Code sessions should
+  be woken before their first turn.** It adds one entry, `aimem waiter`, at
+  `SessionStart` in the project's `.claude/settings.json`. The upgrade
+  one-liner does the same only for the project it is run in. Until then a
+  project's sessions wait after their first turn, as before.
+- **Waking before the first turn needs Claude Code 2.1.358 or later, and
+  waking turned on for the name.** The upgrade turns waking on for no name.
+  Codex and OpenCode sessions wait only after their first turn. The new
+  waiter was run in a real Claude Code on Windows. On Linux it was measured
+  that the client lets such a hook wait in the background and wakes for it.
+  Neither was observed on macOS.
+- **Where all of this is in place, a session starts without the messages
+  that wait.** One that asks for a reply or is important wakes
+  the session about 10 seconds after the start, and that turn gives
+  everything. Ordinary messages alone wait for your first prompt.
+- **On Windows a project's id may change.** This concerns a directory
+  outside git, or in a repository without a commit and a remote, whose path
+  you typed in another way than the disk spells it. Run `aimem project-id`
+  in it: it names the project that this machine holds under the other id.
+  `aimem wire . -p ID` keeps the one you choose (docs/USER-MANUAL.md, "a
+  project id made from the path").
+- **A hub needs no upgrade for any of this.** Upgrade the hub and the
+  machines in any order: nothing in the messages between them changed.
+- **The way back needs no state copy.** No store moves, so 0.32.0 works on
+  the same state root. On a machine run `aimem upgrade --release v0.32.0`;
+  the 0.32.0 client one-liner skips an aimem that is newer than itself. On a
+  hub run the 0.32.0 hub one-liner. The new entry at `SessionStart` can
+  stay: 0.32.0 does nothing there. On Windows 0.32.0 takes a project's id
+  from the path as you type it again, unless the project is pinned.
 
 ## [0.32.0] — 2026-12-24
 
