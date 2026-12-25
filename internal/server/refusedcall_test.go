@@ -279,6 +279,8 @@ func TestRefusedCallsManyAndAtOnce(t *testing.T) {
 	}
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
+	end := sync.OnceFunc(func() { close(stop); wg.Wait() })
+	t.Cleanup(end) // on every way out: a failed call ends the test at once
 	for range 3 {
 		wg.Go(func() {
 			for {
@@ -298,8 +300,7 @@ func TestRefusedCallsManyAndAtOnce(t *testing.T) {
 			break
 		}
 	}
-	close(stop)
-	wg.Wait()
+	end()
 	told(t, s, "s-b", "prompt")
 	callAs(t, s, "find", "older", 403)
 	if d := told(t, s, "s-b", "prompt"); strings.Count(d.Text, "was refused at") != 1 {

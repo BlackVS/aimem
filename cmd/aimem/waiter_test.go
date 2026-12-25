@@ -342,11 +342,10 @@ func TestWaiterOrdinaryMessage(t *testing.T) {
 
 // Row: a message arrives while a turn runs. The waiter armed at the last
 // turn's end leaves without a line; the running turn's end delivers it.
+// The waiter ends with the session, not by a time of the test's.
 func TestWaiterLeavesARunningTurn(t *testing.T) {
 	w := waiterWorld(t, true)
-	env := w.waiter("Stop", "S1", nil)
-	env.life = 4 * time.Second
-	ch := armed(env)
+	ch := armed(w.waiter("Stop", "S1", nil))
 	w.armedAt("S1", "")
 	time.Sleep(testSettle)
 	w.prompt("S1") // a turn starts: the delivery marks it running, here and in the service
@@ -367,6 +366,10 @@ func TestWaiterLeavesARunningTurn(t *testing.T) {
 	if !strings.Contains(out, `"decision":"block"`) || !strings.Contains(out, "mid-turn text") {
 		t.Fatalf("the turn's end did not deliver the message: %q", out)
 	}
+	if out := w.hook("Stop", "S1", map[string]any{"stop_hook_active": true}); out != "" {
+		t.Fatalf("the end of the continued turn: %q", out)
+	}
+	runWaiter(w.waiter("SessionEnd", "S1", nil))
 	if answer(t, ch) {
 		t.Fatal("the waiter put a line into a running turn")
 	}

@@ -35,6 +35,14 @@ currently 29); a binary refuses a database newer than it understands.
   another session in the checkout made the call, and says what to do then:
   nothing. It needs the local service of this release, restarted after the
   upgrade (docs/MESSAGES.md, "After a refused `send` or `find`").
+- **The views of waiting sessions say what is true now.** `aimem names wakes
+  hub:NAME` could show a "since" of the day before, when nobody had asked in
+  between; the time now starts again after a break. `aimem names list` no
+  longer shows `armed` for a local name that a session claimed by hand while
+  its waiter waits for a hub name only. After a Codex session's checkout was
+  bound to another name, a turn's end that could arm no waiter left the
+  former name's waiter running and showed its process under the new name;
+  that waiter now ends.
 
 ## [0.32.0] — 2026-12-24
 

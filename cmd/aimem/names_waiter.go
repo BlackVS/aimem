@@ -89,14 +89,15 @@ func holderWaiter(root, holder, name string) waiterLook {
 		return waiterLook{word: "unknown"}
 	}
 	l, _ := holderLook(root, ents, holder, name)
-	if l.state.Name == "" && l.state.PID != 0 {
-		// A waiter that recorded its process also records the local name it
-		// waits for: this one waits for the checkout's hub name alone. A
-		// file without a process may be an older release's, which kept no
-		// name, so it stays unknown.
-		return waiterLook{}
-	}
 	return l
+}
+
+// waiterName is the local name that a file's waiter waits for, "" for one
+// that waits for its checkout's hub name alone. A waiter that recorded its
+// process also records its name; a file with neither may be an older
+// release's, which kept no name, so its name is not known.
+func waiterName(s waitstate.State) (name string, known bool) {
+	return s.Name, s.Name != "" || s.PID != 0
 }
 
 // holderLook reads the holder's own file, found by its session's file
@@ -104,8 +105,8 @@ func holderWaiter(root, holder, name string) waiterLook {
 // or one with an armed waiter but no process (written before the waiter
 // recorded its process), is unknown. A holder's file without an armed
 // waiter, one whose waiter polls another name (a session that holds two
-// names waits for one), or none, leaves the name to the files that name
-// it.
+// names waits for one) or its checkout's hub name alone, or none, leaves
+// the name to the files that name it.
 func holderLook(root string, ents []waitstate.Entry, holder, name string) (waiterLook, bool) {
 	if holder == "" {
 		return waiterLook{}, false
@@ -119,10 +120,11 @@ func holderLook(root string, ents []waitstate.Entry, holder, name string) (waite
 		if s.Session == "" {
 			s.Session = holder
 		}
+		polls, known := waiterName(s)
 		switch {
 		case e.Err != nil:
 			return waiterLook{word: "unknown"}, true
-		case e.State.Name != "" && e.State.Name != name, s.Token == "" && s.NoWaiter == "":
+		case known && polls != name, s.Token == "" && s.NoWaiter == "":
 			return waiterLook{}, false
 		}
 		l := waiterLook{word: "none", state: s}

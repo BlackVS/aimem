@@ -242,6 +242,68 @@ func hubWakeAsksOnlyWhenIdleAndOn(t *testing.T) {
 	want(t, "the service stops", open, noneWoke)
 }
 
+// TestHubAskSinceAfterABreak: "since" is a time from which a session has
+// asked without a break. A waiter asks again at once, so within the linger
+// the time stays; after a longer break it is the new asking's.
+func TestHubAskSinceAfterABreak(t *testing.T) { synctest.Test(t, hubAskSinceAfterABreak) }
+
+func hubAskSinceAfterABreak(t *testing.T) {
+	w := newHubWakeWorld(t)
+	t.Cleanup(w.s.waits.stop)
+	for _, c := range []struct {
+		state string
+		on    bool
+	}{
+		{hubAskWaiting, true},
+		{hubAskOff, false},
+		{msgstore.HubWaitNoAnswer, true},
+	} {
+		w.hub.wait = func(ctx context.Context, ask msgstore.HubWaitAsk) msgstore.HubWaitAnswer {
+			if c.state == msgstore.HubWaitNoAnswer {
+				return msgstore.HubWaitAnswer{State: c.state}
+			}
+			select { // nothing waits, for as long as was asked
+			case <-time.After(time.Duration(ask.Seconds) * time.Second):
+			case <-ctx.Done():
+			}
+			return msgstore.HubWaitAnswer{State: msgstore.HubWaitAnswered}
+		}
+		time.Sleep(time.Hour)
+		w.db.SetHubWake(fakeBase, "w1", c.on, "op")
+		// ask opens a wait of two seconds, looks at it and lets it end.
+		ask := func() string {
+			t.Helper()
+			open := w.wait("s", "", "idle", 2)
+			synctest.Wait()
+			v := w.asking(t)
+			if v.State != c.state {
+				t.Fatalf("%s: %+v", c.state, v)
+			}
+			want(t, c.state, open, noneWoke)
+			return v.Since
+		}
+		now := func() string { return time.Now().UTC().Format(time.RFC3339) }
+		first := now()
+		if got := ask(); got != first {
+			t.Errorf("%s, the first asking: since %s, want %s", c.state, got, first)
+		}
+		for _, b := range []struct {
+			pause time.Duration
+			fresh bool
+		}{{0, false}, {hubAskLinger, false}, {hubAskLinger + time.Second, true}, {24 * time.Hour, true}} {
+			time.Sleep(b.pause)
+			wanted := first
+			if b.fresh {
+				wanted = now()
+			}
+			if got := ask(); got != wanted {
+				t.Errorf("%s, asked again after %v: since %s, want %s", c.state, b.pause, got, wanted)
+			}
+			first = wanted
+		}
+	}
+}
+
 func hubPoint(t *testing.T, s *Server, point string) {
 	t.Helper()
 	if r := local(s, "POST", "/v1/hub-channel/points/"+point, `{"checkout":"/c","session":"s"}`); r.Code != 200 {

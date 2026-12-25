@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -342,6 +343,107 @@ func TestCodexNoWaiterReason(t *testing.T) {
 			t.Fatalf("%q", l.column())
 		}
 	})
+}
+
+// A failed arming ends an earlier waiter of the session that waits for
+// another name, as an arming that works does: it finishes its open request
+// and asks no more, and the file no longer calls its process the new
+// name's waiter. One that waits for the same name goes on.
+func TestCodexFailedArmingEndsAnotherNamesWaiter(t *testing.T) {
+	defer func(f func(procid.Process) procid.State) { checkProcess = f }(checkProcess)
+	checkProcess = func(procid.Process) procid.State { return procid.Alive }
+	const reason = "none: not on Codex's shared app server"
+	for _, tc := range []struct {
+		name      string
+		old, new  string // the local names bound at the two turn ends; "" is a hub name only
+		hub, goes bool
+		a, b      string // the list's column of a and b afterwards, where a reason is shown
+	}{
+		{"another local name", "a", "b", false, true, "-", reason},
+		{"a hub name only, then a local name", "", "b", true, true, "-", reason},
+		{"a local name, then a hub name only", "a", "", true, true, "-", "-"},
+		{"the same local name", "b", "b", false, false, "-", "armed"},
+		{"the same hub name only", "", "", true, false, "-", "-"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCodexWorld(t)
+			if tc.hub {
+				bindTestHub(t, c.root, c.checkout)
+			}
+			delete(c.env, msgstore.NameEnv)
+			bind := func(n string) {
+				if delete(c.env, msgstore.NameEnv); n != "" {
+					c.env[msgstore.NameEnv] = n
+				}
+			}
+			// The service of the first waiter: each request is answered
+			// "nothing waits" when the test says so.
+			asked, reply := make(chan struct{}, 8), make(chan struct{})
+			wait := func(ctx context.Context, _ any) (int, []byte, error) {
+				asked <- struct{}{}
+				select {
+				case <-reply:
+					return 200, []byte(`{"waits":false}`), nil
+				case <-ctx.Done():
+					return 0, nil, ctx.Err()
+				}
+			}
+			bind(tc.old)
+			env := c.stop()
+			env.self = procid.Process{PID: 7, Start: "t7"}
+			env.wait, env.waitHub = wait, wait
+			first := armedCodex(env)
+			within(t, asked, "the first waiter did not ask")
+			before, _, _ := waitstate.Read(c.root, "S1")
+
+			bind(tc.new)
+			c.fake.SetStatus(codexapp.NotLoaded)
+			failed := c.stop()
+			failed.waitHub = wait
+			if a := waitFor(t, armedCodex(failed)); a.wake || a.target != nil {
+				t.Fatalf("armed: %+v", a)
+			}
+			s, _, _ := waitstate.Read(c.root, "S1")
+			if tc.goes != (s.Token == "" && s.PID == 0 && s.PIDStart == "") || !tc.goes && s.Token != before.Token {
+				t.Fatalf("the file afterwards: %+v", s)
+			}
+			if tc.goes && s.ArmedAt.Before(before.ArmedAt) {
+				t.Fatalf("a wake of the old waiter would not wait for this turn's end: %+v", s)
+			}
+			looks := waiterLooks(c.root, []msgstore.Name{{Name: "a", Holder: "S1"}, {Name: "b", Holder: "S1"}})
+			for n, want := range map[string]string{"a": tc.a, "b": tc.b} {
+				if want == reason && !showNoWaiter {
+					want = "-"
+				}
+				list, _, _ := strings.Cut(looks[n].column(), " since ")
+				status, _, _ := strings.Cut(holderWaiter(c.root, "S1", n).column(), " since ")
+				if list != want || status != want {
+					t.Errorf("%s: list %q, status %q, want %q", n, list, status, want)
+				}
+			}
+			// Its open request ends: the old waiter asks again or leaves.
+			reply <- struct{}{}
+			if !tc.goes {
+				within(t, asked, "the waiter for the same name asks no more")
+				waitstate.Remove(c.root, "S1", hangGuard)
+			}
+			if a := waitFor(t, first); a.wake {
+				t.Fatal("woken")
+			}
+			if len(asked) > 0 {
+				t.Fatal("the old waiter asked again")
+			}
+		})
+	}
+}
+
+func within(t *testing.T, ch <-chan struct{}, why string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(hangGuard):
+		t.Fatal(why)
+	}
 }
 
 // A refusal is shown, and a later good arming replaces it: the line never

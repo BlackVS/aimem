@@ -1503,6 +1503,10 @@ the record. The asking is one of these:
 | no hub user token is stored for the bound hub | `aimem hub task-token` |
 | the session that waits here holds no claim | nothing: it claims at its next prompt or start |
 
+A time after "since" is from when a session has asked, or waited in that
+state, without a break of more than 3 seconds: after a longer one it starts
+again.
+
 The record has `woke (wake N)` and `over the bound` only. A message that
 comes through the hub while the session is in a turn, or while waking is
 off, leaves no record; when no delivery point gives it, it can still wake
@@ -2215,10 +2219,16 @@ only:
   wrong.
 - `-`: no state file names the name.
 
+When a Codex session's checkout is bound to another name, the next turn's
+end ends the waiter of the former name, also when it can arm none for the
+new one: that waiter finishes its open request, up to 60 seconds, and asks
+no more. The former name shows `-` from that turn's end on.
+
 The status line shows the waiter of the session that holds the name and no
 other: it says `none on this machine` when that session has none for this
 name, also while a former holder's waiter still runs, and when the
-session's waiter waits only for its checkout's hub name.
+session's waiter waits only for its checkout's hub name. For such a waiter
+the column shows `-`, unless another session's file names the name.
 
 When two sessions' files name the same name, the column shows the file
 of the session that holds the name's claim, else the newest armed one.

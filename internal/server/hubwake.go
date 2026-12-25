@@ -101,6 +101,15 @@ func (b *hubAskBoard) with(key, session string, f func(a *hubAsk, p hubPointCoun
 	f(a, b.points[key])
 }
 
+// begin counts a request of a waiter. After a break longer than the linger
+// nobody asked for a while, so what the asking shows holds since now.
+func (a *hubAsk) begin(now time.Time) {
+	if a.open == 0 && now.Sub(a.ended) > hubAskLinger {
+		a.since, a.pausedSince = now, now
+	}
+	a.open++
+}
+
 func (a *hubAsk) set(state, code string, now time.Time) {
 	if a.state != state || a.code != code {
 		a.state, a.code, a.since = state, code, now
@@ -177,7 +186,7 @@ func (s *Server) waitHub(ctx context.Context, db *msgstore.Store, ask msgstore.H
 	key := hubKey(ask.Base, ask.Name)
 	over, done := s.hubHeld.open(key + "\n" + ask.Session)
 	defer done()
-	s.hubAsks.with(key, ask.Session, func(a *hubAsk, _ hubPointCount) { a.open++ })
+	s.hubAsks.with(key, ask.Session, func(a *hubAsk, _ hubPointCount) { a.begin(time.Now()) })
 	defer s.hubAsks.with(key, ask.Session, func(a *hubAsk, _ hubPointCount) { a.open--; a.ended = time.Now() })
 	answered := false // the hub answered a request of this wait
 	for {

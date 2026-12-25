@@ -271,8 +271,24 @@ func TestHolderWaiterStates(t *testing.T) {
 		}
 		checkProcess = func(procid.Process) procid.State { return state[c.process] }
 		putState(t, root, "H", s)
+		// The list says the same of the holder's file alone. A file that
+		// names b and holds neither a waiter nor a reason, which no release
+		// writes, is unknown there: it goes on to the files that name b.
+		listed := c.want
+		if c.name == "b" && c.token == "" && c.why == "" {
+			listed = "unknown"
+		}
+		if got, _, _ := strings.Cut(waiterLooks(root, []msgstore.Name{{Name: "b", Holder: "H"}})["b"].column(), " since "); got != listed {
+			t.Errorf("the list: name %q, token %q, reason %q, process %s: %q, want %q", c.name, c.token, c.why, c.process, got, listed)
+		}
 		// Another session's armed file never speaks for the holder.
 		putState(t, root, "OTHER", waitstate.State{Name: "b", Token: "T", PID: 8, PIDStart: "s", ArmedAt: time.Now()})
+		if c.name == "" && c.process != "none" {
+			// A hub-only waiter: the list goes on to the files that name b.
+			if l := waiterLooks(root, []msgstore.Name{{Name: "b", Holder: "H"}})["b"]; l.state.Session != "OTHER" {
+				t.Errorf("the list beside another file: token %q, reason %q, process %s: %+v", c.token, c.why, c.process, l)
+			}
+		}
 		got, _, _ := strings.Cut(holderWaiter(root, "H", "b").column(), " since ")
 		if got != c.want {
 			t.Errorf("name %q, token %q, reason %q, process %s: %q, want %q", c.name, c.token, c.why, c.process, got, c.want)
