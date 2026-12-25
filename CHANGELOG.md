@@ -13,6 +13,17 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Added
+
+- **A message through a hub wakes an idle OpenCode session.** It works as
+  for Claude Code and Codex: once a person has turned waking on for the hub
+  name on the machine where the session runs (`aimem names wake on
+  hub:NAME`), a message that asks for a reply or is marked important wakes
+  the session that holds the name, within the same bound and with the same
+  record. Before, the plugin waited for a local name only. The plugin's file
+  changes, so at this upgrade every running OpenCode session has no waiter
+  until its next prompt.
+
 ### Fixed
 
 - **A name no longer stays with a session that its own Claude Code client

@@ -447,10 +447,12 @@ func (s *Server) hubChannelWait(w http.ResponseWriter, r *http.Request) {
 
 // hubPointMarks tells the waits what a hook's point says of the hub name:
 // that a delivery runs (until the returned function), and the session's
-// turn. A prompt begins one before its delivery. A stop ends one after it,
-// unless text goes with it, which may refuse the end; then the session's
-// next waiter says what the turn is. A start says nothing: it may come
-// inside a turn, after a compaction.
+// turn. A prompt begins one before its delivery, and so does a start that
+// OpenCode's plugin labels: it asks its first prompt, and one after a
+// refusal, as a start. A stop ends one after it, unless text goes with it,
+// which may refuse the end; then the session's next waiter says what the
+// turn is. Any other start says nothing: it may come inside a turn, after a
+// compaction.
 func (s *Server) hubPointMarks(ask msgstore.HubPointAsk) func(msgstore.HubPointAnswer) {
 	base, name, err := s.hub.BoundName(ask.Checkout)
 	if err != nil || msgstore.ValidSession(ask.Session) != nil {
@@ -458,7 +460,7 @@ func (s *Server) hubPointMarks(ask msgstore.HubPointAsk) func(msgstore.HubPointA
 	}
 	key := hubKey(base, name)
 	s.hubAsks.point(key, 1)
-	if ask.Point == msgstore.PointPrompt {
+	if ask.Point == msgstore.PointPrompt || ask.Point == msgstore.PointStart && ask.Turn != "" {
 		s.turns.set(key, ask.Session, msgstore.MarkRunning)
 	}
 	s.waits.signal()
