@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
@@ -33,13 +34,23 @@ type formerWorld struct {
 	other  *machine
 	client *procidtest.Client
 	sent   int
+	drop   atomic.Bool // the hub's next fetch is committed and its answer lost
 }
 
 func newFormerWorld(t *testing.T, hub bool) *formerWorld {
 	t.Helper()
 	f := &formerWorld{t: t, hub: hub, client: procidtest.Start(t, "claude")}
 	if hub {
-		f.g, f.m, f.other = startHub(t)
+		f.g, f.m, f.other = startHubBehind(t, func(h http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == fetchPathForTest && f.drop.CompareAndSwap(true, false) {
+					h.ServeHTTP(httptest.NewRecorder(), r)
+					http.Error(w, "lost", http.StatusBadGateway)
+					return
+				}
+				h.ServeHTTP(w, r)
+			})
+		})
 		f.w = f.m.w
 	} else {
 		f.w = startWorld(t)
@@ -366,6 +377,79 @@ func TestFormerSessionMessageBeforeALateStart(t *testing.T) {
 			t.Fatalf("given again: %q", out)
 		}
 	})
+}
+
+// lostFetch sends the hub name a message that session's prompt fetches,
+// marked read at the hub, with the answer lost.
+func (f *formerWorld) lostFetch(session string) string {
+	f.t.Helper()
+	text := f.mail()
+	f.drop.Store(true)
+	if out := f.prompt(session); out != "" || f.drop.Load() {
+		f.t.Fatalf("the prompt whose answer was lost: %q", out)
+	}
+	return text
+}
+
+// The late start of a session the client has left does not take the name
+// over a fetch whose answer was lost: that message is marked read at the
+// hub, and is seen exactly once, by the session the client runs.
+func TestFormerSessionLateStartBesideALostFetch(t *testing.T) {
+	f := newFormerWorld(t, true)
+	f.start("S2")
+	text := f.lostFetch("S2")
+	for range 2 {
+		if out := f.start("S1"); out != "" {
+			t.Fatalf("the late start: %q", out)
+		}
+		f.holds("S2")
+	}
+	if out := f.prompt("S2"); strings.Count(out, "| "+text) != 1 {
+		t.Fatalf("the prompt: %q", out)
+	}
+	if out := f.prompt("S2") + f.start("S2"); strings.Contains(out, text) {
+		t.Fatalf("given again: %q", out)
+	}
+	f.start("S1") // no fetch is pending now: the start takes the name
+	f.holds("S1")
+}
+
+// The new session's own start over the former session's lost fetch leaves
+// the name too: its waiter wakes nobody, and its first prompt takes the name
+// and gives that message with the one that came since. A prompt whose start
+// was lost does the same.
+func TestFormerSessionTakesOverALostFetch(t *testing.T) {
+	for _, started := range []bool{true, false} {
+		t.Run(map[bool]string{true: "after its start", false: "its start is lost"}[started], func(t *testing.T) {
+			f := newFormerWorld(t, true)
+			f.start("S1")
+			first, second := f.lostFetch("S1"), ""
+			if started {
+				if out := f.start("S2"); out != "" {
+					t.Fatalf("the start: %q", out)
+				}
+				f.holds("S1")
+				ch := armed(f.waiter("S2"))
+				f.m.asking(t, "w1", "the session that waits here holds no claim of hub:w1; its next start claims it or says why")
+				second = f.mail() // comes while it waits
+				runWaiter(f.w.waiter("SessionEnd", "S2", nil))
+				if answer(t, ch) {
+					t.Fatal("woken without the name")
+				}
+			}
+			if second == "" {
+				second = f.mail()
+			}
+			out := f.prompt("S2")
+			if strings.Count(out, "| "+first) != 1 || strings.Count(out, "| "+second) != 1 {
+				t.Fatalf("the prompt: %q", out)
+			}
+			f.holds("S2")
+			if out := f.prompt("S2"); strings.Contains(out, first) || strings.Contains(out, second) {
+				t.Fatalf("given again: %q", out)
+			}
+		})
+	}
 }
 
 // Every other start delivers as before: the holder's own, of each kind and

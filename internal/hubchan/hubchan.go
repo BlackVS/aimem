@@ -374,7 +374,14 @@ func (c *Channel) start(ctx context.Context, t *target, r *pointRun) {
 		f.TakeOverFrom = takeOverList(old.TakeOverFrom, add, session)
 	case c.sameClient(t, old, f.Process.proc()):
 		if r.ask.Point == PointStart {
-			r.ask.ClaimOnly = true // as for a local name (msgstore.Name.InClient)
+			// It may be the late start of a session the client has left,
+			// whose output nobody reads (msgstore.Name.InClient): it gives
+			// nothing. A pending fetch would be repeated here, and a claim
+			// makes the hub forget it, so that file waits for a prompt.
+			if old.Fetch.pending() {
+				return
+			}
+			r.ask.ClaimOnly = true
 		}
 		f.TakeOverFrom = takeOverList(old.TakeOverFrom, old.Session, session)
 	default:

@@ -268,13 +268,17 @@ clients.
   it, recorded as `replaced`, and so does the new session's next prompt.
   Such a start gives no messages: they come with the next prompt, or with a
   wake. aimem cannot tell it from a late start of the session the client
-  has left, whose output nobody reads. This holds only when both sessions
+  has left, whose output nobody reads. For a hub name whose last fetch got
+  no answer it does not take the name either: the next prompt does, and
+  gives the messages of that fetch. This holds only when both sessions
   ran in exactly the same live process of the program `claude`: such a
   process runs one session at a time. A prompt also claims a free name when
   a session of its own client released it last, as when the new session's
   start was lost. A former session's start that arrives late takes the name
-  back until the new session's next prompt. A turn's end claims nothing of
-  a local name.
+  back until the new session's next prompt. A prompt of the former session
+  is not expected to arrive late: Claude Code 2.1.358 on Windows ended a
+  prompt's hook at Esc, and otherwise held `/clear` and `/resume` until the
+  hook had ended. A turn's end claims nothing of a local name.
 - **The same session comes back.** A session that ended and comes back
   with its own id, with no other claim between, takes its claim back with
   the same claim number, recorded as `claimed` ("takes back the claim it

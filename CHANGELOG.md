@@ -20,12 +20,14 @@ currently 29); a binary refuses a database newer than it understands.
   the same client. When the release of the former session was lost, the new
   one was refused the name for as long as the client ran. Now its start
   takes the name over, and so does its next prompt, also when the former
-  session's start arrives late. The messages come with that prompt. This
-  holds only for exactly the same live `claude` process, for a local and a
-  hub name; a session of any other running client is refused as before. A
-  waiter that a turn's end arms only after its session has ended now leaves
-  after 10 seconds. A local service of an earlier version refuses the
-  prompt's claim, and the prompt says what it said before.
+  session's start arrives late. The messages come with that prompt. For a
+  hub name whose last fetch got no answer the start leaves the name, and
+  the prompt takes it with that fetch's messages. This holds only for
+  exactly the same live `claude` process, for a local and a hub name; a
+  session of any other running client is refused as before. A waiter that a
+  turn's end arms only after its session has ended now leaves after 10
+  seconds. A local service of an earlier version refuses the prompt's
+  claim, and the prompt says what it said before.
 
 ## [0.33.0] — 2026-12-25
 
