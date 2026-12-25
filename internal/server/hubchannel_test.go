@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 
 // fakeHubChannel records what the routes hand the hub channel.
 type fakeHubChannel struct {
+	bound            atomic.Pointer[fakeBound] // nil: hub:w1
 	point            []string
 	send             []msgstore.SendRequest
 	find             []msgstore.FindRequest
@@ -65,7 +67,16 @@ func (f *fakeHubChannel) BoundName(checkout string) (string, string, error) {
 	if checkout == "/local" {
 		return "", "", &msgstore.Refusal{Kind: "unbound", Reason: "bound to no hub name"}
 	}
+	if b := f.bound.Load(); b != nil {
+		return b.base, b.name, b.err
+	}
 	return fakeBase, "w1", nil
+}
+
+// fakeBound is what BoundName answers instead.
+type fakeBound struct {
+	base, name string
+	err        error
 }
 
 func (f *fakeHubChannel) Wait(ctx context.Context, ask msgstore.HubWaitAsk) msgstore.HubWaitAnswer {

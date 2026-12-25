@@ -1562,8 +1562,9 @@ name. The hub answers
 with the addresses of the messages that may wake the name, never with a
 subject or a text, and marks nothing. The service then records the wake
 and answers the waiter, unless a delivery point of the name began before
-the wake was recorded, which may have given the messages, or the waiter
-asks no more here. When the hub does not
+the wake was recorded, which may have given the messages, the waiter
+asks no more here, or the checkout is no longer bound to that name on that
+hub. Then nothing is recorded. When the hub does not
 answer or refuses, the service asks again after 2 seconds, then 4, and so
 on up to 60; a delivery point of the name resets that. Two requests of one
 session start at least a second apart in every case.

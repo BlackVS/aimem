@@ -39,6 +39,11 @@ currently 29); a binary refuses a database newer than it understands.
   turn's end arms only after its session has ended now leaves after 10
   seconds. A local service of an earlier version refuses the prompt's
   claim, and the prompt says what it said before.
+- **A hub name taken off a checkout no longer wakes its session.** When the
+  binding was removed or changed while the session waited, a message to the
+  former name still woke it, for Claude Code and Codex too, and the turn
+  could not fetch the message. Now nothing is woken or recorded, and the
+  message comes after the checkout is bound to the name again.
 
 ## [0.33.0] — 2026-12-25
 

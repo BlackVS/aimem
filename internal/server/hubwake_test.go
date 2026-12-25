@@ -608,6 +608,39 @@ func TestHubWakeAnswerMeetsAPoint(t *testing.T) {
 	want(t, "the next request", open, hubWoke)
 }
 
+// TestHubWakeBindingMoves: the checkout's binding changes between the hub's
+// answer and the record. The answer wakes nobody and is not recorded, and
+// the messages count as new once the checkout is bound to the name again.
+func TestHubWakeBindingMoves(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		to   fakeBound
+	}{
+		{"removed", fakeBound{err: &msgstore.Refusal{Kind: "unbound", Reason: "bound to no hub name"}}},
+		{"unreadable", fakeBound{err: &msgstore.Refusal{Kind: "invalid", Reason: "cannot be read"}}},
+		{"another name", fakeBound{base: fakeBase, name: "w3"}},
+		{"another hub", fakeBound{base: "https://hub2.test", name: "w1"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newHubWakeWorld(t)
+			open := w.wait("s", "", "idle", 60)
+			a := w.asked(t)
+			w.hub.bound.Store(&c.to)
+			a.answer <- waiting('a', "hub:c1#1")
+			b := w.asked(t)
+			if b.Known != "" {
+				t.Fatalf("known: %q", b.Known)
+			}
+			if rs, _ := w.db.HubWakes(fakeBase, "w1"); len(rs) != 0 {
+				t.Fatalf("recorded: %+v", rs)
+			}
+			w.hub.bound.Store(nil)
+			b.answer <- waiting('a', "hub:c1#1")
+			want(t, "bound again", open, hubWoke)
+		})
+	}
+}
+
 // TestHubWakeStoreFails: a store that cannot be read, or that cannot take
 // the record, answers an error and never "nothing waits": the waiter asks
 // again at once after that answer, and pauses after an error.

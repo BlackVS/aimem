@@ -297,8 +297,10 @@ func (s *Server) waitHub(ctx context.Context, db *msgstore.Store, ask msgstore.H
 		stale := false
 		a, err := db.HubWake(ask.Base, ask.Name, got.Wait.Messages, func() bool {
 			// Nor is it acted on for a waiter that asks no more here: the
-			// next request brings the messages again.
-			stale = !s.hubAnswerStands(ask, point) || replaced(over) || ctx.Err() != nil
+			// next request brings the messages again. Nor for a checkout
+			// that is no longer bound to the name: the woken turn would
+			// not fetch them.
+			stale = !s.hubAnswerStands(ask, point) || replaced(over) || ctx.Err() != nil || !s.stillBound(ask)
 			return !stale
 		})
 		switch {
@@ -328,6 +330,13 @@ func (s *Server) hubAnswerStands(ask msgstore.HubWaitAsk, point int) bool {
 	same := false
 	s.hubAsks.with(key, ask.Session, func(_ *hubAsk, p hubPointCount) { same = p.running == 0 && p.begun == point })
 	return same && !s.turns.running(key, ask.Session)
+}
+
+// stillBound reports whether the checkout of ask is bound to the hub name
+// that its wait began for.
+func (s *Server) stillBound(ask msgstore.HubWaitAsk) bool {
+	base, name, err := s.hub.BoundName(ask.Checkout)
+	return err == nil && base == ask.Base && name == ask.Name
 }
 
 // askHub makes one request to the hub. It gives nil when the request was
