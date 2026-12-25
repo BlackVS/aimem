@@ -289,10 +289,8 @@ func runWaiterFor(env waiterEnv) (bool, *codexTarget) {
 		if !env.settlePast(start) {
 			return false, nil
 		}
-		// The start's delivery marks the turn before it does anything else,
-		// and SessionEnd removes the file. No mark by now: this waiter was
-		// armed after its session's end, or could wake nobody (settled).
-		if s, _, err := waitstate.Read(env.root, in.Session); err == nil && s.Turn == "" {
+		// A read that fails here is made again by watchOpen.
+		if s, _, err := waitstate.Read(env.root, in.Session); err == nil && env.unmarked(s) {
 			return false, nil
 		}
 	}
@@ -426,6 +424,16 @@ func waitLoop(env waiterEnv, names checkoutNames, session, token string, end tim
 	return none
 }
 
+// unmarked reports a Claude Code session's file without a turn mark when
+// the settle after its arming has passed. The delivery writes the mark at
+// every start, prompt and turn's end before it asks the service anything,
+// and an arming keeps it, so the waiter was armed after its session's end
+// removed the file, or the mark could not be written. Either way it could
+// wake nobody (settled).
+func (env waiterEnv) unmarked(s waitstate.State) bool {
+	return s.Client == "claude" && s.Turn == "" && !env.settleNow().Before(s.ArmedAt.Add(env.settle))
+}
+
 // watchOpen cancels the open request when the session's file is gone or
 // the client is, and reports which happened on stopped once ctx ends.
 func watchOpen(ctx context.Context, env waiterEnv, session string, cancel func(), stopped chan<- bool) {
@@ -441,17 +449,18 @@ func watchOpen(ctx context.Context, env waiterEnv, session string, cancel func()
 			stopped <- true
 			return
 		case <-t.C:
-			// Only a missing file ends the waiter. Any other error, a lock
-			// not had in time included, is read again at the next tick: a
-			// cancel would lose a wake the service may have recorded.
+			// Only a missing file, or one that no turn was marked in, ends
+			// the waiter. Any other error, a lock not had in time included,
+			// is read again at the next tick: a cancel would lose a wake the
+			// service may have recorded.
 			if env.watchRead != nil {
 				env.watchRead(true)
 			}
-			_, ok, err := waitstate.Read(env.root, session)
+			s, ok, err := waitstate.Read(env.root, session)
 			if env.watchRead != nil {
 				env.watchRead(false)
 			}
-			if err == nil && !ok {
+			if err == nil && (!ok || env.unmarked(s)) {
 				cancel()
 				stopped <- true
 				return

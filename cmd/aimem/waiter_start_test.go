@@ -749,9 +749,15 @@ func TestStartWaiterHubName(t *testing.T) {
 // and a wired start, and another whose session so holds hub:w2.
 func startHub(t *testing.T) (*hubNamesRig, *machine, *machine) {
 	t.Helper()
+	return startHubBehind(t, nil)
+}
+
+// startHubBehind is startHub with the hub's requests going through wrap.
+func startHubBehind(t *testing.T, wrap func(http.Handler) http.Handler) (*hubNamesRig, *machine, *machine) {
+	t.Helper()
 	lockWaits(t, hangGuard)
 	armWait(t, hangGuard)
-	g := newHubNamesRig(t, nil)
+	g := newHubNamesRig(t, wrap)
 	g.adminOK(t, "register", "w1", "--owner", "Alice", "--client", "claude-code", "--role", "a lead")
 	g.adminOK(t, "register", "w2", "--owner", "Alice", "--client", "claude-code", "--role", "a worker")
 	m, other := newMachine(t, g, "w1", false), newMachine(t, g.otherRoot(t), "w2", false)

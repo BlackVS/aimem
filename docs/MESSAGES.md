@@ -229,12 +229,13 @@ clients.
 
 - Without the right key, the claim is refused.
 - One live session holds a name at a time. A claim while another session
-  holds it is refused, unless that session's client process is gone
-  (below). `--take-over` replaces the holder in every case, and is
-  recorded. A repeated claim by the session that holds the name changes
-  nothing but the client process on record: the one this claim found, or
-  none when it found none (a person's command records none), so that a
-  holder whose process is not known is never replaced automatically.
+  holds it is refused, unless that session's client process is gone, or is
+  this session's own (both below). `--take-over` replaces the holder in
+  every case, and is recorded. A repeated claim by the session that holds
+  the name changes nothing but the client process on record: the one this
+  claim found, or none when it found none (a person's command records
+  none), so that a holder whose process is not known is never replaced
+  automatically.
 - A disabled name, or one whose key was revoked, cannot be claimed.
 - A second session started anywhere in the checkout, a subdirectory
   included, finds the same name, and is refused while the first one holds
@@ -257,9 +258,27 @@ clients.
   either released the name or left it held, and a service that is not
   running leaves it held; the exit stays quiet in every case. At `/exit`
   a name left held is replaced at the next session's start, since its
-  client is gone, when the service recorded that client's process. At `/clear` the client goes on, so the new session id's
-  start is refused as held while the old id still holds the name, and
-  the session has no name until its next start or a `--take-over`.
+  client is gone, when the service recorded that client's process. After a
+  `/clear` or a resume inside the client, the client goes on, and its new
+  session takes the name over (next).
+- **The client has gone on to another session.** `/resume`, `/clear` and
+  `/branch` end one session and start another in the same client. When the
+  end's release was lost, or its hook did not run, the claim still names
+  the session that the client has left. The new session's start replaces
+  it, recorded as `replaced`, and so does the new session's next prompt.
+  Such a start gives no messages: they come with the next prompt, or with a
+  wake. aimem cannot tell it from a late start of the session the client
+  has left, whose output nobody reads. For a hub name whose last fetch got
+  no answer it does not take the name either: the next prompt does, and
+  gives the messages of that fetch. This holds only when both sessions
+  ran in exactly the same live process of the program `claude`: such a
+  process runs one session at a time. A prompt also claims a free name when
+  a session of its own client released it last, as when the new session's
+  start was lost. A former session's start that arrives late takes the name
+  back until the new session's next prompt. A prompt of the former session
+  is not expected to arrive late: Claude Code 2.1.358 on Windows ended a
+  prompt's hook at Esc, and otherwise held `/clear` and `/resume` until the
+  hook had ended. A turn's end claims nothing of a local name.
 - **The same session comes back.** A session that ended and comes back
   with its own id, with no other claim between, takes its claim back with
   the same claim number, recorded as `claimed` ("takes back the claim it
@@ -296,6 +315,26 @@ clients.
 - **An operator's command.** Disabling a name and reissuing or revoking
   its key end its claim, as before; the next claim gets a new claim
   number.
+
+**When the name stays with another session**, a start says so, and for a
+local name each prompt does. It stays there while the other session's
+client runs, when no process is on record for one of the two sessions, and
+when the client runs as `node`. If the other session no longer needs the
+name:
+
+- end the client that holds it, when its process is on record
+  (`aimem names show NAME`), and start a session in this checkout; or
+- for a local name, run `aimem names claim NAME --session ID --take-over`
+  with this session's id. It works in each of these states. The next
+  prompt gives what waits. The command records no client process, so when
+  `send` and `find` are then refused, reconnect the MCP server (`/mcp`,
+  aimem, Reconnect);
+- for a hub name, its owner runs `aimem names hub key NAME` on this
+  machine, and the next session start here claims the name.
+
+A client whose very first start did not reach the service holds no local
+name until its next session start, a compaction included; its prompts say
+that the name is not claimed. A hub name is claimed by the next prompt.
 
 A session's end never releases a claim another session holds: after a
 take-over or a replacement, the old session's end changes nothing. One
@@ -931,12 +970,14 @@ it, the hook prints one line that says why, at a start and at a prompt:
 | The name is free | Claims it for this session and delivers |
 | This session holds it | Changes nothing and delivers |
 | Another session holds it | No take-over: one line with the reason; no message |
+| A session that this client has left holds it | Claims it for this session; the next prompt or a wake gives the messages |
 | The name is disabled | One line with the reason; no claim |
 | The name is not registered | One line with the reason; no claim |
 | The key file is missing, or holds no usable key, a wrong key or a revoked one | One line with the reason; no claim |
 
-At a prompt, a session that does not hold the name gets one line with
-the reason; a prompt never claims. Each of these lines ends with
+At a prompt, a session that does not hold the name claims it only from a
+session that its own client has left ("When a claim ends" above); in every
+other case it gets one line with the reason. Each of these lines ends with
 `aimem names help`, the one command the hook names: it runs as printed
 and writes nothing.
 
@@ -1501,7 +1542,7 @@ the record. The asking is one of these:
 | this hub's release cannot wake | the hub's administrator upgrades it |
 | the hub cannot be used, with the reason | what the reason names |
 | no hub user token is stored for the bound hub | `aimem hub task-token` |
-| the session that waits here holds no claim | nothing: it claims at its next prompt or start |
+| the session that waits here holds no claim | nothing: its next start claims the name or says why; its next prompt claims it where it may |
 
 A time after "since" is from when a session has asked, or waited in that
 state, without a break of more than 3 seconds: after a longer one it starts
@@ -1911,6 +1952,10 @@ state file has no such mark, the waiter ends without a request: its hook
 ran so late that the session had ended before it, as after a `/clear`
 right after a start, or the mark could not be written. What waits is then
 given at the next prompt or start.
+The waiter that a turn's end arms follows the same rule: the delivery marks
+the turn there too before it asks for anything. It asks at once, and when
+10 seconds after its arming the file has no mark, it ends its open request
+and leaves.
 
 A session that stays idle longer than 23 hours is not woken until its
 next turn ends. After a turn that ended in an API error (`StopFailure`,
@@ -2652,24 +2697,23 @@ Then a session in the checkout:
   service older than that field refuses it, and the hook asks again
   without it. When an
   earlier session of the checkout still holds it, the service takes the
-  claim over only when that session's client process is gone, its end
-  began, or its own claim was refused for a reason that proves nothing
-  (it then no longer uses the name), and the hub says that session is
-  still the holder. The service
-  remembers each such earlier session, up to eight, until the hub grants
-  the name or names a holder that is none of them, so a hub or a token
-  out of service across several sessions does not leave the name with a
-  session that is gone. When the earlier session may still use the
-  name, the start first asks the hub who holds it. Only when the hub
-  names no holder, or this session, does the start take the claim and
-  claim the name. When the hub names another holder, refuses or does not
-  answer, the start changes nothing and sends no claim; without an
-  answer, this session claims at its next start. Otherwise the
-  session is told once that the name is held, and how its owner ends the
-  claim: `aimem names hub key NAME` sets a new key, which ends the claim
-  and every claim made with the old key, and the next start claims it.
-  The session that holds the name keeps it: a start that is refused
-  changes nothing of its claim.
+  claim over only when that session's client process is gone or now runs
+  this session, its end began, or its own claim was refused for a reason
+  that proves nothing (it then no longer uses the name), and the hub says
+  that session is still the holder. The service remembers each such earlier
+  session, up to eight, until the hub grants the name or names a holder
+  that is none of them, so a hub or a token out of service across several
+  sessions does not leave the name with a session that is gone. When the
+  earlier session may still use the name, the start first asks the hub who
+  holds it. Only when the hub names no holder, or this session, does the
+  start take the claim and claim the name. When the hub names another
+  holder, refuses or does not answer, the start changes nothing and sends
+  no claim; without an answer, this session claims at its next start.
+  Otherwise the session is told once that the name is held, and how its
+  owner ends the claim: `aimem names hub key NAME` sets a new key, which
+  ends the claim and every claim made with the old key, and the next start
+  claims it. The session that holds the name keeps it: a start that is
+  refused changes nothing of its claim.
 - **A start that never reached the service** (the local service was
   restarting, or its lock or the machine's own delivery took the hook's
   whole time) is done by the session's next prompt or end of a turn,
@@ -2683,8 +2727,9 @@ Then a session in the checkout:
   file that cannot be read is left to the start that replaces it. So a
   session already running when its checkout is bound claims the name at
   its next prompt, and a session that finds an earlier session's claim
-  waits for its own next start. The hook sends the client's process at
-  every point.
+  waits for its own next start. One case is the prompt's too: the claim
+  names a session that this session's own client has left ("When a claim
+  ends" above). The hook sends the client's process at every point.
 - **A claim that got no answer** (the hub did not answer within two
   seconds, or less when the hook's own time is shorter) is completed at
   the session's next prompt or end of a turn. A claim the hub refused is

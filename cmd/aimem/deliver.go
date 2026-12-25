@@ -386,6 +386,13 @@ func deliverAsk(env deliverEnv, session, point, turn, mark string, left startWai
 			return "", false, time.Time{} // the woken turn or the first prompt gives them
 		}
 	}
+	return deliverLocal(env, id, session, point, turn, mark, false)
+}
+
+// deliverLocal asks the service for the local name's messages. A prompt
+// that does not hold the name claims it once from a session its own client
+// has left, and asks again.
+func deliverLocal(env deliverEnv, id msgstore.Identity, session, point, turn, mark string, again bool) (string, bool, time.Time) {
 	// The service commits only before this time, so an answer the hook
 	// would no longer wait for sets no status.
 	commitBy := env.deadline.Add(-deliverMargin).UTC().Format(time.RFC3339Nano)
@@ -408,6 +415,9 @@ func deliverAsk(env deliverEnv, session, point, turn, mark string, left startWai
 			return "", false, time.Time{} // an older service without delivery
 		}
 		if e.Code == "not_holder" {
+			if point == msgstore.PointPrompt && !again && claimInClient(env, id, session) {
+				return deliverLocal(env, id, session, point, turn, mark, true)
+			}
 			return advise(env, id, point), false, time.Time{}
 		}
 		return noMessages(point, refusedLine(e.Code)), false, time.Time{}
@@ -532,7 +542,8 @@ func claimAtStart(env deliverEnv, id msgstore.Identity, session string) (string,
 		return "", false // the service is not running: no claim, nothing printed
 	}
 	if code >= 200 && code <= 299 {
-		return "", true
+		var n msgstore.Name
+		return "", json.Unmarshal(data, &n) != nil || !n.InClient
 	}
 	e, ok := refusalOf(data)
 	if !ok {
@@ -558,9 +569,29 @@ func claimAtStart(env deliverEnv, id msgstore.Identity, session string) (string,
 	return noMessages(msgstore.PointStart, refusedLine(e.Code)), false
 }
 
+// claimInClient claims the name for a session whose prompt found that it
+// does not hold it, when its own client process ran the session that holds
+// the name or released it last: that session's end, or this one's start, was
+// lost or late. The service decides; one older than the field refuses it.
+func claimInClient(env deliverEnv, id msgstore.Identity, session string) bool {
+	if env.client == nil {
+		return false
+	}
+	p, ok := env.client()
+	if !ok {
+		return false
+	}
+	key, err := msgstore.ReadKey(id.KeyFile)
+	if err != nil {
+		return false
+	}
+	code, _, err := env.call(http.MethodPost, namePath(id.Name, "/claim"),
+		map[string]any{"key": key, "session": session, "pid": p.PID, "in_client": true})
+	return err == nil && code >= 200 && code <= 299
+}
+
 // advise is the line for a session the service says does not act as the
-// name, from the name's record: the hook never repeats the service's text,
-// and a prompt never claims.
+// name, from the name's record: the hook never repeats the service's text.
 func advise(env deliverEnv, id msgstore.Identity, point string) string {
 	n, found, ok := nameRecord(env, id.Name)
 	switch {
