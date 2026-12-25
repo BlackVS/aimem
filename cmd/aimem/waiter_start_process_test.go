@@ -52,6 +52,13 @@ func TestStartWaiterEndsWithAKilledClient(t *testing.T) {
 			go srv.Serve(ln)
 			t.Cleanup(func() { srv.Close(); os.Remove(sock) })
 
+			// The mark of the start's delivery, which does not run here.
+			if err := waitstate.Update(w.root, "S1", hangGuard, func(s *waitstate.State, _ bool) bool {
+				s.Turn, s.TurnAt = waitstate.Idle, time.Now().UTC()
+				return true
+			}); err != nil {
+				t.Fatal(err)
+			}
 			client := exec.Command(os.Args[0], "-test.run=^TestStartHookHelper$")
 			client.Dir, client.Env = w.checkout, append(w.hookProcessEnv("client", "b"), "AIMEM_TEST_SOCKET="+sock)
 			if err := client.Start(); err != nil {
@@ -75,7 +82,6 @@ func TestStartWaiterEndsWithAKilledClient(t *testing.T) {
 				}
 			})
 			if asking {
-				w.startText("S1", "startup") // the start's other hook, which marks the turn
 				select {
 				case <-asked:
 				case <-time.After(hangGuard):
