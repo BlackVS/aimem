@@ -334,7 +334,8 @@ func (c *Channel) Point(ask msgstore.HubPointAsk) msgstore.HubPointAnswer {
 // start claims the name for a session at its start (C1, R2, R3). The
 // take-over list of an earlier session of this checkout is carried on,
 // with that session added when its claim may still stand on the hub and
-// nobody uses it (its end began, or its client process is gone).
+// nobody uses it (its end began, its client process is gone, or that
+// process runs this session now).
 func (c *Channel) start(ctx context.Context, t *target, r *pointRun) {
 	session, pid := r.ask.Session, r.ask.PID
 	removeTemps(t.claim)
@@ -371,6 +372,11 @@ func (c *Channel) start(ctx context.Context, t *target, r *pointRun) {
 			add = ""
 		}
 		f.TakeOverFrom = takeOverList(old.TakeOverFrom, add, session)
+	case c.sameClient(t, old, f.Process.proc()):
+		if r.ask.Point == PointStart {
+			r.ask.ClaimOnly = true // as for a local name (msgstore.Name.InClient)
+		}
+		f.TakeOverFrom = takeOverList(old.TakeOverFrom, old.Session, session)
 	default:
 		// Another session of this machine holds or wants the name and may
 		// still use it. Only the hub's holder decides: when it names
@@ -398,6 +404,24 @@ func (c *Channel) start(ctx context.Context, t *target, r *pointRun) {
 		return
 	}
 	c.advance(ctx, t, f, r)
+}
+
+// sameClient reports that f records another session of exactly the live
+// Claude Code process proc, which that process has left: it runs one
+// session at a time (msgstore's rule for a local name).
+func (c *Channel) sameClient(t *target, f *claimFile, proc procid.Process) bool {
+	return t.b.Client == msgstore.ClaudeCode && procid.SameClaude(f.Process.proc(), proc, c.check)
+}
+
+// leftInClient reports that a prompt finds the claim file of a session its
+// own client has left: that session's end, or a start of it that came after
+// this session's, was lost or late.
+func (c *Channel) leftInClient(t *target, f *claimFile, ask msgstore.HubPointAsk) bool {
+	if ask.Point != PointPrompt || ask.PID <= 0 || f == nil || f.Session == ask.Session {
+		return false
+	}
+	p, st := c.lookup(ask.PID)
+	return st == procid.Alive && c.sameClient(t, f, p)
 }
 
 // holderFree reads the name's holder on the hub for a start beside a
@@ -452,9 +476,10 @@ func takeOverList(list []string, add, self string) []string {
 // output nobody reads (the end of a turn) gives no line and marks none said.
 func (c *Channel) later(ctx context.Context, t *target, r *pointRun) {
 	f, err := readClaim(t.claim)
-	if startsLater(f, err) {
-		// This session's start did not arrive, and nobody else uses the
-		// name: the point does what the start does (return 3 of #504).
+	if startsLater(f, err) || err == nil && c.leftInClient(t, f, r.ask) {
+		// This session's start did not arrive or was undone, and nobody
+		// else uses the name: the point does what the start does (return 3
+		// of #504).
 		c.start(ctx, t, r)
 		return
 	}

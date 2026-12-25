@@ -236,7 +236,7 @@ func askingLine(root string, t hubWakeTarget, a hubAsking) string {
 	case msgstore.HubWaitRefused:
 		return "asking: the hub cannot be used" + since + ": " + hubchan.Reason(a.Code, t.addr())
 	case msgstore.HubWaitUnclaimed:
-		return "not asking: the session that waits here holds no claim of " + t.addr() + "; it claims at its next prompt or start"
+		return "not asking: the session that waits here holds no claim of " + t.addr() + "; its next start claims it or says why"
 	}
 	holder, client := "", ""
 	for _, b := range t.bound {

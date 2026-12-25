@@ -8,6 +8,7 @@ import (
 	"aimem/internal/adapter"
 	"aimem/internal/isolation"
 	"aimem/internal/processctx"
+	"aimem/internal/procid/procidtest"
 	"aimem/internal/server"
 	"aimem/internal/taskcred"
 	"aimem/internal/textcheck"
@@ -23,6 +24,9 @@ import (
 // adds an example.com-style hub never reaches the network; the hub add
 // warning tests restore it against their own httptest hubs.
 func TestMain(m *testing.M) {
+	if procidtest.Main() {
+		return // a client process of a test
+	}
 	isolation.ClearInherited()
 	os.Setenv(textcheck.ModelKey, "") // no real model behind an in-process hub
 	os.Setenv(textcheck.FilterKey, "")

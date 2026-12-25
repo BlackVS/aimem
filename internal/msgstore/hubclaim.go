@@ -37,8 +37,12 @@ ALTER TABLE claims ADD COLUMN fetch_items TEXT NOT NULL DEFAULT '';`)
 
 // claimCleared ends what a claim proves: its holder process, its handle
 // and its kept fetch. Every statement that ends or replaces a claim sets
-// it.
-const claimCleared = noProcess + `, handle_digest = '', ` + fetchCleared
+// it, except the end of a local name's session (EndClaim), which sets
+// handleCleared and keeps the process on record.
+const claimCleared = noProcess + `, ` + handleCleared
+
+// handleCleared is claimCleared without the holder process.
+const handleCleared = `handle_digest = '', ` + fetchCleared
 
 // fetchCleared forgets the kept fetch.
 const fetchCleared = `fetch_key = '', fetch_generation = 0, fetch_point = '', fetch_items = ''`

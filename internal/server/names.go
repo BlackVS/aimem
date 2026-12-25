@@ -265,9 +265,16 @@ func (s *Server) claimName(w http.ResponseWriter, r *http.Request) {
 		// PID is the claiming session's client process, as its start hook
 		// found it; 0 from a person's command.
 		PID int64 `json:"pid"`
+		// InClient is a prompt's claim: only in the place of a session of
+		// the same client process (msgstore.ClaimInClient).
+		InClient bool `json:"in_client"`
 	}
 	if err := decodeName(w, r, &req); err != nil {
 		s.nameError(w, err)
+		return
+	}
+	if req.InClient && req.TakeOver {
+		s.nameError(w, &msgstore.Refusal{Kind: "invalid", Reason: "in_client goes without take_over"})
 		return
 	}
 	// The service reads the process itself, its start time included; one
@@ -279,7 +286,13 @@ func (s *Server) claimName(w http.ResponseWriter, r *http.Request) {
 			proc = p
 		}
 	}
-	n, err := db.ClaimAs(r.PathValue("name"), req.Key, req.Session, req.TakeOver, proc)
+	var n msgstore.Name
+	var err error
+	if req.InClient {
+		n, err = db.ClaimInClient(r.PathValue("name"), req.Key, req.Session, proc)
+	} else {
+		n, err = db.ClaimAs(r.PathValue("name"), req.Key, req.Session, req.TakeOver, proc)
+	}
 	if err != nil {
 		s.nameError(w, err)
 		return
