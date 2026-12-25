@@ -1448,10 +1448,15 @@ the service (an interrupted turn) reads as in a turn until the next
 prompt or end of a turn, or until a waiter's request says idle, as the
 waiter's own state does. OpenCode's turn is read from the session's
 `time.idle`, a field its plugin documentation does not describe
-(observed on OpenCode 2.4.2), at each asking of the wait, so a stale
-mark lasts at most one asking (about 60 seconds); where the field cannot
-be read (a failed read, a missing field, one of another shape, or an
-older plugin), the request says idle, and a message during an OpenCode
+(observed on OpenCode 2.4.2 and 2.6.7), at each asking of the wait, so a
+stale mark lasts at most one asking (about 60 seconds). The plugin
+remembers the value at each prompt and before each model request, and
+says that the session is in a turn while the value is the same. It
+compares no times, so a machine's clock that is set back does not keep
+the session in a turn, unless two turns end in the same millisecond.
+Where the field cannot be read then or at the asking (a failed read, a
+missing field, one of another shape, or an older plugin), the request
+says idle, and a message during an OpenCode
 turn is then recorded as a wake and counts, as before. A waiter reads
 its turn before it sends the request, so a prompt that comes between
 the reading and the request's arrival is overwritten by the older idle,
@@ -2062,10 +2067,11 @@ says that it arrived before your next step. (Observed on the lab with
 OpenCode 2.4.2, in all five wakes of the run.)
 
 After a wake the plugin asks again at once, and says that the session is
-in a turn until the session has gone idle since the wake. The woken
-turn's first ask brings the messages for both of the checkout's names, so
-one for the other name wakes the session no second time. The plugin says
-so for at most 30 seconds when the woken turn has not asked by then; after
+in a turn until `time.idle` has changed since the wake. The woken turn's
+first ask brings the messages for both of the checkout's names, so one
+for the other name wakes the session no second time. The plugin says so
+for at most 30 seconds, by a clock that nobody can set back, when the
+woken turn has not asked by then; after
 that it says again what it reads. A wake that started no turn therefore
 does not keep the session asleep. The 30 seconds are checked when the
 plugin asks, and a request already open runs to its end (about 60 seconds),
