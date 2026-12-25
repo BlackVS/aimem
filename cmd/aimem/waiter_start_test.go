@@ -429,7 +429,7 @@ func TestStartsInBackground(t *testing.T) {
 		"claude-code_2-1-99_harness": false, "claude-code_2-0-999_harness": false, "claude-code_1-9-999_harness": false,
 		"claude-code_2-1_harness": false, "claude-code_2-1-358-1_harness": false, "claude-code_2-1-x_harness": false, "claude-code_2.1.358_harness": false,
 		"claude-code_2-1-+358_harness": false, "claude-code_2-1-358 _harness": false, " " + thisAgent: false, thisAgent + "\n": false,
-		"Claude-Code_2-1-358_harness": false, "codex_2-1-358_harness": false, "claude-code_9999999-0-0_harness": false, "claude-code_2-1-000358_harness": true,
+		"Claude-Code_2-1-358_harness": false, "codex_2-1-358_harness": false, "claude-code_9999999-0-0_harness": false, "claude-code_2-1-000358_harness": true, "claude-code_2-1-0000358_harness": false,
 	} {
 		if got := startsInBackground(agent); got != want {
 			t.Errorf("%q: %v", agent, got)
