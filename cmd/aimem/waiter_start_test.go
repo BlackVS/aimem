@@ -677,3 +677,136 @@ func TestNamesWakesHubRecord(t *testing.T) {
 		t.Fatalf("a later session:\n%s", out)
 	}
 }
+
+// A checkout with both names leaves at the start only the messages of the
+// name that has waking on.
+func TestStartDecidesForEachName(t *testing.T) {
+	for _, local := range []bool{true, false} {
+		t.Run(map[bool]string{true: "waking on for the local name", false: "waking on for the hub name"}[local], func(t *testing.T) {
+			_, m, other := startHub(t)
+			m.names(t, "register", "b", "--client", "claude-code", "--role", "r")
+			m.names(t, "register", "a", "--client", "claude-code", "--role", "r")
+			m.names(t, "claim", "a", "--session", "s-a")
+			m.w.env[msgstore.NameEnv] = "b"
+			m.w.setWake(local)
+			m.wakeHub(t, "w1", !local)
+			if code, data, err := m.call(http.MethodPost, "/v1/messages", map[string]any{"name": "a", "session": "s-a", "to": []string{"b"}, "subject": "s", "text": "local text", "important": true, "idempotency_key": "l"}); err != nil || code != 200 {
+				t.Fatalf("send: %d %s %v", code, data, err)
+			}
+			other.send(t, "so", map[string]any{"to": []string{"hub:w1"}, "subject": "q", "text": "hub text", "reply_required": true, "idempotency_key": "q"})
+			ch, claimed := armedAtStart(t, m.startWaiter("s"))
+			out := m.hook("SessionStart", "s", map[string]any{"source": "startup"})
+			claimed()
+			if strings.Contains(out, "| local text") == local || strings.Contains(out, "| hub text") != local {
+				t.Fatalf("the start gave %q", out)
+			}
+			if !answer(t, ch) {
+				t.Fatal("the session was not woken")
+			}
+			out = m.hook("UserPromptSubmit", "s", nil)
+			if strings.Contains(out, "| local text") != local || strings.Contains(out, "| hub text") == local {
+				t.Fatalf("the woken turn: %q", out)
+			}
+		})
+	}
+}
+
+// A compaction between the start and the wake gives what waits, and the
+// start's waiter, which goes on, finds nothing.
+func TestStartWaiterAndACompaction(t *testing.T) {
+	w := startWorld(t)
+	w.mail(true, "waited")
+	env := w.startEnv("S1", "startup")
+	ch, claimed := armedAtStart(t, env)
+	if text := w.startText("S1", "startup"); text != "" {
+		t.Fatalf("the start gave %q", text)
+	}
+	if runWaiter(w.startEnv("S1", "compact")) {
+		t.Fatal("woke at a compaction")
+	}
+	if text := w.startText("S1", "compact"); strings.Count(text, "| waited") != 1 {
+		t.Fatalf("the compaction gave %q", text)
+	}
+	claimed()
+	if got := w.prompt("S1"); got != "" {
+		t.Fatalf("given again: %q", got)
+	}
+	w.ends("S1", ch)
+	if r := w.wakes(); len(r) != 0 {
+		t.Fatalf("wakes: %+v", r)
+	}
+}
+
+// A message over the hourly bound is not given at the start and wakes
+// nobody; the first prompt gives it.
+func TestStartLeavesAMessageOverTheBound(t *testing.T) {
+	w := startWorld(t)
+	db, err := msgstore.Open(w.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.SetWakeBound("b", 1, "test")
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ch := w.begin("S1", "startup")
+	w.mail(true, "first")
+	if !answer(t, ch) {
+		t.Fatal("the first message did not wake")
+	}
+	if got := w.prompt("S1"); !strings.Contains(got, "| first") {
+		t.Fatalf("the woken turn: %q", got)
+	}
+	w.hook("Stop", "S1", nil)
+	w.mail(true, "second")
+	text, ch := w.begin("S1", "resume")
+	if text != "" {
+		t.Fatalf("the start gave %q", text)
+	}
+	for end := time.Now().Add(hangGuard); len(w.wakes()) < 2; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the bound was not reached")
+		}
+	}
+	if got := w.prompt("S1"); strings.Count(got, "| second") != 1 {
+		t.Fatalf("the first prompt: %q", got)
+	}
+	w.ends("S1", ch)
+	if r := w.wakes(); len(r) != 2 || !r[0].Over && !r[1].Over {
+		t.Fatalf("wakes: %+v", r)
+	}
+}
+
+// A session whose client was killed inside a turn, resumed: the start
+// marks it idle, and a wake that turn left owed is given once.
+func TestStartWaiterAfterAKilledTurn(t *testing.T) {
+	for _, owed := range []bool{false, true} {
+		w := startWorld(t)
+		s := waitstate.State{Session: "S1", Turn: waitstate.Running, Token: "OLD", PID: 1 << 30, PIDStart: "gone"}
+		if owed {
+			s.OwedAt = time.Now().Add(-time.Minute)
+		}
+		putState(t, w.root, "S1", s)
+		w.mail(true, "waited")
+		text, ch := w.begin("S1", "resume")
+		if text != "" {
+			t.Fatalf("owed %v: the start gave %q", owed, text)
+		}
+		if !answer(t, ch) {
+			t.Fatalf("owed %v: not woken", owed)
+		}
+		if got := w.prompt("S1"); strings.Count(got, "| waited") != 1 {
+			t.Fatalf("owed %v: the woken turn: %q", owed, got)
+		}
+		// The wake cleared what was owed: the turn's end gives no second one.
+		w.hook("Stop", "S1", nil)
+		before := w.armedAt("S1", "")
+		next := armed(w.waiter("Stop", "S1", nil))
+		w.armedAt("S1", before)
+		if s, _, _ := waitstate.Read(w.root, "S1"); !s.OwedAt.IsZero() {
+			t.Fatalf("owed %v: still owed: %+v", owed, s)
+		}
+		w.ends("S1", next)
+	}
+}
