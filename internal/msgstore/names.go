@@ -642,9 +642,9 @@ func OtherSession(session, holder string) string {
 const ReconnectStep = "If this is the session that should hold the name, reconnect the aimem MCP server (in Claude Code: /mcp, aimem, Reconnect); if another session holds it, only that one sends."
 
 // holds is Holds read through q, so a write checks the holder inside its
-// own transaction. step is the line that follows the reason in a message
-// tool's refusal, "" when there is none.
-func (s *Store) holds(q querier, name, session string) (ok bool, reason, step string, err error) {
+// own transaction. other is the holder when the reason is OtherSession,
+// which a message tool's refusal follows with ReconnectStep, else "".
+func (s *Store) holds(q querier, name, session string) (ok bool, reason, other string, err error) {
 	n, err := s.get(q, name)
 	if err != nil {
 		var r *Refusal
@@ -663,7 +663,7 @@ func (s *Store) holds(q querier, name, session string) (ok bool, reason, step st
 	case n.Holder == "":
 		return false, "the name " + name + " is not claimed; a session claims it at its start with `aimem names claim`", "", nil
 	case n.Holder != session && n.Client == ClaudeCode:
-		return false, OtherSession(session, n.Holder), ReconnectStep, nil
+		return false, OtherSession(session, n.Holder), n.Holder, nil
 	case n.Holder != session:
 		return false, "the name " + name + " is held by another session: this session's id is not the one the claim recorded", "", nil
 	}

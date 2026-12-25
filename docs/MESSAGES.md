@@ -747,6 +747,33 @@ service which of the middle two rows an ask is. An ask without a label
 (a plugin older than 0.16.0, or one that could not register its prompt
 hook) is named by the point it is asked as.
 
+**After a refused `send` or `find`.** In Claude Code the hook carries the
+session's current id, but the MCP server keeps the id of its own start, so
+messages can arrive while `send` and `find` are refused ("this process has
+session id ..., and the claim records session ..."). After such a refusal
+the holder's next delivery carries one more line, after the messages:
+
+    aimem: a call of `send` as local:arch was refused at 2026-12-24T07:00:05Z, because it came from a process with another session id than this session's. If you made that call, your message tools `send` and `find` do not work until the aimem MCP server is reconnected: tell your person to run /mcp, choose aimem, then Reconnect. If you did not make it, nothing is wrong in this session.
+
+- That delivery's opening leaves out "the name this session holds".
+- The line tells, and decides nothing. The service cannot know who made
+  the call: another session in the same checkout is refused in the same way.
+- Only the session that held the name at the refusal gets it. It comes at a
+  start or a prompt, also when no message waits. At the end of a turn it
+  comes only with messages of that name that refuse the stop, and never
+  refuses one.
+- It is said once for any number of refusals; a refusal after it is said
+  again. It is dropped when a `send` or `find` of the holder succeeds or the
+  name changes hands.
+- For a hub name whose delivery leaves no room for it, the line comes at the
+  next point. The opening is changed at once.
+- The service keeps it in memory only, at most one for each name. A restart
+  loses it, and the next refusal makes a new one.
+
+Names of Codex and OpenCode get no such line: these clients give the
+session's id with each call. Nor does `find` with `names: true`, which
+answers with the reason itself.
+
 ### The reply rule
 
 A message that asks for a reply is answered by the session on its own.

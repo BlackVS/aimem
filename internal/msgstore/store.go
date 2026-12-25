@@ -548,6 +548,10 @@ INSERT INTO messages_text(subject, body, conv, seq) SELECT subject, body, conv, 
 type Refusal struct {
 	Kind   string // "invalid", "not_found", "exists", "key", "disabled", "held", "other_key"
 	Reason string
+	// Holder is the session the claim records, for a call refused because
+	// it came from another session's process (OtherSession); "" for every
+	// other refusal. It is the service's, never part of an answer.
+	Holder string
 }
 
 func (r *Refusal) Error() string { return r.Reason }

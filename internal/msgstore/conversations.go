@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -336,15 +337,15 @@ func (s *Store) actAs(tx *sql.Tx, name string, h holder) error {
 	if s.registry == RegistryHub {
 		return s.hubActAs(tx, name, h)
 	}
-	ok, reason, step, err := s.holds(tx, name, h.session)
+	ok, reason, other, err := s.holds(tx, name, h.session)
 	if err != nil {
 		return err
 	}
 	if !ok {
-		if step != "" {
-			reason += ".\n" + step
+		if other != "" {
+			reason += ".\n" + ReconnectStep
 		}
-		return refuse("not_holder", "this session does not act as %s: %s", s.reg.Name(name), reason)
+		return &Refusal{Kind: "not_holder", Reason: fmt.Sprintf("this session does not act as %s: %s", s.reg.Name(name), reason), Holder: other}
 	}
 	return nil
 }

@@ -69,6 +69,10 @@ type Channel struct {
 
 	mu    sync.Mutex
 	locks map[string]chan struct{}
+
+	// refused is the calls of send and find refused since their name's
+	// holder was last told, by the name's lockID.
+	refused msgstore.RefusedCalls
 }
 
 // New is the hub channel of the state root root.
@@ -323,6 +327,7 @@ func (c *Channel) Point(ask msgstore.HubPointAsk) msgstore.HubPointAnswer {
 	case PointEnd:
 		c.end(ctx, t, ask.Session)
 	}
+	c.tellRefused(t, r)
 	return msgstore.HubPointAnswer{Text: strings.Join(r.texts, "\n\n"), Refuse: r.refuse, Line: strings.Join(r.lines, "\n")}
 }
 

@@ -509,3 +509,69 @@ func TestDeliverTurnMark(t *testing.T) {
 		}
 	}
 }
+
+// The hook at each point after a refused send, against a real service: the
+// start and the prompt carry the line with and without messages, a stop
+// carries it only with a message that refuses it, and it is said once.
+func TestDeliverHookAfterARefusedSend(t *testing.T) {
+	w := newNamesWorld(t)
+	w.agent("a")
+	w.ok("register", "b", "--client", "claude-code", "--role", "test b")
+	w.env[msgstore.NameEnv] = "b"
+	if out := w.hook("SessionStart", "S1", nil); out != "" {
+		t.Fatalf("start: %q", out)
+	}
+	const line, phrase = "aimem: a call of `send` as local:b was refused at ", "the name this session holds"
+	n := 0
+	refused := func() {
+		t.Helper()
+		// "s-b" is the id of the MCP process, S1 the session's own
+		if code, body := w.send("b", map[string]any{"to": []string{"a"}, "subject": "s", "text": "t", "idempotency_key": "r"}); code != 403 || !strings.Contains(body, "/mcp, aimem, Reconnect") {
+			t.Fatalf("the older process: %d %s", code, body)
+		}
+	}
+	ask := func() {
+		t.Helper()
+		n++
+		if code, body := w.send("a", map[string]any{"to": []string{"b"}, "subject": "q", "text": "please answer", "reply_required": true, "idempotency_key": fmt.Sprint("q", n)}); code != 200 {
+			t.Fatalf("send: %d %s", code, body)
+		}
+	}
+	for _, ev := range []string{"SessionStart", "UserPromptSubmit"} {
+		refused()
+		if ctx := hookContext(t, w.hook(ev, "S1", nil), ev); !strings.HasPrefix(ctx, line) {
+			t.Fatalf("%s, nothing waits: %q", ev, ctx)
+		}
+		refused()
+		ask()
+		if ctx := hookContext(t, w.hook(ev, "S1", nil), ev); !strings.HasPrefix(ctx, msgstore.DeliveryOpening) || !strings.Contains(ctx, "| please answer\n\n"+line) || strings.Contains(ctx, phrase) {
+			t.Fatalf("%s, a message waits: %q", ev, ctx)
+		}
+		if out := w.hook(ev, "S1", nil); out != "" {
+			t.Fatalf("%s, said twice: %q", ev, out)
+		}
+	}
+	// The message answered, so that no reminder refuses the stop.
+	for _, c := range []string{"local:c1", "local:c2"} {
+		if code, data, err := namesSocket("POST", "/v1/messages", map[string]any{"name": "b", "session": "S1", "conversation": c, "reply_to": 1, "subject": "s", "text": "t", "idempotency_key": c}); err != nil || code != 200 {
+			t.Fatalf("reply in %s: %d %s %v", c, code, data, err)
+		}
+	}
+	refused()
+	if out := w.hook("Stop", "S1", nil); out != "" {
+		t.Fatalf("the line refused a stop: %q", out)
+	}
+	ask()
+	var stop struct {
+		Decision string `json:"decision"`
+		Reason   string `json:"reason"`
+	}
+	if err := json.Unmarshal([]byte(w.hook("Stop", "S1", nil)), &stop); err != nil || stop.Decision != "block" ||
+		!strings.Contains(stop.Reason, "| please answer\n\n"+line) || strings.Contains(stop.Reason, phrase) {
+		t.Fatalf("a refused stop: %+v %v", stop, err)
+	}
+	ask()
+	if ctx := hookContext(t, w.hook("UserPromptSubmit", "S1", nil), "UserPromptSubmit"); strings.Contains(ctx, line) || !strings.Contains(ctx, phrase) {
+		t.Fatalf("after it was said: %q", ctx)
+	}
+}

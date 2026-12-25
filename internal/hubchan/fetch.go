@@ -91,19 +91,69 @@ func (r *pointRun) give(text string) {
 // offer gives a line when the client shows one at this point, it fits in
 // what is left, and the hook still waits for the answer (ask.Deadline, the
 // clock check settle has for a text), and reports whether it was given.
-// Every line passes here. It is counted with the separator of a text, the
+// Every line of a claim passes here; tellRefused makes the same checks
+// before it takes its entry. It is counted with the separator of a text, the
 // hook's separator before the first line, which is one character more than
 // the one between two lines.
 func (r *pointRun) offer(l string) bool {
-	if l == "" || r.quiet || r.used+r.sep()+r.size(l) > msgstore.DeliveryLimit {
+	if l == "" || r.quiet || !r.fits(l) {
 		return false
 	}
-	if !r.ask.Deadline.IsZero() && !time.Now().Before(r.ask.Deadline) {
-		return false
-	}
+	r.line(l)
+	return true
+}
+
+// line adds a line of the claim.
+func (r *pointRun) line(l string) {
 	r.used += r.sep() + r.size(l)
 	r.lines = append(r.lines, l)
-	return true
+}
+
+// fits reports whether l fits in what is left and the hook still waits for
+// the answer.
+func (r *pointRun) fits(l string) bool {
+	return r.size(l) <= r.room() && (r.ask.Deadline.IsZero() || time.Now().Before(r.ask.Deadline))
+}
+
+// tellRefused gives the session that holds the name the line of its last
+// refused call, under the name's lock. The entry of a name that changed
+// hands, or that nobody holds now, ends; while the claim file cannot say so
+// the entry stays and nothing is said. The line comes after a delivery that
+// is already made: where it does not fit it waits for a later point, since
+// room kept beforehand would ask the hub for a limit, which an older hub
+// refuses, and hold the messages back. At the end of a turn it goes only
+// with a text that refuses the end anyway.
+func (c *Channel) tellRefused(t *target, r *pointRun) {
+	call, ok := c.refused.Get(t.lockID)
+	if !ok {
+		return
+	}
+	f, err := readClaim(t.claim)
+	switch {
+	case err != nil:
+		return
+	case f == nil || f.Session != call.Holder || f.State == stateLost || f.State == stateEnding:
+		c.refused.EndOf(t.lockID, call.Holder)
+		return
+	case f.Session != r.ask.Session || f.State != stateHeld:
+		return
+	}
+	for i, text := range r.texts {
+		r.texts[i] = msgstore.WithoutHolds(text)
+		r.used -= r.size(text) - r.size(r.texts[i])
+	}
+	stop := r.ask.Point == PointStop
+	if stop && len(r.texts) == 0 || !stop && r.quiet || !r.fits(call.Line(t.addr())) {
+		return
+	}
+	if call, ok = c.refused.Take(t.lockID, call.Holder); !ok {
+		return
+	}
+	if line := call.Line(t.addr()); stop {
+		r.give(line)
+	} else {
+		r.line(line)
+	}
 }
 
 // say gives the line of code once per session: it is marked as said only

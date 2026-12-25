@@ -5,6 +5,7 @@ package procidtest
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -46,7 +47,12 @@ func Main() bool {
 		c := exec.Command(self)
 		c.Env = append(os.Environ(), lookEnv+"=1")
 		c.Stdout, c.Stderr = os.Stdout, os.Stderr
-		c.Run()
+		if err := c.Run(); err != nil {
+			// The client ends without the hook's answer, so the test that
+			// waits for one fails at once.
+			fmt.Fprintln(os.Stderr, "procidtest: the hook:", err)
+			return true
+		}
 	}
 	return true
 }

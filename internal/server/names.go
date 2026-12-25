@@ -191,7 +191,7 @@ func (s *Server) setNameState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if n.State == "disabled" {
-		s.turns.drop(n.Name) // a disable ends the claim; an enable leaves the holder as it is
+		s.holderGone(n.Name) // a disable ends the claim; an enable leaves the holder as it is
 	}
 	s.log.Info("name state", "name", n.Name, "state", n.State)
 	s.waits.signal()
@@ -224,7 +224,7 @@ func (s *Server) reissueNameKey(w http.ResponseWriter, r *http.Request) {
 		s.nameError(w, err)
 		return
 	}
-	s.turns.drop(n.Name) // a reissue ends the claim
+	s.holderGone(n.Name) // a reissue ends the claim
 	s.log.Info("name key reissued", "name", n.Name, "key_generation", n.KeyGeneration)
 	s.waits.signal()
 	s.ok(w, n)
@@ -240,10 +240,17 @@ func (s *Server) revokeNameKey(w http.ResponseWriter, r *http.Request) {
 		s.nameError(w, err)
 		return
 	}
-	s.turns.drop(n.Name) // a revoke ends the claim
+	s.holderGone(n.Name) // a revoke ends the claim
 	s.log.Info("name key revoked", "name", n.Name)
 	s.waits.signal()
 	s.ok(w, n)
+}
+
+// holderGone forgets what the service keeps in memory of a name that nobody
+// holds now: its holder's turn, and the refused call it was not told yet.
+func (s *Server) holderGone(name string) {
+	s.turns.drop(name)
+	s.refused.Drop(name)
 }
 
 func (s *Server) claimName(w http.ResponseWriter, r *http.Request) {
@@ -280,6 +287,7 @@ func (s *Server) claimName(w http.ResponseWriter, r *http.Request) {
 	s.log.Info("name claimed", "name", n.Name, "claim_generation", n.Claim)
 	if n.HolderChanged {
 		s.turns.drop(n.Name) // a new holder starts with no turn; a repeat claim keeps its own
+		s.refused.EndOthers(n.Name, req.Session)
 	}
 	s.waits.signal()
 	s.ok(w, n)
@@ -306,6 +314,7 @@ func (s *Server) releaseName(w http.ResponseWriter, r *http.Request) {
 	}
 	s.turns.drop(n.Name) // the session's end ends its claim and its turn
 	s.log.Info("name released", "name", n.Name, "claim_generation", n.Claim)
+	s.refused.EndOf(n.Name, req.Session)
 	s.waits.signal()
 	s.ok(w, n)
 }
