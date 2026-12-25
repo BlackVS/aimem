@@ -75,6 +75,7 @@ func TestStartWaiterEndsWithAKilledClient(t *testing.T) {
 				}
 			})
 			if asking {
+				w.startText("S1", "startup") // the start's other hook, which marks the turn
 				select {
 				case <-asked:
 				case <-time.After(hangGuard):

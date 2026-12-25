@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -92,9 +93,10 @@ func (w *namesWorld) startText(session, source string) string {
 	return hookContext(w.t, w.hook("SessionStart", session, map[string]any{"source": source}), "SessionStart")
 }
 
-// ends ends the session and expects no wake of its waiter.
+// ends ends the session, once its waiter is armed, and expects no wake.
 func (w *namesWorld) ends(session string, ch <-chan bool) {
 	w.t.Helper()
+	w.armedAt(session, "")
 	runWaiter(w.waiter("SessionEnd", session, nil))
 	if answer(w.t, ch) {
 		w.t.Fatal("the waiter woke the session")
@@ -419,6 +421,173 @@ func TestStartWaiterAndALateEnd(t *testing.T) {
 	if !answer(t, next) {
 		t.Fatal("the next turn's end armed nothing that wakes")
 	}
+}
+
+// lateHook is the input of a hook whose process comes late: it can be read
+// once open is closed.
+type lateHook struct {
+	io.Reader
+	open chan struct{}
+}
+
+func (l lateHook) Read(p []byte) (int, error) {
+	<-l.open
+	return l.Reader.Read(p)
+}
+
+// A start's waiter that is armed only after its session's end, while the
+// client lives (/clear right after a start): it leaves after its pause and
+// asks nothing, and the next session gets the message, once.
+func TestStartWaiterArmedAfterTheEnd(t *testing.T) {
+	late := func(t *testing.T, w *namesWorld, env waiterEnv, session string, end func()) {
+		t.Helper()
+		env.wait, env.waitHub = neverAsks(t), neverAsks(t)
+		in := lateHook{env.in, make(chan struct{})}
+		env.in = in
+		ch, claimed := armedAtStart(t, env)
+		claimed()
+		runWaiter(w.waiter("SessionEnd", session, nil))
+		end()
+		if _, ok, err := waitstate.Read(w.root, session); ok || err != nil {
+			t.Fatalf("the state after the end: %v %v", ok, err)
+		}
+		close(in.open)
+		if answer(t, ch) {
+			t.Fatal("the ended session was woken")
+		}
+		if s, _, _ := waitstate.Read(w.root, session); s.Token == "" {
+			t.Fatal("the waiter was not armed after the end: the test held nothing")
+		}
+	}
+	t.Run("a local name", func(t *testing.T) {
+		w := startWorld(t)
+		armWait(t, 50*time.Millisecond)
+		w.startText("S1", "startup")
+		late(t, w, w.startEnv("S1", "startup"), "S1", func() { w.hook("SessionEnd", "S1", nil) })
+		w.mail(true, "later")
+		if got := w.startText("S2", "clear"); strings.Count(got, "| later") != 1 {
+			t.Fatalf("the next session's start: %q", got)
+		}
+		if r := w.wakes(); len(r) != 0 {
+			t.Fatalf("wakes: %+v", r)
+		}
+	})
+	t.Run("a hub name", func(t *testing.T) {
+		_, m, other := startHub(t)
+		armWait(t, 50*time.Millisecond)
+		m.hook("SessionStart", "s", map[string]any{"source": "startup"})
+		late(t, m.w, m.startWaiter("s"), "s", func() { m.hook("SessionEnd", "s", nil) })
+		other.send(t, "so", map[string]any{"to": []string{"hub:w1"}, "subject": "q", "text": "later", "reply_required": true, "idempotency_key": "q"})
+		if got := m.hook("SessionStart", "s2", map[string]any{"source": "clear"}); strings.Count(got, "| later") != 1 {
+			t.Fatalf("the next session's start: %q", got)
+		}
+		if got := m.names(t, "wakes", "hub:w1"); !strings.Contains(got, "no idle session of this machine waits") || !strings.Contains(got, "no wakes are recorded") {
+			t.Fatalf("names wakes: %s", got)
+		}
+	})
+}
+
+// What the late waiter's rule rests on: the start's delivery marks the turn
+// on every way out of an armed session's start, and neither the mark nor
+// the arming undoes the other, whichever is written first.
+func TestStartMarksTheTurn(t *testing.T) {
+	down := func(string, string, any) (int, []byte, error) { return 0, nil, errors.New("down") }
+	for _, c := range []struct {
+		label string
+		set   func(w *namesWorld) operatorCall
+	}{
+		{"claimed", func(*namesWorld) operatorCall { return namesSocket }},
+		{"the claim is refused", func(w *namesWorld) operatorCall {
+			w.ok("claim", "b", "--session", "S2")
+			return namesSocket
+		}},
+		{"the service does not answer", func(*namesWorld) operatorCall { return down }},
+		{"the name has no key file", func(w *namesWorld) operatorCall {
+			if err := os.Remove(msgstore.DefaultKeyFile(w.root, "b")); err != nil {
+				w.t.Fatal(err)
+			}
+			return namesSocket
+		}},
+		{"the name is not registered", func(w *namesWorld) operatorCall {
+			w.env[msgstore.NameEnv] = "nobody"
+			return namesSocket
+		}},
+	} {
+		for _, first := range []string{"the mark", "the arming"} {
+			t.Run(c.label+", "+first+" first", func(t *testing.T) {
+				w := startWorld(t)
+				armWait(t, 50*time.Millisecond)
+				call := c.set(w)
+				env := w.startEnv("S1", "startup")
+				env.wait = func(context.Context, any) (int, []byte, error) { return 403, []byte(`{}`), nil }
+				var ch <-chan bool
+				var claimed func()
+				arm := func() {
+					ch, claimed = armedAtStart(t, env)
+					w.armedAt("S1", "")
+				}
+				if first == "the arming" {
+					arm()
+				}
+				w.hookCall(call, "SessionStart", "S1", map[string]any{"source": "startup"})
+				if first == "the mark" {
+					arm()
+				}
+				if s, _, _ := waitstate.Read(w.root, "S1"); s.Turn != waitstate.Idle || s.Token == "" || !s.Start {
+					t.Fatalf("the state: %+v", s)
+				}
+				claimed()
+				if answer(t, ch) {
+					t.Fatal("woken")
+				}
+			})
+		}
+	}
+}
+
+// Where the mark is missing after the pause, the waiter leaves and nothing
+// is lost: the first prompt gives the message when the mark was not
+// written, and the start itself when its delivery is slower than the pause.
+func TestStartWaiterWithoutTheMark(t *testing.T) {
+	t.Run("the mark was not written", func(t *testing.T) {
+		w := startWorld(t)
+		w.mail(true, "waited")
+		env := w.startEnv("S1", "startup")
+		env.wait = neverAsks(t)
+		ch, claimed := armedAtStart(t, env)
+		if text := w.startText("S1", "startup"); text != "" {
+			t.Fatalf("the start gave %q", text)
+		}
+		if err := waitstate.Update(w.root, "S1", hangGuard, func(s *waitstate.State, _ bool) bool {
+			s.Turn, s.TurnAt = "", time.Time{}
+			return true
+		}); err != nil {
+			t.Fatal(err)
+		}
+		claimed()
+		if answer(t, ch) {
+			t.Fatal("woken")
+		}
+		if got := w.prompt("S1"); strings.Count(got, "| waited") != 1 {
+			t.Fatalf("the first prompt: %q", got)
+		}
+	})
+	t.Run("the delivery is slower than the pause", func(t *testing.T) {
+		w := startWorld(t)
+		armWait(t, 50*time.Millisecond)
+		w.mail(true, "waited")
+		env := w.startEnv("S1", "startup")
+		env.wait = neverAsks(t)
+		env.self = procid.Process{PID: 1 << 30, Start: "gone"} // its process has ended when the delivery looks
+		ch, claimed := armedAtStart(t, env)
+		claimed()
+		if answer(t, ch) {
+			t.Fatal("woken")
+		}
+		if got := w.startText("S1", "startup"); strings.Count(got, "| waited") != 1 {
+			t.Fatalf("the start: %q", got)
+		}
+	})
 }
 
 // Every form of AI_AGENT the guard reads.

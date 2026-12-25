@@ -1906,6 +1906,11 @@ waiter once it has not changed for 48 hours.
 A waiter armed at a start sends its first request only when 10 seconds
 have passed, because the start's delivery runs beside it and claims the
 name, and a request before the claim would be refused.
+By then the start's delivery has marked the session's `turn`. When the
+state file has no such mark, the waiter ends without a request: its hook
+ran so late that the session had ended before it, as after a `/clear`
+right after a start, or the mark could not be written. What waits is then
+given at the next prompt or start.
 
 A session that stays idle longer than 23 hours is not woken until its
 next turn ends. After a turn that ended in an API error (`StopFailure`,

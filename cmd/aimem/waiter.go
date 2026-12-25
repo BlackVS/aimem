@@ -285,8 +285,16 @@ func runWaiterFor(env waiterEnv) (bool, *codexTarget) {
 		return false, nil
 	}
 	waitstate.Prune(env.root, start.Add(-staleState), waiterLockWait)
-	if atStart && !env.settlePast(start) {
-		return false, nil
+	if atStart {
+		if !env.settlePast(start) {
+			return false, nil
+		}
+		// The start's delivery marks the turn before it does anything else,
+		// and SessionEnd removes the file. No mark by now: this waiter was
+		// armed after its session's end, or could wake nobody (settled).
+		if s, _, err := waitstate.Read(env.root, in.Session); err == nil && s.Turn == "" {
+			return false, nil
+		}
 	}
 	// A wake the service recorded while a turn ran, and that no delivery
 	// has given since (the end of a refused end's continuation does not
