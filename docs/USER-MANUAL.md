@@ -186,6 +186,11 @@ handoff comes first, followed by a line on the process's state where tasks
 are on. A team conversation receives the handoff and one line about the
 team.
 
+Among the notices is one line when a newer aimem release is out. It is
+news for the person: the agent is asked to pass it on once and not to run
+the upgrade. INSTALL-CLIENT, "The notice of a newer release", says where the
+version comes from and how to turn the line off.
+
 OpenCode does not run this hook: its plugin injects only the handoff, so an
 OpenCode session reads the process through the same MCP tool.
 

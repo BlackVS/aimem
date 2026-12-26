@@ -106,7 +106,7 @@ ADMIN-MANUAL, "Releases", explains what it proves.
 | `~/.codex/hooks.json` | `Stop`, `PreCompact` hooks running `aimem submit-codex`, and `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop` hooks running `aimem deliver`, which put messages from other agents into a Codex session (docs/MESSAGES.md, "Delivery into a Codex session"). `Stop` and `SessionEnd` hooks running `aimem waiter` let a message wake an idle session once the operator turns that on ("The waiter in Codex" there). They are added after the hooks already in the file; aimem's `aimem deliver` and `aimem waiter` hooks are found by their exact command, and `uninstall-user` removes only those, keeping a person's hook that only mentions the command and any other hook in the same group. Codex runs none of them until a person has trusted them, and says nothing about the ones it skips |
 | `~/.codex/config.toml` | `[mcp_servers.aimem]` MCP registration (via `codex mcp add` when codex is on PATH). On the operator's yes (or `AIMEM_MESSAGE_TOOLS`), also `approval_mode = "approve"` in `[mcp_servers.aimem.tools.send]` and `[mcp_servers.aimem.tools.find]`, so a woken session can reply; without it nothing more (docs/MESSAGES.md, "Letting a woken session reply") |
 | `~/.config/systemd/user/aimem.service` | the local service (macOS: launchd user agents, see section 6; Windows: an `aimem-serve` logon scheduled task). On Linux it listens at `$XDG_RUNTIME_DIR/aimem.sock`, and a client started without `XDG_RUNTIME_DIR` (Codex's MCP server) finds it in `/run/user/<uid>` |
-| `~/.local/state/aimem/` | journals and memories, one SQLite database per project |
+| `~/.local/state/aimem/` | journals and memories, one SQLite database per project; `newest-release.json`, the kept answer about the newest release ("The notice of a newer release" below) |
 
 Checkpoint hooks are installed at **user level only**. Never add
 `Stop`/`StopFailure`/`PreCompact` to a project's `.claude/settings.json`
@@ -217,6 +217,49 @@ release the export does not hold.
 ```sh
 AIMEM_BASE=/media/aiforge-export aimem upgrade
 ```
+
+### The notice of a newer release
+
+An installed client that is older than the newest version it knows of says
+so in one line, and a person decides:
+
+- `aimem version` prints it after the version, only at a terminal. A
+  program that reads the output gets the version alone.
+- A session's start in Claude Code and Codex tells the agent, asks it to
+  tell its person once, and says not to run the upgrade. OpenCode sessions
+  and team conversations get no line.
+
+Neither makes a request. The local service asks in the background: ten
+minutes after its start, then it looks every hour whether a source is due.
+A source is asked again 24 hours after its last answer, or 6 hours after an
+attempt that failed. So it gets about one request a day while it answers,
+and at most four a day while it does not. The service asks, in this order:
+
+1. the export that `AIMEM_BASE` names, and nothing else;
+2. every configured hub, for the version it runs (`GET /v1/status`, without
+   a token), and not the public forge. The highest version counts. **A hub
+   that is not upgraded hides newer releases**;
+3. with no hub configured, github.com, for the newest release of the
+   repository (`AIMEM_REPO` for a fork).
+
+The answer is kept in `newest-release.json` in the state root and is used
+for 7 days. A failure prints nothing; in the file, an `asked_at` later than
+`answered_at` shows it. Without the service nothing is asked: a client that
+never ran it prints no notice. A source build, a hub's installation and a
+binary outside the installers' place neither ask nor print.
+
+To turn both the lookup and the line off, put this line into
+`~/.config/aimem/env` (on Windows `%USERPROFILE%\.config\aimem\env`) and
+restart the service:
+
+```sh
+AIMEM_UPDATE_NOTICE=0
+```
+
+Any value other than `1` or an empty one does the same. Set only in a
+shell, the variable hides the line there, and the service goes on asking.
+`AIMEM_BASE` and `AIMEM_REPO` belong into that file for the same reason:
+the service and the commands must name the same source.
 
 ## 2. Options
 

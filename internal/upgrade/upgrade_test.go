@@ -745,3 +745,63 @@ func TestUpgradeRefusesPlainHTTP(t *testing.T) {
 		t.Errorf("the plain http server got %d requests", n)
 	}
 }
+
+// Newest answers what Run would install without --release, and nothing
+// for a draft, a prerelease, an unusable MANIFEST, plain http or a
+// redirect to it.
+func TestNewest(t *testing.T) {
+	r, src, _ := setup(t)
+	newest := func(s Source) string {
+		v, err := s.Newest(context.Background())
+		if (err == nil) != (v != "") {
+			t.Fatalf("%q, %v", v, err)
+		}
+		return v
+	}
+	if v := newest(src); v != "v0.10.18" {
+		t.Fatalf("the forge: %q", v)
+	}
+	hits := r.hits.Load()
+	for _, c := range []struct{ manifest, want string }{
+		{"aiforge-export 1\naiskills v1.39.0\naimem v0.10.19\n", "v0.10.19"},
+		{"aiforge-export 2\naimem v0.10.19\n", ""},
+		{"aiforge-export 1\naiskills v1.39.0\n", ""},
+	} {
+		dir := src
+		dir.Base = writeExport(t, map[string][]byte{"MANIFEST": []byte(c.manifest)})
+		web := src
+		web.Base, _ = serveExport(t, map[string][]byte{"MANIFEST": []byte(c.manifest)})
+		web.Base += "/"
+		if a, b := newest(dir), newest(web); a != c.want || b != c.want {
+			t.Errorf("%q: directory %q, https %q, want %q", c.manifest, a, b, c.want)
+		}
+	}
+	for _, base := range []string{t.TempDir(), "relative", "http://127.0.0.1:1"} {
+		s := src
+		s.Base = base
+		if v := newest(s); v != "" {
+			t.Errorf("base %q: %q", base, v)
+		}
+	}
+	if r.hits.Load() != hits {
+		t.Error("the forge was asked beside an export")
+	}
+	for _, answer := range []string{
+		`{"tag_name":"v0.10.18","draft":true}`, `{"tag_name":"v0.10.18","prerelease":true}`, `{}`,
+	} {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, answer) }))
+		if v := newest(Source{Repo: "o/r", API: srv.URL, Client: srv.Client()}); v != "" {
+			t.Errorf("%s: %q", answer, v)
+		}
+		srv.Close()
+	}
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"tag_name":"v0.10.18"}`)
+	}))
+	defer plain.Close()
+	redir := httptest.NewTLSServer(http.RedirectHandler(plain.URL, http.StatusFound))
+	defer redir.Close()
+	if v := newest(Source{Repo: "o/r", API: redir.URL, Client: redir.Client()}); v != "" {
+		t.Errorf("a redirect to plain http: %q", v)
+	}
+}

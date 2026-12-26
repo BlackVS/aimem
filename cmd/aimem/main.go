@@ -197,7 +197,7 @@ func main() {
 	case "upgrade":
 		err = upgradeCmd(args, os.Stdout)
 	case "version", "--version", "-v":
-		fmt.Println("aimem", version)
+		versionCmd(os.Stdout, isTerminal(os.Stdout.Fd()))
 	default:
 		usage()
 		os.Exit(2)
@@ -467,6 +467,7 @@ func serve() error {
 			return err
 		}
 	}
+	defer startReleaseCheck(root)()
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 	<-stop
@@ -668,6 +669,7 @@ func sessionStartCmd(args []string) error {
 	// Opt-in recalled knowledge rides along (FEATURE-PROPOSALS #6);
 	// empty unless .aimem.json sets "session_facts".
 	parts.extra = otherSpellingNotice() + sessionFactsNotice() + docsLocalNotice()
+	parts.extra += newReleaseNotice()
 	// The user's team roles on the hub, one bounded read; no line when it
 	// cannot be read.
 	parts.extra += rolesNotice()
