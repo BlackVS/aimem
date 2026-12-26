@@ -132,19 +132,18 @@ var hookPoints = map[string]string{
 	"PostToolUse":      msgstore.PointStep, // Codex
 }
 
-// stepBudget is a step's whole time from the hook's start: it runs after
-// every tool call, so a service that hangs costs a turn this much each time.
+// stepBudget is a step's time from the hook's start: it runs after every
+// tool call, so a service that hangs costs a turn this much each time. It
+// does not bound the read of the hook's input.
 const stepBudget = time.Second
 
 // runDeliver prints nothing, one line, or the delivery. Its errors are
 // never the session's: every failure is silence.
 func runDeliver(env deliverEnv) error {
-	raw, err := io.ReadAll(io.LimitReader(env.in, 1<<20))
-	if err != nil {
-		return nil
-	}
+	// Decode returns once the JSON value is complete: a client can hold the
+	// pipe open after it.
 	var in hookInput
-	if json.Unmarshal(raw, &in) != nil || in.Session == "" {
+	if json.NewDecoder(io.LimitReader(env.in, 1<<20)).Decode(&in) != nil || in.Session == "" {
 		return nil
 	}
 	point, ok := hookPoints[in.Event]

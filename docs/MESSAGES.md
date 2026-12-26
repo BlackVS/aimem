@@ -902,8 +902,10 @@ permission.
   messages that the next point could not repeat one more header, a critical
   message waits for the end of the turn or a later point, as an important
   one does.
-- **Never in the way.** The hook has one second from its start and gives the
-  service the first half of it. It prints nothing when no critical message
+- **Never in the way.** The hook's limit is one second from the start of its
+  program, and the service gets the first half of it. The limit bounds the
+  wait for the service, not the wait for the hook's input ("The hook's
+  input" below). It prints nothing when no critical message
   waits, when the session does not hold the name, and when the service is
   stopped, too slow or older than this version. It never claims the name.
   What it could not give comes at a later point.
@@ -931,8 +933,18 @@ and one sent as a batch of three parallel commands ended came once, after the
 next batch. In Claude Code the median time from a tool's result to the next
 answer was 1.535 s with the hook and 1.517 s without it, over ten calls each.
 
-**Not measured:** Claude Code in a terminal; this point on Windows; patches in
-Codex; older versions of either client.
+**Measured** on Windows, with Claude Code 2.1.358 and codex-cli 0.180.0, both in
+a terminal. In both the text reached the model in the same turn, after a shell
+command and after a call of an MCP tool, and once after several calls made
+together. An important message without the mark came at the end of the turn. In
+Claude Code the median time from the end of a call to the next answer was
+1.615 s with the hook, over 12 calls, and 1.555 s without it, over 8. The
+hook's own median time was 64 ms there, and 0.34 s in Codex, over 34 runs. One
+of those 34 reached Codex's limit of 5 s and was ended by it, for a reason that
+is not known. The message sent at that time came after the next command.
+
+**Not measured:** Claude Code in a terminal on Linux; patches in Codex; older
+versions of either client.
 
 **After the upgrade to this version**, once:
 
@@ -1039,6 +1051,14 @@ put in twice: a message put in whole, or given its line, is not put in
 again at a later point, also after a restart; the one repeat above is its
 header, never its text. A message that refused one stop is `read`, so it
 refuses no later stop; the repeat comes in a stop refused for itself.
+
+**The hook's input.** A delivery hook goes on as soon as the JSON value of its
+input is complete, also when the client keeps the pipe open after it. What
+follows the value is ignored. The hook's own limit, one second after a tool
+call and 7 seconds at the other points, counts from the start of its program
+and bounds the wait for the service. It does not bound the wait for an input
+that never completes: the client's own limit ends that hook. The message then
+stays for the next point.
 
 The hook's request carries its deadline, and the service commits the
 statuses only before it: an answer that comes too late for the hook is

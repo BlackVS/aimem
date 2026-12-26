@@ -279,14 +279,14 @@ func TestCriticalDebtWithoutRoom(t *testing.T) {
 	for _, client := range []string{"claude-code", "codex"} {
 		s := worldOf(t, client, append([]string{"b"}, senders...)...)
 		n := 0
+		var first []string // put in whole by the start and the prompt
 		for _, p := range []string{PointStart, PointPrompt} {
 			for range 15 {
 				critN(t, s, n, strings.Repeat("😀", SubjectLimit))
 				n++
 			}
-			deliver(t, s, "b", p)
+			first = append(first, deliver(t, s, "b", p).Read...)
 		}
-		owed := dueRows(t, s, "b")
 		headers, points := map[string]int{}, 0
 		for p := PointStop; dueRows(t, s, "b") > 0 && points < 20; p = PointPrompt {
 			d := deliver(t, s, "b", p)
@@ -295,8 +295,13 @@ func TestCriticalDebtWithoutRoom(t *testing.T) {
 			}
 			points++
 		}
-		if len(headers) < owed || points < 2 {
-			t.Fatalf("%s: %d headers of %d in %d points", client, len(headers), owed, points)
+		if len(first) == 0 || points < 2 {
+			t.Fatalf("%s: %d put in, %d points", client, len(first), points)
+		}
+		for _, a := range first {
+			if headers[a] != 1 {
+				t.Fatalf("%s: %s, put in first, has %d headers", client, a, headers[a])
+			}
 		}
 		for a, k := range headers {
 			if k != 1 {
