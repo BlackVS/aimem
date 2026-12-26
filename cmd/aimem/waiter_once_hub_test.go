@@ -394,6 +394,11 @@ func TestHubWakeOpenCodeWithBothNames(t *testing.T) {
 	if w := wordOf(t, b.ocOnce(t, "oc", "idle", 60)); w != onceWaits {
 		t.Fatalf("both messages: %q", w)
 	}
+	// The plugin asks again before the woken turn's first ask, and says that
+	// the session runs: no second wake for the other name.
+	if w := wordOf(t, b.ocOnce(t, "oc", "running", 1)); w != onceNone {
+		t.Fatalf("before the woken turn's first ask: %q", w)
+	}
 	if out := b.ocAsk("oc", "context", false); !strings.Contains(out, "hub text 1") || !strings.Contains(out, "local text 1") {
 		t.Fatalf("the woken turn: %q", out)
 	}

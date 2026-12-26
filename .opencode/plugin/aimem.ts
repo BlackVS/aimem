@@ -1067,18 +1067,49 @@ async function setupV2(ctx: any) {
   // the person's prompt, so they are labelled. Without it no ask is
   // labelled, and the service marks nothing for the repeat.
   let promptHooked = false
-  // lastAsk is when the latest labelled prompt or context ask of a session
-  // began: the service reads the session in a turn from it, and the
-  // waiter's reading of OpenCode's status (turnNow) is judged against it.
-  const lastAsk = new Map<string, number>()
+  // What is known of a session's turn, in two records with one writer each,
+  // so neither can undo the other; turnNow reads both. Each holds the idle
+  // time (idleOf) from when a turn was known to run or to begin: while
+  // OpenCode still gives that value, no turn has ended since. The values are
+  // compared, never with a clock. A value that could not be read stands as
+  // undefined. The event of a failed or interrupted turn removes both.
+  // askTurns: read while a prompt or context ask, labelled or not, was open.
+  const askTurns = new Map<string, { idle?: number }>()
+  // wakeTurns: read before the waiter's own wake. A wake may start no turn,
+  // so it holds only until `until` (performance.now, which nothing sets back).
+  const wakeTurns = new Map<string, { idle?: number; until: number }>()
+  // idleOf is when the session last went idle, as OpenCode itself says. It
+  // is the field the journal reads after a stream gap (time.idle of
+  // ctx.session.get, observed on OpenCode 2.4.2 and 2.6.7; OpenCode's plugin
+  // documentation does not describe it). A failed read, a missing field or
+  // one of another shape gives undefined.
+  const idleOf = async (sid: string): Promise<number | undefined> => {
+    try {
+      const res: any = await ctx.session.get({ sessionID: sid })
+      const idle = (res?.data ?? res)?.time?.idle
+      return typeof idle === "number" && Number.isFinite(idle) ? idle : undefined
+    } catch {
+      return undefined
+    }
+  }
   const ask = async (sid: string, point: "prompt" | "context" | "stop") => {
-    if (promptHooked && point !== "stop") {
-      lastAsk.set(sid, Date.now())
-      bounded(lastAsk)
+    // The turn waits for the hook, so a value read before the ask is
+    // answered is from before the turn's end. A later one could be that end
+    // and is not taken. A turn that fails or is interrupted waits for no
+    // hook: its event drops the record, and with it what is still read.
+    let open = point !== "stop"
+    if (open) {
+      const t = askTurns.get(sid) ?? {}
+      askTurns.set(sid, t)
+      bounded(askTurns)
+      void idleOf(sid).then((idle) => {
+        if (open) t.idle = idle
+      })
     }
     const start = point === "prompt" ? !claimed.has(sid) || reclaim.has(sid) : point === "context" && !claimed.has(sid)
     const event = point === "stop" ? "Stop" : start ? "SessionStart" : "UserPromptSubmit"
     const a = await askDeliver(directory, event, sid, promptHooked && point !== "stop" ? point : undefined)
+    open = false
     if (a.missing) await noAimem(sid)
     if (point !== "stop") {
       if (!a.ok) {
@@ -1155,31 +1186,35 @@ async function setupV2(ctx: any) {
         r()
       }
     })
-  // turnNow is the session's turn as OpenCode itself says at an asking of
-  // the wait: idle when the session went idle at or after the latest
-  // labelled ask (the turn that ask was part of has ended, a failed or an
-  // interrupted one included), running when it went idle only before it.
-  // It reads the field the journal reads after a stream gap (time.idle of
-  // ctx.session.get, observed on OpenCode 2.4.2; OpenCode's plugin
-  // documentation does not describe it). A failed read, a missing field or
-  // one of another shape gives undefined: `aimem waiter --once` then asks
-  // with idle, so the service reads the session idle, never running.
+  // turnNow is what an asking of the wait says of the session's turn:
+  // running while its idle time is the one of its last ask, or of its last
+  // wake within that wake's time; idle otherwise, for the turn has ended
+  // then, a failed or an interrupted one included. Without a value now, or
+  // when neither record has one, it says nothing: `aimem waiter --once` then
+  // asks with idle, so the service never reads it running.
+  // After the waiter's own wake this says running before the woken turn's
+  // first ask, which brings what waits under both of the checkout's names:
+  // an idle said there would wake the session a second time for the other
+  // name. A wake that started no turn says it for WAIT_BACKOFF_MAX_MS from
+  // just before the wake call, and no longer.
   const turnNow = async (sid: string): Promise<"running" | "idle" | undefined> => {
-    try {
-      const res: any = await ctx.session.get({ sessionID: sid })
-      const info = res?.data ?? res
-      const idle = info?.time?.idle
-      if (typeof idle !== "number" || !Number.isFinite(idle)) return undefined
-      const since = lastAsk.get(sid)
-      return since !== undefined && idle < since ? "running" : "idle"
-    } catch {
-      return undefined
-    }
+    const idle = await idleOf(sid)
+    const asked = askTurns.get(sid)
+    const woken = wakeTurns.get(sid)
+    if (idle === undefined || (asked?.idle === undefined && woken?.idle === undefined)) return undefined
+    if (idle === asked?.idle) return "running"
+    return woken && idle === woken.idle && performance.now() < woken.until ? "running" : "idle"
   }
   const wake = async (sid: string): Promise<boolean> => {
     remember(sid, WAKE_LINE) // before the call: its item may be enqueued before it returns
+    // Both before the call too: the woken turn may end before it returns.
+    // The limit counts from the call, so the read's own time is not in it.
+    const idle = await idleOf(sid)
+    const until = performance.now() + WAIT_BACKOFF_MAX_MS
     try {
       await ctx.session.synthetic({ sessionID: sid, text: WAKE_LINE, resume: true })
+      wakeTurns.set(sid, { idle, until })
+      bounded(wakeTurns)
       return true
     } catch (err) {
       usedUp(sid, WAKE_LINE)
@@ -1613,6 +1648,8 @@ async function setupV2(ctx: any) {
       case "session.execution.failed":
       case "session.execution.interrupted":
         // No ask: the unread wait for the next prompt.
+        askTurns.delete(sid)
+        wakeTurns.delete(sid)
         recalls.delete(sid)
         quiet.delete(sid)
         await submit(sid, "failed")

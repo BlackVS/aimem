@@ -44,6 +44,11 @@ currently 29); a binary refuses a database newer than it understands.
   former name still woke it, for Claude Code and Codex too, and the turn
   could not fetch the message. Now nothing is woken or recorded, and the
   message comes after the checkout is bound to the name again.
+- **Messages for both names of a checkout wake an OpenCode session once.**
+  With one message for its local name and one for its hub name, an idle
+  session could be woken twice, although the first woken turn gets both. The
+  plugin's file changes, so running OpenCode sessions have no waiter until
+  their next prompt.
 
 ## [0.33.0] — 2026-12-25
 
