@@ -17,7 +17,8 @@ import (
 // then tells the agent, `aimem version` tells a terminal, and a program
 // that reads `aimem version` gets the version alone.
 func TestNewReleaseFromTheServiceToTheReaders(t *testing.T) {
-	base := t.TempDir() // an export stands for the source: no network
+	t.Chdir(t.TempDir()) // no project: the start text is the notices alone
+	base := t.TempDir()  // an export stands for the source: no network
 	if err := os.WriteFile(filepath.Join(base, "MANIFEST"), []byte("aiforge-export 1\naimem v0.34.0\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +54,7 @@ func TestNewReleaseFromTheServiceToTheReaders(t *testing.T) {
 		}
 	}
 
-	const line = "\n\naimem: a newer aimem release is out: v0.34.0 (this machine runs v0.33.0). " +
+	const line = "aimem: a newer aimem release is out: v0.34.0 (this machine runs v0.33.0). " +
 		"This is news for the person at this computer, not a task for you. " +
 		"Do not run the upgrade and do not ask whether to run it. " +
 		"If a person reads this session, tell them once that they can upgrade with `aimem upgrade`."
