@@ -5,13 +5,16 @@ package procidtest
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"syscall"
 	"testing"
+	"time"
 
 	"aimem/internal/procid"
 )
@@ -149,12 +152,38 @@ func (c *Client) Look() Seen {
 	return s
 }
 
-// Rename gives the running client's file another name in its directory.
+// Rename gives the running client's file another name in its directory. On
+// Windows another process can hold the new file for a moment, so a sharing
+// violation is tried again.
 func (c *Client) Rename(name string) {
 	c.t.Helper()
 	to := filepath.Join(filepath.Dir(c.File), name)
-	if err := os.Rename(c.File, to); err != nil {
+	if err := rename(c.File, to, retryUntil(c.t), func() { time.Sleep(10 * time.Millisecond) }); err != nil {
 		c.t.Fatal(err)
 	}
 	c.File = to
+}
+
+// retryUntil is nine tenths of the time left before the test binary's own
+// deadline (-timeout), so a file that stays held fails its test with the
+// error. The zero time, without a deadline, sets no end.
+func retryUntil(t *testing.T) time.Time {
+	end, ok := t.Deadline()
+	if !ok {
+		return time.Time{}
+	}
+	return time.Now().Add(time.Until(end) * 9 / 10)
+}
+
+// rename is os.Rename, tried again after a sharing violation until the
+// given time; wait runs before each further try.
+func rename(from, to string, until time.Time, wait func()) error {
+	const errSharingViolation = syscall.Errno(32) // on Windows; another error elsewhere
+	for {
+		err := os.Rename(from, to)
+		if runtime.GOOS != "windows" || !errors.Is(err, errSharingViolation) || !until.IsZero() && !time.Now().Before(until) {
+			return err
+		}
+		wait()
+	}
 }
