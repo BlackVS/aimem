@@ -1457,7 +1457,9 @@ the session in a turn, unless two turns end in the same millisecond.
 Where the field cannot be read then or at the asking (a failed read, a
 missing field, one of another shape, or an older plugin), the request
 says idle, and a message during an OpenCode
-turn is then recorded as a wake and counts, as before. A waiter reads
+turn is then recorded as a wake and counts, as before. For 30 seconds
+after a wake the value read before that wake serves too ("The waiter in
+OpenCode"). A waiter reads
 its turn before it sends the request, so a prompt that comes between
 the reading and the request's arrival is overwritten by the older idle,
 and a message in that turn is a counted wake, as before.
@@ -2080,8 +2082,10 @@ after at most about 90 seconds. With both names it can be about 110, when
 the hub refuses in the middle of a request and the local name is asked
 for once more. The message of the lost wake wakes nobody
 again, since the service wakes once for a message, for every client; it
-comes at the next delivery point. When `time.idle` cannot be read, the
-request says idle, and a second wake is possible.
+comes at the next delivery point. When `time.idle` cannot be read as the
+plugin asks, the request says idle. When it could not be read before the
+wake, the request says idle until the woken turn's ask has read it. In
+both cases a second wake is possible.
 
 The plugin does not record the line as the person's request in the
 journal, also when two wakes wait to be taken into the session.

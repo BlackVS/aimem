@@ -1218,6 +1218,13 @@ test('turn: a wake that started no turn says running for 30 seconds, then idle; 
   woken: 2,
 }));
 
+test('turn: a second wake after another turn ended goes by the idle time read before it', () => turnRow({
+  steps: [ended(2_000), ended(3_000), stays, ended(4_000)],
+  waits: [waitsNow, waitsNow, none],
+  said: ['idle', 'idle', 'running', 'idle'],
+  woken: 2,
+}));
+
 test('turn: the 30 seconds count from just before the wake call: neither the read before it nor the call itself moves them', () => turnRow({
   steps: [ended(2_000), ({mono}) => mono(30_009), ({mono}) => mono(30_010)],
   atWake: ({mono}) => mono(10), // the read takes 10 ms
@@ -1283,18 +1290,107 @@ test('turn: without the prompt hook a woken turn that asked says running until i
   promptHook: false,
 }));
 
-test('turn: a read of the session that fails or gives no number, at an ask, at a request or at the wake, says nothing', async () => {
+test('turn: a read of the session that fails or gives no number, at an ask or at a request, says nothing', async () => {
   for (const bad of [FAILS, undefined, null, '1000', NaN]) {
     await turnRow({first: bad, steps: [ended(1_000), ended(bad)], waits: [none], said: [undefined, undefined], woken: 0});
     await turnRow({steps: [ended(bad), ended(1_000), ended(2_000)], waits: [none, none], said: [undefined, 'running', 'idle'], woken: 0});
-    await turnRow({
-      steps: [ended(2_000), ended(2_000), async ({ask}) => { await ask(); }],
-      atWake: ({set}) => set(bad),
-      waits: [waitsNow, none],
-      said: ['idle', undefined, 'running'],
-    });
   }
+  await turnRow({ // at a later ask of a turn that an earlier ask knew
+    steps: [stays, async ({ask, set}) => { set(FAILS); await ask(); set(1_000); }],
+    waits: [none],
+    said: ['running', undefined],
+    woken: 0,
+  });
+  await turnRow({ // at a request while the ask's record and the wake's both stand
+    steps: [ended(2_000), async ({ask, set}) => { await ask(); set(FAILS); }, ended(2_000)],
+    waits: [waitsNow, none],
+    said: ['idle', undefined, 'running'],
+  });
 });
+
+// The ask's record and the wake's have one writer each: what one of them
+// reads, or fails to read, changes nothing in the other.
+test('turn: the read before the wake call fails and the woken turn asks before the call returns: running, without a limit of time, until it ends', async () => {
+  await turnRow({
+    steps: [ended(2_000), ({mono}) => mono(HOUR), ended(3_000)],
+    atWake: ({set}) => set(FAILS),
+    inWake: async ({ask, set}) => { set(2_000); await ask(); },
+    waits: [waitsNow, none],
+    said: ['idle', 'running', 'idle'],
+  });
+});
+
+test('turn: the read before the wake call fails: the ask\'s record alone answers', async () => {
+  await turnRow({ // of a turn that ended: idle, then the woken turn's own ask
+    steps: [ended(2_000), ended(2_000), async ({ask}) => { await ask(); }],
+    atWake: ({set}) => set(FAILS),
+    waits: [waitsNow, none],
+    said: ['idle', 'idle', 'running'],
+  });
+  await turnRow({ // of the turn that still runs, which the line joined
+    steps: [ended(2_000), ({set, mono}) => { set(2_000); mono(HOUR); }, ended(3_000)],
+    atWake: async ({prompt, set}) => { await prompt(); set(FAILS); },
+    waits: [waitsNow, none],
+    said: ['idle', 'running', 'idle'],
+  });
+  await turnRow({ // no ask's record stands: nothing is known
+    first: FAILS,
+    steps: [stays, ended(2_000)],
+    waits: [waitsNow],
+    said: [undefined, undefined],
+  });
+});
+
+test('turn: the woken turn\'s ask cannot read the session: the wake\'s record alone answers, for its 30 seconds', async () => {
+  const asks = async ({ask, set, mono}) => { set(FAILS); await ask(); set(2_000); mono(29_999); };
+  await turnRow({
+    steps: [ended(2_000), asks, ({mono}) => mono(30_000)],
+    waits: [waitsNow, none],
+    said: ['idle', 'running', 'idle'],
+  });
+  await turnRow({steps: [ended(2_000), asks, ended(3_000)], waits: [waitsNow, none], said: ['idle', 'running', 'idle']});
+});
+
+test('turn: a woken turn\'s ask leaves the wake\'s record, and a later wake leaves the ask\'s', async () => {
+  await turnRow({ // the ask, then a failed ask of the same turn: the wake's record still stands
+    steps: [ended(2_000), async ({ask, set, mono}) => { await ask(); set(FAILS); await ask(); set(2_000); mono(29_999); }, ({mono}) => mono(30_000)],
+    waits: [waitsNow, none],
+    said: ['idle', 'running', 'idle'],
+  });
+  let wakeReads = 0;
+  await turnRow({ // a second wake, whose read fails, joins the turn that the ask knows, and its 30 seconds pass
+    steps: [ended(2_000), async ({ask}) => { await ask(); }, ({set, mono}) => { set(2_000); mono(HOUR); }, ended(3_000)],
+    atWake: ({set}) => { if (++wakeReads === 2) set(FAILS); },
+    waits: [waitsNow, waitsNow, none],
+    said: ['idle', 'running', 'running', 'idle'],
+    woken: 2,
+  });
+});
+
+// The event comes with the idle time unchanged, so only the removal of the
+// records can change the word.
+for (const type of ['session.execution.failed', 'session.execution.interrupted']) {
+  test(`turn: ${type} removes the ask's record and the wake's`, async () => {
+    const event = async ({emit}) => { emit(type); await new Promise((r) => setTimeout(r, 200)); };
+    await turnRow({steps: [stays, event], waits: [none], said: ['running', undefined], woken: 0});
+    await turnRow({steps: [ended(2_000), event], waits: [waitsNow], said: ['idle', undefined]});
+    await turnRow({
+      steps: [ended(2_000), async (api) => { await api.ask(); await event(api); }],
+      waits: [waitsNow],
+      said: ['idle', undefined],
+    });
+  });
+}
+
+// Known: with no fault, a message for the other name can then spend a wake
+// in the running turn.
+test('turn: a turn that ends inside the wake call: the turn that the line starts says idle until its first ask', () => turnRow({
+  steps: [ended(2_000), stays, async ({ask}) => { await ask(); }, ended(4_000)],
+  atWake: async ({prompt}) => { await prompt(); },
+  inWake: ({set}) => set(3_000),
+  waits: [waitsNow, none, none],
+  said: ['idle', 'idle', 'running', 'idle'],
+}));
 
 test('turn: a woken turn that ended before the wake call returned says idle', () => turnRow({
   steps: [ended(2_000)],
@@ -1327,6 +1423,17 @@ test('turn: an interruption handled only after the next turn\'s first ask says n
   steps: [ended(2_000), async ({ask, emit}) => {
     await ask();
     emit('session.execution.interrupted'); // of the turn before
+    await new Promise((r) => setTimeout(r, 200));
+  }, async ({ask}) => { await ask(); }, ended(3_000)],
+  waits: [waitsNow, none, none],
+  said: ['idle', undefined, 'running', 'idle'],
+}));
+
+// Known, with no fault, as the row before and "a turn that ends inside the
+// wake call": the event removes the record of the newer wake.
+test('turn: an interruption handled only after a later wake returned says nothing until the woken turn\'s first ask', () => turnRow({
+  steps: [ended(2_000), async ({emit}) => {
+    emit('session.execution.interrupted'); // of the turn that ended at 2_000
     await new Promise((r) => setTimeout(r, 200));
   }, async ({ask}) => { await ask(); }, ended(3_000)],
   waits: [waitsNow, none, none],

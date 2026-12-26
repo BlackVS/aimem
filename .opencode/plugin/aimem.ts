@@ -1067,21 +1067,17 @@ async function setupV2(ctx: any) {
   // the person's prompt, so they are labelled. Without it no ask is
   // labelled, and the service marks nothing for the repeat.
   let promptHooked = false
-  // inTurn holds, for each session, the idle time (idleOf) that it had when
-  // a turn was known to run or to begin: at each prompt or context ask,
-  // labelled or not, and at the waiter's own wake. While OpenCode still
-  // gives that value, no turn has ended since. A wake may start no turn, so
-  // its record holds only until `until` (performance.now, which nothing sets
-  // back). The values are compared, never with a clock. An idle time that
-  // could not be read stands as undefined, and nothing is said from it.
-  type InTurn = { idle?: number; until?: number }
-  const inTurn = new Map<string, InTurn>()
-  const turnOf = (sid: string): InTurn => {
-    const t = inTurn.get(sid) ?? {}
-    inTurn.set(sid, t)
-    bounded(inTurn)
-    return t
-  }
+  // What is known of a session's turn, in two records with one writer each,
+  // so neither can undo the other; turnNow reads both. Each holds the idle
+  // time (idleOf) from when a turn was known to run or to begin: while
+  // OpenCode still gives that value, no turn has ended since. The values are
+  // compared, never with a clock. A value that could not be read stands as
+  // undefined. The event of a failed or interrupted turn removes both.
+  // askTurns: read while a prompt or context ask, labelled or not, was open.
+  const askTurns = new Map<string, { idle?: number }>()
+  // wakeTurns: read before the waiter's own wake. A wake may start no turn,
+  // so it holds only until `until` (performance.now, which nothing sets back).
+  const wakeTurns = new Map<string, { idle?: number; until: number }>()
   // idleOf is when the session last went idle, as OpenCode itself says. It
   // is the field the journal reads after a stream gap (time.idle of
   // ctx.session.get, observed on OpenCode 2.4.2 and 2.6.7; OpenCode's plugin
@@ -1103,11 +1099,11 @@ async function setupV2(ctx: any) {
     // hook: its event drops the record, and with it what is still read.
     let open = point !== "stop"
     if (open) {
-      const t = turnOf(sid)
+      const t = askTurns.get(sid) ?? {}
+      askTurns.set(sid, t)
+      bounded(askTurns)
       void idleOf(sid).then((idle) => {
-        if (!open) return
-        t.idle = idle
-        t.until = undefined
+        if (open) t.idle = idle
       })
     }
     const start = point === "prompt" ? !claimed.has(sid) || reclaim.has(sid) : point === "context" && !claimed.has(sid)
@@ -1191,10 +1187,11 @@ async function setupV2(ctx: any) {
       }
     })
   // turnNow is what an asking of the wait says of the session's turn:
-  // running while its idle time is the one remembered (inTurn), idle once
-  // it differs, for the turn has ended then, a failed or an interrupted one
-  // included. Without a value on either side it says nothing: `aimem waiter
-  // --once` then asks with idle, so the service never reads it running.
+  // running while its idle time is the one of its last ask, or of its last
+  // wake within that wake's time; idle otherwise, for the turn has ended
+  // then, a failed or an interrupted one included. Without a value now, or
+  // when neither record has one, it says nothing: `aimem waiter --once` then
+  // asks with idle, so the service never reads it running.
   // After the waiter's own wake this says running before the woken turn's
   // first ask, which brings what waits under both of the checkout's names:
   // an idle said there would wake the session a second time for the other
@@ -1202,10 +1199,11 @@ async function setupV2(ctx: any) {
   // just before the wake call, and no longer.
   const turnNow = async (sid: string): Promise<"running" | "idle" | undefined> => {
     const idle = await idleOf(sid)
-    const t = inTurn.get(sid)
-    if (idle === undefined || t?.idle === undefined) return undefined
-    if (idle !== t.idle) return "idle"
-    return t.until === undefined || performance.now() < t.until ? "running" : "idle"
+    const asked = askTurns.get(sid)
+    const woken = wakeTurns.get(sid)
+    if (idle === undefined || (asked?.idle === undefined && woken?.idle === undefined)) return undefined
+    if (idle === asked?.idle) return "running"
+    return woken && idle === woken.idle && performance.now() < woken.until ? "running" : "idle"
   }
   const wake = async (sid: string): Promise<boolean> => {
     remember(sid, WAKE_LINE) // before the call: its item may be enqueued before it returns
@@ -1215,13 +1213,8 @@ async function setupV2(ctx: any) {
     const until = performance.now() + WAIT_BACKOFF_MAX_MS
     try {
       await ctx.session.synthetic({ sessionID: sid, text: WAKE_LINE, resume: true })
-      const t = turnOf(sid)
-      // An ask with this value knows that a turn runs (the woken one, or the
-      // person's that the line joined): no limit of time is put on it.
-      if (t.idle !== idle || t.until !== undefined) {
-        t.idle = idle
-        t.until = until
-      }
+      wakeTurns.set(sid, { idle, until })
+      bounded(wakeTurns)
       return true
     } catch (err) {
       usedUp(sid, WAKE_LINE)
@@ -1655,7 +1648,8 @@ async function setupV2(ctx: any) {
       case "session.execution.failed":
       case "session.execution.interrupted":
         // No ask: the unread wait for the next prompt.
-        inTurn.delete(sid)
+        askTurns.delete(sid)
+        wakeTurns.delete(sid)
         recalls.delete(sid)
         quiet.delete(sid)
         await submit(sid, "failed")
