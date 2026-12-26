@@ -63,6 +63,10 @@ currently 29); a binary refuses a database newer than it understands.
 
 ### Fixed
 
+- **A session's start text keeps its limit without a selected process.** A
+  long handoff is now cut to the room that remains there too. Before, a
+  handoff near its own bound together with a few notices passed the limit,
+  and the client showed only the first 2,000 characters.
 - **A delivery hook no longer waits until the client closes its input.** It
   goes on as soon as the input is complete. Before, a client that kept the
   pipe open made the hook wait as long, past the hook's own limit. No

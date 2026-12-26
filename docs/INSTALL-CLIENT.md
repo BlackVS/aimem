@@ -243,10 +243,12 @@ and at most four a day while it does not. The service asks, in this order:
    repository (`AIMEM_REPO` for a fork).
 
 The answer is kept in `newest-release.json` in the state root and is used
-for 7 days. A failure prints nothing; in the file, an `asked_at` later than
-`answered_at` shows it. Without the service nothing is asked: a client that
-never ran it prints no notice. A source build, a hub's installation and a
-binary outside the installers' place neither ask nor print.
+for 7 days. The file names a source by its kind (`hub`, `forge`, `export`)
+and a digest of its address, never by the address. A failure prints
+nothing; in the file, an `asked_at` later than `answered_at` shows it.
+Without the service nothing is asked: a client that never ran it prints no
+notice. A source build, a hub's installation and a binary outside the
+installers' place neither ask nor print.
 
 To turn both the lookup and the line off, put this line into
 `~/.config/aimem/env` (on Windows `%USERPROFILE%\.config\aimem\env`) and

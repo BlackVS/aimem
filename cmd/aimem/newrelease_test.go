@@ -101,6 +101,25 @@ func TestNewReleaseFromTheServiceToTheReaders(t *testing.T) {
 			t.Errorf("process of %d: %d characters, whole %v", proc, contextChars(s), !whole)
 		}
 	}
+	// Without a process the handoff gives way, with the line and without it.
+	for _, extra := range []string{"", notice} {
+		bare := func(handoff, tail int) string {
+			return sessionParts{handoffPath: "docs/SESSION-STATE.md", handoff: strings.Repeat("h", handoff), hasHandoff: true,
+				extra: extra, tail: strings.Repeat("t", tail) + writingNotice + environmentNotice}.context()
+		}
+		room := sessionStartLimit - contextChars(bare(handoffInjectLimit, 0))
+		for tail, whole := range map[int]bool{room: true, room + 1: false, room + 5000: false} {
+			s := bare(handoffInjectLimit, tail)
+			if n := contextChars(s); n > sessionStartLimit || whole && n != sessionStartLimit || !strings.Contains(s, extra) ||
+				strings.Contains(s, "only its first") == whole || !strings.HasPrefix(s, "Canonical session handoff") {
+				t.Errorf("line %v, tail %d: %d characters, whole %v", extra != "", tail, n, whole)
+			}
+		}
+		// The notices alone pass the limit: all of them stay.
+		if s := bare(handoffInjectLimit, sessionStartLimit); strings.Contains(s, "hh") || !strings.Contains(s, extra) || !strings.HasSuffix(s, environmentNotice) {
+			t.Errorf("line %v: notices over the limit: %d characters", extra != "", contextChars(s))
+		}
+	}
 	out.Reset()
 	if versionCmd(&out, false); out.String() != "aimem v0.33.0\n" {
 		t.Fatalf("for a program: %q", out.String())

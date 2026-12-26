@@ -10,12 +10,13 @@ package newrelease
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -85,43 +86,40 @@ func newer(a, b [3]int) bool {
 	return false
 }
 
-// source is one place that states a version. key is its address, under
-// which the answer is kept.
+// source is one place that states a version. Its answer is kept under key.
 type source struct {
 	key string
 	ask func(context.Context) (string, error)
+}
+
+// key names a source in the kept file by its kind and a digest of its
+// address: an address can hold a credential, and a hub and an export can
+// share one.
+func key(kind, address string) string {
+	d := sha256.Sum256([]byte(address))
+	return kind + ":" + hex.EncodeToString(d[:])
 }
 
 // sources are the places this machine asks. A hub list that cannot be read
 // is not "no hub", so nothing is asked then.
 func sources(root string, rel upgrade.Source) []source {
 	if rel.Base != "" {
-		return []source{{address(rel.Base), rel.Newest}}
+		return []source{{key("export", rel.Base), rel.Newest}}
 	}
 	hubs, _, err := adapter.LoadHubsStrict(root)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if len(hubs) == 0 {
-		return []source{{rel.Web + "/" + rel.Repo, rel.Newest}}
+		return []source{{key("forge", rel.Web+"/"+rel.Repo), rel.Newest}}
 	}
 	var out []source
 	for _, h := range hubs {
-		out = append(out, source{address(h.URL), func(ctx context.Context) (string, error) {
+		out = append(out, source{key("hub", h.URL), func(ctx context.Context) (string, error) {
 			return askHub(ctx, h)
 		}})
 	}
 	return out
-}
-
-// address is u without a user name and password: the file holds no
-// credential. A directory, and what is no URL, stays as it is.
-func address(u string) string {
-	if p, err := url.Parse(u); err == nil && p.User != nil {
-		p.User = nil
-		return p.String()
-	}
-	return u
 }
 
 // askHub reads the version a hub runs from its public status route, so no
@@ -156,7 +154,7 @@ func askHub(ctx context.Context, h *adapter.HubConfig) (string, error) {
 	return st.Version, err
 }
 
-// kept is the file's content: per source address, what is known.
+// kept is the file's content: per source key, what is known.
 type kept struct {
 	Format  int              `json:"format"`
 	Sources map[string]entry `json:"sources"`

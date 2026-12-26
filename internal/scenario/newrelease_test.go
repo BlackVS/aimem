@@ -3,6 +3,7 @@
 package scenario
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"os/exec"
@@ -39,7 +40,8 @@ func TestNewReleaseNotice(t *testing.T) {
 		}
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	kept := fmt.Sprintf(`{"format":1,"sources":{"https://github.com/BlackVS/aimem":{"asked_at":%q,"answered_at":%q,"version":"v0.34.0"}}}`, now, now)
+	kept := fmt.Sprintf(`{"format":1,"sources":{"forge:%x":{"asked_at":%q,"answered_at":%q,"version":"v0.34.0"}}}`,
+		sha256.Sum256([]byte("https://github.com/BlackVS/aimem")), now, now)
 	if err := os.WriteFile(filepath.Join(state, "newest-release.json"), []byte(kept), 0o600); err != nil {
 		t.Fatal(err)
 	}

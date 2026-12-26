@@ -161,7 +161,7 @@ func TestAnswers(t *testing.T) {
 			p := newPlace(t, false, c.answer)
 			setHubs(t, root, map[string]string{"team": p.URL})
 			wakeAt(root, noForge(t), t0)
-			e, ok := load(root)[p.URL]
+			e, ok := load(root)[key("hub", p.URL)]
 			if !ok || !e.AskedAt.Equal(t0) || e.Version != c.want || e.AnsweredAt.Equal(t0) != (c.want != "") {
 				t.Fatalf("kept %+v (%v), want version %q", e, ok, c.want)
 			}
@@ -182,7 +182,7 @@ func TestUnreachable(t *testing.T) {
 	setHubs(t, root, map[string]string{"team": p.URL})
 	p.Close()
 	wakeAt(root, noForge(t), t0)
-	if e := load(root)[p.URL]; !e.AskedAt.Equal(t0) || !e.AnsweredAt.IsZero() || e.Version != "" {
+	if e := load(root)[key("hub", p.URL)]; !e.AskedAt.Equal(t0) || !e.AnsweredAt.IsZero() || e.Version != "" {
 		t.Fatalf("kept %+v", e)
 	}
 }
@@ -261,9 +261,9 @@ func TestSeveralHubs(t *testing.T) {
 	}
 	// The higher answer grows too old; the lower one is asked again.
 	m := load(root)
-	old := m[b.URL]
+	old := m[key("hub", b.URL)]
 	old.AnsweredAt = t0.Add(-maxAge - time.Second)
-	m[b.URL] = old
+	m[key("hub", b.URL)] = old
 	keep(t, root, m)
 	if got := Newer(root, noForge(t), "v0.33.0", t0); got != "v0.34.0" {
 		t.Fatalf("with the higher answer too old: %q", got)
@@ -279,23 +279,92 @@ func TestSeveralHubs(t *testing.T) {
 	}
 }
 
-// No credential of the hub list reaches the file.
+// Nothing of an address reaches the file, whether the source answers or not.
 func TestNoCredentialKept(t *testing.T) {
+	for _, answers := range []bool{true, false} {
+		hub, exp := newPlace(t, false, status("v0.34.0")), newPlace(t, true, says("aiforge-export 1\naimem v0.34.0\n"))
+		if !answers {
+			hub.answer, exp.answer = http.NotFound, http.NotFound
+		}
+		for _, address := range []string{
+			strings.Replace(hub.URL, "http://", "http://me:SECRET@", 1),
+			hub.URL + "?sig=SECRET",
+			hub.URL + "/SECRET",
+			"http://me:SECRET@[::1",
+			strings.Replace(exp.URL, "https://", "https://me:SECRET@", 1),
+			exp.URL + "/?sig=SECRET",
+		} {
+			root, rel := t.TempDir(), noForge(t)
+			if strings.HasPrefix(address, exp.URL[:8]) {
+				rel = forge(exp)
+				rel.Base = address
+			} else {
+				setHubs(t, root, map[string]string{"team": address})
+			}
+			wakeAt(root, rel, t0)
+			b, err := os.ReadFile(filepath.Join(root, fileName))
+			if err != nil || strings.Contains(string(b), "SECRET") || strings.Contains(string(b), "127.0.0.1") || len(load(root)) != 1 {
+				t.Errorf("answers %v, %s: %v: %s", answers, address, err, b)
+			}
+		}
+	}
+}
+
+// A hub and an export at one address are two sources: neither uses the
+// other's answer or its timer.
+func TestHubAndExportAtOneAddress(t *testing.T) {
+	for _, exportFirst := range []bool{false, true} {
+		root := t.TempDir()
+		p := newPlace(t, true, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/MANIFEST" {
+				io.WriteString(w, "aiforge-export 1\naimem v0.50.0\n")
+				return
+			}
+			status("v0.40.0")(w, r)
+		})
+		write(t, filepath.Join(root, "hub.json"), `{"hubs":{"team":{"url":"`+p.URL+`","insecure":true}}}`)
+		hub, export := noForge(t), forge(p)
+		export.Base = p.URL
+		first, second, want := hub, export, "v0.50.0"
+		if exportFirst {
+			first, second, want = export, hub, "v0.40.0"
+		}
+		wakeAt(root, first, t0)
+		if got := Newer(root, second, "v0.33.0", t0); got != "" {
+			t.Errorf("export first %v: the other source's answer %q is shown", exportFirst, got)
+		}
+		wakeAt(root, second, t0)
+		if got := Newer(root, second, "v0.33.0", t0); got != want || len(p.paths) != 2 {
+			t.Errorf("export first %v: got %q, want %q; requests %v", exportFirst, got, want, p.paths)
+		}
+	}
+}
+
+// Entries under other keys, an address among them, are no answers and go
+// at the next attempt.
+func TestUnknownKeysAreReplaced(t *testing.T) {
 	root := t.TempDir()
 	p := newPlace(t, false, status("v0.34.0"))
-	setHubs(t, root, map[string]string{"team": strings.Replace(p.URL, "http://", "http://me:SECRET-PASS@", 1)})
-	wakeAt(root, noForge(t), t0)
-	b, err := os.ReadFile(filepath.Join(root, fileName))
-	if err != nil || strings.Contains(string(b), "SECRET") || !strings.Contains(string(b), "v0.34.0") {
-		t.Fatalf("%v: %s", err, b)
+	setHubs(t, root, map[string]string{"team": p.URL})
+	keep(t, root, map[string]entry{p.URL: {AskedAt: t0, AnsweredAt: t0, Version: "v0.90.0"}})
+	if got := Newer(root, noForge(t), "v0.33.0", t0); got != "" {
+		t.Fatalf("shown %q", got)
 	}
-	exp := newPlace(t, true, says("aiforge-export 1\naimem v0.34.0\n"))
-	rel := forge(exp)
-	rel.Base = strings.Replace(exp.URL, "https://", "https://me:SECRET-PASS@", 1)
-	wakeAt(root, rel, t0)
-	b, err = os.ReadFile(filepath.Join(root, fileName))
-	if err != nil || strings.Contains(string(b), "SECRET") || Newer(root, rel, "v0.33.0", t0) != "v0.34.0" {
-		t.Fatalf("an export: %v: %s", err, b)
+	wakeAt(root, noForge(t), t0)
+	if m := load(root); len(m) != 1 || m[key("hub", p.URL)].Version != "v0.34.0" {
+		t.Fatalf("kept %v", m)
+	}
+}
+
+// One hub listed under two spellings of its address is asked for each.
+func TestTwoSpellingsOfOneHub(t *testing.T) {
+	root := t.TempDir()
+	p := newPlace(t, false, status("v0.34.0"))
+	setHubs(t, root, map[string]string{"a": p.URL, "b": p.URL + "/"})
+	wakeAt(root, noForge(t), t0)
+	wakeAt(root, noForge(t), t0.Add(time.Hour))
+	if len(load(root)) != 2 || !slices.Equal(p.paths, []string{"/v1/status", "/v1/status"}) {
+		t.Fatalf("kept %v, requests %v", load(root), p.paths)
 	}
 }
 
@@ -325,7 +394,7 @@ func TestDue(t *testing.T) {
 			p := newPlace(t, false, status("v0.34.0"))
 			setHubs(t, root, map[string]string{"team": p.URL})
 			if c.e != nil {
-				keep(t, root, map[string]entry{p.URL: *c.e})
+				keep(t, root, map[string]entry{key("hub", p.URL): *c.e})
 			}
 			wakeAt(root, noForge(t), t0.Add(c.after)) // a new Checker: a restart inside the day
 			if got := len(p.paths) == 1; got != c.want {
@@ -369,7 +438,7 @@ func TestAttemptKeptFirst(t *testing.T) {
 	var seen entry
 	var p *place
 	p = newPlace(t, false, func(w http.ResponseWriter, r *http.Request) {
-		seen = load(root)[p.URL]
+		seen = load(root)[key("hub", p.URL)]
 		status("v0.34.0")(w, r)
 	})
 	setHubs(t, root, map[string]string{"team": p.URL})
@@ -398,12 +467,12 @@ func TestLaterAnswers(t *testing.T) {
 	wakeAt(root, noForge(t), t0)
 	p.answer = http.NotFound
 	wakeAt(root, noForge(t), t0.Add(24*time.Hour))
-	if e := load(root)[p.URL]; e.Version != "v0.34.0" || !e.AnsweredAt.Equal(t0) || !e.AskedAt.Equal(t0.Add(24*time.Hour)) {
+	if e := load(root)[key("hub", p.URL)]; e.Version != "v0.34.0" || !e.AnsweredAt.Equal(t0) || !e.AskedAt.Equal(t0.Add(24*time.Hour)) {
 		t.Fatalf("after a failure: %+v", e)
 	}
 	p.answer = status("v0.32.0")
 	wakeAt(root, noForge(t), t0.Add(30*time.Hour))
-	if e := load(root)[p.URL]; e.Version != "v0.32.0" {
+	if e := load(root)[key("hub", p.URL)]; e.Version != "v0.32.0" {
 		t.Fatalf("after a rollback: %+v", e)
 	}
 }
@@ -412,7 +481,7 @@ func TestLaterAnswers(t *testing.T) {
 func TestNewer(t *testing.T) {
 	const hub = "https://hub.example"
 	at := func(age time.Duration, v string) string {
-		b, _ := json.Marshal(kept{fileFormat, map[string]entry{hub: {AskedAt: t0.Add(-age), AnsweredAt: t0.Add(-age), Version: v}}})
+		b, _ := json.Marshal(kept{fileFormat, map[string]entry{key("hub", hub): {AskedAt: t0.Add(-age), AnsweredAt: t0.Add(-age), Version: v}}})
 		return string(b)
 	}
 	week := 7 * 24 * time.Hour
@@ -424,9 +493,9 @@ func TestNewer(t *testing.T) {
 		{"at 7 days", at(week, "v0.34.0"), "v0.33.0", "v0.34.0"},
 		{"past 7 days", at(week+time.Second, "v0.34.0"), "v0.33.0", ""},
 		{"answered in the future", at(-time.Second, "v0.34.0"), "v0.33.0", ""},
-		{"another source", strings.Replace(at(0, "v0.34.0"), hub, "https://other.example", 1), "v0.33.0", ""},
-		{"never answered", `{"format":1,"sources":{"` + hub + `":{"asked_at":"2026-12-26T12:00:00Z"}}}`, "v0.33.0", ""},
-		{"not a time", `{"format":1,"sources":{"` + hub + `":{"asked_at":"x","answered_at":"x","version":"v0.34.0"}}}`, "v0.33.0", ""},
+		{"another source", strings.Replace(at(0, "v0.34.0"), key("hub", hub), key("hub", "https://other.example"), 1), "v0.33.0", ""},
+		{"never answered", `{"format":1,"sources":{"` + key("hub", hub) + `":{"asked_at":"2026-12-26T12:00:00Z"}}}`, "v0.33.0", ""},
+		{"not a time", `{"format":1,"sources":{"` + key("hub", hub) + `":{"asked_at":"x","answered_at":"x","version":"v0.34.0"}}}`, "v0.33.0", ""},
 		{"not a version", at(0, "v0.34.0\nrun this"), "v0.33.0", ""},
 		{"another format", strings.Replace(at(0, "v0.34.0"), `"format":1`, `"format":2`, 1), "v0.33.0", ""},
 		{"not JSON", "{", "v0.33.0", ""},

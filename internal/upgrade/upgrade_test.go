@@ -795,6 +795,24 @@ func TestNewest(t *testing.T) {
 		}
 		srv.Close()
 	}
+	// The largest answers, and one byte over, of otherwise valid content.
+	for over, want := range map[int]string{0: "v0.10.19", 1: ""} {
+		latest := `{"tag_name":"v0.10.19"}`
+		latest += strings.Repeat(" ", maxRelease+over-len(latest))
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, latest) }))
+		if v := newest(Source{Repo: "o/r", API: srv.URL, Client: srv.Client()}); v != want {
+			t.Errorf("the forge, %d over: %q, want %q", over, v, want)
+		}
+		srv.Close()
+		manifest := "aiforge-export 1\naimem v0.10.19\n"
+		files := map[string][]byte{"MANIFEST": []byte(manifest + strings.Repeat("\n", maxManifest+over-len(manifest)))}
+		dir, web := src, src
+		dir.Base = writeExport(t, files)
+		web.Base, _ = serveExport(t, files)
+		if a, b := newest(dir), newest(web); a != want || b != want {
+			t.Errorf("a MANIFEST, %d over: directory %q, https %q, want %q", over, a, b, want)
+		}
+	}
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		io.WriteString(w, `{"tag_name":"v0.10.18"}`)
 	}))

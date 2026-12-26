@@ -182,8 +182,9 @@ even a client whose limit is lower than expected shows it in its preview.
 When the notices alone pass the limit (dozens of unresolved merge
 previews), the client saves the text and shows its first 2,000 characters,
 which open with the head. Without a selected process there is no head: the
-handoff comes first, followed by a line on the process's state where tasks
-are on. A team conversation receives the handoff and one line about the
+handoff comes first, cut in the same way when the text does not fit,
+followed by the notices and a line on the process's state where tasks are
+on. A team conversation receives the handoff and one line about the
 team.
 
 Among the notices is one line when a newer aimem release is out. It is
