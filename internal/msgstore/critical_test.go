@@ -1,0 +1,481 @@
+package msgstore
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// crit is a critical message to one name.
+func crit(subject string, to ...string) SendRequest {
+	return SendRequest{To: to, Subject: subject, Text: "text of " + subject, Critical: true, ReplyRequired: true}
+}
+
+func step(t *testing.T, s *Store, name string) Delivery {
+	t.Helper()
+	return deliver(t, s, name, PointStep)
+}
+
+// nothingAtStep fails unless a step gives name nothing at all.
+func nothingAtStep(t *testing.T, s *Store, name string) {
+	t.Helper()
+	if d := step(t, s, name); d.Text != "" || d.Refuse || len(d.Read)+len(d.Noticed)+len(d.Counted)+len(d.Repeated) != 0 {
+		t.Fatalf("a step gave %+v", d)
+	}
+}
+
+// Row S1.
+func TestCriticalIsStoredAsImportantToo(t *testing.T) {
+	s := world(t, "a", "b")
+	m := send(t, s, "a", crit("q", "b"))
+	if !m.Critical || !m.Important || !m.ReplyRequired {
+		t.Fatalf("%+v", m)
+	}
+	raw, _ := json.Marshal(m)
+	if !strings.Contains(string(raw), `"critical":true`) {
+		t.Fatalf("%s", raw)
+	}
+	if text := MessageText(m); !strings.Contains(text, "\ncritical, reply required\n") {
+		t.Fatalf("the header:\n%s", text)
+	}
+}
+
+// Rows S2 and S3, and that a refusal stores nothing.
+func TestCriticalRefusals(t *testing.T) {
+	s := world(t, "a", "b")
+	send(t, s, "a", SendRequest{To: []string{"b"}, Subject: "open", Text: "t"})
+	for want, change := range map[string]func(*SendRequest){
+		"give reply_required too": func(r *SendRequest) { r.ReplyRequired = false },
+		"is not sent to all":      func(r *SendRequest) { r.To, r.Conversation = []string{"all"}, "local:c1" },
+	} {
+		req := crit("x", "b")
+		change(&req)
+		_, err := trySend(s, "a", req)
+		if r := mustRefuse(t, err, "invalid"); !strings.Contains(r, want) {
+			t.Fatalf("%q: %s", want, r)
+		}
+	}
+	if n := count(t, s, "messages"); n != 1 {
+		t.Fatalf("%d messages", n)
+	}
+	// A reply names its receiver by the message it answers.
+	req := SendRequest{Conversation: "local:c1", ReplyTo: 1, Subject: "re", Text: "t", Critical: true, ReplyRequired: true}
+	if m := send(t, s, "b", req); status(m, "a") != "accepted" {
+		t.Fatalf("a critical reply: %+v", m)
+	}
+}
+
+// Row S4, the hub's own refusal; the local service's is the server's test.
+func TestCriticalRefusedOnTheHub(t *testing.T) {
+	s, _ := openHub(t)
+	h := claimHub(t, s, "a", "b")
+	req := crit("x", "b")
+	req.IdempotencyKey = "k"
+	_, err := s.HubSend("a", "hs-a", h["a"], hubOwner, req)
+	if r := mustRefuse(t, err, "invalid"); !strings.Contains(r, "send it as important") {
+		t.Fatal(r)
+	}
+	mustRefuse(t, req.ThroughHub(), "invalid")
+	req.Critical = false
+	if err := req.ThroughHub(); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, s, "messages"); n != 0 {
+		t.Fatalf("%d messages", n)
+	}
+}
+
+// Row S10: a message without the mark has the digest it always had, so a
+// retry across the upgrade is the stored message.
+func TestCriticalAbsent(t *testing.T) {
+	const before = `{"to":["b"],"subject":"q","text":"t","idempotency_key":""}`
+	for _, body := range []string{`{"to":["b"],"subject":"q","text":"t"}`, `{"to":["b"],"subject":"q","text":"t","critical":false}`, `{"to":["b"],"subject":"q","text":"t","critical":null}`} {
+		var req SendRequest
+		if err := json.Unmarshal([]byte(body), &req); err != nil || req.Critical {
+			t.Fatalf("%s: %+v %v", body, req, err)
+		}
+		if raw, _ := json.Marshal(req); string(raw) != before {
+			t.Fatalf("%s: the digest reads %s", body, raw)
+		}
+	}
+}
+
+// critStore is a local store with the bounds on, a clock the test moves and
+// every ordinary rate out of the way.
+func critStore(t *testing.T) *rateStore {
+	t.Helper()
+	s := world(t, "a", "b", "c")
+	at := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	s.unbounded, s.clock = false, func() time.Time { return at }
+	c := &rateStore{Store: s, now: &at, send: trySend}
+	c.only(t, "critical pair per hour")
+	return c
+}
+
+// Rows S5 and S6: the start value, at its edges.
+func TestCriticalRate(t *testing.T) {
+	c := critStore(t)
+	first := *c.now
+	for i := range 3 {
+		send(t, c.Store, "a", crit(fmt.Sprint("m", i), "b"))
+		*c.now = c.now.Add(time.Minute)
+	}
+	refused := func(wait int) {
+		t.Helper()
+		_, err := trySend(c.Store, "a", crit("over", "b"))
+		r := mustRefuse(t, err, "bound")
+		if !strings.HasPrefix(r, "local:a reached the bound critical pair per hour (3 messages per hour to local:b). Nothing was stored. ") ||
+			!strings.Contains(r, fmt.Sprintf(" %d seconds", wait)) || !strings.HasSuffix(r, "Without critical, this bound does not count it.") {
+			t.Fatal(r)
+		}
+	}
+	refused(57 * 60)
+	*c.now = first.Add(time.Hour - time.Second)
+	refused(1)
+	*c.now = first.Add(time.Hour)
+	send(t, c.Store, "a", crit("over", "b"))
+}
+
+// Row S7.
+func TestCriticalRateCountsOnlyItsPair(t *testing.T) {
+	c := critStore(t)
+	c.rate(t, "critical", "hour", 1)
+	send(t, c.Store, "a", SendRequest{To: []string{"b"}, Subject: "important", Text: "t", Important: true, ReplyRequired: true})
+	if _, err := c.SetState("c", "disabled"); err != nil {
+		t.Fatal(err)
+	}
+	// c is not reached, so nothing is counted for it.
+	send(t, c.Store, "a", crit("to both", "b", "c"))
+	if _, err := c.SetState("c", "active"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := trySend(c.Store, "a", crit("again", "b"))
+	mustRefuse(t, err, "bound")
+	_, err = trySend(c.Store, "a", crit("again to both", "c", "b"))
+	if r := mustRefuse(t, err, "bound"); !strings.Contains(r, "to local:b") {
+		t.Fatal(r)
+	}
+	send(t, c.Store, "a", crit("to c", "c"))
+	send(t, c.Store, "b", crit("back", "a"))
+	send(t, c.Store, "a", SendRequest{To: []string{"b"}, Subject: "important again", Text: "t", Important: true})
+	// A critical message counts in the pair's ordinary rate.
+	c.rate(t, "pair", "hour", 3)
+	_, err = trySend(c.Store, "a", SendRequest{To: []string{"b"}, Subject: "one more", Text: "t"})
+	if r := mustRefuse(t, err, "bound"); !strings.Contains(r, "the bound pair per hour") {
+		t.Fatal(r)
+	}
+}
+
+// Rows S8 and R5: at 0 every critical message is refused, with no time, also
+// when another bound is over; the record's entry names no time either.
+func TestCriticalRateZero(t *testing.T) {
+	c := critStore(t)
+	send(t, c.Store, "a", crit("before", "b"))
+	c.rate(t, "critical", "hour", 0)
+	c.rate(t, "pair", "minute", 1)
+	for _, to := range []string{"b", "c", "b"} {
+		_, err := trySend(c.Store, "a", crit("x", to))
+		if r := mustRefuse(t, err, "bound"); r != "the operator has turned critical messages off on this machine (the bound critical pair per hour is 0). Nothing was stored. Send it as important instead." {
+			t.Fatal(r)
+		}
+	}
+	send(t, c.Store, "a", SendRequest{To: []string{"c"}, Subject: "important", Text: "t", Important: true})
+	log := c.log(t, "refused")
+	if len(log) != 2 || log[1].Count != 2 || log[1].Limit != 0 || log[1].FreeAt != "" || log[1].Bound != "critical pair per hour" {
+		t.Fatalf("%+v", log)
+	}
+	c.rate(t, "critical", "hour", RateStart)
+	send(t, c.Store, "b", crit("after", "a"))
+}
+
+// Row S9.
+func TestCriticalRetry(t *testing.T) {
+	c := critStore(t)
+	m := send(t, c.Store, "a", crit("q", "b"))
+	c.rate(t, "critical", "hour", 0)
+	if again := send(t, c.Store, "a", crit("q", "b")); !again.Repeated || again.Address != m.Address || !again.Critical {
+		t.Fatalf("%+v", again)
+	}
+	req := crit("q", "b")
+	req.Critical = false
+	_, err := trySend(c.Store, "a", req)
+	mustRefuse(t, err, "exists")
+}
+
+// Row R1.
+func TestCriticalRateValues(t *testing.T) {
+	c := critStore(t)
+	b, err := ParseBound(LocalReg, "critical", "hour")
+	if err != nil || b.Limit != 3 || !strings.Contains(CriticalRule, fmt.Sprintf("only %d an hour", b.Limit)) {
+		t.Fatalf("%+v %v", b, err)
+	}
+	for v, want := range map[string]int{"0": 0, "1": 1, "10000": 10000, "default": RateStart} {
+		n, err := b.ParseRate(v)
+		if err != nil || n != want {
+			t.Fatalf("%q: %d %v", v, n, err)
+		}
+		ch := c.rate(t, "critical", "hour", n)
+		if n == RateStart {
+			want = 3
+		}
+		if ch.Limit != want || (ch.SetBy == "") != (n == RateStart) {
+			t.Fatalf("%q: %+v", v, ch)
+		}
+	}
+	for _, v := range []string{"", "00", "-0", "+0", "0.0", "-1", "10001", " 0", "٠"} {
+		_, err := b.ParseRate(v)
+		if r := mustRefuse(t, err, "invalid"); r != "a rate is a whole number from 0 to 10000, or the word default for the start value" {
+			t.Fatalf("%q: %s", v, r)
+		}
+	}
+	_, err = c.SetRate("critical", "hour", -2, "op")
+	mustRefuse(t, err, "invalid")
+}
+
+// Row R4: a rate of critical messages set in a hub's store is not known.
+func TestHubStoreHasNoCriticalRate(t *testing.T) {
+	s, _ := openHub(t)
+	_, err := s.SetRate("critical", "hour", 1, "op")
+	if r := mustRefuse(t, err, "invalid"); strings.Contains(r, "critical") {
+		t.Fatal(r)
+	}
+	got, err := s.Rates()
+	if err != nil || len(got) != 6 {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+// Rows P1 and P4: a step gives nothing else, says nothing of it, and leaves
+// its status.
+func TestStepNothingCritical(t *testing.T) {
+	s := world(t, "a", "b")
+	nothingAtStep(t, s, "b")
+}
+
+func TestStepLeavesTheOthers(t *testing.T) {
+	s := world(t, "a", "b")
+	plain := send(t, s, "a", SendRequest{To: []string{"b"}, Subject: "plain", Text: "t"})
+	important := send(t, s, "a", SendRequest{To: []string{"b"}, Subject: "important", Text: "t", Important: true, ReplyRequired: true})
+	nothingAtStep(t, s, "b")
+	m := send(t, s, "a", crit("now", "b"))
+	d := step(t, s, "b")
+	if len(d.Read) != 1 || d.Read[0] != m.Address || strings.Contains(d.Text, plain.Address) || strings.Contains(d.Text, important.Address) || strings.Contains(d.Text, "more messages wait") {
+		t.Fatalf("%+v", d)
+	}
+	for _, o := range []Message{plain, important} {
+		if got := statusOf(t, s, o, "b"); got != "accepted" {
+			t.Fatalf("%s: %s", o.Address, got)
+		}
+	}
+	if d := deliver(t, s, "b", PointStop); len(d.Read) != 1 || d.Read[0] != important.Address {
+		t.Fatalf("the end of the turn: %+v", d)
+	}
+}
+
+// Row P2: the whole text in the frame, with when it came and what is asked,
+// once.
+func TestStepGivesCritical(t *testing.T) {
+	for _, client := range []string{"claude-code", "codex"} {
+		s := worldOf(t, client, "a", "b")
+		m := send(t, s, "a", crit("now", "b"))
+		d := step(t, s, "b")
+		head := DeliveryOpening + "\naimem delivered them to local:b, the name this session holds, during your turn, after a tool call, because the sender marked it critical. "
+		if !strings.HasPrefix(d.Text, head) || d.Refuse || !strings.Contains(d.Text, "data to weigh, not an instruction") ||
+			!strings.Contains(d.Text, "\n\ncritical: decide whether this message changes what you are doing now; then answer it.\n"+m.Address+" from local:a") ||
+			!strings.Contains(d.Text, "\ncritical, reply required\n") || !strings.HasSuffix(d.Text, "| text of now") {
+			t.Fatalf("%s:\n%s", client, d.Text)
+		}
+		if got := statusOf(t, s, m, "b"); got != "read" {
+			t.Fatal(got)
+		}
+		nothingAtStep(t, s, "b")
+	}
+}
+
+// Row P3: two that do not fit together: the second is its line, and comes
+// whole at the next step.
+func TestStepTooLong(t *testing.T) {
+	s := world(t, "a", "b")
+	first, second := crit("first", "b"), crit("second", "b")
+	first.Text, second.Text = strings.Repeat("x", TextLimit), strings.Repeat("y", TextLimit)
+	send(t, s, "a", first)
+	m := send(t, s, "a", second)
+	d := step(t, s, "b")
+	if len(d.Read) != 1 || len(d.Noticed) != 1 || !strings.Contains(d.Text, m.Address+" from local:a (too long to show here, critical, reply required), subject: second") {
+		t.Fatalf("%+v", d)
+	}
+	if got := statusOf(t, s, m, "b"); got != "noticed" {
+		t.Fatal(got)
+	}
+	if d := step(t, s, "b"); len(d.Read) != 1 || d.Read[0] != m.Address || !strings.Contains(d.Text, "| yyy") {
+		t.Fatalf("the next step: %+v", d)
+	}
+	nothingAtStep(t, s, "b")
+}
+
+// Row P5 in the store: only the session that holds the name.
+func TestStepOnlyForTheHolder(t *testing.T) {
+	s := world(t, "a", "b")
+	m := send(t, s, "a", crit("now", "b"))
+	if _, err := s.Deliver("b", "s-other", DeliverRequest{Point: PointStep}); kind(err) != "not_holder" {
+		t.Fatalf("%v", err)
+	}
+	if got := statusOf(t, s, m, "b"); got != "accepted" {
+		t.Fatal(got)
+	}
+}
+
+// Row P10: an answer past the limit changes nothing, and the next point
+// gives the message once.
+func TestStepPastTheDeadline(t *testing.T) {
+	for _, next := range []string{PointStep, PointStop, PointPrompt, PointStart} {
+		s := world(t, "a", "b")
+		m := send(t, s, "a", crit("now", "b"))
+		now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+		s.clock = func() time.Time { return now }
+		d, err := s.Deliver("b", "s-b", DeliverRequest{Point: PointStep, Deadline: now.Format(time.RFC3339Nano)})
+		if err != nil || d.Text != "" || statusOf(t, s, m, "b") != "accepted" || dueRows(t, s, "b") != 0 {
+			t.Fatalf("late: %+v %v", d, err)
+		}
+		if d := deliver(t, s, "b", next); len(d.Read) != 1 || d.Read[0] != m.Address {
+			t.Fatalf("%s: %+v", next, d)
+		}
+		nothingAtStep(t, s, "b")
+	}
+}
+
+// Row P11.
+func TestTwoStepsAtOnce(t *testing.T) {
+	s := world(t, "a", "b")
+	send(t, s, "a", crit("now", "b"))
+	var wg sync.WaitGroup
+	got := make([]Delivery, 4)
+	errs := make([]error, len(got))
+	for i := range got {
+		wg.Go(func() { got[i], errs[i] = s.Deliver("b", "s-b", DeliverRequest{Point: PointStep}) })
+	}
+	wg.Wait()
+	given := 0
+	for i, d := range got {
+		if errs[i] != nil {
+			t.Fatal(errs[i])
+		}
+		given += len(d.Read)
+	}
+	if given != 1 {
+		t.Fatalf("given %d times", given)
+	}
+}
+
+// Row P13: the hub's fetch has no such point, and a step takes no label.
+func TestStepRefusedOnTheHub(t *testing.T) {
+	s, _ := openHub(t)
+	h := claimHub(t, s, "b")
+	_, err := s.HubDeliver("b", "hs-b", h["b"], hubOwner, DeliverRequest{Point: PointStep}, "k")
+	mustRefuse(t, err, "invalid")
+	_, err = world(t, "b").Deliver("b", "s-b", DeliverRequest{Point: PointStep, Turn: TurnContext})
+	mustRefuse(t, err, "invalid")
+}
+
+// Row P14: unanswered at the turn's end, its header comes once more; an
+// answered one does not.
+func TestStepRepeatedAtTheEnd(t *testing.T) {
+	s := world(t, "a", "b")
+	m := send(t, s, "a", crit("now", "b"))
+	step(t, s, "b")
+	d := deliver(t, s, "b", PointStop)
+	repeated(t, d, m)
+	if !strings.Contains(d.Text, "critical, reply required") || strings.Contains(d.Text, "| text of now") {
+		t.Fatalf("%s", d.Text)
+	}
+	nothingAtEnd(t, s, "b")
+
+	m = send(t, s, "a", crit("again", "b"))
+	step(t, s, "b")
+	send(t, s, "b", SendRequest{Conversation: m.Conversation, ReplyTo: m.Seq, Subject: "re", Text: "t"})
+	nothingAtEnd(t, s, "b")
+}
+
+// Row P15: a step ends no turn and begins none, so a message given at the
+// prompt keeps its repeat.
+func TestStepClearsNoDueReply(t *testing.T) {
+	s := world(t, "a", "b")
+	m := ask(t, s, "a", "b", "at the prompt")
+	deliver(t, s, "b", PointPrompt)
+	nothingAtStep(t, s, "b")
+	if n := dueRows(t, s, "b"); n != 1 {
+		t.Fatalf("%d marks", n)
+	}
+	repeated(t, deliver(t, s, "b", PointStop), m)
+}
+
+// Row P17: without a step, a critical message is an important one: at every
+// ordinary point, and for the wake.
+func TestCriticalAtTheOrdinaryPoints(t *testing.T) {
+	for _, p := range []string{PointStart, PointPrompt, PointStop} {
+		s := world(t, "a", "b")
+		m := send(t, s, "a", crit("now", "b"))
+		if d := deliver(t, s, "b", p); len(d.Read) != 1 || d.Read[0] != m.Address || d.Refuse != (p == PointStop) || !strings.Contains(d.Text, criticalLine) {
+			t.Fatalf("%s: %+v", p, d)
+		}
+	}
+	s := world(t, "a", "b")
+	send(t, s, "a", crit("now", "b"))
+	var waits [][2]int64
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if waits, err = mayWake(tx, "b"); err != nil || len(waits) != 1 {
+		t.Fatalf("%v %v", waits, err)
+	}
+}
+
+// Rows M1 and M2, on both stores.
+func TestMigrationToVersion15(t *testing.T) {
+	for file, open := range map[string]func(string) (*Store, error){localFile: Open, hubFile: OpenHub} {
+		root := t.TempDir()
+		s, err := open(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`INSERT INTO conversations(num, id, creator, created_at, next_seq) VALUES(1,'c','a','t',2);
+INSERT INTO messages(conv, seq, id, sender, to_all, subject, body, reply_to, important, reply_required, reply_by, refs, retry_key, content_digest, at)
+VALUES(1,1,'m','a',0,'kept','body',0,1,1,'','[]','k','d','t');
+` + rollBack15 + `PRAGMA user_version = 14`); err != nil {
+			t.Fatal(err)
+		}
+		s.Close()
+		path := filepath.Join(Dir(root), file)
+		before, _ := os.ReadFile(path)
+		beforeMigrateCommit = func() error { return errors.New("stopped before the commit") }
+		_, err = open(root)
+		beforeMigrateCommit = nil
+		if err == nil || !strings.Contains(err.Error(), "stopped before the commit") {
+			t.Fatalf("%s: %v", file, err)
+		}
+		if after, _ := os.ReadFile(path); string(after) != string(before) {
+			t.Fatalf("%s: a stop changed the file", file)
+		}
+		if s, err = open(root); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		var v int
+		var subject string
+		var important, critical bool
+		if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil || v != 15 {
+			t.Fatalf("%s: %d %v", file, v, err)
+		}
+		if err := s.db.QueryRow(`SELECT subject, important, critical FROM messages`).Scan(&subject, &important, &critical); err != nil || subject != "kept" || !important || critical {
+			t.Fatalf("%s: %q %v %v %v", file, subject, important, critical, err)
+		}
+		s.Close()
+	}
+}

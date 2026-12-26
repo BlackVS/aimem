@@ -198,7 +198,7 @@ func TestReplyRuleStanding(t *testing.T) {
 		"tasks disabled, no name": {api: m.api, taskState: taskStateDisabled, local: &localCheckout{dir: t.TempDir(), root: m.root}, getenv: func(string) string { return "" }},
 	} {
 		in := instructions(t, s)
-		if !strings.Contains(in, waking) || !strings.Contains(in, msgstore.ReplyRule) || !strings.Contains(in, "When a name is registered for this checkout, ") {
+		if !strings.Contains(in, waking) || !strings.Contains(in, msgstore.ReplyRule) || !strings.Contains(in, msgstore.CriticalRule) || !strings.Contains(in, "When a name is registered for this checkout, ") {
 			t.Errorf("%s: instructions %q", label, in)
 		}
 	}
@@ -220,6 +220,9 @@ func TestReplyRuleStanding(t *testing.T) {
 		// acknowledgement.
 		if d.Name == "send" && (!strings.Contains(d.Description, waking) || !strings.Contains(string(raw), `"wakes an idle receiver: Mark a message when the other side must act or know now."`)) {
 			t.Fatalf("send does not say what wakes: %s", raw)
+		}
+		if d.Name == "send" && !strings.Contains(string(raw), `"only when the receiver's work of this moment is wrong or harmful without it: `) {
+			t.Fatalf("send does not say when to mark a message critical: %s", raw)
 		}
 		if d.Name == "send" && (!strings.Contains(d.Description, msgstore.ReplyRule) ||
 			!strings.Contains(d.Description, `a receipt that a message marked "reply required" asks for is its reply`)) {

@@ -40,6 +40,6 @@ func TestMain(m *testing.M) {
 	processctx.SetTimeoutsForTest(hangGuard)
 	os.Setenv(textcheck.ModelKey, "") // no real model behind an in-process hub
 	os.Setenv(textcheck.FilterKey, "")
-	wiring.ClaudeVersion = func() string { return wiring.WaiterFloor } // never a real client
+	wiring.ClaudeVersion = func() string { return wiring.StepFloor } // never a real client
 	os.Exit(m.Run())
 }

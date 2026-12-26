@@ -35,7 +35,7 @@ func open(t *testing.T) (*Store, string) {
 // name_events stays, as rollBack7 leaves it.
 // rollBack12 undoes migrate12: a hub name's origin and who disabled it.
 // rollBack14 undoes migrate14: the hub names' waking settings and wakes.
-const rollBack14 = `DROP TABLE hub_wake_settings; DROP TABLE hub_wakes; `
+const rollBack14 = rollBack15 + `DROP TABLE hub_wake_settings; DROP TABLE hub_wakes; `
 
 // rollBack13 undoes migrate13: the rates and the record.
 const rollBack13 = rollBack14 + `DROP TABLE rates; DROP TABLE bound_log; `
@@ -435,3 +435,6 @@ func TestBindingWritersKeepWhatTheyCannotRead(t *testing.T) {
 		t.Fatalf("unbind left the binding: %v", err)
 	}
 }
+
+// rollBack15 takes step 15 out: the mark of a critical message.
+const rollBack15 = `ALTER TABLE messages DROP COLUMN critical; `

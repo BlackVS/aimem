@@ -19,8 +19,11 @@ import (
 
 const (
 	// RateMax is the highest rate an operator sets. The lowest is 1: a rate
-	// of 0 would stop every send until a person changes it.
+	// of 0 would stop every send until a person changes it. The critical
+	// rate alone takes 0, which refuses the mark and nothing else.
 	RateMax = 10000
+	// RateStart is RateDefault as a number.
+	RateStart = -1
 	// RateDefault is the word that returns a bound to its start value.
 	RateDefault = "default"
 	// boundLogRows and boundLogAge bound the record: the newest entries of
@@ -63,8 +66,8 @@ CREATE INDEX bound_log_by_actor ON bound_log(kind, actor, last_at);`)
 }
 
 // rates is the bounds in force: the start values, with the operator's.
-func rates(q querier) ([]Bound, error) {
-	out := slices.Clone(Bounds)
+func rates(q querier, reg Reg) ([]Bound, error) {
+	out := boundsOf(reg)
 	for i := range out {
 		b := &out[i]
 		b.Start = b.Limit
@@ -76,9 +79,9 @@ func rates(q querier) ([]Bound, error) {
 	return out, nil
 }
 
-// StartRates is the bounds of a store in which nobody set a rate.
-func StartRates() []Bound {
-	out := slices.Clone(Bounds)
+// StartRates is the bounds of a registry's store in which nobody set a rate.
+func StartRates(reg Reg) []Bound {
+	out := boundsOf(reg)
 	for i := range out {
 		out[i].Start = out[i].Limit
 	}
@@ -88,30 +91,48 @@ func StartRates() []Bound {
 // Rates is the bounds in force in this store.
 func (s *Store) Rates() (out []Bound, err error) {
 	err = s.read(func(tx *sql.Tx) error {
-		out, err = rates(tx)
+		out, err = rates(tx, s.reg)
 		return err
 	})
 	return out, err
 }
 
-// ParseRate reads a rate in its one spelling, or RateDefault as 0. The
-// refusal does not repeat what was given.
-func ParseRate(v string) (int, error) {
+// lowest is the lowest rate the bound takes.
+func (b Bound) lowest() int {
+	if b.Kind == kindCritical {
+		return 0
+	}
+	return 1
+}
+
+// ParseRate reads a rate of the bound in its one spelling, or RateDefault
+// as RateStart. The refusal does not repeat what was given.
+func (b Bound) ParseRate(v string) (int, error) {
 	if v == RateDefault {
-		return 0, nil
+		return RateStart, nil
+	}
+	if v == "0" {
+		return 0, b.validRate(0)
 	}
 	n, ok := PositiveNumber(v)
 	if !ok || n > RateMax {
-		return 0, refuse("invalid", "a rate is a whole number from 1 to %d, or the word %s for the start value", RateMax, RateDefault)
+		n = RateMax + 1
 	}
-	return int(n), nil
+	return int(n), b.validRate(int(n))
 }
 
-// ParseBound finds a bound by its kind and window. The refusal lists the
-// bounds and does not repeat what was given.
-func ParseBound(kind, window string) (Bound, error) {
+func (b Bound) validRate(n int) error {
+	if n == RateStart || n >= b.lowest() && n <= RateMax {
+		return nil
+	}
+	return refuse("invalid", "a rate is a whole number from %d to %d, or the word %s for the start value", b.lowest(), RateMax, RateDefault)
+}
+
+// ParseBound finds a bound of the registry by its kind and window. The
+// refusal lists the bounds and does not repeat what was given.
+func ParseBound(reg Reg, kind, window string) (Bound, error) {
 	var all []string
-	for _, b := range Bounds {
+	for _, b := range boundsOf(reg) {
 		if b.Kind == kind && b.Per == window {
 			return b, nil
 		}
@@ -129,31 +150,30 @@ type RateChange struct {
 	Decides string `json:"decides,omitempty"`
 }
 
-// SetRate sets a bound's rate for the whole store, for by; 0 returns it to
-// the start value. Only the operator's and the administrator's routes call
+// SetRate sets a bound's rate for the whole store, for by; RateStart returns
+// it to the start value. Only the operator's and the administrator's routes call
 // it. A rate that is already so writes nothing.
 func (s *Store) SetRate(kind, window string, limit int, by string) (RateChange, error) {
-	b, err := ParseBound(kind, window)
+	b, err := ParseBound(s.reg, kind, window)
 	if err != nil {
 		return RateChange{}, err
 	}
-	if limit < 0 || limit > RateMax {
-		_, err := ParseRate("")
+	if err := b.validRate(limit); err != nil {
 		return RateChange{}, err
 	}
 	var out RateChange
 	err = s.write(func(tx *sql.Tx) error {
-		before, err := rates(tx)
+		before, err := rates(tx, s.reg)
 		if err != nil {
 			return err
 		}
 		at := slices.IndexFunc(before, func(o Bound) bool { return o.Name == b.Name })
 		was := before[at]
 		now := s.now()
-		same := was.SetAt == "" && limit == 0 || was.SetAt != "" && limit == was.Limit
+		same := was.SetAt == "" && limit == RateStart || was.SetAt != "" && limit == was.Limit
 		if !same {
 			lim := limit
-			if limit == 0 {
+			if limit == RateStart {
 				lim = was.Start
 				_, err = tx.Exec(`DELETE FROM rates WHERE bound = ?`, b.Name)
 			} else {
@@ -167,14 +187,14 @@ ON CONFLICT(bound) DO UPDATE SET lim = excluded.lim, set_at = excluded.set_at, s
 				return err
 			}
 			if _, err := tx.Exec(`INSERT INTO bound_log(kind, actor, bound, lim, first_at, last_at, count, conv, recipients, recipients_sum, reached, free_at, was, lim_start, was_start)
-VALUES('rate',?,?,?,?,?,1,0,'[]','',0,'',?,?,?)`, by, b.Name, lim, now, now, was.Limit, limit == 0, was.SetAt == ""); err != nil {
+VALUES('rate',?,?,?,?,?,1,0,'[]','',0,'',?,?,?)`, by, b.Name, lim, now, now, was.Limit, limit == RateStart, was.SetAt == ""); err != nil {
 				return err
 			}
 			if err := trimBoundLog(tx, now, "rate", ""); err != nil {
 				return err
 			}
 		}
-		after, err := rates(tx)
+		after, err := rates(tx, s.reg)
 		if err != nil {
 			return err
 		}
@@ -210,12 +230,13 @@ type BoundEntry struct {
 	ID   int64  `json:"id"`
 	Kind string `json:"kind"` // "refused" or "rate"
 	// By is the sender of the refused sends, or who set the rate.
-	By     string `json:"by"`
-	Bound  string `json:"bound"`
-	Limit  int    `json:"limit"`
-	First  string `json:"first"`
-	Last   string `json:"last"`
-	Count  int64  `json:"count,omitempty"`
+	By    string `json:"by"`
+	Bound string `json:"bound"`
+	Limit int    `json:"limit"`
+	First string `json:"first"`
+	Last  string `json:"last"`
+	Count int64  `json:"count,omitempty"`
+	// FreeAt is empty for a refusal at a rate of 0, which never frees.
 	FreeAt string `json:"free_at,omitempty"`
 	// Conversation is empty for a send that would have started one.
 	Conversation string `json:"conversation,omitempty"`
@@ -247,7 +268,10 @@ func (s *Store) recordRefused(tx *sql.Tx, now, from string, conv int64, names []
 	if err != nil {
 		return err
 	}
-	free := o.free.Format(timeLayout)
+	free := "" // a rate of 0 never frees
+	if o.Limit > 0 {
+		free = o.free.Format(timeLayout)
+	}
 	res, err := tx.Exec(`UPDATE bound_log SET last_at = ?, count = count + 1, free_at = ? WHERE id = (
  SELECT id FROM bound_log WHERE kind = 'refused' AND actor = ? AND last_at > ? AND conv = ? AND recipients_sum = ? AND bound = ? AND lim = ? ORDER BY id DESC LIMIT 1)`,
 		now, free, from, since, conv, sum, o.Name, o.Limit)
@@ -334,8 +358,8 @@ FROM bound_log WHERE last_at > ? AND (? = 0 OR id < ?) ORDER BY id DESC LIMIT ?`
 	return out, next, err
 }
 
-// over is a bound a send would pass, when it frees, and for a pair the
-// recipient whose count it is.
+// over is a bound a send would pass, when it frees (never at a rate of 0),
+// and for a pair the recipient whose count it is.
 type over struct {
 	Bound
 	free time.Time
@@ -349,9 +373,12 @@ func (o over) refusal(reg Reg, from string, conv int64, now string) error {
 	if err != nil {
 		return err
 	}
+	if o.Limit == 0 {
+		return refuse("bound", "the operator has turned critical messages off on this machine (the bound %s is 0). Nothing was stored. Send it as important instead.", o.Name)
+	}
 	where := ""
 	switch o.Kind {
-	case "pair":
+	case "pair", kindCritical:
 		where = " to " + reg.Name(o.to)
 	case "conversation":
 		where = " in " + reg.Conv(conv)
@@ -361,6 +388,9 @@ func (o over) refusal(reg Reg, from string, conv int64, now string) error {
 	if wait > 60 {
 		free := o.free.Add(time.Second - 1).Truncate(time.Second)
 		next = fmt.Sprintf("A send will pass in %d seconds, at %s. Nothing wakes this session at that time. Send it again then with the same idempotency_key.", wait, free.Format(time.RFC3339))
+	}
+	if o.Kind == kindCritical {
+		next += " Without critical, this bound does not count it."
 	}
 	return refuse("bound", "%s reached the bound %s (%d messages per %s%s). Nothing was stored. %s", reg.Name(from), o.Name, o.Limit, o.Per, where, next)
 }

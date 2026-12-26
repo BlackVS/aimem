@@ -54,9 +54,9 @@ func fakeClaude(t *testing.T, w *wireSandbox) {
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	fake, script := filepath.Join(bin, "claude"), "#!/bin/sh\necho '"+wiring.WaiterFloor+" (Claude Code)'\n"
+	fake, script := filepath.Join(bin, "claude"), "#!/bin/sh\necho '"+wiring.StepFloor+" (Claude Code)'\n"
 	if runtime.GOOS == "windows" {
-		fake, script = fake+".cmd", "@echo "+wiring.WaiterFloor+" (Claude Code)\r\n"
+		fake, script = fake+".cmd", "@echo "+wiring.StepFloor+" (Claude Code)\r\n"
 	}
 	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
 		t.Fatal(err)

@@ -48,7 +48,7 @@ func ClockForTests(clock func() time.Time) (restore func()) {
 }
 
 // Bound is one bound of the flood control: what it counts (Kind:
-// sender, pair or conversation), over which window, and its number.
+// sender, pair, conversation or critical), over which window, and its number.
 type Bound struct {
 	Name   string        `json:"name"`
 	Kind   string        `json:"kind"`
@@ -71,6 +71,20 @@ var Bounds = []Bound{
 	{Name: "conversation per hour", Kind: "conversation", Window: time.Hour, Limit: 120, Per: "hour"},
 	{Name: "pair per minute", Kind: "pair", Window: time.Minute, Limit: 4, Per: "minute"},
 	{Name: "pair per hour", Kind: "pair", Window: time.Hour, Limit: 40, Per: "hour"},
+	{Name: "critical pair per hour", Kind: kindCritical, Window: time.Hour, Limit: criticalStart, Per: "hour"},
+}
+
+// kindCritical counts the critical messages from one sender to one recipient.
+const kindCritical = "critical"
+
+// boundsOf is the bounds of a registry's store: a hub takes no critical
+// message, so it has no rate for them.
+func boundsOf(reg Reg) []Bound {
+	out := slices.Clone(Bounds)
+	if reg == HubReg {
+		out = slices.DeleteFunc(out, func(b Bound) bool { return b.Kind == kindCritical })
+	}
+	return out
 }
 
 // Hold is a conversation an earlier version held at a bound, as the
@@ -105,8 +119,9 @@ func openHold(q querier, conv int64) (id int64, err error) {
 // names the message reaches, now the send's one reading of the clock.
 //
 // A message counts when it is younger than the window. The count falls below
-// the limit when its limit-th newest message leaves the window.
-func (s *Store) passed(q querier, now string, from string, conv int64, recipients []string) (*over, error) {
+// the limit when its limit-th newest message leaves the window. A rate of 0
+// never frees, so it is the one named.
+func (s *Store) passed(q querier, now string, from string, conv int64, recipients []string, critical bool) (*over, error) {
 	if s.unbounded {
 		return nil, nil
 	}
@@ -114,12 +129,18 @@ func (s *Store) passed(q querier, now string, from string, conv int64, recipient
 	if err != nil {
 		return nil, err
 	}
-	bounds, err := rates(q)
+	bounds, err := rates(q, s.reg)
 	if err != nil {
 		return nil, err
 	}
 	var last *over
 	for _, b := range bounds {
+		if b.Kind == kindCritical && !critical {
+			continue
+		}
+		if b.Limit == 0 {
+			return &over{Bound: b, to: recipients[0]}, nil
+		}
 		start := at.Add(-b.Window).Format(timeLayout)
 		check := func(to, query string, args ...any) error {
 			var newest string
@@ -145,10 +166,10 @@ func (s *Store) passed(q querier, now string, from string, conv int64, recipient
 			if conv != 0 {
 				err = check("", `SELECT m.at FROM messages m WHERE m.conv = ? AND m.sender != ?`, conv, ServiceSender)
 			}
-		case "pair":
+		case "pair", kindCritical:
 			for _, to := range recipients {
 				if err = check(to, `SELECT m.at FROM messages m JOIN recipients r ON r.conv = m.conv AND r.seq = m.seq
-WHERE m.sender = ? AND r.name = ? AND r.status != 'undeliverable'`, from, to); err != nil {
+WHERE m.sender = ? AND r.name = ? AND r.status != 'undeliverable' AND m.critical >= ?`, from, to, b.Kind == kindCritical); err != nil {
 					break
 				}
 			}

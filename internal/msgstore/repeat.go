@@ -59,9 +59,9 @@ func turnBegins(tx *sql.Tx, name string, req DeliverRequest) error {
 // marks only an ask its plugin labelled: an older plugin's asks do not say
 // which begins a turn, so it gets no repeat. A mark is a start's only when
 // the start comes before the person's prompt, as Claude Code's and Codex's
-// do; every labelled ask is already in the person's turn. The mark
-// records the generation of the name's claim, which Deliver has just found
-// this session holding.
+// do; every labelled ask is already in the person's turn, and so is a
+// step. The mark records the generation of the name's claim, which Deliver
+// has just found this session holding.
 func markDue(tx *sql.Tx, m Message, name string, req DeliverRequest, client, now string) error {
 	if req.Point == PointStop || !m.ReplyRequired || m.From == ServiceSender {
 		return nil
@@ -97,7 +97,7 @@ const replyDue = `r.status = 'read' AND n.state = 'active'
 // changes the holder advances it, so a session that took the name over,
 // or took it back, did not have the turn in which the marks were written.
 func dueAtEnd(tx *sql.Tx, reg Reg, name string) ([]Message, error) {
-	rows, err := tx.Query(`SELECT d.conv, d.seq, m.sender, m.subject, m.reply_to, m.important, m.reply_required, m.reply_by, m.at
+	rows, err := tx.Query(`SELECT d.conv, d.seq, m.sender, m.subject, m.reply_to, m.important, m.critical, m.reply_required, m.reply_by, m.at
 FROM due_replies d
 JOIN recipients r ON r.conv = d.conv AND r.seq = d.seq AND r.name = d.name
 JOIN messages m ON m.conv = d.conv AND m.seq = d.seq
@@ -117,7 +117,7 @@ ORDER BY m.at, d.conv, d.seq`, string(reg), name)
 	for rows.Next() {
 		var conv int64
 		var m Message
-		if err := rows.Scan(&conv, &m.Seq, &m.From, &m.Subject, &m.ReplyTo, &m.Important, &m.ReplyRequired, &m.ReplyBy, &m.At); err != nil {
+		if err := rows.Scan(&conv, &m.Seq, &m.From, &m.Subject, &m.ReplyTo, &m.Important, &m.Critical, &m.ReplyRequired, &m.ReplyBy, &m.At); err != nil {
 			rows.Close()
 			return nil, err
 		}

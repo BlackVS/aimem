@@ -84,7 +84,7 @@ func (c *rateStore) rate(t *testing.T, kind, window string, n int) RateChange {
 // only leaves one bound at its rate and puts the others out of the way.
 func (c *rateStore) only(t *testing.T, name string) Bound {
 	t.Helper()
-	for _, b := range Bounds {
+	for _, b := range boundsOf(c.reg) {
 		if b.Name != name {
 			c.rate(t, b.Kind, b.Per, RateMax)
 		}
@@ -107,7 +107,7 @@ func (c *rateStore) log(t *testing.T, kind string) []BoundEntry {
 // still refused, and at it one passes, with no command from anybody. No
 // conversation is held and nobody gets a notice.
 func TestEachRateRefusesUntilItsWindowFrees(t *testing.T) {
-	for _, b := range Bounds {
+	for _, b := range boundsOf(HubReg) { // the critical rate has its own test
 		t.Run(b.Name, func(t *testing.T) {
 			onBothRates(t, func(t *testing.T, c *rateStore) {
 				c.only(t, b.Name)
@@ -170,7 +170,7 @@ func TestEachRateRefusesUntilItsWindowFrees(t *testing.T) {
 // its rate and one that is not is refused whole.
 func TestTheRefusalNamesTheBoundThatFreesLast(t *testing.T) {
 	onBothRates(t, func(t *testing.T, c *rateStore) {
-		for _, b := range Bounds {
+		for _, b := range boundsOf(c.reg) {
 			c.rate(t, b.Kind, b.Per, RateMax)
 		}
 		c.rate(t, "pair", "minute", 1)
@@ -257,7 +257,7 @@ func TestARateIsInForceAtTheNextSend(t *testing.T) {
 		c.must(t, "a", 0, "x", "b")
 		_, err = c.try("a", 0, "y", "b")
 		mustRefuse(t, err, "bound")
-		c.rate(t, "pair", "minute", 0) // the start value, 4
+		c.rate(t, "pair", "minute", RateStart) // 4
 		c.must(t, "a", 0, "y", "b")
 
 		// It is kept across a restart.
@@ -278,25 +278,26 @@ func TestARateIsInForceAtTheNextSend(t *testing.T) {
 // The values a rate takes, and the bounds it names. A refusal repeats
 // neither.
 func TestTheValuesOfARate(t *testing.T) {
-	for v, want := range map[string]int{"1": 1, "4": 4, "10000": 10000, "default": 0} {
-		if n, err := ParseRate(v); err != nil || n != want {
+	pair := boundNamed("pair per hour")
+	for v, want := range map[string]int{"1": 1, "4": 4, "10000": 10000, "default": RateStart} {
+		if n, err := pair.ParseRate(v); err != nil || n != want {
 			t.Fatalf("%q: %d, %v", v, n, err)
 		}
 	}
 	for _, v := range []string{"", "0", "-1", "10001", "99999999999999999999", "+5", "007", " 5", "5 ", "5.5", "5.0", "1e3", "null", `"5"`, "Default", "٥", "none"} {
-		_, err := ParseRate(v)
+		_, err := pair.ParseRate(v)
 		if r := mustRefuse(t, err, "invalid"); r != "a rate is a whole number from 1 to 10000, or the word default for the start value" {
 			t.Fatalf("%q: %s", v, r)
 		}
 	}
 	for _, b := range Bounds {
-		if got, err := ParseBound(b.Kind, b.Per); err != nil || got.Name != b.Name {
+		if got, err := ParseBound(LocalReg, b.Kind, b.Per); err != nil || got.Name != b.Name {
 			t.Fatalf("%s: %+v, %v", b.Name, got, err)
 		}
 	}
-	for _, v := range [][2]string{{"", ""}, {"pair", ""}, {"", "hour"}, {"Pair", "hour"}, {"pair", "HOUR"}, {"chain", ""}, {"chain", "depth"}, {"pair", "day"}, {"pair ", "hour"}} {
-		_, err := ParseBound(v[0], v[1])
-		if r := mustRefuse(t, err, "invalid"); r != "the bounds are: sender minute, sender hour, conversation minute, conversation hour, pair minute, pair hour" {
+	for _, v := range [][2]string{{"", ""}, {"pair", ""}, {"", "hour"}, {"Pair", "hour"}, {"pair", "HOUR"}, {"chain", ""}, {"chain", "depth"}, {"pair", "day"}, {"pair ", "hour"}, {"critical", "minute"}, {"critical pair", "hour"}, {"Critical", "hour"}} {
+		_, err := ParseBound(LocalReg, v[0], v[1])
+		if r := mustRefuse(t, err, "invalid"); r != "the bounds are: sender minute, sender hour, conversation minute, conversation hour, pair minute, pair hour, critical hour" {
 			t.Fatalf("%q: %s", v, r)
 		}
 	}
@@ -305,13 +306,13 @@ func TestTheValuesOfARate(t *testing.T) {
 // Setting a rate: what it answers and what it records.
 func TestSettingARate(t *testing.T) {
 	onBothRates(t, func(t *testing.T, c *rateStore) {
-		for _, n := range []int{-1, RateMax + 1} {
+		for _, n := range []int{0, -2, RateMax + 1} {
 			_, err := c.SetRate("pair", "hour", n, "op")
 			mustRefuse(t, err, "invalid")
 		}
 		_, err := c.SetRate("chain", "depth", 5, "op")
 		mustRefuse(t, err, "invalid")
-		if got, err := c.Rates(); err != nil || !reflect.DeepEqual(got, StartRates()) {
+		if got, err := c.Rates(); err != nil || !reflect.DeepEqual(got, StartRates(c.reg)) {
 			t.Fatalf("%+v, %v", got, err)
 		}
 		var want []string
@@ -320,12 +321,12 @@ func TestSettingARate(t *testing.T) {
 			set           bool
 			decides, log  string
 		}{
-			{0, 40, 40, false, "", ""},                                // the start value, already in force
+			{RateStart, 40, 40, false, "", ""},                        // the start value, already in force
 			{20, 20, 40, true, "", "20 false was 40 true"},            // set
 			{20, 20, 20, true, "", ""},                                // the same again
 			{3, 3, 20, true, "pair per hour", "3 false was 20 false"}, // below the minute's 4
 			{40, 40, 3, true, "", "40 false was 3 false"},             // the operator's own 40
-			{0, 40, 40, false, "", "40 true was 40 false"},            // back to the start value
+			{RateStart, 40, 40, false, "", "40 true was 40 false"},    // back to the start value
 		} {
 			*c.now = c.now.Add(time.Second)
 			ch := c.rate(t, "pair", "hour", step.n)
@@ -372,7 +373,7 @@ func TestInterruptedRateAndRefusal(t *testing.T) {
 		if _, err := c.SetRate("pair", "minute", 1, "op"); !errors.Is(err, boom) {
 			t.Fatal(err)
 		}
-		if r, err := c.Rates(); err != nil || !reflect.DeepEqual(r, StartRates()) || count(t, c.Store, "bound_log") != 0 {
+		if r, err := c.Rates(); err != nil || !reflect.DeepEqual(r, StartRates(c.reg)) || count(t, c.Store, "bound_log") != 0 {
 			t.Fatalf("%+v, %v", r, err)
 		}
 		at = ""
@@ -573,7 +574,7 @@ func TestMigrationToVersion13(t *testing.T) {
 		}
 		t.Cleanup(func() { s.Close() })
 		r, err := s.Rates()
-		if err != nil || !reflect.DeepEqual(r, StartRates()) || count(t, s, "bound_log") != 0 || count(t, s, "messages") != 1 {
+		if err != nil || !reflect.DeepEqual(r, StartRates(s.reg)) || count(t, s, "bound_log") != 0 || count(t, s, "messages") != 1 {
 			t.Fatalf("%+v, %v", r, err)
 		}
 	})

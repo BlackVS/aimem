@@ -27,8 +27,8 @@ FAILURE_RECALL_CMD='command -v aimem >/dev/null 2>&1 && aimem failure-recall || 
 # verified against codex-cli 0.153: quoted paths fail, shell operators
 # would too), so the command must be a bare program + args.
 CODEX_SUBMIT_CMD='aimem submit-codex'
-# The message delivery's hook at Codex's session start, new prompt and end
-# of turn (docs/MESSAGES.md), the same command Claude Code runs.
+# The message delivery's hook at Codex's session start, new prompt, tool
+# call and end of turn (docs/MESSAGES.md), the same command Claude Code runs.
 CODEX_DELIVER_CMD='aimem deliver'
 # Codex's message waiter (docs/MESSAGES.md, "The waiter in Codex"): an
 # async entry at Codex's Stop that lives up to a day and wakes the session
@@ -554,6 +554,9 @@ EOF
   add_exact_agent_hook "$codex_hooks" SessionStart     "$CODEX_DELIVER_CMD" "Checking messages from other agents"
   add_exact_agent_hook "$codex_hooks" UserPromptSubmit "$CODEX_DELIVER_CMD" "Checking messages from other agents"
   add_exact_agent_hook "$codex_hooks" Stop             "$CODEX_DELIVER_CMD" "Checking messages from other agents"
+  # After each tool call, for critical messages only. It shows no status
+  # line, and its own limit of a second is below this timeout.
+  add_exact_agent_hook "$codex_hooks" PostToolUse      "$CODEX_DELIVER_CMD" "" 5
   add_exact_agent_hook "$codex_hooks" Stop             "$CODEX_WAITER_CMD" "" 86400 true
   # Codex clamps a SessionEnd hook to 3 s (and lists a larger timeout as
   # an issue on its hooks page), so the entries ask for exactly that. The

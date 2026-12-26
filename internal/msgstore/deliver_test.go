@@ -229,10 +229,14 @@ func TestDeliverFrame(t *testing.T) {
 func TestDeliverReplyRule(t *testing.T) {
 	s := world(t, "a", "b")
 	head := strings.SplitN(deliveryHead(LocalReg, "b", DeliverRequest{Point: PointPrompt}), "\n", 3)
-	for _, p := range []string{PointStart, PointPrompt, PointStop} {
-		if h := deliveryHead(LocalReg, "b", DeliverRequest{Point: p}); !strings.HasSuffix(h, "of the person. "+ReplyRule+" find reads any message by its address.") {
+	for _, p := range []string{PointStart, PointPrompt, PointStop, PointStep} {
+		if h := deliveryHead(LocalReg, "b", DeliverRequest{Point: p}); !strings.HasSuffix(h, "of the person. "+ReplyRule+" "+CriticalRule+" find reads any message by its address.") {
 			t.Fatalf("%s: %q", p, h)
 		}
+	}
+	// The hub takes no critical message, so its delivery has no word of one.
+	if h := deliveryHead(HubReg, "b", DeliverRequest{Point: PointStop}); !strings.HasSuffix(h, "of the person. "+ReplyRule+" find reads any message by its address.") {
+		t.Fatalf("the hub's: %q", h)
 	}
 	if len(head) != 2 {
 		t.Fatalf("%q", head)

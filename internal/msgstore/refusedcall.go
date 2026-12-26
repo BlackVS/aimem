@@ -124,12 +124,12 @@ func WithoutHolds(text string) string {
 
 // Tell finishes a local delivery that began with an entry of its session:
 // the opening loses the phrase, and the line of the session's entry comes
-// after the text. The line goes at the end of a turn only with a text that
-// refuses the end anyway, and never past the hook's deadline, when the hook
-// would no longer print it; the entry then stays.
+// after the text. The line goes at the end of a turn and at a step only
+// with a message that is given there anyway, and never past the hook's
+// deadline, when the hook would no longer print it; the entry then stays.
 func (r *RefusedCalls) Tell(d *Delivery, name, session string, req DeliverRequest) {
 	d.Text = WithoutHolds(d.Text)
-	if d.Text == "" && req.Point == PointStop {
+	if d.Text == "" && (req.Point == PointStop || req.Point == PointStep) {
 		return
 	}
 	if req.Deadline != "" {

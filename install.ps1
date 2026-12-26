@@ -31,8 +31,8 @@ $FailureRecallCmd = 'aimem failure-recall'
 # Codex space-splits hook commands and spawns them directly (no shell),
 # so its command must stay a bare program + args.
 $CodexSubmitCmd = 'aimem submit-codex'
-# The message delivery's hook at Codex's session start, new prompt and end
-# of turn (docs/MESSAGES.md), the same command Claude Code runs.
+# The message delivery's hook at Codex's session start, new prompt, tool
+# call and end of turn (docs/MESSAGES.md), the same command Claude Code runs.
 $CodexDeliverCmd = 'aimem deliver'
 # Codex's message waiter (docs/MESSAGES.md, "The waiter in Codex"): an
 # async entry at a turn's end arms it, and one at a session's end removes
@@ -867,6 +867,9 @@ function Install-User {
   Add-ExactAgentHook $codexHooks 'SessionStart'     $CodexDeliverCmd 'Checking messages from other agents'
   Add-ExactAgentHook $codexHooks 'UserPromptSubmit' $CodexDeliverCmd 'Checking messages from other agents'
   Add-ExactAgentHook $codexHooks 'Stop'             $CodexDeliverCmd 'Checking messages from other agents'
+  # After each tool call, for critical messages only. It shows no status
+  # line, and its own limit of a second is below this timeout.
+  Add-ExactAgentHook $codexHooks 'PostToolUse'      $CodexDeliverCmd '' 5
   Add-ExactAgentHook $codexHooks 'Stop'             $CodexWaiterCmd '' 86400 $true
   # Codex clamps a SessionEnd hook to 3 s (and lists a larger timeout as
   # an issue on its hooks page), so the entry asks for exactly that. It

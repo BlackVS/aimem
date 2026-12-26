@@ -50,7 +50,11 @@ func repeated(t *testing.T, d Delivery, ms ...Message) {
 		if d.Repeated[i] != m.Address {
 			t.Fatalf("repeated %v, want %s at %d", d.Repeated, m.Address, i)
 		}
-		want := m.Address + " from " + Address(m.From) + " at " + m.At + "\nreply required\nsubject: " + m.Subject +
+		flags := "\n"
+		if m.Critical {
+			flags = "\ncritical, "
+		}
+		want := m.Address + " from " + Address(m.From) + " at " + m.At + flags + "reply required\nsubject: " + m.Subject +
 			"\naimem put this message in whole earlier in this turn, and it has no reply from you yet; its text is above."
 		if !strings.Contains(d.Text, want) {
 			t.Fatalf("missing the repeat of %s:\n%s", m.Address, d.Text)

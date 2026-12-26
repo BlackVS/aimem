@@ -49,6 +49,7 @@ func codexCommands(t *testing.T, path string) map[string][]string {
 				Command string `json:"command"`
 				Timeout int    `json:"timeout"`
 				Async   bool   `json:"async"`
+				Status  string `json:"statusMessage"`
 			} `json:"hooks"`
 		} `json:"hooks"`
 	}
@@ -62,6 +63,12 @@ func codexCommands(t *testing.T, path string) map[string][]string {
 				c := h.Command
 				if ev == "SessionEnd" {
 					c += " " + strings.Repeat("|", h.Timeout) // the timeout, readable in a failure
+				}
+				if ev == "PostToolUse" {
+					c += " " + strconv.Itoa(h.Timeout) + "s"
+					if h.Status == "" {
+						c += " no status"
+					}
 				}
 				if h.Async {
 					c += " async " + strconv.Itoa(h.Timeout)
@@ -125,6 +132,7 @@ func TestPowerShellCodexHooks(t *testing.T) {
 		"UserPromptSubmit": {"aimem deliver"},
 		"Stop":             {"aimem waiter --mine", "aimem submit-codex", "aimem deliver", "aimem waiter async 86400"},
 		"PreCompact":       {"aimem submit-codex"},
+		"PostToolUse":      {"aimem deliver 5s no status"},
 		"SessionEnd":       {"my-own-hook ", "aimem deliver |||", "aimem waiter |||"},
 	}
 	for ev, w := range want {

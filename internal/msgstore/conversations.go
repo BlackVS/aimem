@@ -165,6 +165,7 @@ type SendRequest struct {
 	Text           string   `json:"text"`
 	ReplyTo        int64    `json:"reply_to,omitempty"`
 	Important      bool     `json:"important,omitempty"`
+	Critical       bool     `json:"critical,omitempty"`
 	ReplyRequired  bool     `json:"reply_required,omitempty"`
 	ReplyBy        string   `json:"reply_by,omitempty"`
 	Refs           []string `json:"refs,omitempty"`
@@ -191,6 +192,7 @@ type Message struct {
 	Text          string      `json:"text,omitempty"`
 	ReplyTo       int64       `json:"reply_to,omitempty"`
 	Important     bool        `json:"important,omitempty"`
+	Critical      bool        `json:"critical,omitempty"`
 	ReplyRequired bool        `json:"reply_required,omitempty"`
 	ReplyBy       string      `json:"reply_by,omitempty"`
 	Refs          []string    `json:"refs,omitempty"`
@@ -281,6 +283,9 @@ func (r *SendRequest) validate(reg Reg) error {
 		if _, err := time.Parse(time.RFC3339, r.ReplyBy); err != nil {
 			return refuse("invalid", "reply_by is a time such as 2026-12-31T18:00:00Z")
 		}
+	}
+	if err := r.validCritical(reg); err != nil {
+		return err
 	}
 	if len(r.Refs) > 10 {
 		return refuse("invalid", "a message carries at most 10 refs")
@@ -641,7 +646,7 @@ func (s *Store) send(from string, h holder, req SendRequest) (Message, error) {
 			}
 		}
 		now := s.now()
-		if o, err := s.passed(tx, now, from, conv, reachedNames); err != nil {
+		if o, err := s.passed(tx, now, from, conv, reachedNames, req.Critical); err != nil {
 			return err
 		} else if o != nil {
 			if err := s.recordRefused(tx, now, from, conv, reachedNames, *o); err != nil {
@@ -669,8 +674,8 @@ func (s *Store) send(from string, h holder, req SendRequest) (Message, error) {
 			return err
 		}
 		refs, _ := json.Marshal(req.Refs)
-		if _, err := tx.Exec(`INSERT INTO messages(conv, seq, id, sender, to_all, subject, body, reply_to, important, reply_required, reply_by, refs, retry_key, content_digest, at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, conv, seq, uuidv7.New(), from, toAll, req.Subject, req.Text, req.ReplyTo, req.Important, req.ReplyRequired, req.ReplyBy, string(refs), req.IdempotencyKey, digest, now); err != nil {
+		if _, err := tx.Exec(`INSERT INTO messages(conv, seq, id, sender, to_all, subject, body, reply_to, important, critical, reply_required, reply_by, refs, retry_key, content_digest, at)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, conv, seq, uuidv7.New(), from, toAll, req.Subject, req.Text, req.ReplyTo, req.Important || req.Critical, req.Critical, req.ReplyRequired, req.ReplyBy, string(refs), req.IdempotencyKey, digest, now); err != nil {
 			return err
 		}
 		if err := s.step("send"); err != nil {
@@ -710,8 +715,8 @@ func message(q interface {
 }, reg Reg, conv, seq int64, withText bool) (Message, error) {
 	m := Message{Conversation: reg.Conv(conv), Seq: seq, Address: reg.Msg(conv, seq)}
 	var refs, text string
-	err := q.QueryRow(`SELECT id, sender, to_all, subject, body, reply_to, important, reply_required, reply_by, refs, at FROM messages WHERE conv = ? AND seq = ?`, conv, seq).
-		Scan(&m.ID, &m.From, &m.ToAll, &m.Subject, &text, &m.ReplyTo, &m.Important, &m.ReplyRequired, &m.ReplyBy, &refs, &m.At)
+	err := q.QueryRow(`SELECT id, sender, to_all, subject, body, reply_to, important, critical, reply_required, reply_by, refs, at FROM messages WHERE conv = ? AND seq = ?`, conv, seq).
+		Scan(&m.ID, &m.From, &m.ToAll, &m.Subject, &text, &m.ReplyTo, &m.Important, &m.Critical, &m.ReplyRequired, &m.ReplyBy, &refs, &m.At)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Message{}, refuse("not_found", "no message %s", m.Address)
 	}

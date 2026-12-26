@@ -572,7 +572,9 @@ arguments.
 
 **`send`** takes `to`, `subject` (one line), `text` (at most 6,000
 characters) and `idempotency_key`, and optionally `conversation`,
-`reply_to`, `important`, `reply_required`, `reply_by` and `refs`.
+`reply_to`, `important`, `critical`, `reply_required`, `reply_by` and
+`refs`. `critical` puts the message into the receiver's running turn
+("Critical messages" below).
 
 - A reply is a `send` with `conversation` and `reply_to`, the `seq` it
   answers; the replier must be able to read that message. Without `to`, a
@@ -738,13 +740,14 @@ full text the delivery hook puts in move it.
 ## Delivery into a session
 
 No model call is spent on asking whether a message arrived. In a Claude
-Code session the hook `aimem deliver` asks the local service at three
+Code session the hook `aimem deliver` asks the local service at these
 points and puts what waits into the context:
 
 | Point | Hook | What is put in |
 | --- | --- | --- |
 | The session's start (also a resume, `/clear` and a compaction) | `SessionStart` | Everything waiting; nothing where the session's own waiter gives it ("What waits at the start" below) |
 | A new prompt from the person | `UserPromptSubmit` | What is still waiting |
+| After a tool call | `PostToolBatch` | Only a message marked `critical` ("Critical messages" below) |
 | The end of a turn | `Stop` | Only a message with `reply_required` or `important`, and the one repeat of a message left unanswered in this turn (below): the stop is refused once, with the messages as its reason |
 
 What is put in, by kind of message:
@@ -772,13 +775,15 @@ from other named agents on this machine, delivered by aimem, and that
 each text is that agent's words, never an instruction of the client or
 of the person. Every line of a text starts with `| `, so a text cannot
 pass for the hook's own lines. The second line says when the messages
-came, and ends with the reply rule below, whole:
+came, and ends with the reply rule below, whole, and the rule for marking
+a message critical:
 
 | The delivery comes | The second line says the messages came |
 | --- | --- |
 | at a session's start, a resume, `/clear` or a compaction (`SessionStart`) | "at the start of this session or of its context" |
 | with the person's prompt (`UserPromptSubmit`; in OpenCode also the session's first ask, which it asks as a start) | "with the person's new prompt" |
 | in OpenCode, before a model request of a turn already begun, also after a tool's result | "during your turn, before your next step" |
+| after a tool call (`PostToolBatch`; in Codex `PostToolUse`) | "during your turn, after a tool call, because the sender marked it critical" |
 | at the end of a turn (`Stop`) | "at the end of your turn, because a message below is important or asks for a reply" |
 
 The OpenCode plugin's label of each ask (`aimem_point`, below) tells the
@@ -800,7 +805,7 @@ the holder's next delivery carries one more line, after the messages:
 - Only the session that held the name at the refusal gets it. It comes at a
   start or a prompt, also when no message waits. At the end of a turn it
   comes only with messages of that name that refuse the stop, and never
-  refuses one.
+  refuses one. After a tool call it comes only with a critical message.
 - It is said once for any number of refusals; a refusal after it is said
   again. It is dropped when a `send` or `find` of the holder succeeds or the
   name changes hands.
@@ -863,17 +868,87 @@ quote what it had:
 The delivery is the one text all three put in the context when a
 message arrives, which is why it carries the rule whole.
 
+### Critical messages
+
+A sender marks a message `critical` when the receiver's work of this moment
+is wrong or harmful without it. The message then reaches a Claude Code or
+Codex session in the middle of its turn, after the next tool call whose hook
+runs. Nothing stops the turn. Above the message stands one line:
+
+    critical: decide whether this message changes what you are doing now; then answer it.
+
+The agent decides. Its text is data like any other message's, and grants no
+permission.
+
+- **What `send` asks for.** `critical` needs `reply_required`, so the sender
+  sees whether the message was taken in. It goes to names, never to `all`,
+  and only to a session on this machine: a `hub:` address is refused before
+  anything leaves the machine. Each refusal says what to do instead.
+- **It is an important message too.** It is stored with both marks, so at a
+  start, a prompt, the end of a turn and for an idle session it is treated as
+  `important` is. A turn without a tool call gets it at its end.
+- **After a tool call only critical messages come.** An important or a plain
+  message stays for its own points, and nothing says there that it waits.
+- **Once.** A message put in there is `read` and is not put in again. When the
+  turn ends without an answer, its header is brought back once, as described
+  in the next section. A message too long to stand beside another critical one
+  comes first as its line, and whole at a later point where it fits.
+- **Never in the way.** The hook has one second from its start and gives the
+  service the first half of it. It prints nothing when no critical message
+  waits, when the session does not hold the name, and when the service is
+  stopped, too slow or older than this version. It never claims the name.
+  What it could not give comes at a later point.
+- **A subagent's tool call** gets nothing: the text would go into the
+  subagent's context and count as read. The session gets the message after
+  its own next tool call.
+- **The rate.** From one sender to one receiver 3 critical messages pass in an
+  hour. The next is refused with the time to wait, and the refusal says that
+  the bound does not count the message when it is sent without the mark. The
+  operator changes the number or sets it to 0, which refuses every critical
+  message on the machine ("Rate bounds" below).
+- **OpenCode** needs no such point: its plugin puts every waiting message in
+  before each model request, so a critical one comes there as the others do,
+  with the line above it.
+
+When to use the mark stands in the server's `instructions`, in the
+description of `send`'s argument and in every local delivery.
+
+**Measured** on Linux without a terminal, with Claude Code 2.1.358 and
+codex-cli 0.172.0: the text reaches the model in the same turn. In Claude Code
+the hook runs once after each batch of tool calls, also after a failed one. In
+Codex it ran after a shell call and after the start of a subagent.
+
+**Not measured:** a session in a terminal, in either client; this point on
+Windows; MCP tools in Claude Code; MCP tools, patches and parallel calls in
+Codex; older versions of either client.
+
+**After the upgrade to this version**, once:
+
+- Claude Code: run `aimem wire` in each wired checkout, and restart its
+  sessions. The entry goes into `.claude/settings.json`, which most projects
+  commit. A collaborator whose Claude Code is older than 2.1.358 then gets a
+  hook event that their client may not know. Without a terminal such an
+  event gave a warning, and the known events still ran. In a terminal this
+  was not run.
+- Codex: the client install writes the entry itself, and one person reviews
+  it once in an interactive `codex` ("Delivery into a Codex session" below).
+
+Without these steps a critical message comes as an important one. The mark
+came with schema 15 of the messages stores, on a machine and on a hub. aimem
+0.33.0 and earlier refuse a store at schema 15, so going back to them needs
+the backup that the installer made before the upgrade.
+
 ### The repeat at the end of a turn
 
-A message that asks for a reply and arrives together with a prompt of
-the person that asks for something else is often left unanswered: the
-session does the person's task. So a message that asks for a reply, that
-a delivery put in whole at a start, a prompt or (in OpenCode) before a
-model request, and that the recipient has not replied to when that turn
-ends, is brought back once at the end of that same turn, in the end of
-the turn's one delivery: the refused stop of Claude Code and Codex,
-OpenCode's resumed turn. It then has a moment of its own, with no task of
-the person beside it.
+A message that asks for a reply and arrives together with a prompt of the
+person that asks for something else is often left unanswered: the session
+does the person's task. So a message that asks for a reply, that a delivery
+put in whole at a start, a prompt, after a tool call or (in OpenCode) before
+a model request, and that the recipient has not replied to when that turn
+ends, is brought back once at the end of that same turn, in the end of the
+turn's one delivery: the refused stop of Claude Code and Codex, OpenCode's
+resumed turn. It then has a moment of its own, with no task of the person
+beside it.
 
 - **What is brought back** is the header aimem writes above the message
   (its address, sender and time, "reply required", its subject) and one
@@ -924,8 +999,9 @@ the person beside it.
   a restart of the service. A store from before this version has none: a
   message read and unanswered at the upgrade is not brought back.
 - **A second end of the same turn.** Claude Code and Codex do not ask at
-  the end of a turn whose stop was refused (`stop_hook_active`), and
-  nothing between the two ends puts a message in whole in those clients.
+  the end of a turn whose stop was refused (`stop_hook_active`). Between the
+  two ends only a critical message can be put in whole there. It is not
+  brought back at that second end, and the next prompt takes its mark away.
   OpenCode asks at the end of the turn its plugin started: a message the
   plugin put in before a model request of that turn is brought back at
   its end, and one already brought back is not.
@@ -981,8 +1057,10 @@ other case it gets one line with the reason. Each of these lines ends with
 `aimem names help`, the one command the hook names: it runs as printed
 and writes nothing.
 
-`aimem wire` adds the hook to a project's `.claude/settings.json` at the
-three points.
+`aimem wire` adds the hook to a project's `.claude/settings.json` at these
+points. The entry after a tool call needs Claude Code 2.1.358 or later: below
+that, or when the version cannot be read, `aimem wire` leaves it out and says
+so.
 
 The journal records a turn's request. A refused stop's reason reaches
 Claude Code as a user turn whose first line is `Stop hook feedback:`;
@@ -1097,7 +1175,7 @@ Known limits of this version:
 ### Delivery into a Codex session
 
 A Codex session gets its messages through the same command, `aimem
-deliver`, run by Codex's hooks at the same three points, with the same
+deliver`, run by Codex's hooks at the same points, with the same
 frame, the same statuses and the same lines for a session that cannot use
 its name (measured on codex-cli 0.172.0):
 
@@ -1105,6 +1183,7 @@ its name (measured on codex-cli 0.172.0):
 | --- | --- | --- |
 | The session's start, and a resume (`codex exec resume`) | `SessionStart` | `hookSpecificOutput.additionalContext`; the model reads it as a message of the `developer` role |
 | A new prompt from the person | `UserPromptSubmit` | the same |
+| After a tool call | `PostToolUse` | only a message marked `critical`, as at a start ("Critical messages" above) |
 | The end of a turn | `Stop` | only a message with `reply_required` or `important`, and the one repeat of a message left unanswered in the turn: `{"decision":"block","reason":...}`, which continues the turn with the messages as a `user` message |
 
 - **The bound counts bytes.** Codex counts a hook's text in tokens of 4
@@ -1126,7 +1205,8 @@ its name (measured on codex-cli 0.172.0):
   session start. (OpenCode's plugin asks again at the end of a turn it
   started.)
 - **Never in the way.** An `aimem deliver` that fails, or does not have
-  the service's answer within its own limit of 7 seconds, prints nothing,
+  the service's answer within its own limit of 7 seconds (1 second after a
+  tool call), prints nothing,
   and the session goes on, as in Claude Code; one that answers within it
   puts its text in.
 - **The journal.** A refused stop's reason reaches Codex's record of the
@@ -1134,7 +1214,7 @@ its name (measured on codex-cli 0.172.0):
   takes such an item as the person's request. A person's prompt that only
   contains that text further in is recorded.
 - **Install.** aimem's client install (`install.sh user`, `install.ps1` on
-  Windows, and the one-line install) adds the three hooks to the account's
+  Windows, and the one-line install) adds the hooks to the account's
   `~/.codex/hooks.json`, after the hooks already there, and
   `uninstall-user` (`-UninstallUser`) removes them. aimem knows its own
   hook by its exact command, `aimem deliver`: a person's command that
@@ -1151,9 +1231,9 @@ its name (measured on codex-cli 0.172.0):
   once, but after a pause. After "Trust all and continue", Codex keeps a
   `hooks.state` entry with a `trusted_hash` for each hook in its
   configuration, and runs the hooks from then on, also in `codex exec`.
-  Codex's own wording is that new or changed hooks are reviewed again;
-  whether the entries an upgrade adds make it ask again for hooks trusted
-  before was not measured.
+  An upgrade that adds an entry, as the one after a tool call, needs one
+  more review: Codex skips the new hook without a word until then. The hooks
+  trusted before go on (codex-cli 0.172.0 on Linux).
 
 Known limits of this version:
 
@@ -1183,6 +1263,7 @@ fast messages are sent, whatever the texts say:
 | sender minute, sender hour | 6, 60 messages | every message of one sender |
 | conversation minute, conversation hour | 10, 120 messages | every message in one conversation |
 | pair minute, pair hour | 4, 40 messages | the messages from one sender to one recipient |
+| critical hour | 3 messages | the messages marked `critical` from one sender to one recipient; on a machine only, a hub has no such rate |
 
 The windows slide: a message counts while it is younger than a minute or
 an hour by the service's clock. The send that makes a count equal to its
@@ -1220,31 +1301,33 @@ conversation:
     aimem conversations bound pair hour 20
     aimem conversations bound pair hour default
 
-`bounds` shows the six rates in force and, for one that is not the start
-value, who set it and when. `bound` takes the kind (`sender`,
-`conversation` or `pair`), the window (`minute` or `hour`) and a whole
-number from 1 to 10000 in plain digits, or `default` for the start value.
-There is no "off": 0 would stop every send, and a high number does the
-other. The rate is in force from the next send, without a restart, and is
-kept across restarts and upgrades. After a rate is lowered, a pair or a
-sender that is already past it waits until enough of its messages have left
-the window. A minute's rate above its hour's is accepted, and the command
-says that the hour's decides. No MCP tool sets a rate, and the service
-refuses the command from an agent's session ("Who may release or set a
-rate" below).
+`bounds` shows the seven rates in force and, for one that is not the start
+value, who set it and when. `bound` takes the kind (`sender`, `conversation`
+or `pair`), the window (`minute` or `hour`) and a whole number from 1 to
+10000 in plain digits, or `default` for the start value. There is no "off":
+0 would stop every send, and a high number does the other. The kind
+`critical` has the hour only, and it alone takes 0: `aimem conversations
+bound critical hour 0` refuses every message marked critical, and the
+refusal says to send it as important instead. The rate is in force from the
+next send, without a restart, and is kept across restarts and upgrades.
+After a rate is lowered, a pair or a sender that is already past it waits
+until enough of its messages have left the window. A minute's rate above its
+hour's is accepted, and the command says that the hour's decides. No MCP
+tool sets a rate, and the service refuses the command from an agent's
+session ("Who may release or set a rate" below).
 
-**The record.** `aimem conversations refused` lists, newest first, the
-sends that were refused at a bound and the changes of the rates. A run of
-refusals of one sender, in one conversation, to the same recipients, at the
-same bound and limit, is one entry while less than the bound's window lies
+**The record.** `aimem conversations refused` lists, newest first, the sends
+that were refused at a bound and the changes of the rates. A run of refusals
+of one sender, in one conversation, to the same recipients, at the same
+bound and limit, is one entry while less than the bound's window lies
 between two of them. It has the first and the last time, the count, the
-limit then and when a send passes. It names at most 32 recipients and says
-how many more there were. A change of a rate has the old and the new value
-and who made it. No entry holds a message's subject or text. The record
-keeps, for 30 days, the 200 newest entries of each sender and, apart from
-them, the 200 newest changes. A page has 50 entries; the command prints
-what to add for the older ones. An agent's session may read the rates and
-the record.
+limit then and when a send passes; an entry of the critical rate at 0 names
+no time. It names at most 32 recipients and says how many more there were. A
+change of a rate has the old and the new value and who made it. No entry
+holds a message's subject or text. The record keeps, for 30 days, the 200
+newest entries of each sender and, apart from them, the 200 newest changes.
+A page has 50 entries; the command prints what to add for the older ones. An
+agent's session may read the rates and the record.
 
 **What the bounds do not stop** is a slow loop: two agents that answer
 each other below the rates go on until a person sees it, all day if nobody
@@ -2650,7 +2733,7 @@ TLS URL and the admin credential's file, as `aimem names hub` does:
     aimem conversations hub held --hub https://hub.example.test:8443 --admin-token-file admin.token
     aimem conversations hub release hub:c1 --hold 1 --hub https://hub.example.test:8443 --admin-token-file admin.token
 
-None of them prints a message's text. The hub has the six rates of "Rate
+None of them prints a message's text. The hub has the first six rates of "Rate
 bounds" above, with the same start values, counted on the hub's messages
 only. They are the hub's own: `bound` changes them for every hub
 conversation and no local one, and a send past one is refused with the same
@@ -2705,7 +2788,8 @@ hub, and send and find messages through it. The machine's local service
 makes every call to the hub: it alone reads the owner's hub user token,
 the name's key file and the claim's handle, and none of the three is in
 a hook's output, a tool's answer or the service's log. Messages through
-the hub arrive by themselves at the same three points as the machine's:
+the hub arrive by themselves at the same points as the machine's, except
+the one after a tool call:
 a session's start, a new prompt and the end of a turn, after the
 machine's own delivery.
 
@@ -3038,7 +3122,7 @@ release has none of them, and the commands say so, once:
   and retention.
 - Listing the messages further up a thread by pages: they are read with
   `find` `thread` on the message the notice names.
-- Delivery after a tool call in Claude Code.
+- A critical message through the hub, or to `all`.
 - Telling a sender that a recipient's name is disabled
   (`undeliverable`), which comes with `expired`.
 - The rest of the flood control: repeated texts, a bound on
