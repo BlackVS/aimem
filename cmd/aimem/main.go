@@ -756,7 +756,7 @@ func (sp sessionParts) context() string {
 	// Cut the handoff by measuring what is printed: its header and its cut
 	// note grow with its path. If the notices alone pass the limit, the client
 	// shows a preview, which opens with the head where there is one.
-	limit := handoffInjectLimit
+	limit := min(handoffInjectLimit, len(sp.handoff))
 	out := text(limit)
 	for over := contextChars(out) - sessionStartLimit; sp.hasHandoff && over > 0 && limit > 0; over = contextChars(out) - sessionStartLimit {
 		limit = max(0, limit-over)

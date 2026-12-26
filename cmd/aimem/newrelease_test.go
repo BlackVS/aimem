@@ -193,3 +193,13 @@ func TestSessionStartLimitSweep(t *testing.T) {
 		}
 	}
 }
+
+// An empty handoff file: its header alone, or nothing when that does not fit.
+func TestSessionStartEmptyHandoff(t *testing.T) {
+	for room, want := range map[int]bool{200: true, 20: false} {
+		sp := sessionParts{handoffPath: "docs/SESSION-STATE.md", hasHandoff: true, tail: "\n\n" + strings.Repeat("t", sessionStartLimit-room)}
+		if s := sp.context(); contextChars(s) > sessionStartLimit || strings.Contains(s, "Canonical session handoff") != want || !strings.HasSuffix(s, sp.tail[2:]) {
+			t.Errorf("room %d: %d characters, header %v", room, contextChars(s), !want)
+		}
+	}
+}

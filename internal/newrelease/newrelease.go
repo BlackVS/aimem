@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -260,11 +261,13 @@ func Wait(ctx context.Context, d time.Duration) bool {
 // it cannot be kept, nothing is asked.
 func (c Checker) wake(ctx context.Context) {
 	srcs := sources(c.Root, c.Release)
-	old := load(c.Root)
-	known := map[string]entry{} // without the sources no longer configured
-	for _, s := range srcs {
-		if e, ok := old[s.key]; ok {
-			known[s.key] = e
+	known := map[string]entry{}
+	for k, e := range load(c.Root) {
+		// A source not configured here can be that of a second service on this
+		// state root, so its entry stays while its last attempt is fresh.
+		configured := slices.ContainsFunc(srcs, func(s source) bool { return s.key == k })
+		if age := c.Now().Sub(e.AskedAt); configured || age >= 0 && age <= maxAge {
+			known[k] = e
 		}
 	}
 	for _, s := range srcs {

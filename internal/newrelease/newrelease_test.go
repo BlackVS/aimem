@@ -2,8 +2,10 @@ package newrelease
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"log/slog"
@@ -17,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"aimem/internal/adapter"
 	"aimem/internal/server"
 	"aimem/internal/store"
 	"aimem/internal/upgrade"
@@ -132,8 +135,8 @@ func TestAnswers(t *testing.T) {
 	}{
 		{"a version", status("v0.34.0"), "v0.34.0"},
 		{"escaped spelling", says(`{"version":"\u00760.34.0"}`), "v0.34.0"},
-		{"largest", says(big(maxStatus)), "v0.34.0"},
-		{"too large", says(big(maxStatus + 1)), ""},
+		{"largest", says(big(4 << 10)), "v0.34.0"},
+		{"too large", says(big(4<<10 + 1)), ""},
 		{"source build", status("dev"), ""},
 		{"line break", status("v0.34.0\nrun this"), ""},
 		{"no version", says(`{"status":"ok"}`), ""},
@@ -226,7 +229,9 @@ func TestSources(t *testing.T) {
 	}{
 		{"no hub list", "", forge(fp), "v0.50.0", 0, 1},
 		{"an empty hub list", `{"hubs":{}}`, forge(fp), "v0.50.0", 0, 1},
+		{"the last hub removed", `{}`, forge(fp), "v0.50.0", 0, 1},
 		{"a hub", `{"hubs":{"team":{"url":"` + hub.URL + `/"}}}`, forge(fp), "v0.40.0", 1, 0},
+		{"a hub in the older form", `{"url":"` + hub.URL + `","token":"t"}`, forge(fp), "v0.40.0", 1, 0},
 		{"an export beside a hub", `{"hubs":{"team":{"url":"` + hub.URL + `"}}}`, exp, "v0.60.0", 0, 0},
 		{"a broken hub list", `{"hubs":`, forge(fp), "", 0, 0},
 		{"a hub without a url", `{"hubs":{"team":{}}}`, forge(fp), "", 0, 0},
@@ -269,14 +274,10 @@ func TestSeveralHubs(t *testing.T) {
 	if got := Newer(root, noForge(t), "v0.33.0", t0); got != "v0.34.0" {
 		t.Fatalf("with the higher answer too old: %q", got)
 	}
-	// A hub removed from the list is not read, and leaves the file.
+	// A hub removed from the list is not read.
 	setHubs(t, root, map[string]string{"b": b.URL, "c": c.URL})
 	if got := Newer(root, noForge(t), "v0.33.0", t0); got != "" {
 		t.Fatalf("a removed hub's answer: %q", got)
-	}
-	wakeAt(root, noForge(t), t0.Add(afterAnswer))
-	if m := load(root); len(m) != 2 {
-		t.Fatalf("kept %v", m)
 	}
 }
 
@@ -372,11 +373,50 @@ func TestAddressParts(t *testing.T) {
 	if wakeAt(state, rel, t0); Newer(state, rel, "v0.33.0", t0) != "v0.34.0" {
 		t.Errorf("a directory with # in its name: kept %v", load(state))
 	}
-	// A hub's address without a host.
+	// A port alone is this machine.
+	local := newPlace(t, false, status("v0.34.0"))
 	root := t.TempDir()
+	setHubs(t, root, map[string]string{"team": "http://" + local.URL[strings.LastIndex(local.URL, ":"):]})
+	if wakeAt(root, noForge(t), t0); len(local.paths) != 1 {
+		t.Errorf("a port alone: requests %v", local.paths)
+	}
+	// A hub's address without a host.
+	root = t.TempDir()
 	setHubs(t, root, map[string]string{"team": "http:///x"})
 	if wakeAt(root, noForge(t), t0); len(load(root)) != 1 || Newer(root, noForge(t), "v0.33.0", t0) != "" {
 		t.Errorf("no host: kept %v", load(root))
+	}
+}
+
+// The TLS trust of each kind of hub entry is the one the lookup uses.
+func TestHubTrust(t *testing.T) {
+	p := newPlace(t, true, status("v0.34.0"))
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	write(t, ca, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: p.Certificate().Raw})))
+	sum := sha256.Sum256(p.Certificate().RawSubjectPublicKeyInfo)
+	pin := "sha256-" + base64.StdEncoding.EncodeToString(sum[:])
+	for _, c := range []struct {
+		name string
+		h    adapter.HubConfig
+		want string
+	}{
+		{"its pin", adapter.HubConfig{Pin: pin}, "v0.34.0"},
+		{"another pin", adapter.HubConfig{Pin: "sha256-" + base64.StdEncoding.EncodeToString(make([]byte, 32))}, ""},
+		{"its CA", adapter.HubConfig{CAFile: ca}, "v0.34.0"},
+		{"a CA file that is missing", adapter.HubConfig{CAFile: ca + "x"}, ""},
+		{"the system's roots", adapter.HubConfig{}, ""},
+		{"insecure", adapter.HubConfig{Insecure: true}, "v0.34.0"},
+	} {
+		root := t.TempDir()
+		c.h.URL, c.h.Token = p.URL, "t"
+		if err := adapter.SaveHubs(root, map[string]*adapter.HubConfig{"team": &c.h}, "team"); err != nil {
+			t.Fatal(err)
+		}
+		p.paths = nil
+		wakeAt(root, noForge(t), t0)
+		if got := Newer(root, noForge(t), "v0.33.0", t0); got != c.want || (len(p.paths) == 1) != (c.want != "") {
+			t.Errorf("%s: %q, requests %v", c.name, got, p.paths)
+		}
 	}
 }
 
@@ -410,19 +450,55 @@ func TestHubAndExportAtOneAddress(t *testing.T) {
 	}
 }
 
-// Entries under other keys, an address among them, are no answers and go
-// at the next attempt.
-func TestUnknownKeysAreReplaced(t *testing.T) {
-	root := t.TempDir()
-	p := newPlace(t, false, status("v0.34.0"))
-	setHubs(t, root, map[string]string{"team": p.URL})
-	keep(t, root, map[string]entry{p.URL: {AskedAt: t0, AnsweredAt: t0, Version: "v0.90.0"}})
-	if got := Newer(root, noForge(t), "v0.33.0", t0); got != "" {
-		t.Fatalf("shown %q", got)
+// An entry of a source that is not configured is no answer. It goes when
+// its last attempt is over 7 days old or lies in the future.
+func TestEntriesOfOtherSources(t *testing.T) {
+	for age, stays := range map[time.Duration]bool{0: true, 7 * 24 * time.Hour: true, 7*24*time.Hour + time.Second: false, -time.Second: false} {
+		root := t.TempDir()
+		p := newPlace(t, false, status("v0.34.0"))
+		setHubs(t, root, map[string]string{"team": p.URL})
+		keep(t, root, map[string]entry{"other": {AskedAt: t0.Add(-age), AnsweredAt: t0, Version: "v0.90.0"}})
+		if got := Newer(root, noForge(t), "v0.33.0", t0); got != "" {
+			t.Fatalf("shown %q", got)
+		}
+		wakeAt(root, noForge(t), t0)
+		m := load(root)
+		if _, ok := m["other"]; ok != stays || m[key("hub", p.URL)].Version != "v0.34.0" {
+			t.Errorf("asked %v ago: kept %v", age, m)
+		}
 	}
+}
+
+// The clock was set back and the next attempt fails: a configured source
+// keeps its earlier answer.
+func TestAnswerKeptAfterClockChange(t *testing.T) {
+	root := t.TempDir()
+	p := newPlace(t, false, http.NotFound)
+	setHubs(t, root, map[string]string{"team": p.URL})
+	keep(t, root, map[string]entry{key("hub", p.URL): {AskedAt: t0.Add(time.Hour), AnsweredAt: t0.Add(-24 * time.Hour), Version: "v0.34.0"}})
 	wakeAt(root, noForge(t), t0)
-	if m := load(root); len(m) != 1 || m[key("hub", p.URL)].Version != "v0.34.0" {
-		t.Fatalf("kept %v", m)
+	if got := Newer(root, noForge(t), "v0.33.0", t0); got != "v0.34.0" || len(p.paths) != 1 {
+		t.Fatalf("got %q after %d requests: %v", got, len(p.paths), load(root))
+	}
+}
+
+// Two services on one state root with different sources, waking in turn:
+// each source is asked once a day, and each reader sees its own answer.
+func TestTwoServicesOnOneRoot(t *testing.T) {
+	root := t.TempDir()
+	a, b := newPlace(t, true, forgeSays("v0.34.0")), newPlace(t, true, says("aiforge-export 1\naimem v0.35.0\n"))
+	export := forge(b)
+	export.Base = b.URL
+	for h := range 25 {
+		at := t0.Add(time.Duration(h) * time.Hour)
+		wakeAt(root, forge(a), at)
+		wakeAt(root, export, at.Add(30*time.Minute))
+		if x, y := Newer(root, forge(a), "v0.33.0", at.Add(time.Hour)), Newer(root, export, "v0.33.0", at.Add(time.Hour)); x != "v0.34.0" || y != "v0.35.0" {
+			t.Fatalf("hour %d: shown %q and %q", h, x, y)
+		}
+	}
+	if len(a.paths) != 2 || len(b.paths) != 2 {
+		t.Fatalf("requests in 24 hours, both ends included: %d and %d, want 2 and 2", len(a.paths), len(b.paths))
 	}
 }
 
@@ -570,8 +646,8 @@ func TestNewer(t *testing.T) {
 		{"another format", strings.Replace(at(0, "v0.34.0"), `"format":1`, `"format":2`, 1), "v0.33.0", ""},
 		{"not JSON", "{", "v0.33.0", ""},
 		{"empty", " ", "v0.33.0", ""},
-		{"largest", at(0, "v0.34.0") + strings.Repeat(" ", maxFile-len(at(0, "v0.34.0"))), "v0.33.0", "v0.34.0"},
-		{"too large", at(0, "v0.34.0") + strings.Repeat(" ", maxFile+1-len(at(0, "v0.34.0"))), "v0.33.0", ""},
+		{"largest", at(0, "v0.34.0") + strings.Repeat(" ", 64<<10-len(at(0, "v0.34.0"))), "v0.33.0", "v0.34.0"},
+		{"too large", at(0, "v0.34.0") + strings.Repeat(" ", 64<<10+1-len(at(0, "v0.34.0"))), "v0.33.0", ""},
 		{"a source build", at(0, "v0.34.0"), "dev", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -651,7 +727,9 @@ func TestApplies(t *testing.T) {
 		}
 	}
 	check("the installed client", "v0.33.0", self, true)
-	check("a source build", "dev", self, false)
+	for _, v := range []string{"dev", "v0.33.0-3-g0a1b2c3", "v0.33.0-dirty", "v0.33.0-3-g0a1b2c3-dirty", "0a1b2c3"} {
+		check("a source build "+v, v, self, false)
+	}
 	check("another binary", "v0.33.0", other, false)
 	for v, want := range map[string]bool{"1": true, "0": false, "off": false, "true": false, " ": false} {
 		t.Setenv(Switch, v)
