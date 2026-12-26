@@ -172,7 +172,7 @@ to take no task and change no file before it has read the process:
   server's `process_context` tool, called with no arguments, or
   `aimem process show --full`. The handoff stays in, whole up to its own
   bound of 8 KiB, or cut to the room that remains with a note naming the
-  file.
+  file. It is left out when not even that note fits.
 
 In a checkout that holds an accepted team attempt, the attempt keeps the
 process version it was accepted under until it ends, and the MCP tool
@@ -182,9 +182,15 @@ even a client whose limit is lower than expected shows it in its preview.
 When the notices alone pass the limit (dozens of unresolved merge
 previews), the client saves the text and shows its first 2,000 characters,
 which open with the head. Without a selected process there is no head: the
-handoff comes first, followed by a line on the process's state where tasks
-are on. A team conversation receives the handoff and one line about the
+handoff comes first, cut in the same way when the text does not fit,
+followed by the notices and a line on the process's state where tasks are
+on. A team conversation receives the handoff and one line about the
 team.
+
+Among the notices is one line when a newer aimem release is out. It is
+news for the person: the agent is asked to pass it on once and not to run
+the upgrade. INSTALL-CLIENT, "The notice of a newer release", says where the
+version comes from and how to turn the line off.
 
 OpenCode does not run this hook: its plugin injects only the handoff, so an
 OpenCode session reads the process through the same MCP tool.

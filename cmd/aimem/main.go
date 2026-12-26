@@ -197,7 +197,7 @@ func main() {
 	case "upgrade":
 		err = upgradeCmd(args, os.Stdout)
 	case "version", "--version", "-v":
-		fmt.Println("aimem", version)
+		versionCmd(os.Stdout, isTerminal(os.Stdout.Fd()))
 	default:
 		usage()
 		os.Exit(2)
@@ -467,6 +467,7 @@ func serve() error {
 			return err
 		}
 	}
+	defer startReleaseCheck(root)()
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 	<-stop
@@ -668,6 +669,7 @@ func sessionStartCmd(args []string) error {
 	// Opt-in recalled knowledge rides along (FEATURE-PROPOSALS #6);
 	// empty unless .aimem.json sets "session_facts".
 	parts.extra = otherSpellingNotice() + sessionFactsNotice() + docsLocalNotice()
+	parts.extra += newReleaseNotice()
 	// The user's team roles on the hub, one bounded read; no line when it
 	// cannot be read.
 	parts.extra += rolesNotice()
@@ -724,18 +726,22 @@ type sessionParts struct {
 // context is the session-start text. With a selected process it opens with
 // a head that names the set and says how to read it. The whole form carries
 // the process after the handoff; when that does not fit, or the unit is
-// over its budget, the pointer form leaves the process out and keeps the
-// handoff, cut to the room that remains. The text stays within
-// sessionStartLimit unless the notices alone pass it; the head is first
-// either way, so a client that shows only a preview still shows it.
+// over its budget, the pointer form leaves the process out. The head is
+// first either way, so a client that shows only a preview still shows it.
+// Without a selected process there is no head, and a line on the process's
+// state may stand in the process's place. In every form the handoff is cut
+// to the room that remains, and left out when it does not fit even cut to
+// nothing, so the text stays within sessionStartLimit unless the notices
+// alone pass it.
 func (sp sessionParts) context() string {
 	proc := ""
 	if t := strings.TrimSpace(sp.process); t != "" {
 		proc = "\n\n--- Process context (docs/DESIGN-kanban-docs.md) ---\n" + t
 	}
 	notices := sp.hub + sp.extra
-	if sp.set == nil {
-		return strings.TrimLeft(sp.handoffText(handoffInjectLimit)+notices+proc+sp.tail, "\n")
+	head := ""
+	if sp.set != nil {
+		head = processHead(sp.set, false)
 	}
 	if sp.unit {
 		whole := processHead(sp.set, true) + sp.handoffText(handoffInjectLimit) + notices + proc + sp.tail
@@ -744,20 +750,21 @@ func (sp sessionParts) context() string {
 		}
 		proc = ""
 	}
-	head := processHead(sp.set, false)
-	rest := notices + proc + sp.tail
-	if pointer := head + sp.handoffText(handoffInjectLimit) + rest; contextChars(pointer) <= sessionStartLimit {
-		return pointer
+	text := func(limit int) string {
+		return strings.TrimLeft(head+sp.handoffText(limit)+notices+proc+sp.tail, "\n")
 	}
 	// Cut the handoff by measuring what is printed: its header and its cut
-	// note grow with its path. If the notices alone pass the limit, the text
-	// passes it with the handoff cut to nothing; the client then shows a
-	// preview, which opens with the head.
+	// note grow with its path. If the notices alone pass the limit, the client
+	// shows a preview, which opens with the head where there is one.
 	limit := handoffInjectLimit
-	out := head + sp.handoffText(limit) + rest
+	out := text(limit)
 	for over := contextChars(out) - sessionStartLimit; sp.hasHandoff && over > 0 && limit > 0; over = contextChars(out) - sessionStartLimit {
 		limit = max(0, limit-over)
-		out = head + sp.handoffText(limit) + rest
+		out = text(limit)
+	}
+	if contextChars(out) > sessionStartLimit {
+		sp.hasHandoff = false
+		out = text(0)
 	}
 	return out
 }
