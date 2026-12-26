@@ -142,9 +142,11 @@ default one. It is a warning and not a refusal, since a hub host can itself have
 a hub list, for its peers.
 
 **The reviewer's account.** The person did not know what to write for
-`REVIEWER`. When `--external` is not given, onboard prints the gates as "not
-set" together with the reviewer accounts that this hub's other projects on the
-same forge host record, as a hint. It never picks one.
+`REVIEWER`. When the project has no recorded gates after the run, onboard prints
+them as "not set" together with the reviewer accounts that this hub's other
+projects on the same forge host record, as a hint. It never picks one. A second
+run without `--external` on a project that has its gates prints them as present,
+with no hint.
 
 ## 4. The workstation side: `aimem wire --member`
 
@@ -215,11 +217,11 @@ the request:
 
 | The name's state | What the command does |
 | --- | --- |
-| Registered with the same client, bound to `DIR`, its key file is good | **adopted**: only the member record is written. The name's own description, its key, its conversations and a key file elsewhere (`--key-file`) stay |
+| Registered with the same client, bound to `DIR`, its key file is good | **adopted**: of the name's own registration, only the member record is written. Steps 3 and 5 still write the wiring and the permission where they are missing. The name's own description, its key, its conversations and a key file elsewhere (`--key-file`) stay |
 | The same, but `DIR` has no binding | adopted, and the binding is written |
 | Adopted, and waking was never set for it | waking is turned on, as for a new name |
 | Adopted, and a person set waking before | the setting stays, on or off, with its bound. When it is off, the command says so and names `aimem names wake on NAME` |
-| Bound to another existing directory as well | refused, with that directory: a member has one folder. `aimem names unbind` there ends it |
+| Bound to another existing directory as well | refused, with that directory: a member has one folder. `aimem names unbind` there ends that binding |
 | Registered for another client | refused: a name's client cannot be changed, so take another name |
 | Disabled | refused; the refusal names `aimem names enable NAME` |
 | Its key is missing, wrong or revoked | refused; the refusal names `aimem names reissue-key NAME` |
@@ -267,10 +269,13 @@ on after one that fails, and then ends with an error.
 Folders without a member record still need `aimem wire` in each. Whether the
 installer runs `aimem wire --members` by itself is question Q6.
 
-**Changing and removing.** `aimem names disable NAME` and `aimem names unbind`
-end a membership. A disabled name's session gets no role at its start, and a
-disabled lead's messages are read as anyone's. The record stays, so `enable`
-brings both back. Changing a role in place is not offered.
+**Changing and removing.** `aimem names disable NAME` ends a membership. A
+disabled name's session gets no role at its start, a disabled lead's messages are
+read as anyone's, and a disabled worker leaves its lead's list. The record stays,
+so `enable` brings all of it back. `aimem names unbind` has one effect here:
+sessions in that folder get no role from then on. It does not end the lead
+relation, so a message that the lead has sent still counts as the lead's. Changing
+a role in place is not offered.
 
 **A limit.** A name has one member record, so it has a role in one project. An
 architect session that leads workers of several projects from one folder is not
@@ -286,12 +291,27 @@ aimem: you are local:WORKER, the worker of project PROJECT. Your lead is local:A
 <the text of role-worker>
 ```
 
-It has to be first because Claude Code shows only the first 2,000 characters
-of a start text over its limit (`sessionHeadLimit`), and it has to stay short
-because the process head and the handoff share the 9,500 that remain
-(`sessionStartLimit`). **A role's text is at most 1,400 bytes.** `aimem process
-select` refuses a set that exceeds it, and a session start that meets one
-says so rather than cut it.
+A session with a role that others report to is told who its workers are, since
+`find` lists every name on the machine and two names can have the same
+description:
+
+```text
+aimem: you are local:ARCH, the architect of project PROJECT. Your workers: local:W1, local:W2.
+<the text of role-architect>
+```
+
+The list holds the active local names whose member record gives this name as
+their lead, in alphabetical order: up to 8 names, then the number of the others
+(`and 3 more`). With none it says `No active worker is recorded.` It is built at
+each start, so a worker added later shows at the architect's next one.
+
+The block has to be first because Claude Code shows only the first 2,000
+characters of a start text over its limit (`sessionHeadLimit`), and it has to stay
+short because the process head and the handoff share the 9,500 that remain
+(`sessionStartLimit`). **The first line is at most 590 bytes:** a name can have 64
+characters, so a list of long names stops before 8 and counts the rest. **A
+role's text is at most 1,400 bytes.** `aimem process select` refuses a set that
+exceeds it, and a session start that meets one says so rather than cut it.
 
 | State | What the session is told |
 | --- | --- |
@@ -338,7 +358,8 @@ shown, from its own records and never from the text.
 | A message that quotes or passes on the lead's words | no | the sender counts |
 | An address `hub:NAME`, also with the lead's spelling, and any hub conversation | no | the record is of this machine only |
 | A team conversation run by aicrew | no | it has no local names |
-| The lead's name is disabled | no | |
+| The lead's name is disabled | no | this is how the person ends the relation |
+| The lead's folder was unbound, before or after the send | yes | the sender held the name at the send; unbinding only stops that folder's sessions from getting a role |
 | The lead's key was reissued | yes | the operator reissues it, and the name is the same place |
 | The name was registered anew | cannot happen in one store: no command removes a name. A new store, after the state root was lost, has no member records either, so nobody is the lead until the person runs `aimem wire --member` again | |
 | The record cannot be read, or names no lead | no | never a guess |
@@ -461,7 +482,7 @@ whether a long Codex session keeps its role.
 | 12 | allow `send` and `find` | Station | the person runs the command, so the choice stays theirs |
 | 13 | start both clients | Person | also Codex's hook trust |
 | 14, 15 | waking on (forgotten first) | Station | |
-| 16 | tell the architect who it is and who the worker is | gone | the role block; `find` lists the names |
+| 16 | tell the architect who it is and who the worker is | gone | the role block names the session itself and, for the architect, the workers that its records give it (section 5) |
 | 17 | the architect's rules | gone, but one item | the rule text; the location of its forge token stays with the person |
 | 18 | "check your messages" | gone; Person for the Codex desktop app, and once as the first line of a new Codex session | |
 | 19 | reconnect MCP after a refused `send` | gone | a defect, fixed by task `01a29ddf-22f7`, done |
@@ -563,8 +584,12 @@ same instructions as C, so whichever comes second starts from the other's text.
   `aimem wire --members`, with a test for each row of its table: it belongs here
   because it is a loop over the records this task adds, around today's wiring.
 - **C:** a test for each row of the state table and of "Who counts as the
-  lead", with a mutation of each condition that says no. On real clients: a
-  start, a `/clear`, a resume and a compaction, each with the role afterwards.
+  lead", with a mutation of each condition that says no. One of the rows is an
+  assignment that the worker reads after the lead's folder was unbound. Tests of
+  the architect's list: two names of one description, of which one reports to
+  it; none, 8 and 9 workers; names of 64 characters; a disabled worker. On real
+  clients: a start, a `/clear`, a resume and a compaction, each with the role
+  afterwards.
   The worker's text in aimem's own set names every row of the right column.
 - **D:** a second run with an equal, a missing and a different value of each
   record. `project repo set`, `project repo clear`, `project gates set` and
