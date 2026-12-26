@@ -186,7 +186,7 @@ func TestMessagesQuickstart(t *testing.T) {
 		}
 		out, err := c.command(args...).CombinedOutput()
 		if strings.HasPrefix(key, "names wake on") && err != nil && strings.Contains(string(out), "comes from an agent's session") {
-			t.Logf("aimem %s: refused, since an agent runs this test", cmd)
+			t.Logf("aimem %s: refused, as it is without a terminal or under a client: %s", cmd, out)
 			continue
 		}
 		if err != nil {

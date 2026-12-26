@@ -380,7 +380,8 @@ func namesList(args []string, env namesEnv) error {
 		return err
 	}
 	if free := unheld(out.Names); len(free) > 0 {
-		fmt.Fprintf(env.out, "\nNo session holds %s. A session takes its name at its start: start it in the name's checkout, or restart it when it is open.\n", strings.Join(free, ", "))
+		_, err := fmt.Fprintf(env.out, "\nNo session holds %s. A session takes its name at its start: start it in the name's checkout. When it is open, give it a prompt, and restart it if that changes nothing.\n", strings.Join(free, ", "))
+		return err
 	}
 	return nil
 }

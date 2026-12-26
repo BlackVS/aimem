@@ -60,7 +60,8 @@ A session takes its name at its start, and gets the tools `send` and
 After `/quit` in Codex its name can stay taken for about a minute. A
 session started sooner is refused the name: wait, and start it again.
 
-Check:
+Give each session a first prompt, `hello` for example: OpenCode takes its
+name only then, and so does a resumed Codex session. Then check:
 
 ```sh
 aimem names list
@@ -110,8 +111,8 @@ What each client can do is in
 
 | What you see | What to do |
 | --- | --- |
-| `no` under CLAIMED after a restart, Claude Code | `aimem wire --check` in the checkout; then `aimem wire`, and restart |
-| `no` under CLAIMED after a restart, Codex | Trust the hooks in an interactive `codex`. After a `/quit`, wait a minute |
+| `no` under CLAIMED after a first prompt, Claude Code | `aimem wire --check` in the checkout; then `aimem wire`, and restart |
+| `no` under CLAIMED after a first prompt, Codex | Trust the hooks in an interactive `codex`. After a `/quit`, wait a minute |
 | The session says it has no tool `send` | It started before its name was bound, or `aimem serve` did not answer then: restart it |
-| The message was sent and nothing happened | `aimem conversations show` with its number. `accepted`: the receiver had no turn since; give it a prompt, or see step 5 |
+| The message was sent and nothing happened | `aimem conversations show` with its number. `accepted`: it is stored, and nothing delivered it yet. Give the receiver a prompt, or see step 5. If a prompt changes nothing, check its hooks: see the first two rows |
 | Codex says that the local service is not reachable | Its sandbox can cut the command line off from the service. The tools `send` and `find` still work |
