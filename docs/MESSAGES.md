@@ -884,6 +884,11 @@ permission.
   sees whether the message was taken in. It goes to names, never to `all`,
   and only to a session on this machine: a `hub:` address is refused before
   anything leaves the machine. Each refusal says what to do instead.
+- **It is short.** Its subject, text and refs take at most 4,000 bytes
+  together, and each line of the text counts 2 bytes more. That size fits
+  whole into one hook output of either client. A longer one is refused: send
+  the long part as a message without the mark and name its address in the
+  critical one.
 - **It is an important message too.** It is stored with both marks, so at a
   start, a prompt, the end of a turn and for an idle session it is treated as
   `important` is. A turn without a tool call gets it at its end.
@@ -891,8 +896,8 @@ permission.
   message stays for its own points, and nothing says there that it waits.
 - **Once.** A message put in there is `read` and is not put in again. When the
   turn ends without an answer, its header is brought back once, as described
-  in the next section. A message too long to stand beside another critical one
-  comes first as its line, and whole at a later point where it fits.
+  in the next section. A message that does not fit beside another critical
+  one comes first as its line, and whole at a later point.
 - **Never in the way.** The hook has one second from its start and gives the
   service the first half of it. It prints nothing when no critical message
   waits, when the session does not hold the name, and when the service is

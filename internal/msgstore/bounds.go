@@ -139,7 +139,7 @@ func (s *Store) passed(q querier, now string, from string, conv int64, recipient
 			continue
 		}
 		if b.Limit == 0 {
-			return &over{Bound: b, to: recipients[0]}, nil
+			return &over{Bound: b}, nil // recipients is empty when each is disabled
 		}
 		start := at.Add(-b.Window).Format(timeLayout)
 		check := func(to, query string, args ...any) error {

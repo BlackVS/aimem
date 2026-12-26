@@ -5,7 +5,10 @@ package msgstore
 // (PointStep); at every other point, and for the wake, it is an important
 // one. Its own rate bounds how many pass from one sender to one receiver.
 
-import "database/sql"
+import (
+	"database/sql"
+	"strings"
+)
 
 // PointStep is the point after a tool call of a running turn. It gives
 // critical messages only, and says nothing of any other.
@@ -13,6 +16,13 @@ const PointStep = "step"
 
 // criticalStart is the start value of the critical rate, an hour's.
 const criticalStart = 3
+
+// CriticalLimit bounds a critical message's size, as size counts it, so that
+// it is put in whole when it is alone, at each point and in each client's
+// measure, whatever its names, recipients and header lines
+// (TestCriticalFitsAlone). A message that did not fit alone would be shown
+// as its line once, and be lost when the client dropped that output.
+const CriticalLimit = 4000
 
 // CriticalRule says to whoever sends when to use the mark. It stands beside
 // ReplyRule in every text that has it, except the hub's delivery: no
@@ -36,6 +46,12 @@ func (r SendRequest) ThroughHub() error {
 	return nil
 }
 
+// size is the bytes of what the sender writes, with the "| " that a delivery
+// puts before each line of the text.
+func (r SendRequest) size() int {
+	return len(r.Subject) + len(r.Text) + 2*len(SplitLines(r.Text)) + len(strings.Join(r.Refs, ""))
+}
+
 // validCritical checks the mark against the request's other fields.
 func (r SendRequest) validCritical(reg Reg) error {
 	switch {
@@ -45,6 +61,8 @@ func (r SendRequest) validCritical(reg Reg) error {
 		return errCriticalHub
 	case !r.ReplyRequired:
 		return refuse("invalid", "a critical message asks for a reply: give reply_required too, so that you learn that it was seen")
+	case r.size() > CriticalLimit:
+		return refuse("invalid", "a critical message fits into a running turn whole: its subject, text and refs take at most %d bytes, with 2 more for each line of the text, and these take %d. Send the long part as a message without critical, and name its address in the critical one", CriticalLimit, r.size())
 	case len(r.To) == 1 && r.To[0] == "all":
 		return refuse("invalid", "a critical message is not sent to all: name the agent whose work of this moment it concerns")
 	}

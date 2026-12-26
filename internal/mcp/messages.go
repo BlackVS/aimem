@@ -64,7 +64,7 @@ var messageToolDefs = []map[string]any{
 			"conversation":    prop("string", "local:cN, hub:cN"),
 			"reply_to":        prop("integer", "the seq this answers"),
 			"important":       prop("boolean", "wakes an idle receiver: "+wakeMark),
-			"critical":        prop("boolean", "only when the receiver's work of this moment is wrong or harmful without it: enters its running turn; 3 an hour; with reply_required; not all, not hub"),
+			"critical":        prop("boolean", "only when the receiver's work of this moment is wrong or harmful without it: enters its running turn; 3 an hour; with reply_required; not all, not hub; max 4kB"),
 			"reply_required":  prop("boolean", "an answer is asked"),
 			"reply_by":        prop("string", "deadline, RFC 3339"),
 			"refs":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "tasks, commits, PRs, paths"},

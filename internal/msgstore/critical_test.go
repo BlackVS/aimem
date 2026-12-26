@@ -186,7 +186,23 @@ func TestCriticalRateZero(t *testing.T) {
 		}
 	}
 	send(t, c.Store, "a", SendRequest{To: []string{"c"}, Subject: "important", Text: "t", Important: true})
+	// A disabled name as the only recipient: nobody is reached.
+	if _, err := c.SetState("b", "disabled"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := trySend(c.Store, "a", crit("x", "b"))
+	mustRefuse(t, err, "bound")
 	log := c.log(t, "refused")
+	if len(log) != 3 || log[0].Count != 1 || log[0].Limit != 0 || log[0].FreeAt != "" || len(log[0].To) != 0 {
+		t.Fatalf("a disabled recipient: %+v", log)
+	}
+	if _, err := c.SetState("b", "active"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Claim("b", "k-b", "s-b", false); err != nil {
+		t.Fatal(err)
+	}
+	log = log[1:]
 	if len(log) != 2 || log[1].Count != 2 || log[1].Limit != 0 || log[1].FreeAt != "" || log[1].Bound != "critical pair per hour" {
 		t.Fatalf("%+v", log)
 	}
@@ -302,8 +318,8 @@ func TestStepGivesCritical(t *testing.T) {
 // whole at the next step.
 func TestStepTooLong(t *testing.T) {
 	s := world(t, "a", "b")
-	first, second := crit("first", "b"), crit("second", "b")
-	first.Text, second.Text = strings.Repeat("x", TextLimit), strings.Repeat("y", TextLimit)
+	first, second := crit("first", wide("b")...), crit("second", wide("b")...)
+	first.Text, second.Text = strings.Repeat("x", 3900), strings.Repeat("y", 3900)
 	send(t, s, "a", first)
 	m := send(t, s, "a", second)
 	d := step(t, s, "b")
@@ -477,5 +493,151 @@ VALUES(1,1,'m','a',0,'kept','body',0,1,1,'','[]','k','d','t');
 			t.Fatalf("%s: %q %v %v %v", file, subject, important, critical, err)
 		}
 		s.Close()
+	}
+}
+
+// Rows S12 to S14: the size at the bound, one byte over it, and the same
+// size without the mark.
+func TestCriticalSize(t *testing.T) {
+	s := world(t, "a", "b", "c")
+	for name, fill := range map[string]func(*SendRequest, int){
+		"text":      func(r *SendRequest, n int) { r.Text = strings.Repeat("x", n-len(r.Subject)-2) },
+		"multibyte": func(r *SendRequest, n int) { r.Text = pad("界", n-len(r.Subject)-2) },
+		"lines": func(r *SendRequest, n int) {
+			r.Text = pad("\n", (n-len(r.Subject)-2)/3) + pad("x", (n-len(r.Subject)-2)%3)
+		},
+		"refs": func(r *SendRequest, n int) {
+			r.Text = "t"
+			for n -= len(r.Subject) + 3; n > 0; n -= 512 {
+				r.Refs = append(r.Refs, strings.Repeat("r", min(n, 512)))
+			}
+		},
+		"subject": func(r *SendRequest, n int) {
+			r.Subject = strings.Repeat("界", SubjectLimit)
+			r.Text = strings.Repeat("x", n-len(r.Subject)-2)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, to := range [][]string{{"b"}, {"b", "c"}} {
+				r := crit("s", to...)
+				r.IdempotencyKey = "k"
+				fill(&r, CriticalLimit)
+				if r.size() != CriticalLimit {
+					t.Fatalf("the fixture has %d", r.size())
+				}
+				if err := r.validate(LocalReg); err != nil {
+					t.Fatalf("at the bound: %v", err)
+				}
+				r = crit("s", to...)
+				r.IdempotencyKey = "k"
+				fill(&r, CriticalLimit+1)
+				_, err := trySend(s, "a", r)
+				if got := mustRefuse(t, err, "invalid"); !strings.Contains(got, "at most 4000 bytes") || !strings.Contains(got, "these take 4001") || !strings.Contains(got, "without critical") {
+					t.Fatal(got)
+				}
+				r.Critical = false
+				if err := r.validate(LocalReg); err != nil {
+					t.Fatalf("without the mark: %v", err)
+				}
+			}
+		})
+	}
+}
+
+// wide is name with 31 others that nobody registered, each of the greatest
+// length: the longest line of statuses. Two critical messages at the bound
+// fit one delivery without it.
+func wide(name string) []string {
+	to := []string{name}
+	for i := range 31 {
+		n := fmt.Sprintf("n%02d", i)
+		to = append(to, n+strings.Repeat("c", 64-len(n)))
+	}
+	return to
+}
+
+// pad is n bytes of u, the rest filled with x.
+func pad(u string, n int) string {
+	return strings.Repeat(u, n/len(u)) + strings.Repeat("x", n%len(u))
+}
+
+// The bound's promise: at it, a critical message that is alone is put in
+// whole at every point, in both measures, with everything around it at its
+// largest.
+func TestCriticalFitsAlone(t *testing.T) {
+	long := func(c string) string { return strings.Repeat(c, 64) }
+	from, to := long("a"), long("b")
+	for _, client := range []string{"codex", "claude-code", "opencode"} {
+		for name, u := range map[string]string{"ascii": "x", "multibyte": "界", "lines": "\n"} {
+			t.Run(client+" "+name, func(t *testing.T) {
+				s := worldOf(t, client, from, to)
+				first := send(t, s, to, SendRequest{To: []string{from}, Subject: "s", Text: strings.Repeat("😀", 80), IdempotencyKey: "first"})
+				// The largest numbers an address can have.
+				const big = 9223372036854775000
+				if _, err := s.db.Exec(`UPDATE conversations SET next_seq = ?`, int64(big)); err != nil {
+					t.Fatal(err)
+				}
+				r := crit(strings.Repeat("s", SubjectLimit), wide(to)...)
+				r.IdempotencyKey = "k"
+				r.Conversation, r.ReplyTo = first.Conversation, first.Seq
+				r.ReplyBy = "2026-12-31T18:00:00." + strings.Repeat("9", 43) + "Z"
+				for range 10 {
+					r.Refs = append(r.Refs, "r")
+				}
+				room := CriticalLimit - len(r.Subject) - len(r.Refs)
+				if u == "\n" {
+					r.Text = "x" + strings.Repeat(u, (room-3)/3)
+				} else {
+					r.Text = pad(u, room-2)
+				}
+				if n := r.size(); n > CriticalLimit || n < CriticalLimit-2 {
+					t.Fatalf("the fixture has %d", n)
+				}
+				m := send(t, s, from, r)
+				smallest := DeliveryLimit
+				for _, p := range []DeliverRequest{{Point: PointStep}, {Point: PointStop}, {Point: PointStart}, {Point: PointPrompt}, {Point: PointPrompt, Turn: TurnContext}} {
+					if _, err := s.db.Exec(`UPDATE recipients SET status = 'accepted' WHERE name = ? AND seq = ?`, to, m.Seq); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := s.db.Exec(`DELETE FROM due_replies`); err != nil {
+						t.Fatal(err)
+					}
+					// The line that tells of a refused call, at its longest.
+					p.Keep = RefusedCall{Tool: "send", At: "2026-12-26T00:00:00Z"}.Line(Address(to))
+					d, err := s.Deliver(to, "s-"+to, p)
+					if err != nil || len(d.Read) != 1 || len(d.Noticed)+len(d.Counted) != 0 {
+						t.Fatalf("%+v: %v %+v", p, err, d)
+					}
+					smallest = min(smallest, DeliveryLimit-deliveryMeasure(client)(d.Text)-2-deliveryMeasure(client)(p.Keep))
+				}
+				t.Logf("room left: %d", smallest)
+				// The conversation's number has one digit here and can have 19,
+				// in three addresses; the answered message's number too.
+				if smallest < 3*18+18 {
+					t.Fatalf("room left: %d", smallest)
+				}
+			})
+		}
+	}
+}
+
+// Two critical messages that do not fit together, the step's output
+// dropped by the client: the turn's end puts the second in whole and names
+// the first once.
+func TestStepOutputDropped(t *testing.T) {
+	for _, client := range []string{"codex", "claude-code"} {
+		t.Run(client, func(t *testing.T) {
+			s := worldOf(t, client, "a", "b")
+			first, second := crit("first", wide("b")...), crit("second", wide("b")...)
+			first.Text, second.Text = strings.Repeat("x", 3990), strings.Repeat("y", 3990)
+			one, two := send(t, s, "a", first), send(t, s, "a", second)
+			if d := step(t, s, "b"); len(d.Read) != 1 || len(d.Noticed) != 1 {
+				t.Fatalf("the step: %+v", d)
+			}
+			d := deliver(t, s, "b", PointStop)
+			if !d.Refuse || len(d.Read) != 1 || d.Read[0] != two.Address || len(d.Repeated) != 1 || d.Repeated[0] != one.Address || !strings.Contains(d.Text, "| yyy") {
+				t.Fatalf("the end: %+v", d)
+			}
+		})
 	}
 }
