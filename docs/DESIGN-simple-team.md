@@ -201,7 +201,7 @@ What it does, per member, after checking all of them:
 | Step | Writes | A second run | What differs for Codex | Windows against Linux |
 | --- | --- | --- | --- | --- |
 | 1. Key | the name's key file, `names/NAME.key` under the state root | kept when its digest is the registered one; otherwise the command stops and names `aimem names reissue-key` | none | the file is readable by its owner only on both |
-| 2. Member record | the local service's message store, in one transaction: the name's registration, its project, role and lead, and waking on | equal: "present", and nothing is written: waking that a person turned off stays off, and a bound they set stays. A different client, project, role or lead: refused | a Codex session is woken only after its first turn; Claude Code from 2.1.358 also from its start | Codex on Windows is woken in a terminal session on its shared app server only; not in the desktop app |
+| 2. Member record | the local service's message store, in one transaction: the name's registration, its project, folder, role and lead, and waking on | equal: "present", and nothing is written: waking that a person turned off stays off, and a bound they set stays. A different client, project, role or lead: refused. Another folder: refused while the recorded one exists; when that is gone, the new one is recorded | a Codex session is woken only after its first turn; Claude Code from 2.1.358 also from its start | Codex on Windows is woken in a terminal session on its shared app server only; not in the desktop app |
 | 3. Wiring | the files `aimem wire` writes in `DIR` | as today: present, or refreshed | only `.codex/hooks.json`, with the start hook, is written here, and Codex runs it once the project is trusted. The delivery and waiter hooks and the MCP server stand in the account's `~/.codex`, where the client install puts them: the command checks for them and names the install when they are missing | Codex runs a hook through PowerShell on Windows; the entries are the same |
 | 4. Binding | `names/bindings/HASH.json` under the state root: `DIR` acts under the name | the same binding: "present". Bound to another name: refused | the binding is Codex's only way to its name: it does not pass `AIMEM_NAME` to its MCP server | none |
 | 5. Permission | the client's rule for `send` and `find`, as `aimem permissions allow` writes it | present | `approval_mode` in `~/.codex/config.toml`, for the whole account; for Claude Code `permissions.allow` in `~/.claude/settings.json` | none |
@@ -245,6 +245,27 @@ Left for you:
   - type one line, "check your messages", in the codex session: a message wakes it only after its first turn
 Then check: aimem names list
 ```
+
+**After an upgrade of aimem.** An upgrade that adds or changes a hook asks today
+for `aimem wire` once in each wired folder. The member record holds each
+member's folder, so one command for each host can do it: **`aimem wire
+--members`** wires every recorded member's folder again and does nothing else.
+It writes the files of step 3 only, with the project and hub that each folder's
+`.aimem.json` names; `--check` with it only reports. It reports each folder, goes
+on after one that fails, and then ends with an error.
+
+| What stops it | What happens |
+| --- | --- |
+| The folder is gone | reported as gone; the record stays; the others go on |
+| A file that aimem cannot read, such as broken JSON | left as it is, with the repair named, as `aimem wire` does today |
+| A command file the person put there, or one of their own hooks | kept, as today |
+| An aimem hook the person took out | **written again**: wiring cannot tell it from a missing one, today either |
+| Most of these files are committed in Git (`docs/INSTALL-CLIENT.md`) | the folder's clone gets a change to commit. For several clones of one repository, commit it in one; the others have to drop their own copy before they pull it |
+| Codex's account hooks and their review | not touched: the client install writes them, and only a person reviews them |
+| A session that is running | it keeps its old hooks until a restart |
+
+Folders without a member record still need `aimem wire` in each. Whether the
+installer runs `aimem wire --members` by itself is question Q6.
 
 **Changing and removing.** `aimem names disable NAME` and `aimem names unbind`
 end a membership. A disabled name's session gets no role at its start, and a
@@ -535,10 +556,12 @@ same instructions as C, so whichever comes second starts from the other's text.
 **Criteria that the tasks take over from this document:**
 
 - **B:** a test for each row of the spelling table (section 4), in the shells
-  named there; for each row of the table of existing names; for each second-run
-  cell. A role that only a test's process set has, `reviewer`, is accepted with
+  named there and in PowerShell 7 and a Linux shell; for each row of the table of
+  existing names; for each second-run cell. A role that only a test's process set has, `reviewer`, is accepted with
   no change of code. A role the process lacks, a lead that is missing and a
   second holder of a role others report to are refused with nothing written.
+  `aimem wire --members`, with a test for each row of its table: it belongs here
+  because it is a loop over the records this task adds, around today's wiring.
 - **C:** a test for each row of the state table and of "Who counts as the
   lead", with a mutation of each condition that says no. On real clients: a
   start, a `/clear`, a resume and a compaction, each with the role afterwards.
@@ -581,6 +604,12 @@ Recommended: yes. The task's scenario has one project. Such a session leads
 workers in other projects too, so its record would hold a role for each project,
 and its start text would name each project's workers. Until then each project has
 an architect name and a folder of its own.
+
+**Q6. Does the installer run `aimem wire --members` after an upgrade by itself?**
+Recommended: no, for now; a release's upgrade notes name the command. It
+changes committed files in folders where sessions may be in the middle of
+a task, so a person should choose the moment. It would also be a change of the
+installers, which is a task of its own.
 
 ## 11. Not in this design
 
