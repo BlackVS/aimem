@@ -27,7 +27,8 @@ currently 29); a binary refuses a database newer than it understands.
   checkout (it needs Claude Code 2.1.358 or later) and restart its sessions;
   and review Codex's new hook in an interactive `codex`. Without them such a
   message comes as an important one. This was measured on Linux, Claude Code
-  without a terminal and Codex also in one. The messages stores move from
+  without a terminal and Codex also in one, and on Windows, both in a
+  terminal. The messages stores move from
   schema 14 to 15, on a machine and on a hub, and an earlier aimem refuses
   them: going back needs the backup that the installer makes before the
   upgrade.
@@ -42,6 +43,11 @@ currently 29); a binary refuses a database newer than it understands.
 
 ### Fixed
 
+- **A delivery hook no longer waits until the client closes its input.** It
+  goes on as soon as the input is complete. Before, a client that kept the
+  pipe open made the hook wait as long, past the hook's own limit. No
+  message was lost: it stayed for the next point. An input that never
+  completes still waits for the client's own limit.
 - **A name no longer stays with a session that its own Claude Code client
   has left.** `/resume`, `/clear` and `/branch` start another session in
   the same client. When the release of the former session was lost, the new
