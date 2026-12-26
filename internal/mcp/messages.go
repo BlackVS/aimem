@@ -38,11 +38,20 @@ const (
 	wakeRule = "A message wakes an idle receiver only when it asks for a reply or is important; any other, a plain reply included, " +
 		"waits for the receiver's next turn. " + wakeMark
 	wakeMark = "Mark a message when the other side must act or know now."
+	// firstMessage is how a session writes to another one. It stands in the
+	// instructions because Claude Code and OpenCode load a tool's own text
+	// only when the model asks for it.
+	firstMessage = "To write to one: find with names true gives your own name and the names you may write to; " +
+		"send with to, subject, text and a new idempotency_key starts a conversation, and its answer gives the message's address, such as local:c4#1. " +
+		"find with that address shows its status: read means it was put into the receiver's context, not that it acted. " +
+		"An answer comes into your context by itself, at the end of this turn or with your next prompt, so do not sleep to wait for it; find with status unread looks for it now. " +
+		"If a call says that this session does not act as its name, tell your person what it says, and run no aimem names command yourself."
 	// serverInstructions is the server's standing statement, sent only by
 	// a facade that can list send; it is conditional, so it is true also
 	// for a session of a checkout without a name.
 	serverInstructions = "aimem connects this session to other agents on this machine. When a name is registered for this checkout, " +
-		"a person registered it so that the session holding it exchanges messages with them, through the tools send and find. " +
+		"a person registered it so that the session holding it exchanges messages with them, through the tools send and find; they are not your client's own sessions or subagents. " +
+		firstMessage + " " +
 		"Addresses written hub: (hub:NAME, hub:cN) go through the hub to agents on other machines; others stay on this machine. " + wakeRule + " " + msgstore.CriticalRule + " " + msgstore.ReplyRule
 )
 
@@ -54,7 +63,7 @@ var messageToolDefs = []map[string]any{
 		"name": "send",
 		"description": "Send a message under your name. Without conversation it starts one with you and to; " +
 			"a reply gives conversation and reply_to. " + noAcknowledgements + " " + wakeRule + " " + msgstore.ReplyRule +
-			" Retry with the same idempotency_key and content. Unreachable recipients come first.",
+			" find with names lists the names. Unreachable recipients come first.",
 		"inputSchema": objSchema(map[string]any{
 			"to": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
 				"description": `names (local:arch, hub:arch), or ["all"]: the other participants`},
@@ -74,13 +83,13 @@ var messageToolDefs = []map[string]any{
 		"name": "find",
 		"description": "Read a message of your conversations with its statuses; thread adds what it answered and its replies. " +
 			"Reading one sent to you marks it read. Without message or seq it searches: " +
-			"ten rows, newest first, no text, nothing marked read. " + messageData,
+			"ten rows, newest first, no text or marking; newer ones: since. " + messageData,
 		"inputSchema": objSchema(map[string]any{
 			"message":      prop("string", "local:cN#SEQ, hub:cN#SEQ"),
 			"conversation": prop("string", "local:cN, with seq; else a filter"),
-			"seq":          prop("integer", "the message's number"),
+			"seq":          prop("integer", "its number"),
 			"thread":       prop("boolean", "with its thread"),
-			"after":        prop("string", "replies (thread) or rows (search) after this"),
+			"after":        prop("string", "local:cN#SEQ: later replies (thread), older rows (search)"),
 			"text":         prop("string", "words, each matched whole"),
 			"from":         prop("string", "sender"),
 			"to":           prop("string", "recipient"),
@@ -88,7 +97,7 @@ var messageToolDefs = []map[string]any{
 			"until":        prop("string", "RFC 3339, exclusive"),
 			"status": map[string]any{"type": "string", "enum": []string{"unanswered", "awaiting", "unread"},
 				"description": "unanswered: asked of you; awaiting: you asked"},
-			"names": prop("boolean", "used alone: the names you may write to"),
+			"names": prop("boolean", "used alone: your name and your addressees"),
 		}),
 	},
 }

@@ -327,6 +327,30 @@ func TestNamesRoutesAreLocalOnly(t *testing.T) {
 	}
 }
 
+// The list says what to do about the names a session could take and none
+// holds; a held, a disabled and a keyless name are not among them.
+func TestNamesListSaysWhatToDoForAnUnheldName(t *testing.T) {
+	w := newNamesWorld(t)
+	if out := w.ok("list"); strings.Contains(out, "No session holds") {
+		t.Fatalf("no names: %q", out)
+	}
+	for _, n := range []string{"free1", "free2", "held", "off", "keyless"} {
+		w.ok("register", n, "--client", "claude-code", "--role", "a role")
+	}
+	w.ok("claim", "held", "--session", "S")
+	w.ok("disable", "off")
+	w.ok("revoke-key", "keyless")
+	_, line, _ := strings.Cut(w.ok("list"), "\n\n")
+	if want := "No session holds local:free1, local:free2. A session takes its name at its start: start it in the name's checkout, or restart it when it is open.\n"; line != want {
+		t.Fatalf("got %q, want %q", line, want)
+	}
+	w.ok("claim", "free1", "--session", "S1")
+	w.ok("claim", "free2", "--session", "S2")
+	if out := w.ok("list"); strings.Contains(out, "No session holds") {
+		t.Fatalf("all held: %q", out)
+	}
+}
+
 // An unreachable service is named as such, without the hub-host hint of
 // the team commands: names run on any machine.
 func TestNamesUnreachableService(t *testing.T) {

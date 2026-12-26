@@ -376,7 +376,25 @@ func namesList(args []string, env namesEnv) error {
 	for _, n := range out.Names {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", n.Address, n.State, n.Client, keyState(n), claimState(n), looks[n.Name].column(), n.Role)
 	}
-	return tw.Flush()
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	if free := unheld(out.Names); len(free) > 0 {
+		fmt.Fprintf(env.out, "\nNo session holds %s. A session takes its name at its start: start it in the name's checkout, or restart it when it is open.\n", strings.Join(free, ", "))
+	}
+	return nil
+}
+
+// unheld are the addresses a session could take now and none holds: a
+// disabled name or one without a key needs another command first.
+func unheld(names []msgstore.Name) []string {
+	var out []string
+	for _, n := range names {
+		if n.State == "active" && n.HasKey && n.Holder == "" {
+			out = append(out, n.Address)
+		}
+	}
+	return out
 }
 
 func keyState(n msgstore.Name) string {

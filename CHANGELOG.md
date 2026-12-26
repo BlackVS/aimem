@@ -15,6 +15,14 @@ currently 29); a binary refuses a database newer than it understands.
 
 ### Added
 
+- **An agent is told how to write its first message.** The MCP server's
+  instructions now say how to list the names a session may write to, what
+  `send` needs, how to see that the message arrived, and what to do when
+  the session does not hold its name. `aimem names list` adds a line that
+  names those no session holds, and says to start or restart their
+  sessions. The refusal for such a name no longer points an agent to
+  `aimem names claim`. A new page, docs/QUICKSTART-MESSAGES.md, sets up
+  two sessions on one machine step by step.
 - **A critical message reaches an agent in the middle of its turn.** `send`
   takes a new mark, `critical`, for a message without which the receiver's
   work of this moment is wrong or harmful. A Claude Code or Codex session on
