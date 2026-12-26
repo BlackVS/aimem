@@ -235,9 +235,13 @@ A source is asked again 24 hours after its last answer, or 6 hours after an
 attempt that failed. So it gets about one request a day while it answers,
 and at most four a day while it does not. The service asks, in this order:
 
-1. the export that `AIMEM_BASE` names, and nothing else;
+1. the export that `AIMEM_BASE` names, and nothing else. A user name and
+   password in its address are used, as `aimem upgrade` uses them. An https
+   address with a query or a fragment is not asked: a file's name goes to
+   the end of the address, which is not its path there;
 2. every configured hub, for the version it runs (`GET /v1/status`, without
-   a token), and not the public forge. The highest version counts. **A hub
+   a token and without a user name, password, query or fragment of its
+   address), and not the public forge. The highest version counts. **A hub
    that is not upgraded hides newer releases**;
 3. with no hub configured, github.com, for the newest release of the
    repository (`AIMEM_REPO` for a fork).

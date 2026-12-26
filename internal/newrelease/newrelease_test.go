@@ -2,6 +2,7 @@ package newrelease
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -279,34 +280,103 @@ func TestSeveralHubs(t *testing.T) {
 	}
 }
 
-// Nothing of an address reaches the file, whether the source answers or not.
-func TestNoCredentialKept(t *testing.T) {
-	for _, answers := range []bool{true, false} {
-		hub, exp := newPlace(t, false, status("v0.34.0")), newPlace(t, true, says("aiforge-export 1\naimem v0.34.0\n"))
-		if !answers {
-			hub.answer, exp.answer = http.NotFound, http.NotFound
+// Where the parts of a configured address go: the kept file, the request's
+// path and query, and its headers, whether the source answers or not.
+func TestAddressParts(t *testing.T) {
+	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("me:SECRET"))
+	for _, c := range []struct {
+		name, scheme, user, rest string
+		export                   bool
+		want, auth               string // the request's target, "" for no request
+		kept                     int
+	}{
+		{"hub", "http", "", "", false, "/v1/status", "", 1},
+		{"hub, trailing slash", "http", "", "/", false, "/v1/status", "", 1},
+		{"hub, path", "http", "", "/a%2Fb/", false, "/a%2Fb/v1/status", "", 1},
+		{"hub, user name", "http", "me:SECRET@", "", false, "/v1/status", "", 1},
+		{"hub, query", "http", "", "?sig=SECRET", false, "/v1/status", "", 1},
+		{"hub, query after a slash", "http", "", "/?sig=SECRET", false, "/v1/status", "", 1},
+		{"hub, empty query", "http", "", "/?", false, "/v1/status", "", 1},
+		{"hub, fragment", "http", "", "/#SECRET", false, "/v1/status", "", 1},
+		{"hub, all of them", "http", "me:SECRET@", "/p/?sig=SECRET#SECRET", false, "/p/v1/status", "", 1},
+		{"hub, another scheme", "ftp", "me:SECRET@", "", false, "", "", 1},
+		{"hub, no scheme", "", "", "", false, "", "", 1},
+		{"hub, does not parse", "http", "me:SECRET@", "/%zz", false, "", "", 1},
+		{"export", "https", "", "", true, "/MANIFEST", "", 1},
+		{"export, path", "https", "", "/x/", true, "/x/MANIFEST", "", 1},
+		{"export, user name", "https", "me:SECRET@", "/x", true, "/x/MANIFEST", basic, 1},
+		{"export, query", "https", "", "/?sig=SECRET", true, "", "", 0},
+		{"export, empty query", "https", "", "/?", true, "", "", 0},
+		{"export, fragment", "https", "", "/#SECRET", true, "", "", 0},
+		{"export, does not parse", "https", "me:SECRET@", "/%zz", true, "", "", 1},
+	} {
+		for _, answers := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, answers %v", c.name, answers), func(t *testing.T) {
+				root, rel := t.TempDir(), noForge(t)
+				var got []string
+				p := newPlace(t, c.export, func(w http.ResponseWriter, r *http.Request) {
+					got = append(got, r.RequestURI)
+					if h := fmt.Sprint(r.Header); c.auth == "" && len(r.Header["Authorization"]) > 0 || strings.Contains(h, "SECRET") {
+						t.Errorf("headers %s", h)
+					}
+					switch {
+					case !answers:
+						http.NotFound(w, r)
+					case c.export:
+						io.WriteString(w, "aiforge-export 1\naimem v0.34.0\n")
+					default:
+						status("v0.34.0")(w, r)
+					}
+				})
+				_, host, _ := strings.Cut(p.URL, "://")
+				address := c.scheme + "://" + c.user + host + c.rest
+				if c.scheme == "" {
+					address = host
+				}
+				if c.export {
+					rel = forge(p)
+					rel.Base = address
+				} else {
+					setHubs(t, root, map[string]string{"team": address})
+				}
+				wakeAt(root, rel, t0)
+				var want []string
+				newest := ""
+				if c.want != "" {
+					want = []string{c.want}
+					if answers {
+						newest = "v0.34.0"
+					}
+				}
+				if !slices.Equal(got, want) || len(got) == 1 && p.auth[0] != c.auth {
+					t.Errorf("requests %q, Authorization %q; want %q, %q", got, p.auth, want, c.auth)
+				}
+				if v := Newer(root, rel, "v0.33.0", t0); v != newest {
+					t.Errorf("shown %q, want %q", v, newest)
+				}
+				b, _ := os.ReadFile(filepath.Join(root, fileName))
+				if strings.Contains(string(b), "SECRET") || strings.Contains(string(b), "127.0.0.1") || len(load(root)) != c.kept {
+					t.Errorf("kept %s", b)
+				}
+			})
 		}
-		for _, address := range []string{
-			strings.Replace(hub.URL, "http://", "http://me:SECRET@", 1),
-			hub.URL + "?sig=SECRET",
-			hub.URL + "/SECRET",
-			"http://me:SECRET@[::1",
-			strings.Replace(exp.URL, "https://", "https://me:SECRET@", 1),
-			exp.URL + "/?sig=SECRET",
-		} {
-			root, rel := t.TempDir(), noForge(t)
-			if strings.HasPrefix(address, exp.URL[:8]) {
-				rel = forge(exp)
-				rel.Base = address
-			} else {
-				setHubs(t, root, map[string]string{"team": address})
-			}
-			wakeAt(root, rel, t0)
-			b, err := os.ReadFile(filepath.Join(root, fileName))
-			if err != nil || strings.Contains(string(b), "SECRET") || strings.Contains(string(b), "127.0.0.1") || len(load(root)) != 1 {
-				t.Errorf("answers %v, %s: %v: %s", answers, address, err, b)
-			}
-		}
+	}
+	// In the path of a directory both characters are ordinary.
+	dir := filepath.Join(t.TempDir(), "a#b")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "MANIFEST"), "aiforge-export 1\naimem v0.34.0\n")
+	rel, state := noForge(t), t.TempDir()
+	rel.Base = dir
+	if wakeAt(state, rel, t0); Newer(state, rel, "v0.33.0", t0) != "v0.34.0" {
+		t.Errorf("a directory with # in its name: kept %v", load(state))
+	}
+	// A hub's address without a host.
+	root := t.TempDir()
+	setHubs(t, root, map[string]string{"team": "http:///x"})
+	if wakeAt(root, noForge(t), t0); len(load(root)) != 1 || Newer(root, noForge(t), "v0.33.0", t0) != "" {
+		t.Errorf("no host: kept %v", load(root))
 	}
 }
 
@@ -549,6 +619,9 @@ func TestEndDuringARequest(t *testing.T) {
 	Checker{Root: root, Release: noForge(t), Now: func() time.Time { return t0 }}.wake(ctx)
 	if n := len(a.paths) + len(b.paths); n != 1 {
 		t.Fatalf("%d requests", n)
+	}
+	if m := load(root); len(m) != 1 {
+		t.Fatalf("the source that was not asked has an attempt: %v", m)
 	}
 	if Wait(ctx, time.Hour) {
 		t.Fatal("Wait goes on after the end")

@@ -730,8 +730,9 @@ type sessionParts struct {
 // first either way, so a client that shows only a preview still shows it.
 // Without a selected process there is no head, and a line on the process's
 // state may stand in the process's place. In every form the handoff is cut
-// to the room that remains, so the text stays within sessionStartLimit
-// unless the notices alone pass it.
+// to the room that remains, and left out when it does not fit even cut to
+// nothing, so the text stays within sessionStartLimit unless the notices
+// alone pass it.
 func (sp sessionParts) context() string {
 	proc := ""
 	if t := strings.TrimSpace(sp.process); t != "" {
@@ -753,14 +754,17 @@ func (sp sessionParts) context() string {
 		return strings.TrimLeft(head+sp.handoffText(limit)+notices+proc+sp.tail, "\n")
 	}
 	// Cut the handoff by measuring what is printed: its header and its cut
-	// note grow with its path. If the notices alone pass the limit, the text
-	// passes it with the handoff cut to nothing; the client then shows a
-	// preview, which opens with the head where there is one.
+	// note grow with its path. If the notices alone pass the limit, the client
+	// shows a preview, which opens with the head where there is one.
 	limit := handoffInjectLimit
 	out := text(limit)
 	for over := contextChars(out) - sessionStartLimit; sp.hasHandoff && over > 0 && limit > 0; over = contextChars(out) - sessionStartLimit {
 		limit = max(0, limit-over)
 		out = text(limit)
+	}
+	if contextChars(out) > sessionStartLimit {
+		sp.hasHandoff = false
+		out = text(0)
 	}
 	return out
 }

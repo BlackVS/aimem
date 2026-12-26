@@ -17,6 +17,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -101,9 +102,13 @@ func key(kind, address string) string {
 }
 
 // sources are the places this machine asks. A hub list that cannot be read
-// is not "no hub", so nothing is asked then.
+// is not "no hub", so nothing is asked then. Nor is an export whose address
+// has a query or a fragment: the file's name would not land in the path.
 func sources(root string, rel upgrade.Source) []source {
 	if rel.Base != "" {
+		if strings.HasPrefix(rel.Base, "https://") && strings.ContainsAny(rel.Base, "?#") {
+			return nil
+		}
 		return []source{{key("export", rel.Base), rel.Newest}}
 	}
 	hubs, _, err := adapter.LoadHubsStrict(root)
@@ -122,10 +127,15 @@ func sources(root string, rel upgrade.Source) []source {
 	return out
 }
 
-// askHub reads the version a hub runs from its public status route, so no
-// token is sent.
+// askHub reads the version a hub runs from its public status route, so
+// neither the token nor a credential in the hub's address is sent.
 func askHub(ctx context.Context, h *adapter.HubConfig) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(h.URL, "/")+"/v1/status", nil)
+	u, err := url.Parse(h.URL)
+	if err != nil {
+		return "", err
+	}
+	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(u.String(), "/")+"/v1/status", nil)
 	if err != nil {
 		return "", err
 	}

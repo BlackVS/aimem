@@ -172,7 +172,7 @@ to take no task and change no file before it has read the process:
   server's `process_context` tool, called with no arguments, or
   `aimem process show --full`. The handoff stays in, whole up to its own
   bound of 8 KiB, or cut to the room that remains with a note naming the
-  file.
+  file. It is left out when not even that note fits.
 
 In a checkout that holds an accepted team attempt, the attempt keeps the
 process version it was accepted under until it ends, and the MCP tool
