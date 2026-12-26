@@ -34,6 +34,12 @@ func (c RefusedCall) Line(addr string) string {
 		"tell your person to run /mcp, choose aimem, then Reconnect. If you did not make it, nothing is wrong in this session.", c.Tool, addr, c.At)
 }
 
+// longestKeep is the line at its longest: both tools' names have four
+// letters, and every time has the length of this one.
+func longestKeep(addr string) string {
+	return RefusedCall{Tool: "send", At: "2006-01-02T15:04:05Z"}.Line(addr)
+}
+
 // RefusedCalls keeps the last refused call of each name until its holder
 // is told. An entry belongs to the session it names, its Holder: only an
 // event of that session, or a claim by another, ends it. It is memory

@@ -97,6 +97,27 @@ const replyDue = `r.status = 'read' AND n.state = 'active'
 // changes the holder advances it, so a session that took the name over,
 // or took it back, did not have the turn in which the marks were written.
 func dueAtEnd(tx *sql.Tx, reg Reg, name string) ([]Message, error) {
+	out, err := dueWhere(tx, reg, name, ` AND a.action = 'added' AND m.seq >= a.from_seq AND `+replyDue)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`DELETE FROM due_replies WHERE name = ?`, name); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// dueLater is every message that the end of this turn can still bring back:
+// the marks of the claim's generation without this recipient's reply. A
+// sender or a recipient that is out now can be back by then, so it counts.
+func dueLater(tx *sql.Tx, reg Reg, name string) ([]Message, error) {
+	return dueWhere(tx, reg, name, ` AND r.status = 'read'`)
+}
+
+// dueWhere reads the marks of the claim's current generation, oldest first.
+// It gives the header's fields only, in the one query: a repeat is never
+// more than its header (repeatText).
+func dueWhere(tx *sql.Tx, reg Reg, name, and string) ([]Message, error) {
 	rows, err := tx.Query(`SELECT d.conv, d.seq, m.sender, m.subject, m.reply_to, m.important, m.critical, m.reply_required, m.reply_by, m.at
 FROM due_replies d
 JOIN recipients r ON r.conv = d.conv AND r.seq = d.seq AND r.name = d.name
@@ -104,34 +125,23 @@ JOIN messages m ON m.conv = d.conv AND m.seq = d.seq
 JOIN names n ON n.name = m.sender AND n.registry = ?
 JOIN admissions a ON a.conv = d.conv AND a.name = d.name
  AND a.id = (SELECT MAX(id) FROM admissions b WHERE b.conv = a.conv AND b.name = a.name)
-WHERE d.name = ? AND d.generation = (SELECT generation FROM claims c WHERE c.name = d.name)
- AND a.action = 'added' AND m.seq >= a.from_seq
- AND `+replyDue+`
+WHERE d.name = ? AND d.generation = (SELECT generation FROM claims c WHERE c.name = d.name)`+and+`
 ORDER BY m.at, d.conv, d.seq`, string(reg), name)
 	if err != nil {
 		return nil, err
 	}
-	// The header's fields only, in the one query: a repeat is never more
-	// than its header (repeatText).
+	defer rows.Close()
 	var out []Message
 	for rows.Next() {
 		var conv int64
 		var m Message
 		if err := rows.Scan(&conv, &m.Seq, &m.From, &m.Subject, &m.ReplyTo, &m.Important, &m.Critical, &m.ReplyRequired, &m.ReplyBy, &m.At); err != nil {
-			rows.Close()
 			return nil, err
 		}
 		m.Conversation, m.Address = reg.Conv(conv), reg.Msg(conv, m.Seq)
 		out = append(out, m)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if _, err := tx.Exec(`DELETE FROM due_replies WHERE name = ?`, name); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return out, rows.Err()
 }
 
 // repeatText is a message brought back: the header aimem writes above its

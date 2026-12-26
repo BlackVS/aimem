@@ -641,3 +641,237 @@ func TestStepOutputDropped(t *testing.T) {
 		})
 	}
 }
+
+// leftAtEnd is the room that the end of name's turn has for one more message
+// to bring back, and the size of each in the client's measure.
+func leftAtEnd(t *testing.T, s *Store, client, name string) (int, func(Message) int) {
+	t.Helper()
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	due, err := dueLater(tx, LocalReg, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cost := func(m Message) int { return 2 + deliveryMeasure(client)(repeatText(m)) }
+	left := repeatRoom(LocalReg, name, client)
+	for _, m := range due {
+		left -= cost(m)
+	}
+	return left, cost
+}
+
+// senders are ten names, so thirty critical messages pass to one receiver.
+var senders = []string{"s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9"}
+
+// critN is the nth critical message to b, with a text of one letter.
+func critN(t *testing.T, s *Store, n int, subject string) Message {
+	t.Helper()
+	r := crit(subject, "b")
+	r.Text, r.IdempotencyKey = "x", fmt.Sprintf("crit-%d", n)
+	return send(t, s, senders[n/3], r)
+}
+
+// Row P18, the second external review: critical messages are put in at many
+// steps of one turn and stay unanswered, and the client drops the last
+// output that put one in. The end of the turn repeats each of them; those
+// that the steps left come later, whole and once.
+func TestStepsFillTheEndOfTheTurn(t *testing.T) {
+	for client, count := range map[string]int{"codex": 12, "claude-code": 24} {
+		t.Run(client, func(t *testing.T) {
+			s := worldOf(t, client, append([]string{"b"}, senders...)...)
+			var given, waits []Message
+			for i := range count {
+				m := critN(t, s, i, strings.Repeat("😀", SubjectLimit))
+				switch d := step(t, s, "b"); {
+				case len(d.Read) == 1 && d.Read[0] == m.Address && len(waits) == 0:
+					given = append(given, m)
+				case d.Text == "" && statusOf(t, s, m, "b") == "accepted":
+					waits = append(waits, m)
+				default:
+					t.Fatalf("step %d: %+v", i, d)
+				}
+			}
+			if len(given) < 2 || len(waits) == 0 {
+				t.Fatalf("given %d, left %d", len(given), len(waits))
+			}
+			t.Logf("given %d, left %d", len(given), len(waits))
+			d := deliver(t, s, "b", PointStop)
+			repeated(t, d, given...)
+			whole := map[string]int{}
+			for range 10 {
+				for _, a := range d.Read {
+					whole[a]++
+				}
+				d = deliver(t, s, "b", PointPrompt)
+			}
+			if d.Text != "" || len(whole) != len(waits) {
+				t.Fatalf("%d of %d came whole; at last %q", len(whole), len(waits), d.Text)
+			}
+			for _, m := range waits {
+				if whole[m.Address] != 1 {
+					t.Fatalf("%s came whole %d times", m.Address, whole[m.Address])
+				}
+			}
+		})
+	}
+}
+
+// Row P18 at its edge, by one byte for Codex and one character for Claude
+// Code, with and without marks of a start and a prompt: a message whose
+// repeat takes the last of the room is put in, and the end of the turn then
+// repeats every one with all that can stand beside them. One unit more, and
+// the step leaves it.
+func TestStepAtTheEdgeOfTheEnd(t *testing.T) {
+	for _, client := range []string{"codex", "claude-code"} {
+		for _, ordinary := range []int{0, 2} {
+			for _, over := range []int{0, 1} {
+				t.Run(fmt.Sprintf("%s, %d at a start and a prompt, %d over", client, ordinary, over), func(t *testing.T) {
+					s := worldOf(t, client, append([]string{"b"}, senders...)...)
+					var marked []Message
+					for _, p := range []string{PointStart, PointPrompt} {
+						for i := range ordinary {
+							marked = append(marked, send(t, s, senders[i], SendRequest{To: []string{"b"}, Subject: strings.Repeat("é", 100),
+								Text: "x", ReplyRequired: true, IdempotencyKey: p}))
+						}
+						deliver(t, s, "b", p)
+					}
+					n := 0
+					for {
+						left, _ := leftAtEnd(t, s, client, "b")
+						if left < 500 {
+							break
+						}
+						subject := "short"
+						if left > 1700 {
+							subject = strings.Repeat("😀", SubjectLimit)
+						}
+						m := critN(t, s, n, subject)
+						if d := step(t, s, "b"); len(d.Read) != 1 {
+							t.Fatalf("%d left: %+v", left, d)
+						}
+						marked = append(marked, m)
+						n++
+					}
+					// The last one's subject is set to what the room asks for.
+					m := critN(t, s, n, "s")
+					left, cost := leftAtEnd(t, s, client, "b")
+					m.Subject = strings.Repeat("s", 1+left-cost(m)+over)
+					if cost(m) != left+over {
+						t.Fatalf("the fixture has %d for %d", cost(m), left)
+					}
+					if _, err := s.db.Exec(`UPDATE messages SET subject = ? WHERE conv = ? AND seq = ?`, m.Subject, convNum(m), m.Seq); err != nil {
+						t.Fatal(err)
+					}
+					if over == 1 {
+						nothingAtStep(t, s, "b")
+						if got := statusOf(t, s, m, "b"); got != "accepted" || dueRows(t, s, "b") != len(marked) {
+							t.Fatalf("%s, %d marks", got, dueRows(t, s, "b"))
+						}
+					} else {
+						if d := step(t, s, "b"); len(d.Read) != 1 || d.Read[0] != m.Address {
+							t.Fatalf("%+v", d)
+						}
+						marked = append(marked, m)
+						// No room for one more, however short.
+						critN(t, s, n+1, "s")
+						nothingAtStep(t, s, "b")
+					}
+					// Beside the repeats: a refused call, and messages that
+					// can only be counted.
+					for i := range 3 {
+						send(t, s, "s9", SendRequest{To: []string{"b"}, Subject: strings.Repeat("😀", SubjectLimit), Text: strings.Repeat("y", 6000), Important: true, IdempotencyKey: fmt.Sprint("long-", i)})
+					}
+					keep := longestKeep(Address("b"))
+					d := deliverReq(t, s, "b", DeliverRequest{Point: PointStop, Keep: keep})
+					if len(d.Repeated) != len(marked) || len(d.Counted) == 0 {
+						t.Fatalf("repeated %d of %d, counted %d", len(d.Repeated), len(marked), len(d.Counted))
+					}
+					size := deliveryMeasure(client)
+					if all := size(d.Text) + 2 + size(keep); all > DeliveryLimit {
+						t.Fatalf("the end takes %d", all)
+					}
+				})
+			}
+		}
+	}
+}
+
+// Row P18: two messages wait and the end has room to repeat one. One is put
+// in, in one step and in two at once; the other is left, without a line.
+func TestStepRoomForOneOfTwo(t *testing.T) {
+	for _, steps := range []int{1, 2} {
+		s := worldOf(t, "codex", append([]string{"b"}, senders...)...)
+		n := 0
+		for {
+			m := critN(t, s, n, strings.Repeat("😀", SubjectLimit))
+			step(t, s, "b")
+			n++
+			if left, cost := leftAtEnd(t, s, "codex", "b"); left < 2*cost(m) {
+				break
+			}
+		}
+		two := []Message{critN(t, s, n, strings.Repeat("😀", SubjectLimit)), critN(t, s, n+1, strings.Repeat("😀", SubjectLimit))}
+		if left, cost := leftAtEnd(t, s, "codex", "b"); left < cost(two[0]) || left >= cost(two[0])+cost(two[1]) {
+			t.Fatalf("the fixture leaves %d", left)
+		}
+		var wg sync.WaitGroup
+		got, errs := make([]Delivery, steps), make([]error, steps)
+		for i := range got {
+			wg.Go(func() { got[i], errs[i] = s.Deliver("b", "s-b", DeliverRequest{Point: PointStep}) })
+		}
+		wg.Wait()
+		given := 0
+		for i, d := range got {
+			if errs[i] != nil || len(d.Noticed)+len(d.Counted) != 0 {
+				t.Fatalf("%v %+v", errs[i], d)
+			}
+			given += len(d.Read)
+		}
+		if a, b := statusOf(t, s, two[0], "b"), statusOf(t, s, two[1], "b"); given != 1 || a != "read" || b != "accepted" {
+			t.Fatalf("%d steps: given %d, %s and %s", steps, given, a, b)
+		}
+	}
+}
+
+// Row P18: a mark takes room only while the end of this turn can repeat it:
+// not after the reply, and not when another session had that turn.
+func TestStepRoomComesBack(t *testing.T) {
+	full := func(t *testing.T) (*Store, Message) {
+		s := worldOf(t, "codex", append([]string{"b"}, senders...)...)
+		var last Message
+		for i := range 12 {
+			last = critN(t, s, i, strings.Repeat("😀", SubjectLimit))
+			if d := step(t, s, "b"); d.Text == "" {
+				return s, last
+			}
+		}
+		t.Fatal("the steps left nothing")
+		return nil, last
+	}
+	given := func(t *testing.T, s *Store, session string, m Message) {
+		t.Helper()
+		d, err := s.Deliver("b", session, DeliverRequest{Point: PointStep})
+		if err != nil || len(d.Read) != 1 || d.Read[0] != m.Address {
+			t.Fatalf("%v %+v", err, d)
+		}
+	}
+	s, m := full(t)
+	send(t, s, "b", SendRequest{Conversation: LocalReg.Conv(1), ReplyTo: 1, Subject: "re", Text: "t"})
+	given(t, s, "s-b", m)
+
+	s, m = full(t)
+	if _, err := s.Claim("b", "k-b", "s-b2", true); err != nil {
+		t.Fatal(err)
+	}
+	given(t, s, "s-b2", m)
+
+	// A sender that is out now can be back at the turn's end.
+	s, _ = full(t)
+	if _, err := s.db.Exec(`UPDATE names SET state = 'disabled' WHERE name = 's0'`); err != nil {
+		t.Fatal(err)
+	}
+	nothingAtStep(t, s, "b")
+}

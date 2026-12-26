@@ -87,6 +87,14 @@ func MinDeliveryLimit(reg Reg, name string, req DeliverRequest, client string) i
 	return size(deliveryHead(reg, name, req)) + 2 + size(countLine(reg, 999999, name))
 }
 
+// repeatRoom is the least room that the end of a turn has for the messages it
+// brings back to name, each with the separator before it: the limit less the
+// head, a count line and the line about a refused call, all at their largest,
+// in the client's measure. A step puts in no more than this room can repeat.
+func repeatRoom(reg Reg, name, client string) int {
+	return DeliveryLimit - MinDeliveryLimit(reg, name, DeliverRequest{Point: PointStop}, client) - 2 - deliveryMeasure(client)(longestKeep(reg.Name(name)))
+}
+
 // The marks of a session's turn: a delivery point's (DeliverRequest.Mark)
 // and a waiter's own reading at each asking.
 const (
@@ -220,11 +228,15 @@ func (s *Store) deliver(name string, h holder, req DeliverRequest, key string) (
 			return err
 		}
 		var repeats []Message
-		if req.Point == PointStop {
-			var err error
-			if repeats, err = dueAtEnd(tx, s.reg, name); err != nil {
-				return err
-			}
+		var err error
+		switch req.Point {
+		case PointStop:
+			repeats, err = dueAtEnd(tx, s.reg, name)
+		case PointStep:
+			repeats, err = dueLater(tx, s.reg, name)
+		}
+		if err != nil {
+			return err
 		}
 		ws, err := waitingFor(tx, s.reg, name, req.Point == PointStep)
 		if err != nil {
@@ -326,13 +338,13 @@ func (s *Store) compose(tx *sql.Tx, name string, req DeliverRequest, client stri
 	sort.SliceStable(picked, func(i, j int) bool { return picked[i].order() < picked[j].order() })
 	// Without a count line the whole budget is the messages'. Only when
 	// something is counted is room kept for that line, at its largest.
-	plan, err := planned(tx, s.reg, name, req, repeats, picked, limit, size)
+	plan, err := planned(tx, s.reg, name, req, client, repeats, picked, limit)
 	if err != nil {
 		return Delivery{}, err
 	}
 	if len(plan.set["delivered"]) > 0 {
 		reserve := 2 + size(countLine(s.reg, len(picked), name))
-		if plan, err = planned(tx, s.reg, name, req, repeats, picked, limit-reserve, size); err != nil {
+		if plan, err = planned(tx, s.reg, name, req, client, repeats, picked, limit-reserve); err != nil {
 			return Delivery{}, err
 		}
 	}
@@ -352,9 +364,25 @@ type deliveryPlan struct {
 // room0 (the delivery's limit less a count line's reserve), in their order: a message brought back as its
 // header where it fits, else not at all (its mark is gone either way, and
 // find with status unanswered lists it); a picked one whole where its text
-// fits, else as its line, else counted. size counts every piece, the head
-// and the separators included.
-func planned(tx *sql.Tx, reg Reg, name string, req DeliverRequest, repeats []Message, picked []waiting, room0 int, size func(string) int) (deliveryPlan, error) {
+// fits, else as its line, else counted. The client's measure counts every
+// piece, the head and the separators included.
+//
+// At a step repeats are the messages that the end of this turn is to bring
+// back, and none is put in. A picked one is put in whole only if the end has
+// room for its header beside theirs: the client can drop this output, and
+// the header is then all that the receiver sees of it. Without that room it
+// is left as it is, for the ordinary points.
+func planned(tx *sql.Tx, reg Reg, name string, req DeliverRequest, client string, repeats []Message, picked []waiting, room0 int) (deliveryPlan, error) {
+	size := deliveryMeasure(client)
+	atEnd := func(m Message) int { return 2 + size(repeatText(m)) }
+	left := 0
+	if req.Point == PointStep {
+		left = repeatRoom(reg, name, client)
+		for _, m := range repeats {
+			left -= atEnd(m)
+		}
+		repeats = nil
+	}
 	var parts []string
 	used := size(deliveryHead(reg, name, req))
 	room := func(text string) bool {
@@ -378,6 +406,9 @@ func planned(tx *sql.Tx, reg Reg, name string, req DeliverRequest, repeats []Mes
 	}
 	set := map[string][]waiting{}
 	for _, w := range picked {
+		if req.Point == PointStep && atEnd(w.m) > left {
+			continue
+		}
 		if w.whole() {
 			text, err := wholeText(tx, w)
 			if err != nil {
@@ -385,6 +416,7 @@ func planned(tx *sql.Tx, reg Reg, name string, req DeliverRequest, repeats []Mes
 			}
 			if room(text) {
 				add(text)
+				left -= atEnd(w.m)
 				set["read"] = append(set["read"], w)
 				item(w.m, "read")
 				continue

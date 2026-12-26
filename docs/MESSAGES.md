@@ -897,7 +897,10 @@ permission.
 - **Once.** A message put in there is `read` and is not put in again. When the
   turn ends without an answer, its header is brought back once, as described
   in the next section. A message that does not fit beside another critical
-  one comes first as its line, and whole at a later point.
+  one comes first as its line, and whole at a later point. In a turn already
+  so full of unanswered messages that its end could not repeat one more
+  header, a critical message waits for the end of the turn or a later point,
+  as an important one does.
 - **Never in the way.** The hook has one second from its start and gives the
   service the first half of it. It prints nothing when no critical message
   waits, when the session does not hold the name, and when the service is
@@ -918,13 +921,16 @@ permission.
 When to use the mark stands in the server's `instructions`, in the
 description of `send`'s argument and in every local delivery.
 
-**Measured** on Linux without a terminal, with Claude Code 2.1.358 and
-codex-cli 0.172.0: the text reaches the model in the same turn. In Claude Code
-the hook runs once after each batch of tool calls, also after a failed one. In
-Codex it ran after a shell call and after the start of a subagent.
+**Measured** on Linux, with Claude Code 2.1.358 without a terminal and
+codex-cli 0.172.0 without one and in one: the text reaches the model in the
+same turn. In Claude Code the hook runs once after each batch of tool calls,
+also after a failed one. In Codex it ran after a shell call and after the
+start of a subagent. In both a message also came after a call of an MCP tool,
+and one sent as a batch of three parallel commands ended came once, after the
+next batch. In Claude Code the median time from a tool's result to the next
+answer was 1.535 s with the hook and 1.517 s without it, over ten calls each.
 
-**Not measured:** a session in a terminal, in either client; this point on
-Windows; MCP tools in Claude Code; MCP tools, patches and parallel calls in
+**Not measured:** Claude Code in a terminal; this point on Windows; patches in
 Codex; older versions of either client.
 
 **After the upgrade to this version**, once:

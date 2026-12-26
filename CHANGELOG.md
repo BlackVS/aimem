@@ -26,10 +26,11 @@ currently 29); a binary refuses a database newer than it understands.
   machine. Two steps after this upgrade, once: run `aimem wire` in each wired
   checkout (it needs Claude Code 2.1.358 or later) and restart its sessions;
   and review Codex's new hook in an interactive `codex`. Without them such a
-  message comes as an important one. This was measured on Linux without a
-  terminal. The messages stores move from schema 14 to 15, on a machine and
-  on a hub, and an earlier aimem refuses them: going back needs the backup
-  that the installer makes before the upgrade.
+  message comes as an important one. This was measured on Linux, Claude Code
+  without a terminal and Codex also in one. The messages stores move from
+  schema 14 to 15, on a machine and on a hub, and an earlier aimem refuses
+  them: going back needs the backup that the installer makes before the
+  upgrade.
 - **A message through a hub wakes an idle OpenCode session.** It works as
   for Claude Code and Codex: once a person has turned waking on for the hub
   name on the machine where the session runs (`aimem names wake on
