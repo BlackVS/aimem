@@ -272,9 +272,11 @@ installer runs `aimem wire --members` by itself is question Q6.
 **Changing and removing.** `aimem names disable NAME` ends a membership. A
 disabled name's session gets no role at its start, a disabled lead's messages are
 read as anyone's, and a disabled worker leaves its lead's list. The record stays,
-so `enable` brings all of it back. `aimem names unbind` has one effect here:
-sessions in that folder get no role from then on. It does not end the lead
-relation, so a message that the lead has sent still counts as the lead's. Changing
+so `enable` brings all of it back. `aimem names unbind` has one effect here: a
+session that starts in that folder has the role of the binding that is then
+effective, or none. A folder inside a checkout falls back to the nearest binding
+above it, up to the checkout's top, as in every names command. Unbinding does not
+end the lead relation, so a message that the lead has sent still counts as the lead's. Changing
 a role in place is not offered.
 
 **A limit.** A name has one member record, so it has a role in one project. An
@@ -283,8 +285,9 @@ covered (question Q5).
 
 ## 5. What a session is told at its start
 
-`aimem session-start` finds the checkout's name through its binding, reads the
-member record, and puts this block first, before the process head:
+`aimem session-start` finds the checkout's name through the folder's effective
+binding, the nearest one up to the checkout's top. It reads the member record and
+puts this block first, before the process head:
 
 ```text
 aimem: you are local:WORKER, the worker of project PROJECT. Your lead is local:ARCH.
@@ -302,20 +305,29 @@ aimem: you are local:ARCH, the architect of project PROJECT. Your workers: local
 
 The list holds the active local names whose member record gives this name as
 their lead, in alphabetical order: up to 8 names, then the number of the others
-(`and 3 more`). With none it says `No active worker is recorded.` It is built at
-each start, so a worker added later shows at the architect's next one.
+and the command that shows them (``and 3 more: run `aimem names list` ``). With none
+it says `No active worker is recorded.` It is built at each start, so a worker
+added later shows at the architect's next one.
+
+**`aimem names list` has all of them.** For each name with a member record it
+also shows the project, the role and the lead, from the same records. Its `ROLE`
+column of today is the name's own description, so the recorded role gets another
+heading. An agent's session may run the command, as it may today. So the
+architect finds a worker that its start text only counts, or that was added since,
+without asking the person.
 
 The block has to be first because Claude Code shows only the first 2,000
 characters of a start text over its limit (`sessionHeadLimit`), and it has to stay
 short because the process head and the handoff share the 9,500 that remain
 (`sessionStartLimit`). **The first line is at most 590 bytes:** a name can have 64
-characters, so a list of long names stops before 8 and counts the rest. **A
-role's text is at most 1,400 bytes.** `aimem process select` refuses a set that
-exceeds it, and a session start that meets one says so rather than cut it.
+characters, so a list of long names stops before 8 and counts the rest, and the
+count with its command is inside the 590. **A role's text is at most 1,400
+bytes.** `aimem process select` refuses a set that exceeds it, and a session start
+that meets one says so rather than cut it.
 
 | State | What the session is told |
 | --- | --- |
-| No binding, or a name without a member record | nothing new; as today |
+| No effective binding, or a name without a member record | nothing new; as today |
 | Name disabled | nothing about a role |
 | Record and rule text both read | the block |
 | The set has no template for the role | the first line, and that the project's process has no rule for this role: ask the person |
@@ -326,9 +338,9 @@ exceeds it, and a session start that meets one says so rather than cut it.
 **After a compaction, a `/clear` or a resume** in Claude Code the block comes
 again. Claude Code runs the `SessionStart` hook at each of them, and `aimem
 wire` writes that hook without a matcher, so it is not limited to a first start.
-The block is built from the folder's binding and the member record, neither of
-which depends on the session's id, so the new id that a `/clear` brings does not
-lose the role. Task C tests all three on a real client.
+The block is built from the folder's effective binding and the member record,
+neither of which depends on the session's id, so the new id that a `/clear` brings
+does not lose the role. Task C tests all three on a real client.
 
 **A lead's message.** aimem tells a session in three places that a message
 grants nothing: the MCP server's instructions and the delivery's frame
@@ -359,7 +371,7 @@ shown, from its own records and never from the text.
 | An address `hub:NAME`, also with the lead's spelling, and any hub conversation | no | the record is of this machine only |
 | A team conversation run by aicrew | no | it has no local names |
 | The lead's name is disabled | no | this is how the person ends the relation |
-| The lead's folder was unbound, before or after the send | yes | the sender held the name at the send; unbinding only stops that folder's sessions from getting a role |
+| The lead's folder was unbound, before or after the send | yes | the sender held the name at the send; unbinding only changes which role, if any, a session gets that starts in that folder |
 | The lead's key was reissued | yes | the operator reissues it, and the name is the same place |
 | The name was registered anew | cannot happen in one store: no command removes a name. A new store, after the state root was lost, has no member records either, so nobody is the lead until the person runs `aimem wire --member` again | |
 | The record cannot be read, or names no lead | no | never a guess |
@@ -482,9 +494,9 @@ whether a long Codex session keeps its role.
 | 12 | allow `send` and `find` | Station | the person runs the command, so the choice stays theirs |
 | 13 | start both clients | Person | also Codex's hook trust |
 | 14, 15 | waking on (forgotten first) | Station | |
-| 16 | tell the architect who it is and who the worker is | gone | the role block names the session itself and, for the architect, the workers that its records give it (section 5) |
+| 16 | tell the architect who it is and who the worker is | gone | the first line of the role block names the session itself and, for the architect, up to 8 of its workers; `aimem names list` shows all of them with their lead (section 5) |
 | 17 | the architect's rules | gone, but one item | the rule text; the location of its forge token stays with the person |
-| 18 | "check your messages" | gone; Person for the Codex desktop app, and once as the first line of a new Codex session | |
+| 18 | "check your messages" | gone where a message wakes the session; Person otherwise | section 6 has the cases: the Codex desktop app, `codex exec`, `--no-daemon`, and a session before its first turn, which is every new Codex session. Also a name whose waking the person turned off |
 | 19 | reconnect MCP after a refused `send` | gone | a defect, fixed by task `01a29ddf-22f7`, done |
 | 20 | confirm the first direct push | Person | on purpose |
 | — | tell the worker who answers its questions (never done) | gone | the rule's second line |
@@ -493,7 +505,8 @@ whether a long Codex session keeps its role.
 | 23 | the review guide with the scope owners | Hub, after `01a29e05-3856` | until then in the worker's first commit |
 
 **What the person still does:** creates the repository and its two clones,
-creates the forge tokens, runs the two commands, starts the clients, tells the
+creates the forge tokens, runs the two commands, starts the clients, types "check
+your messages" where a message does not wake the session (step 18), tells the
 architect where its token is, and confirms the first push. On a workstation
 that has never used the hub, installing aimem and storing its credentials come
 first, as in [the new-project quickstart](QUICKSTART-NEW-PROJECT.md).
@@ -587,9 +600,13 @@ same instructions as C, so whichever comes second starts from the other's text.
   lead", with a mutation of each condition that says no. One of the rows is an
   assignment that the worker reads after the lead's folder was unbound. Tests of
   the architect's list: two names of one description, of which one reports to
-  it; none, 8 and 9 workers; names of 64 characters; a disabled worker. On real
-  clients: a start, a `/clear`, a resume and a compaction, each with the role
-  afterwards.
+  it; none, 8 and 9 workers; names of 64 characters; a disabled worker. The
+  project, role and lead in `aimem names list`, with ten names of one description
+  of which nine report to the architect: the ninth is found through the command,
+  and the tenth is not shown as its worker. A start in a subdirectory after its
+  own binding was removed, in a checkout whose top is bound to another member and
+  in one whose top is not bound. On real clients: a start, a `/clear`, a resume
+  and a compaction, each with the role afterwards.
   The worker's text in aimem's own set names every row of the right column.
 - **D:** a second run with an equal, a missing and a different value of each
   record. `project repo set`, `project repo clear`, `project gates set` and
