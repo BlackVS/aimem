@@ -142,6 +142,10 @@ func (s *Server) hubChannelSend(w http.ResponseWriter, r *http.Request) {
 		s.nameError(w, err)
 		return
 	}
+	if err := req.ThroughHub(); err != nil {
+		s.nameError(w, err)
+		return
+	}
 	m, err := s.hub.Send(checkout, session, req)
 	if err != nil {
 		s.nameError(w, err)

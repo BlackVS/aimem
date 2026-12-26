@@ -23,7 +23,7 @@ func TestConversationsRates(t *testing.T) {
 		t.Fatalf("an empty record: %q %v", out, err)
 	}
 	out, err := w.conv("bounds")
-	if err != nil || strings.Count(out, "\n") != 7 || strings.Count(out, "start value\n") != 6 || !strings.Contains(out, "4 messages per minute") {
+	if err != nil || strings.Count(out, "\n") != 8 || strings.Count(out, "start value\n") != 7 || !strings.Contains(out, "4 messages per minute") {
 		t.Fatalf("bounds:\n%s %v", out, err)
 	}
 	// Without a person's terminal the service refuses; the test then sets
@@ -43,7 +43,7 @@ func TestConversationsRates(t *testing.T) {
 	} else if out != "pair per minute: 1 messages per minute (the start value is 4), was 4. In force from the next send.\n" {
 		t.Fatalf("bound: %q", out)
 	}
-	if out, err = w.conv("bounds"); err != nil || strings.Count(out, "start value\n") != 5 || !strings.Contains(out, "; start value 4\n") {
+	if out, err = w.conv("bounds"); err != nil || strings.Count(out, "start value\n") != 6 || !strings.Contains(out, "; start value 4\n") {
 		t.Fatalf("bounds after the change:\n%s %v", out, err)
 	}
 	for i, want := range []int{200, 429, 429} {
@@ -95,11 +95,14 @@ func TestConversationsRateArguments(t *testing.T) {
 			{[]string{"refused", "--before", "x77"}, "--before takes the ID"},
 			{[]string{"refused", "--before", ""}, "--before takes the ID"},
 		} {
-			args := c.args
+			args, want := c.args, c.want
+			if want == all && !hub {
+				want += ", critical hour"
+			}
 			if hub {
 				args = append([]string{"hub"}, args...)
 			}
-			if err := runConversations(args, env); err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), "77") {
+			if err := runConversations(args, env); err == nil || !strings.Contains(err.Error(), want) || hub && strings.Contains(err.Error(), "critical") || strings.Contains(err.Error(), "77") {
 				t.Errorf("%v: %v", args, err)
 			}
 		}

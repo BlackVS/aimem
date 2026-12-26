@@ -324,7 +324,7 @@ func (s *Server) hubListBounds(w http.ResponseWriter, r *http.Request, by msgsto
 	if !ok {
 		return
 	}
-	b := msgstore.StartRates()
+	b := msgstore.StartRates(msgstore.HubReg)
 	if db != nil {
 		var err error
 		if b, err = db.Rates(); err != nil {
@@ -341,10 +341,7 @@ func (s *Server) hubSetBound(w http.ResponseWriter, r *http.Request, by msgstore
 	if !s.hubConversationsAdminOnly(w, by) {
 		return
 	}
-	limit, err := rateBody(w, r)
-	if err == nil {
-		_, err = msgstore.ParseBound(r.PathValue("kind"), r.PathValue("window"))
-	}
+	limit, err := rateBody(w, r, msgstore.HubReg)
 	if err != nil {
 		s.nameError(w, err)
 		return

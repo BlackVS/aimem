@@ -38,11 +38,14 @@ operator's. They never print a message's text.
                           the read at its next call
   bounds                  the rate bounds in force: the messages per minute
                           and per hour of a sender, a conversation and a
-                          pair, and who set each that is not the start value
+                          pair, the critical ones per hour of a pair, and
+                          who set each that is not the start value
   bound KIND WINDOW N     set a rate for every local conversation: KIND is
                           sender, conversation or pair, WINDOW is minute or
                           hour, N is 1 to 10000, or default for the start
-                          value. In force from the next send
+                          value. In force from the next send. KIND critical
+                          has the hour only, and also takes 0, which refuses
+                          every message marked critical
   refused [--before ID]   the record: the sends refused at a bound and the
                           changes of a rate, newest first
   held                    the conversations on hold. Only a service up to
@@ -319,27 +322,27 @@ func boundsDo(env namesEnv, method, path string, body, v any, old error) error {
 
 // rateArguments checks KIND WINDOW N and gives the route's tail and body.
 // It reads no flags first, so a negative number is refused with the range.
-func rateArguments(args []string) (tail string, body any, err error) {
+func rateArguments(reg msgstore.Reg, args []string) (tail string, body any, err error) {
 	if len(args) != 3 {
 		return "", nil, errors.New("give KIND WINDOW N, such as: pair hour 20; or default in place of N for the start value")
 	}
-	b, err := msgstore.ParseBound(args[0], args[1])
+	b, err := msgstore.ParseBound(reg, args[0], args[1])
 	if err != nil {
 		return "", nil, err
 	}
-	n, err := msgstore.ParseRate(args[2])
+	n, err := b.ParseRate(args[2])
 	if err != nil {
 		return "", nil, err
 	}
 	body = map[string]int{"limit": n}
-	if n == 0 {
+	if n == msgstore.RateStart {
 		body = map[string]string{"limit": msgstore.RateDefault}
 	}
 	return "/" + b.Kind + "/" + b.Per, body, nil
 }
 
 func conversationsBound(args []string, env namesEnv) error {
-	tail, body, err := rateArguments(args)
+	tail, body, err := rateArguments(msgstore.LocalReg, args)
 	if err != nil {
 		return err
 	}
@@ -357,6 +360,9 @@ func printRate(env namesEnv, c msgstore.RateChange) {
 		start = "the start value"
 	}
 	fmt.Fprintf(env.out, "%s: %d messages per %s (%s), was %d. In force from the next send.\n", c.Name, c.Limit, c.Per, start, c.Was)
+	if c.Limit == 0 {
+		fmt.Fprintln(env.out, "Every message marked critical is refused; any other is sent as before.")
+	}
 	if c.Decides != "" {
 		fmt.Fprintf(env.out, "The minute's rate is above the hour's, so %s decides.\n", c.Decides)
 	}
@@ -437,7 +443,10 @@ func printRecord(env namesEnv, out recordAnswer, older bool) error {
 			if to == "" {
 				to = "no deliverable recipients" // every one was disabled
 			}
-			what = fmt.Sprintf("refused %d at the limit %d, in %s to %s; free at %s", e.Count, e.Limit, conv, to, e.FreeAt)
+			what = fmt.Sprintf("refused %d at the limit %d, in %s to %s", e.Count, e.Limit, conv, to)
+			if e.FreeAt != "" {
+				what += "; free at " + e.FreeAt
+			}
 		}
 		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n", e.ID, e.First, e.Last, e.Bound, e.By, what)
 	}

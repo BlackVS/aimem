@@ -307,7 +307,7 @@ No model call is spent on asking whether something arrived.
 | Session start | All unread: full text for messages addressed by name, one line each for the rest | `SessionStart`, wired per project | To probe |
 | A new prompt from the person | What arrived between turns | `UserPromptSubmit`, to add | To probe |
 | End of a turn | A message with `reply_required` or `important`: the stop is refused with the message as the reason | `Stop`, installed, measured | To probe |
-| After a tool call | `important` only | `PostToolUse`, later | Later |
+| After a tool call | `critical` only (correction of 2026-12-26 below) | `PostToolBatch` | Codex: `PostToolUse`; OpenCode: before each model request, every message |
 
 What is put in, by kind:
 
@@ -342,6 +342,13 @@ client, as the session source does, and the request is unchanged. A refused stop
 Codex's rollout as a user item that opens with `<hook_prompt `, which the journal's adapter skips; the
 continuation keeps the turn's id, so the journal holds the turn as it stood at the first stop.
 
+Correction (2026-12-26, the owner's decision): **after a tool call only a message marked `critical` is put
+in**, not every important one. The mark is new. It asks for a reply, goes to names on the same machine only,
+and has a rate of its own, 3 an hour from one sender to one receiver, which the operator can set to 0. At
+every other point, and for a wake, a critical message is an important one. An important message in the
+middle of a turn would take the session's attention for work that can wait until the turn ends.
+docs/MESSAGES.md, "Critical messages", has the rules and what was measured.
+
 **As built (the repeat at the end of a turn).** A message that asks for a reply and was put in whole
 with the person's prompt was often left unanswered: Codex and OpenCode did the person's task, and the
 message, now `read`, was never offered again (measured on v0.15.1). The owner decided on 2026-12-06 that
@@ -350,7 +357,8 @@ through the point each client already has there. The repeat is the message's hea
 never its text. Its mark is a row in `messages.db` (schema 5) that a delivery writes when it raises
 the message to `read`, and the next end of a turn, start or person's prompt deletes; so a message comes
 back at most once, and at a later turn only in the states docs/MESSAGES.md names. The mark records the generation of the name's claim, so a session that did not have the
-turn, or took the name back since, is not given it. docs/MESSAGES.md, "The repeat at the end of a turn",
+turn, or took the name back since, is not given it. A critical message goes with the name instead, and
+each of these points brings it back. docs/MESSAGES.md, "The repeat at the end of a turn",
 has the rules.
 
 **An idle session** gets its messages at its next turn. Where the operator has turned waking on for

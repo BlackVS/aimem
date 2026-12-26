@@ -31,7 +31,7 @@ func (s *Server) conversationRoutes() []Route {
 		{"POST", "/v1/messages", s.sendMessage, false},
 		{"POST", "/v1/messages/find", s.findMessages, false},
 		// The delivery hook's: what is put into a session's context at its
-		// start, at a new prompt and at the end of a turn.
+		// start, at a new prompt, after a tool call and at the end of a turn.
 		{"POST", "/v1/messages/deliver", s.deliverMessages, false},
 		// The flood control's: the operator's commands, which no tool of
 		// the MCP facade calls.
@@ -62,7 +62,7 @@ func (s *Server) setBound(w http.ResponseWriter, r *http.Request) {
 	if !s.operatorOnly(w, r, "setting a rate bound", "they set it in their own terminal with `aimem conversations bound KIND WINDOW N`") {
 		return
 	}
-	limit, err := rateBody(w, r)
+	limit, err := rateBody(w, r, msgstore.LocalReg)
 	if err != nil {
 		s.nameError(w, err)
 		return
@@ -76,8 +76,12 @@ func (s *Server) setBound(w http.ResponseWriter, r *http.Request) {
 }
 
 // rateBody reads {"limit": N} or {"limit": "default"}, N in the one spelling
-// that ParseRate takes.
-func rateBody(w http.ResponseWriter, r *http.Request) (int, error) {
+// that ParseRate takes, for the bound the path names.
+func rateBody(w http.ResponseWriter, r *http.Request, reg msgstore.Reg) (int, error) {
+	b, err := msgstore.ParseBound(reg, r.PathValue("kind"), r.PathValue("window"))
+	if err != nil {
+		return 0, err
+	}
 	var req struct {
 		Limit json.RawMessage `json:"limit"`
 	}
@@ -88,7 +92,7 @@ func rateBody(w http.ResponseWriter, r *http.Request) (int, error) {
 	if v == `"`+msgstore.RateDefault+`"` {
 		v = msgstore.RateDefault
 	}
-	return msgstore.ParseRate(v)
+	return b.ParseRate(v)
 }
 
 func (s *Server) answerRate(w http.ResponseWriter, c msgstore.RateChange, err error) {

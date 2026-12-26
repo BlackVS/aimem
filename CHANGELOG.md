@@ -15,6 +15,22 @@ currently 29); a binary refuses a database newer than it understands.
 
 ### Added
 
+- **A critical message reaches an agent in the middle of its turn.** `send`
+  takes a new mark, `critical`, for a message without which the receiver's
+  work of this moment is wrong or harmful. A Claude Code or Codex session on
+  the same machine gets it after its next tool call, and decides itself what
+  to do with it. It must ask for a reply, and is refused to `all` and through
+  the hub. Important and plain messages come when they came before. From one
+  sender to one receiver 3 pass in an hour: `aimem conversations bound
+  critical hour N` changes that, and 0 turns critical messages off on the
+  machine. Two steps after this upgrade, once: run `aimem wire` in each wired
+  checkout (it needs Claude Code 2.1.358 or later) and restart its sessions;
+  and review Codex's new hook in an interactive `codex`. Without them such a
+  message comes as an important one. This was measured on Linux, Claude Code
+  without a terminal and Codex also in one. The messages stores move from
+  schema 14 to 15, on a machine and on a hub, and an earlier aimem refuses
+  them: going back needs the backup that the installer makes before the
+  upgrade.
 - **A message through a hub wakes an idle OpenCode session.** It works as
   for Claude Code and Codex: once a person has turned waking on for the hub
   name on the machine where the session runs (`aimem names wake on

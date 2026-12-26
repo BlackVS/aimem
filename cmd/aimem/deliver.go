@@ -2,8 +2,8 @@ package main
 
 // aimem deliver: the hook that puts a session's waiting messages into its
 // context (docs/DESIGN-agent-messaging.md, section 5). Claude Code's and
-// Codex's hooks run it at the session's start, at each new prompt and at
-// the end of each turn, with the same input and output forms;
+// Codex's hooks run it at the session's start, at each new prompt, after
+// tool calls and at the end of each turn, with the same input and output forms;
 // it reads the hook's input, asks the local service once, and prints what
 // the service answers. It never blocks a session: where the service does
 // not answer in time, or is not running, it prints nothing. Claude Code's
@@ -39,6 +39,9 @@ type hookInput struct {
 	StopHookActive bool   `json:"stop_hook_active"`
 	AimemPoint     string `json:"aimem_point"`
 	Source         string `json:"source"`
+	// Agent is set on a subagent's tool call, whose session id is its
+	// parent's.
+	Agent json.RawMessage `json:"agent_id"`
 	// TranscriptPath is the session's transcript; Codex keeps it under its
 	// home, which locates Codex's control socket for its waiter.
 	TranscriptPath string `json:"transcript_path"`
@@ -125,7 +128,13 @@ var hookPoints = map[string]string{
 	"SessionStart":     msgstore.PointStart,
 	"UserPromptSubmit": msgstore.PointPrompt,
 	"Stop":             msgstore.PointStop,
+	"PostToolBatch":    msgstore.PointStep, // Claude Code
+	"PostToolUse":      msgstore.PointStep, // Codex
 }
+
+// stepBudget is a step's whole time from the hook's start: it runs after
+// every tool call, so a service that hangs costs a turn this much each time.
+const stepBudget = time.Second
 
 // runDeliver prints nothing, one line, or the delivery. Its errors are
 // never the session's: every failure is silence.
@@ -158,6 +167,9 @@ func runDeliver(env deliverEnv) error {
 		}
 		<-hub
 		return nil
+	}
+	if point == msgstore.PointStep {
+		return stepDeliver(env, in)
 	}
 	// The clients whose waiter reads the turn: Claude Code, the only one
 	// that gives CLAUDE_PROJECT_DIR, and Codex, whose hooks run under its
@@ -222,12 +234,41 @@ func runDeliver(env deliverEnv) error {
 		}
 		return json.NewEncoder(env.out).Encode(map[string]any{"decision": "block", "reason": text})
 	}
+	return printContext(env, in, text)
+}
+
+func printContext(env deliverEnv, in hookInput, text string) error {
 	return json.NewEncoder(env.out).Encode(map[string]any{
 		"hookSpecificOutput": map[string]any{
 			"hookEventName":     in.Event,
 			"additionalContext": text,
 		},
 	})
+}
+
+// stepDeliver gives the critical messages that wait for the session's local
+// name, after a tool call. It has nothing else to say: no reason why there
+// is none, no claim, no turn mark, and it never asks the hub, whose channel
+// takes no critical message. A subagent's call gives nothing, since the
+// text would go into the subagent's context and count as read.
+func stepDeliver(env deliverEnv, in hookInput) error {
+	if env.team || in.subagent() {
+		return nil
+	}
+	env.deadline = env.deadline.Add(stepBudget - adapter.HookBudget)
+	text, _, _ := deliverText(env, in.Session, msgstore.PointStep, "", "", startWait{})
+	if text == "" {
+		return nil
+	}
+	return printContext(env, in, text)
+}
+
+func (in hookInput) subagent() bool {
+	switch string(in.Agent) {
+	case "", "null", `""`:
+		return false
+	}
+	return true
 }
 
 // hubPointEnd is the hub channel's point at a session's end.
@@ -413,6 +454,9 @@ func deliverLocal(env deliverEnv, id msgstore.Identity, session, point, turn, ma
 		e, ok := refusalOf(data)
 		if !ok || code == http.StatusNotFound {
 			return "", false, time.Time{} // an older service without delivery
+		}
+		if point == msgstore.PointStep {
+			return "", false, time.Time{} // no second request for the reason; an older service does not know the point
 		}
 		if e.Code == "not_holder" {
 			if point == msgstore.PointPrompt && !again && claimInClient(env, id, session) {
@@ -648,9 +692,10 @@ func keyFileState(id msgstore.Identity) string {
 
 // noMessages is the one line for a session that gets no messages although
 // its checkout configures a name. The end of a turn prints none: a line
-// there would refuse the stop.
+// there would refuse the stop. Nor does a step, which would repeat it after
+// every tool call.
 func noMessages(point, why string) string {
-	if point == msgstore.PointStop {
+	if point == msgstore.PointStop || point == msgstore.PointStep {
 		return ""
 	}
 	return "aimem: this session gets no messages from other agents: " + why

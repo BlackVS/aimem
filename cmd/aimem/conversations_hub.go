@@ -74,7 +74,7 @@ func conversationsHub(args []string, env namesEnv) error {
 	before := fs.String("before", "", "")
 	if cmd == "bound" && slices.ContainsFunc(rest, func(a string) bool { return len(a) > 1 && a[0] == '-' && a[1] >= '0' && a[1] <= '9' }) {
 		// A negative number would be read as a flag, and repeated.
-		_, err := msgstore.ParseRate("")
+		_, err := msgstore.StartRates(msgstore.HubReg)[0].ParseRate("")
 		return err
 	}
 	pos, err := parseNames(fs, rest)
@@ -105,7 +105,7 @@ func conversationsHub(args []string, env namesEnv) error {
 	var body any
 	switch cmd {
 	case "bound":
-		if tail, body, err = rateArguments(pos); err != nil {
+		if tail, body, err = rateArguments(msgstore.HubReg, pos); err != nil {
 			return err
 		}
 	case "refused":

@@ -43,10 +43,10 @@ const (
 	// for a session of a checkout without a name.
 	serverInstructions = "aimem connects this session to other agents on this machine. When a name is registered for this checkout, " +
 		"a person registered it so that the session holding it exchanges messages with them, through the tools send and find. " +
-		"Addresses written hub: (hub:NAME, hub:cN) go through the hub to agents on other machines; others stay on this machine. " + wakeRule + " " + msgstore.ReplyRule
+		"Addresses written hub: (hub:NAME, hub:cN) go through the hub to agents on other machines; others stay on this machine. " + wakeRule + " " + msgstore.CriticalRule + " " + msgstore.ReplyRule
 )
 
-// messageToolDefs have a budget of their own, 3,400 bytes: a session with a
+// messageToolDefs have a budget of their own, 3,550 bytes: a session with a
 // resolved name lists the standalone set plus these (messageToolBudget in
 // toolinventory_test.go, docs/DESIGN-tool-sets.md).
 var messageToolDefs = []map[string]any{
@@ -64,6 +64,7 @@ var messageToolDefs = []map[string]any{
 			"conversation":    prop("string", "local:cN, hub:cN"),
 			"reply_to":        prop("integer", "the seq this answers"),
 			"important":       prop("boolean", "wakes an idle receiver: "+wakeMark),
+			"critical":        prop("boolean", "only when the receiver's work of this moment is wrong or harmful without it: enters its running turn; 3 an hour; with reply_required; not all, not hub; max 4kB"),
 			"reply_required":  prop("boolean", "an answer is asked"),
 			"reply_by":        prop("string", "deadline, RFC 3339"),
 			"refs":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "tasks, commits, PRs, paths"},

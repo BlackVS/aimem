@@ -608,7 +608,7 @@ func TestHubFetchKey(t *testing.T) {
 
 	// The disposition of the first external return of pull request 499:
 	// a reminder repeated at the end of a turn is left out once no reply
-	// can be given, by dueAtEnd's own condition, for each change between
+	// can be given, by canReply's own condition, for each change between
 	// the lost answer and the repeat.
 	for label, change := range map[string]struct{ do, undo func(conv string) }{
 		"the sender disabled": {

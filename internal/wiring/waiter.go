@@ -149,52 +149,5 @@ func MessageWiring(dir string) []Finding {
 // configures no name, or for a name whose waking is off beyond one open
 // request.
 func checkWaiterHooks(root, path string, repair bool) Finding {
-	rel := relName(path)
-	obj, mode, _, err := readObject(root, path)
-	if err != nil {
-		return Finding{File: rel, Level: "fail", Detail: "unreadable: " + err.Error(), Fix: "repair the file by hand; nothing was written"}
-	}
-	hooks := object{}
-	if raw, ok := obj["hooks"]; ok {
-		if json.Unmarshal(raw, &hooks) != nil || hooks == nil {
-			return Finding{File: rel, Level: "fail", Detail: "hooks is not a JSON object", Fix: "repair the file by hand; nothing was written"}
-		}
-	}
-	var missing []string
-	for _, ev := range waiterEvents {
-		var entries []hookEntry
-		if raw, ok := hooks[ev]; ok && json.Unmarshal(raw, &entries) != nil {
-			return Finding{File: rel, Level: "fail", Detail: "hooks." + ev + " is not an array", Fix: "repair the file by hand; nothing was written"}
-		}
-		if !slices.ContainsFunc(entries, isWaiterEntry) {
-			missing = append(missing, ev)
-		}
-	}
-	if len(missing) == 0 {
-		return Finding{File: rel, Level: "ok", Detail: "Claude Code message waiter hooks present"}
-	}
-	v := ClaudeVersion()
-	switch {
-	case v == "":
-		return Finding{File: rel, Level: "warn", Detail: "Claude Code message waiter not added: `claude` is not on PATH or its version cannot be read; the waiter was observed on Claude Code " + WaiterFloor, Fix: "install or upgrade Claude Code, then run `aimem wire` again"}
-	case !versionAtLeast(v, WaiterFloor):
-		return Finding{File: rel, Level: "warn", Detail: "Claude Code message waiter not added: Claude Code " + v + " is older than " + WaiterFloor + ", the version the waiter was observed on", Fix: "upgrade Claude Code, then run `aimem wire` again"}
-	}
-	if !repair {
-		return Finding{File: rel, Level: "warn", Detail: "Claude Code message waiter hook missing at " + strings.Join(missing, ", "), Fix: "run without --no-repair to add it"}
-	}
-	for _, ev := range missing {
-		var list []json.RawMessage
-		if raw, ok := hooks[ev]; ok {
-			json.Unmarshal(raw, &list)
-		}
-		entry, _ := marshalPlain(waiterEntry(ev), "")
-		list = append(list, entry)
-		hooks[ev] = rawPlain(list)
-	}
-	obj["hooks"] = rawPlain(hooks)
-	if err := writeObject(root, path, obj, mode); err != nil {
-		return Finding{File: rel, Level: "fail", Detail: "cannot write: " + err.Error()}
-	}
-	return Finding{File: rel, Level: "ok", Detail: "Claude Code message waiter hook added at " + strings.Join(missing, ", "), Repaired: true}
+	return checkMessageHooks(root, path, repair, messageHooks{what: "waiter", events: waiterEvents, floor: WaiterFloor, is: isWaiterEntry, entry: waiterEntry})
 }

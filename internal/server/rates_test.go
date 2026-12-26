@@ -15,8 +15,9 @@ import (
 )
 
 const (
-	rateRange  = "a rate is a whole number from 1 to 10000, or the word default for the start value"
-	boundsList = "the bounds are: sender minute, sender hour, conversation minute, conversation hour, pair minute, pair hour"
+	rateRange   = "a rate is a whole number from 1 to 10000, or the word default for the start value"
+	boundsList  = "the bounds are: sender minute, sender hour, conversation minute, conversation hour, pair minute, pair hour"
+	localBounds = boundsList + ", critical hour"
 )
 
 // badRates are bodies that set no rate, each with a mark no refusal repeats.
@@ -62,7 +63,7 @@ func TestLocalRates(t *testing.T) {
 		}
 	}
 	for _, path := range []string{"/v1/bounds/chain/depth", "/v1/bounds/Pair/hour", "/v1/bounds/pair/day77"} {
-		if w := asPerson(s, "PUT", path, `{"limit":3}`); w.Code != 400 || !strings.Contains(w.Body.String(), boundsList) || strings.Contains(w.Body.String(), "77") {
+		if w := asPerson(s, "PUT", path, `{"limit":3}`); w.Code != 400 || !strings.Contains(w.Body.String(), localBounds) || strings.Contains(w.Body.String(), "77") {
 			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
 		}
 	}
