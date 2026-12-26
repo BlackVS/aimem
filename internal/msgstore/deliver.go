@@ -87,12 +87,17 @@ func MinDeliveryLimit(reg Reg, name string, req DeliverRequest, client string) i
 	return size(deliveryHead(reg, name, req)) + 2 + size(countLine(reg, 999999, name))
 }
 
-// repeatRoom is the least room that the end of a turn has for the messages it
-// brings back to name, each with the separator before it: the limit less the
-// head, a count line and the line about a refused call, all at their largest,
-// in the client's measure. A step puts in no more than this room can repeat.
+// repeatRoom is the least room that a start, a prompt or the end of a turn
+// has for the messages it brings back to name, each with the separator before
+// it: the limit less the head, a count line and the line about a refused
+// call, all at their largest, in the client's measure. A step puts in no more
+// than this room can repeat.
 func repeatRoom(reg Reg, name, client string) int {
-	return DeliveryLimit - MinDeliveryLimit(reg, name, DeliverRequest{Point: PointStop}, client) - 2 - deliveryMeasure(client)(longestKeep(reg.Name(name)))
+	taken := 0
+	for _, p := range []string{PointStart, PointPrompt, PointStop} {
+		taken = max(taken, MinDeliveryLimit(reg, name, DeliverRequest{Point: p}, client))
+	}
+	return DeliveryLimit - taken - 2 - deliveryMeasure(client)(longestKeep(reg.Name(name)))
 }
 
 // The marks of a session's turn: a delivery point's (DeliverRequest.Mark)
@@ -117,7 +122,7 @@ var errLate = errors.New("the hook's deadline passed")
 // Delivery is what the hook puts in: the text, or "" when nothing waits.
 // At the end of a turn Refuse says to refuse the stop with the text as
 // its reason. Read, Noticed and Counted are the addresses each form gave;
-// Repeated, those brought back once at the end of the turn.
+// Repeated, those brought back once, by their header.
 type Delivery struct {
 	Text     string   `json:"text"`
 	Refuse   bool     `json:"refuse,omitempty"`
@@ -224,26 +229,22 @@ func (s *Store) deliver(name string, h holder, req DeliverRequest, key string) (
 				return err
 			}
 		}
-		if err := turnBegins(tx, name, req); err != nil {
+		var client string
+		if err := tx.QueryRow(`SELECT client FROM names WHERE name = ? AND registry = ?`, name, s.registry).Scan(&client); err != nil {
 			return err
 		}
 		var repeats []Message
 		var err error
-		switch req.Point {
-		case PointStop:
-			repeats, err = dueAtEnd(tx, s.reg, name)
-		case PointStep:
-			repeats, err = dueLater(tx, s.reg, name)
+		if req.Point == PointStep {
+			repeats, err = dueLater(tx, s.reg, name, client)
+		} else {
+			repeats, err = endMarks(tx, s.reg, name, req, client)
 		}
 		if err != nil {
 			return err
 		}
 		ws, err := waitingFor(tx, s.reg, name, req.Point == PointStep)
 		if err != nil {
-			return err
-		}
-		var client string
-		if err := tx.QueryRow(`SELECT client FROM names WHERE name = ? AND registry = ?`, name, s.registry).Scan(&client); err != nil {
 			return err
 		}
 		limit := DeliveryLimit
@@ -258,6 +259,11 @@ func (s *Store) deliver(name string, h holder, req DeliverRequest, key string) (
 		}
 		if out, err = s.compose(tx, name, req, client, limit, repeats, ws); err != nil {
 			return err
+		}
+		if req.Point != PointStep {
+			if err := stillOwed(tx, name, client, s.now(), repeats, out); err != nil {
+				return err
+			}
 		}
 		if key != "" {
 			if err := keepFetch(tx, name, key, req.Point, out.items); err != nil {
@@ -322,7 +328,7 @@ ORDER BY m.at, m.conv, m.seq`, name, critical)
 
 // compose builds the delivery within limit (DeliveryLimit, or a hub
 // fetch's lower Limit), counted by size, and
-// sets the statuses. At the end of a turn the messages brought back come
+// sets the statuses. The messages brought back come
 // first: each is a few header lines, and a new message that then finds no
 // room for its text goes out as its line or is counted, as always.
 func (s *Store) compose(tx *sql.Tx, name string, req DeliverRequest, client string, limit int, repeats []Message, ws []waiting) (Delivery, error) {
@@ -362,13 +368,13 @@ type deliveryPlan struct {
 
 // planned fits the messages brought back, then the picked messages, into
 // room0 (the delivery's limit less a count line's reserve), in their order: a message brought back as its
-// header where it fits, else not at all (its mark is gone either way, and
-// find with status unanswered lists it); a picked one whole where its text
+// header where it fits, else not at all (find with status unanswered lists
+// it, and a critical one is still owed); a picked one whole where its text
 // fits, else as its line, else counted. The client's measure counts every
 // piece, the head and the separators included.
 //
-// At a step repeats are the messages that the end of this turn is to bring
-// back, and none is put in. A picked one is put in whole only if the end has
+// At a step repeats are the messages that a later point is to bring back,
+// and none is put in. A picked one is put in whole only if that point has
 // room for its header beside theirs: the client can drop this output, and
 // the header is then all that the receiver sees of it. Without that room it
 // is left as it is, for the ordinary points.

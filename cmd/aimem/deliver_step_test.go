@@ -66,7 +66,7 @@ func TestCriticalInALongTurn(t *testing.T) {
 				t.Fatalf("given twice: %q", out)
 			}
 			reason := wantBlock(t, w.hook("Stop", "S1", nil))
-			if !strings.Contains(reason, "subject: about stop the migration\naimem put this message in whole earlier in this turn") || !strings.Contains(reason, "| an important one") || strings.Contains(reason, "| stop the migration") {
+			if !strings.Contains(reason, "subject: about stop the migration\naimem put this critical message in whole earlier, and it has no reply from you yet") || !strings.Contains(reason, "| an important one") || strings.Contains(reason, "| stop the migration") {
 				t.Fatalf("the end of the turn:\n%s", reason)
 			}
 			if code, data, err := namesSocket("POST", "/v1/messages", map[string]any{"name": "b", "session": "S1", "conversation": "local:c2", "reply_to": 1, "subject": "re", "text": "stopped", "idempotency_key": "r"}); err != nil || code != 200 {
@@ -324,4 +324,95 @@ func TestRecordOfARefusalAtZero(t *testing.T) {
 	if err != nil || out.String() != "critical pair per hour: 0 messages per hour (the start value is 3), was 3. In force from the next send.\nEvery message marked critical is refused; any other is sent as before.\n" {
 		t.Fatalf("%v %q", err, out.String())
 	}
+}
+
+// The debt of a critical message through the hook (rows D3 to D6, D15, D18):
+// a step put it in, the client dropped that output, and another event comes
+// before the turn's end. The next point that asks names it once; nothing
+// puts its text in again.
+func TestCriticalDebtThroughTheHook(t *testing.T) {
+	const sentence = "aimem put this critical message in whole earlier, and it has no reply from you yet"
+	for client, ev := range stepEvents {
+		// once checks the outputs from the event on: the header in the one
+		// numbered give, and nothing in the others.
+		once := func(t *testing.T, outs []string, give int) {
+			t.Helper()
+			for i, o := range outs {
+				if strings.Contains(o, "| the text") || strings.Contains(o, sentence) != (i == give) || i != give && o != "" {
+					t.Fatalf("output %d of %q", i, outs)
+				}
+			}
+		}
+		put := func(t *testing.T) *namesWorld {
+			t.Helper()
+			w := stepWorld(t, client)
+			w.hook("UserPromptSubmit", "S1", nil)
+			w.critical("the text")
+			if out := w.hook(ev, "S1", nil); !strings.Contains(out, "| the text") {
+				t.Fatalf("the step: %q", out)
+			}
+			return w
+		}
+		for _, source := range []string{"compact", "resume", "clear", "startup"} {
+			t.Run(client+" a start by "+source, func(t *testing.T) {
+				w := put(t)
+				once(t, []string{w.hook("SessionStart", "S1", map[string]any{"source": source}), w.hook(ev, "S1", nil), w.hook("Stop", "S1", nil), w.hook("UserPromptSubmit", "S1", nil)}, 0)
+			})
+		}
+		t.Run(client+" two compactions", func(t *testing.T) {
+			w := put(t)
+			c := map[string]any{"source": "compact"}
+			once(t, []string{w.hook("SessionStart", "S1", c), w.hook("SessionStart", "S1", c), w.hook("Stop", "S1", nil)}, 0)
+		})
+		t.Run(client+" a prompt", func(t *testing.T) {
+			w := put(t)
+			once(t, []string{w.hook("UserPromptSubmit", "S1", nil), w.hook("Stop", "S1", nil), w.hook("SessionStart", "S1", map[string]any{"source": "compact"})}, 0)
+		})
+		t.Run(client+" a second end", func(t *testing.T) {
+			w := put(t)
+			w.hook("Stop", "S1", nil)
+			w.critical("the text of the second")
+			if out := w.hook(ev, "S1", nil); !strings.Contains(out, "| the text of the second") {
+				t.Fatalf("the step: %q", out)
+			}
+			once(t, []string{w.hook("Stop", "S1", map[string]any{"stop_hook_active": true}), w.hook("UserPromptSubmit", "S1", nil), w.hook("Stop", "S1", nil)}, 1)
+		})
+		t.Run(client+" a cleared session", func(t *testing.T) {
+			w := put(t)
+			w.hook("SessionEnd", "S1", map[string]any{"reason": "clear"})
+			once(t, []string{w.hook("SessionStart", "S2", map[string]any{"source": "clear"}), w.hook("Stop", "S2", nil), w.hook("UserPromptSubmit", "S2", nil)}, 0)
+		})
+		t.Run(client+" put in at the end", func(t *testing.T) {
+			w := stepWorld(t, client)
+			w.critical("the text")
+			if out := w.hook("Stop", "S1", nil); !strings.Contains(out, "| the text") {
+				t.Fatalf("the end: %q", out)
+			}
+			once(t, []string{w.hook(ev, "S1", nil), w.hook("Stop", "S1", map[string]any{"stop_hook_active": true}), w.hook("UserPromptSubmit", "S1", nil), w.hook("Stop", "S1", nil)}, 2)
+		})
+	}
+}
+
+// Row D15: a start that leaves the messages to its waiter does not ask, so
+// the header comes with the next prompt.
+func TestCriticalDebtAtAStartThatLeaves(t *testing.T) {
+	w := startWorld(t)
+	_, ch := w.begin("S1", "startup")
+	w.prompt("S1")
+	w.critical("the text")
+	if out := w.hook("PostToolBatch", "S1", nil); !strings.Contains(out, "| the text") {
+		t.Fatalf("the step: %q", out)
+	}
+	w.ends("S1", ch)
+	text, ch := w.begin("S1", "resume")
+	if text != "" {
+		t.Fatalf("the start gave %q", text)
+	}
+	if got := w.prompt("S1"); strings.Contains(got, "| the text") || strings.Count(got, "aimem put this critical message in whole earlier") != 1 {
+		t.Fatalf("the prompt: %q", got)
+	}
+	if out := w.hook("Stop", "S1", nil); out != "" {
+		t.Fatalf("the end: %q", out)
+	}
+	w.ends("S1", ch)
 }

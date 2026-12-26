@@ -651,7 +651,7 @@ func leftAtEnd(t *testing.T, s *Store, client, name string) (int, func(Message) 
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	due, err := dueLater(tx, LocalReg, name)
+	due, err := dueLater(tx, LocalReg, name, client)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -836,8 +836,9 @@ func TestStepRoomForOneOfTwo(t *testing.T) {
 	}
 }
 
-// Row P18: a mark takes room only while the end of this turn can repeat it:
-// not after the reply, and not when another session had that turn.
+// Row P18: a mark takes room only while a point can still repeat it: not
+// after the reply. It does after the name went to another session, which is
+// owed the header too.
 func TestStepRoomComesBack(t *testing.T) {
 	full := func(t *testing.T) (*Store, Message) {
 		s := worldOf(t, "codex", append([]string{"b"}, senders...)...)
@@ -862,11 +863,33 @@ func TestStepRoomComesBack(t *testing.T) {
 	send(t, s, "b", SendRequest{Conversation: LocalReg.Conv(1), ReplyTo: 1, Subject: "re", Text: "t"})
 	given(t, s, "s-b", m)
 
-	s, m = full(t)
+	s, _ = full(t)
 	if _, err := s.Claim("b", "k-b", "s-b2", true); err != nil {
 		t.Fatal(err)
 	}
+	if d, err := s.Deliver("b", "s-b2", DeliverRequest{Point: PointStep}); err != nil || d.Text != "" {
+		t.Fatalf("%v %+v", err, d)
+	}
+	if d, err := s.Deliver("b", "s-b2", DeliverRequest{Point: PointPrompt}); err != nil || len(d.Repeated) < 2 {
+		t.Fatalf("%v %+v", err, d)
+	}
+	m = critN(t, s, 29, "s")
 	given(t, s, "s-b2", m)
+
+	// An ordinary message's mark ends with the claim it was made under.
+	s = worldOf(t, "codex", append([]string{"b"}, senders...)...)
+	ask(t, s, "s0", "b", "q")
+	deliver(t, s, "b", PointPrompt)
+	room := repeatRoom(LocalReg, "b", "codex")
+	if left, _ := leftAtEnd(t, s, "codex", "b"); left >= room {
+		t.Fatalf("%d of %d left", left, room)
+	}
+	if _, err := s.Claim("b", "k-b", "s-b2", true); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := leftAtEnd(t, s, "codex", "b"); left != room {
+		t.Fatalf("%d of %d left", left, room)
+	}
 
 	// A sender that is out now can be back at the turn's end.
 	s, _ = full(t)

@@ -894,13 +894,14 @@ permission.
   `important` is. A turn without a tool call gets it at its end.
 - **After a tool call only critical messages come.** An important or a plain
   message stays for its own points, and nothing says there that it waits.
-- **Once.** A message put in there is `read` and is not put in again. When the
-  turn ends without an answer, its header is brought back once, as described
-  in the next section. A message that does not fit beside another critical
-  one comes first as its line, and whole at a later point. In a turn already
-  so full of unanswered messages that its end could not repeat one more
-  header, a critical message waits for the end of the turn or a later point,
-  as an important one does.
+- **Once.** A message put in there is `read` and is not put in again. Without
+  an answer its header is brought back once, at the next ordinary point,
+  whatever that point is ("A critical message" in the next section). A
+  message that does not fit beside another critical one comes first as its
+  line, and whole at a later point. In a turn already so full of unanswered
+  messages that the next point could not repeat one more header, a critical
+  message waits for the end of the turn or a later point, as an important
+  one does.
 - **Never in the way.** The hook has one second from its start and gives the
   service the first half of it. It prints nothing when no critical message
   waits, when the session does not hold the name, and when the service is
@@ -979,7 +980,22 @@ beside it.
   next prompt's ask does not reach it either, the message can be brought
   back once at the end of that next turn: its header and the sentence,
   one turn late. After it the message is not brought back again.
-- **Only within the claim it was given under.** The mark records the
+- **A critical message** is brought back at the next start, prompt or end of
+  a turn that asks the service, whichever comes first. This is the exception
+  to "nothing is brought back at a later turn": the client may have dropped
+  its text, and then its header is all that the receiver sees. So a
+  compaction, a resume, `/clear`, a new prompt after an interrupt, or
+  another session that takes the name over does not lose it, and one put in
+  at the end of a turn is brought back too. Only a prompt waits: a message
+  that the start of the same session put in just before is brought back at
+  the end of that turn. Its sentence is: "aimem put this critical message in
+  whole earlier, and it has no reply from you yet; if its text is not above,
+  find reads it by its address." A header that finds no room comes at the
+  next point. In OpenCode a critical message follows the rules of the
+  others, with this sentence. The bullets below hold for it except where
+  they say otherwise.
+- **Only within the claim it was given under** (a critical message goes with
+  the name instead). The mark records the
   generation of the name's claim, and every claim that changes the
   holder advances it: a take-over, a claim after the name was released,
   and a session taking the name back. The end of a turn brings back only
@@ -993,7 +1009,7 @@ beside it.
   is disabled, or the recipient is no longer a participant or was
   admitted again without the history, which its reply could not answer. A message put
   in at the end of a turn already had that moment and is not brought
-  back; nor is a message given as its line, or read with `find`.
+  back, unless it is critical; nor is a message given as its line, or read with `find`.
 - **The person's word decides.** A turn in which the person said not to
   answer messages also gets the repeat at its end, and the reply rule's
   "unless the person has said in this session not to answer" applies
@@ -1002,8 +1018,8 @@ beside it.
 - **Within the bound.** The repeats come first in the end of the turn's
   delivery, before new messages, and a new message that then finds no
   room for its text goes out as its line, as always. A repeat that finds
-  no room is left out. A repeat is no message: no bound counts it, and it
-  sets no status.
+  no room is left out, and a critical one comes at the next point. A repeat
+  is no message: no bound counts it, and it sets no status.
 - **After it,** a message still unanswered is not brought back again;
   `find` with status `unanswered` lists it.
 - **The mark** is kept in `messages.db` (schema version 5), so it survives
@@ -1012,7 +1028,7 @@ beside it.
 - **A second end of the same turn.** Claude Code and Codex do not ask at
   the end of a turn whose stop was refused (`stop_hook_active`). Between the
   two ends only a critical message can be put in whole there. It is not
-  brought back at that second end, and the next prompt takes its mark away.
+  brought back at that second end, but at the next prompt or start.
   OpenCode asks at the end of the turn its plugin started: a message the
   plugin put in before a model request of that turn is brought back at
   its end, and one already brought back is not.

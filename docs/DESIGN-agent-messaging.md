@@ -357,7 +357,8 @@ through the point each client already has there. The repeat is the message's hea
 never its text. Its mark is a row in `messages.db` (schema 5) that a delivery writes when it raises
 the message to `read`, and the next end of a turn, start or person's prompt deletes; so a message comes
 back at most once, and at a later turn only in the states docs/MESSAGES.md names. The mark records the generation of the name's claim, so a session that did not have the
-turn, or took the name back since, is not given it. docs/MESSAGES.md, "The repeat at the end of a turn",
+turn, or took the name back since, is not given it. A critical message goes with the name instead, and
+each of these points brings it back. docs/MESSAGES.md, "The repeat at the end of a turn",
 has the rules.
 
 **An idle session** gets its messages at its next turn. Where the operator has turned waking on for
