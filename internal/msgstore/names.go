@@ -697,7 +697,7 @@ func (s *Store) holds(q querier, name, session string) (ok bool, reason, other s
 	case !n.HasKey:
 		return false, "the name " + name + " has no key: its key was revoked", "", nil
 	case n.Holder == "":
-		return false, "the name " + name + " is not claimed; a session claims it at its start with `aimem names claim`", "", nil
+		return false, "the name " + name + " is not claimed; a session takes it at its start: a person starts or restarts the session in the name's checkout", "", nil
 	case n.Holder != session && n.Client == ClaudeCode:
 		return false, OtherSession(session, n.Holder), n.Holder, nil
 	case n.Holder != session:

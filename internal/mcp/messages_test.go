@@ -183,6 +183,59 @@ func instructions(t *testing.T, s *srv) string {
 	return *out.Result.Instructions
 }
 
+// The instructions alone tell a session how to write a first message: a
+// client can show the tools' own texts later, or only when asked.
+func TestInstructionsTellTheFirstMessage(t *testing.T) {
+	m := newMessaging(t)
+	in := instructions(t, m.named("arch"))
+	for what, part := range map[string]string{
+		"the names and the own name": "find with names true gives your own name and the names you may write to",
+		"what a first message needs": "send with to, subject, text and a new idempotency_key starts a conversation",
+		"the form of an address":     "such as local:c4#1",
+		"how to see that it arrived": "find with that address shows its status",
+		"what read does not say":     "read means it was put into the receiver's context, not that it acted",
+		"where an answer comes":      "find with status unread looks for it now",
+		"no waiting in a shell":      "so do not sleep to wait for it",
+		"not the client's sessions":  "they are not your client's own sessions or subagents",
+		"without the name":           "tell your person what it says, and run no aimem names command yourself",
+		"the form of a hub address":  "Addresses written hub: (hub:NAME, hub:cN)",
+	} {
+		if !strings.Contains(in, part) {
+			t.Errorf("%s: %q is not in the instructions", what, part)
+		}
+	}
+	const bound = 2000
+	if len(in) > bound {
+		t.Errorf("the instructions have %d bytes, more than %d", len(in), bound)
+	}
+	t.Logf("instructions: %d bytes", len(in))
+}
+
+// What the instructions say is what the tools do: the calls they name, in
+// their order, by a session that knows only another session's name.
+func TestFirstMessageByTheInstructions(t *testing.T) {
+	m := newMessaging(t)
+	arch, _ := m.named("arch"), m.named("work")
+	if got, bad := callTool(t, arch, "find", map[string]any{"names": true}); bad || !strings.Contains(got, "You act as local:arch.") || !strings.Contains(got, "local:work") {
+		t.Fatalf("names: %v %q", bad, got)
+	}
+	sent, bad := callTool(t, arch, "send", map[string]any{"to": []string{"work"}, "subject": "s", "text": "x", "idempotency_key": "k"})
+	addr, _, _ := strings.Cut(strings.TrimPrefix(sent, "sent "), " ")
+	if bad || !strings.HasPrefix(addr, "local:c") || !strings.Contains(addr, "#1") {
+		t.Fatalf("send: %v %q", bad, sent)
+	}
+	if got, bad := callTool(t, arch, "find", map[string]any{"message": addr}); bad || !strings.Contains(got, "statuses: local:work accepted") {
+		t.Fatalf("status: %v %q", bad, got)
+	}
+	if got, bad := callTool(t, arch, "find", map[string]any{"status": "unread"}); bad {
+		t.Fatalf("unread: %q", got)
+	}
+	// after is an address, and its refusal shows the form.
+	if got, bad := callTool(t, arch, "find", map[string]any{"from": "arch", "after": "1"}); !bad || !strings.Contains(got, "a message is local:cN#SEQ, such as local:c12#3") {
+		t.Fatalf("a bare number: %v %q", bad, got)
+	}
+}
+
 // The reply rule stands in the server's instructions of every facade whose
 // sets can list send, named or not, worded so it is true without a name;
 // a team member, the tasks-only set and the hub's facade are not told. send's

@@ -25,7 +25,7 @@ func TestNamesStatusCallers(t *testing.T) {
 	codexLine := "Codex waiter (HOME): app server " + observedCodex[0] + ", observed; wakes nothing since " + when + ": the reason\n"
 	const (
 		noID = "this session has no session id from its client, so it cannot be told apart from another session; it does not hold the name b"
-		free = "the name b is not claimed; a session claims it at its start with `aimem names claim`"
+		free = "the name b is not claimed; a session takes it at its start: a person starts or restarts the session in the name's checkout"
 	)
 
 	// Why another session does not hold a name that S1 holds, by client. Of

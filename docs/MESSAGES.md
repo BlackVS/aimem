@@ -11,6 +11,8 @@ OpenCode 2.x and Codex sessions**: through Claude Code's and Codex's hooks
 at a session's start, at a new prompt and at the end of a turn, and
 through aimem's OpenCode plugin at a new prompt, before each model
 request and at the end of a turn (see "Delivery into a session" below).
+To set up two sessions step by step, follow
+[the messages quickstart](QUICKSTART-MESSAGES.md).
 
 ## What a name is
 
@@ -73,7 +75,8 @@ offered to an agent through MCP. Each speaks to the local service, so
   elsewhere; a relative path is taken from the directory the command runs
   in. An existing file is never overwritten.
 - `list` is the directory: every name, its state, its client, its key's
-  generation, whether a session holds it, and its role.
+  generation, whether a session holds it, and its role. A line below it
+  names those that a session could take now and none holds.
 - `show` is one name with its history: registration, every claim, refused
   claim and take-over, every state and key change, each with its time and
   actor. The history never holds a key.
@@ -456,7 +459,7 @@ thread id is the one `codex exec --json` prints. A session that holds no
 claim gets this answer from `send` and `find`:
 
 ```
-error: this session does not act as local:NAME: the name NAME is not claimed; a session claims it at its start with `aimem names claim`
+error: this session does not act as local:NAME: the name NAME is not claimed; a session takes it at its start: a person starts or restarts the session in the name's checkout
 ```
 
 **Codex: the end of a session.** aimem's `SessionEnd` hook runs the
@@ -724,7 +727,7 @@ writes, and which only ever rises:
 | `accepted` | Stored for the recipient at the send |
 | `delivered` | The delivery hook counted it for the recipient's session, without its line or text |
 | `noticed` | The delivery hook put its one line into the recipient's session |
-| `read` | `find` returned its full text to a session that holds the recipient's name, or the delivery hook put its full text into one |
+| `read` | `find` returned its full text to a session that holds the recipient's name, or the delivery hook put its full text into one. It does not say that the session acted on it |
 | `replied` | The recipient answered it with `reply_to` |
 | `undeliverable` | Not delivered, with the reason: no such name, a disabled name, a name not admitted |
 
@@ -837,7 +840,10 @@ aimem states this as its reply rule, in three places:
 `send`'s description and the server's `instructions` also say which
 messages wake: one that asks for a reply or is marked important wakes an
 idle receiver, and any other, a plain reply included, waits for the
-receiver's next turn. `send`'s description also says not to send thanks or acknowledgements
+receiver's next turn. The `instructions` open with how to write a first
+message: which call lists the names, what `send` needs, how to see that
+it arrived, and what to do when the session does not hold its name. They
+stay within 2,000 bytes. `send`'s description also says not to send thanks or acknowledgements
 nobody asked for, and that a receipt a message marked "reply required"
 asks for is that message's reply, and is sent.
 
@@ -1951,11 +1957,15 @@ gives what waits.
 The start gives the messages itself, as in earlier releases, when waking
 is off for the name, after a compaction, in a headless session, when the
 version was refused, when the project has no entry at `SessionStart`, and
-when no waiter runs within 2 seconds. A checkout with a local name and a
+when no waiter runs within 2 seconds. It gives none, with or without a
+waiter, when it takes the name over from the session that the same client
+has left ("The client has gone on to another session", above): they come
+with the next prompt, or with a wake. A checkout with a local name and a
 hub name decides for each by its own setting. One case gives a hub
 message at the start all the same: a fetch that got no answer at an
 earlier point is asked again first, because the hub may have marked its
-messages as given.
+messages as given. When that fetch is the left session's, the start leaves
+the name and the fetch as they are, and the next prompt asks it again.
 
 The command is `command -v aimem >/dev/null 2>&1 && aimem waiter
 --supported >/dev/null 2>&1 && exec aimem waiter; exit 0`. Unlike the
@@ -2214,7 +2224,8 @@ for once more. The message of the lost wake wakes nobody
 again, since the service wakes once for a message, for every client; it
 comes at the next delivery point. When `time.idle` cannot be read as the
 plugin asks, the request says idle. When it could not be read before the
-wake, the request says idle until the woken turn's ask has read it. In
+wake, the request says idle until the woken turn's ask has read it,
+unless the value of an earlier ask in that turn still matches. In
 both cases a second wake is possible.
 
 The plugin does not record the line as the person's request in the
