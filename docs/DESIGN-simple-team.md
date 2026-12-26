@@ -271,13 +271,13 @@ installer runs `aimem wire --members` by itself is question Q6.
 
 **Changing and removing.** `aimem names disable NAME` ends a membership. A
 disabled name's session gets no role at its start, a disabled lead's messages are
-read as anyone's, and a disabled worker leaves its lead's list. The record stays,
-so `enable` brings all of it back. `aimem names unbind` has one effect here: a
-session that starts in that folder has the role of the binding that is then
-effective, or none. A folder inside a checkout falls back to the nearest binding
-above it, up to the checkout's top, as in every names command. Unbinding does not
-end the lead relation, so a message that the lead has sent still counts as the lead's. Changing
-a role in place is not offered.
+read as anyone's, and a disabled worker leaves its lead's start text. The record
+stays, so `enable` brings all of it back. `aimem names unbind` has one effect
+here: a session that starts in that folder has the role of the binding that is
+then effective, or none. A folder inside a checkout falls back to the nearest
+binding above it, up to the checkout's top, as in every names command. Unbinding
+does not end the lead relation, so a message that the lead has sent still counts
+as the lead's. Changing a role in place is not offered.
 
 **A limit.** A name has one member record, so it has a role in one project. An
 architect session that leads workers of several projects from one folder is not
@@ -294,34 +294,41 @@ aimem: you are local:WORKER, the worker of project PROJECT. Your lead is local:A
 <the text of role-worker>
 ```
 
-A session with a role that others report to is told who its workers are, since
-`find` lists every name on the machine and two names can have the same
-description:
+A session with a role that others report to is told who they are, since `find`
+lists every name on the machine and two names can have the same description:
 
 ```text
-aimem: you are local:ARCH, the architect of project PROJECT. Your workers: local:W1, local:W2.
+aimem: you are local:ARCH, the architect of project PROJECT. Reporting to you: local:W1, local:W2.
 <the text of role-architect>
 ```
 
-The list holds the active local names whose member record gives this name as
-their lead, in alphabetical order: up to 8 names, then the number of the others
-and the command that shows them (``and 3 more: run `aimem names list` ``). With none
-it says `No active worker is recorded.` It is built at each start, so a worker
-added later shows at the architect's next one.
+It says "reporting to you" and not "your workers", because a process set can add
+another role that reports to the architect. The list holds the active local names
+whose member record gives this name as their lead, in alphabetical order: up to 8
+names, then the number of the others and the call that shows them (`and 3 more:
+call find with names: true`). With none it says `No active name reports to you.`
+It is built at each start, so a member added later shows at the architect's next
+one.
 
-**`aimem names list` has all of them.** For each name with a member record it
-also shows the project, the role and the lead, from the same records. Its `ROLE`
+**`find` shows all of them.** With `names: true` it lists every other name on the
+machine today, with no limit. For a session whose name is the recorded lead of some of
+them, it marks each of those as reporting to it, from the same member records. The
+mark is aimem's own and stands before the `| ` that begins a name's description,
+so no description can forge it. The client allows `find` without a question (step
+5 of section 4), so the architect finds a name that its start text only counts, or
+that was added since, without asking the person.
+
+**`aimem names list` is the person's view** of the same records: for each name with
+a member record it also shows the project, the role and the lead. Its `ROLE`
 column of today is the name's own description, so the recorded role gets another
-heading. An agent's session may run the command, as it may today. So the
-architect finds a worker that its start text only counts, or that was added since,
-without asking the person.
+heading.
 
 The block has to be first because Claude Code shows only the first 2,000
 characters of a start text over its limit (`sessionHeadLimit`), and it has to stay
 short because the process head and the handoff share the 9,500 that remain
 (`sessionStartLimit`). **The first line is at most 590 bytes:** a name can have 64
 characters, so a list of long names stops before 8 and counts the rest, and the
-count with its command is inside the 590. **A role's text is at most 1,400
+count with its advice is inside the 590. **A role's text is at most 1,400
 bytes.** `aimem process select` refuses a set that exceeds it, and a session start
 that meets one says so rather than cut it.
 
@@ -494,7 +501,7 @@ whether a long Codex session keeps its role.
 | 12 | allow `send` and `find` | Station | the person runs the command, so the choice stays theirs |
 | 13 | start both clients | Person | also Codex's hook trust |
 | 14, 15 | waking on (forgotten first) | Station | |
-| 16 | tell the architect who it is and who the worker is | gone | the first line of the role block names the session itself and, for the architect, up to 8 of its workers; `aimem names list` shows all of them with their lead (section 5) |
+| 16 | tell the architect who it is and who the worker is | gone | the first line of the role block names the session itself and, for the architect, up to 8 of the names that report to it; `find` with `names: true` marks all of them (section 5) |
 | 17 | the architect's rules | gone, but one item | the rule text; the location of its forge token stays with the person |
 | 18 | "check your messages" | gone where a message wakes the session; Person otherwise | section 6 has the cases: the Codex desktop app, `codex exec`, `--no-daemon`, and a session before its first turn, which is every new Codex session. Also a name whose waking the person turned off |
 | 19 | reconnect MCP after a refused `send` | gone | a defect, fixed by task `01a29ddf-22f7`, done |
@@ -600,10 +607,11 @@ same instructions as C, so whichever comes second starts from the other's text.
   lead", with a mutation of each condition that says no. One of the rows is an
   assignment that the worker reads after the lead's folder was unbound. Tests of
   the architect's list: two names of one description, of which one reports to
-  it; none, 8 and 9 workers; names of 64 characters; a disabled worker. The
-  project, role and lead in `aimem names list`, with ten names of one description
-  of which nine report to the architect: the ninth is found through the command,
-  and the tenth is not shown as its worker. A start in a subdirectory after its
+  it; none, 8 and 9 workers; names of 64 characters; a disabled worker. Ten names
+  of one description, of which nine report to the architect: `find` marks the
+  ninth and not the tenth, and marks none for another session or for a description
+  that copies the mark; `aimem names list` shows the project, role and lead of the
+  nine and none for the tenth. A start in a subdirectory after its
   own binding was removed, in a checkout whose top is bound to another member and
   in one whose top is not bound. On real clients: a start, a `/clear`, a resume
   and a compaction, each with the role afterwards.
@@ -644,7 +652,7 @@ and Codex support is already ordered in aicrew (section 8).
 **Q5. Is one architect session for several projects left for later?**
 Recommended: yes. The task's scenario has one project. Such a session leads
 workers in other projects too, so its record would hold a role for each project,
-and its start text would name each project's workers. Until then each project has
+and its start text would name each project's members. Until then each project has
 an architect name and a folder of its own.
 
 **Q6. Does the installer run `aimem wire --members` after an upgrade by itself?**
