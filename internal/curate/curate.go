@@ -829,6 +829,7 @@ func (c *ClaudeExtractor) Complete(prompt string) (string, Usage, error) {
 			}
 			if claudeBlocked(diag) {
 				llmrate.Penalize("claude CLI: " + diag)
+				return "", u, llmrate.Answered(0, "claude -p failed: %w (%s)", err, diag)
 			}
 			return "", u, fmt.Errorf("claude -p failed: %w (%s)", err, diag)
 		}
@@ -890,7 +891,7 @@ func parseClaudeResult(out []byte) (string, Usage, error) {
 		CostUSD:      wrapper.CostUSD,
 	}
 	if wrapper.IsError {
-		return "", u, fmt.Errorf("completion turn errored: %s", clip(wrapper.Result, 200))
+		return "", u, llmrate.Answered(0, "completion turn errored: %s", clip(wrapper.Result, 200))
 	}
 	return wrapper.Result, u, nil
 }
@@ -993,8 +994,11 @@ func (o *OpenAIExtractor) Complete(prompt string) (string, Usage, error) {
 				llmrate.SleepRetry(d)
 				continue
 			}
-			return "", u, fmt.Errorf("completions blocked upstream after %d attempts (HTTP %d): %s",
+			return "", u, llmrate.Answered(status, "completions blocked upstream after %d attempts (HTTP %d): %s",
 				attempt+1, status, llmrate.Clip(string(raw), 200))
+		}
+		if jsonErr != nil && status/100 != 2 {
+			return "", u, llmrate.Answered(status, "bad completions response (HTTP %d): %s", status, llmrate.Clip(string(raw), 200))
 		}
 		if jsonErr != nil {
 			return "", u, fmt.Errorf("bad completions response (HTTP %d): %s", status, llmrate.Clip(string(raw), 200))
@@ -1003,7 +1007,7 @@ func (o *OpenAIExtractor) Complete(prompt string) (string, Usage, error) {
 		break
 	}
 	if out.Error != nil {
-		return "", u, fmt.Errorf("completions error (HTTP %d): %s", status, clip(out.Error.Message, 200))
+		return "", u, llmrate.Answered(status, "completions error (HTTP %d): %s", status, clip(out.Error.Message, 200))
 	}
 	if len(out.Choices) == 0 {
 		return "", u, fmt.Errorf("completions returned no choices (HTTP %d)", status)

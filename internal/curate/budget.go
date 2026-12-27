@@ -134,6 +134,41 @@ func ProjectRun(maxEvents, maxFacts int) Projection {
 	return p
 }
 
+// usageSum adds up the runs that count against a budget.
+type usageSum struct {
+	in, out   int64
+	usd       float64
+	pin, pout float64
+	self      string
+}
+
+func newUsageSum() *usageSum {
+	u := &usageSum{}
+	// Per-run so unpriced runs (cost 0, tokens > 0) can be charged at the
+	// configured prices — usage must never undercount against a USD cap.
+	u.pin, _ = strconv.ParseFloat(os.Getenv("AIMEM_PRICE_IN"), 64)
+	u.pout, _ = strconv.ParseFloat(os.Getenv("AIMEM_PRICE_OUT"), 64)
+	// Budgets are machine-local, so usage must be too: run history synced
+	// or imported from other hosts (e.g. a project migrated between hubs
+	// carrying its cost records) is provenance, not this machine's spend.
+	u.self, _ = os.Hostname()
+	return u
+}
+
+// add counts r when it is this machine's and not older than since.
+func (u *usageSum) add(r *store.CurateRun, since string) {
+	if r.TS < since || r.Host != "" && u.self != "" && r.Host != u.self {
+		return
+	}
+	u.in += r.InputTokens
+	u.out += r.OutputTokens
+	if r.CostUSD > 0 {
+		u.usd += r.CostUSD
+	} else {
+		u.usd += float64(r.InputTokens)/1e6*u.pin + float64(r.OutputTokens)/1e6*u.pout
+	}
+}
+
 // WindowUsage sums recorded usage for one window. Global budgets count
 // every project in the registry; project budgets count only their own.
 func WindowUsage(reg *store.Registry, projectDB *store.DB, global bool,
@@ -154,37 +189,28 @@ func WindowUsage(reg *store.Registry, projectDB *store.DB, global bool,
 			dbs = append(dbs, db)
 		}
 	}
-	// Per-run so unpriced runs (cost 0, tokens > 0) can be charged at the
-	// configured prices — usage must never undercount against a USD cap.
-	pin, _ := strconv.ParseFloat(os.Getenv("AIMEM_PRICE_IN"), 64)
-	pout, _ := strconv.ParseFloat(os.Getenv("AIMEM_PRICE_OUT"), 64)
-	// Budgets are machine-local, so usage must be too: run history synced
-	// or imported from other hosts (e.g. a project migrated between hubs
-	// carrying its cost records) is provenance, not this machine's spend.
-	self, _ := os.Hostname()
+	u := newUsageSum()
 	for _, db := range dbs {
 		runs, err := db.CurateRuns()
 		if err != nil {
 			return 0, 0, 0, err
 		}
-		for _, r := range runs {
-			if r.TS < since {
-				continue
-			}
-			if r.Host != "" && self != "" && r.Host != self {
-				continue
-			}
-			inTok += r.InputTokens
-			outTok += r.OutputTokens
-			if r.CostUSD > 0 {
-				usd += r.CostUSD
-			} else {
-				usd += float64(r.InputTokens)/1e6*pin + float64(r.OutputTokens)/1e6*pout
-			}
+		for i := range runs {
+			u.add(&runs[i], since)
 		}
 	}
-	return inTok, outTok, usd, nil
+	return u.in, u.out, u.usd, nil
 }
+
+// BudgetError is a run the budget refused before it spent anything.
+type BudgetError struct {
+	Window   string // daily, weekly or monthly
+	Global   bool   // the hub's own budget, not a project's override
+	Unpriced bool   // the cap is in USD and no price is set
+	text     string
+}
+
+func (e *BudgetError) Error() string { return e.text }
 
 // CheckBudget reports whether the projected run fits every capped window.
 // A USD cap with unknown prices refuses the run outright — silence must
@@ -193,6 +219,9 @@ func CheckBudget(reg *store.Registry, projectDB *store.DB, b *Budget,
 	global bool, proj Projection, now time.Time) error {
 	if b.Empty() {
 		return nil
+	}
+	stop := func(window string, unpriced bool, format string, args ...any) error {
+		return &BudgetError{Window: window, Global: global, Unpriced: unpriced, text: fmt.Sprintf(format, args...)}
 	}
 	for _, wc := range []struct {
 		name string
@@ -206,23 +235,23 @@ func CheckBudget(reg *store.Registry, projectDB *store.DB, b *Budget,
 			return err
 		}
 		if wc.cap.Tokens > 0 && inTok+outTok+proj.Tokens() > wc.cap.Tokens {
-			return fmt.Errorf("budget exhausted: %s cap %d tokens, used %d, next run may need %d (aimem budget to inspect, --force to bypass)",
+			return stop(wc.name, false, "budget exhausted: %s cap %d tokens, used %d, next run may need %d (aimem budget to inspect, --force to bypass)",
 				wc.name, wc.cap.Tokens, inTok+outTok, proj.Tokens())
 		}
 		if wc.cap.TokensIn > 0 && inTok+proj.In > wc.cap.TokensIn {
-			return fmt.Errorf("budget exhausted: %s input cap %d tokens, used %d in, next run may need %d (aimem budget to inspect, --force to bypass)",
+			return stop(wc.name, false, "budget exhausted: %s input cap %d tokens, used %d in, next run may need %d (aimem budget to inspect, --force to bypass)",
 				wc.name, wc.cap.TokensIn, inTok, proj.In)
 		}
 		if wc.cap.TokensOut > 0 && outTok+proj.Out > wc.cap.TokensOut {
-			return fmt.Errorf("budget exhausted: %s output cap %d tokens, used %d out, next run may need %d (aimem budget to inspect, --force to bypass)",
+			return stop(wc.name, false, "budget exhausted: %s output cap %d tokens, used %d out, next run may need %d (aimem budget to inspect, --force to bypass)",
 				wc.name, wc.cap.TokensOut, outTok, proj.Out)
 		}
 		if wc.cap.USD > 0 {
 			if !proj.Priced {
-				return fmt.Errorf("budget: %s cap is in USD but AIMEM_PRICE_IN/AIMEM_PRICE_OUT are unset — refusing to spend unpriced (set prices per 1M tokens, or use a token cap)", wc.name)
+				return stop(wc.name, true, "budget: %s cap is in USD but AIMEM_PRICE_IN/AIMEM_PRICE_OUT are unset — refusing to spend unpriced (set prices per 1M tokens, or use a token cap)", wc.name)
 			}
 			if usd+proj.USD > wc.cap.USD {
-				return fmt.Errorf("budget exhausted: %s cap $%.2f, used $%.4f, next run may cost $%.4f (aimem budget to inspect, --force to bypass)",
+				return stop(wc.name, false, "budget exhausted: %s cap $%.2f, used $%.4f, next run may cost $%.4f (aimem budget to inspect, --force to bypass)",
 					wc.name, wc.cap.USD, usd, proj.USD)
 			}
 		}

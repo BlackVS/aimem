@@ -21,6 +21,7 @@ type Refusal struct {
 	Status  int    // the HTTP status; 0 for the claude CLI
 	Kind    string // the provider's error type or code, or what was recognised
 	Message string // the provider's message, clipped
+	Call    string // the kind of call, once Refuse has recorded it
 }
 
 func (r *Refusal) Error() string {
@@ -34,6 +35,22 @@ func (r *Refusal) Error() string {
 // Line is what a command prints when it stops at the refusal.
 func (r *Refusal) Line() string {
 	return "aimem: " + strings.TrimRight(r.Error(), ". ") + ". Waiting will not cure this: the administrator must restore the provider account's credit or key."
+}
+
+// AnswerError is an error or a block the provider answered with, one that is
+// no Refusal. Err has the text; Status is the HTTP status, 0 for the claude
+// CLI.
+type AnswerError struct {
+	Status int
+	Err    error
+}
+
+func (e *AnswerError) Error() string { return e.Err.Error() }
+func (e *AnswerError) Unwrap() error { return e.Err }
+
+// Answered is an AnswerError with the given text.
+func Answered(status int, format string, args ...any) error {
+	return &AnswerError{Status: status, Err: fmt.Errorf(format, args...)}
 }
 
 // AsRefusal finds a Refusal in err's chain.
@@ -121,17 +138,17 @@ const (
 	CallClaudeCLI   = "claude_cli"
 )
 
-// keyRefused reports a refusal of the key itself. A provider's message
+// KeyRefused reports a refusal of the key itself. A provider's message
 // for it can quote part of the key, so the record keeps only the status
 // and the kind; the journal line keeps the provider's text.
-func (r *Refusal) keyRefused() bool {
+func (r *Refusal) KeyRefused() bool {
 	return r.Kind == "key refused" || r.Kind == "invalid api key"
 }
 
 // summary is what the record for health says: the status, the kind and,
 // unless the key was refused, the provider's clipped message.
 func (r *Refusal) summary() string {
-	if !r.keyRefused() {
+	if !r.KeyRefused() {
 		return r.Error()
 	}
 	where := "claude CLI"
@@ -145,6 +162,7 @@ func (r *Refusal) summary() string {
 // and summary, nothing of the request. The call spacing is left as it
 // is. The next call of the same kind that succeeds clears it.
 func Refuse(call string, r *Refusal) {
+	r.Call = call
 	mu.Lock()
 	defer mu.Unlock()
 	loadLocked()

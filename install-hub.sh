@@ -578,6 +578,9 @@ cat > "$HOME_DIR/.local/sbin/curate-all.sh" <<'EOS'
 set -uo pipefail
 export PATH="$HOME/.local/bin:$PATH"
 BACKEND=${AIMEM_CURATE_BACKEND:-openai}
+# How often this script runs, in seconds. The runs record it, and the Health
+# view calls a run overdue by it.
+export AIMEM_CURATE_INTERVAL=${AIMEM_CURATE_INTERVAL:-3600}
 # A step that exits 6 met a provider that refuses the account (no
 # credit, or a refused key): the command stopped at its first refusal.
 # The later steps still run, since another kind of call (embeddings, say)

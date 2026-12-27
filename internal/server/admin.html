@@ -440,8 +440,7 @@ async function boot(){
   try{
     const h = await api("/v1/health");
     $("gate").classList.add("hide");
-    // Unlabelled, a bare dot reads as noise; say what is ok.
-    $("healthDot").textContent = "● hub "+h.status; $("healthDot").className = h.status==="ok"?"ok":"bad";
+    healthMark(h);
     // Two hubs otherwise render identical chrome; name the console
     // after the hub (friendly name, else its hostname) in the header
     // AND the tab title, which is what you actually read when
@@ -1529,8 +1528,104 @@ async function loadUsage(){
 }
 
 /* ---------- Health ---------- */
+// healthMark sets the header's mark. Unlabelled, a bare dot reads as noise,
+// so it says what is ok. The hub can answer while its curation is dead, and
+// then the mark says that too.
+function healthMark(h){
+  const c=h.curation||{}, m=c.mark||"ok", bad=e=>e&&(e.state==="failed"||e.state==="partly"||e.state==="unreadable"||e.overdue);
+  const what=!bad(c.runs)&&bad(c.embeddings)?"embeddings":"curation";
+  $("healthDot").textContent = "● hub "+h.status+(m==="ok"?"":" · "+what+(m==="partly"?" partly failing":" failing"));
+  $("healthDot").className = h.status!=="ok"||m==="failed"?"bad":m==="partly"?"warn":"ok";
+}
+
+// The classes a failure is recorded under. A class this page does not know
+// reads as another error.
+const FAILURES={
+  not_configured:"no provider is configured for the model",
+  key_refused:"the provider refused the key",
+  no_credit:"the provider account has no credit or quota left",
+  unreachable:"the provider is unreachable",
+  provider_error:"the provider answers with an error",
+  budget:"the hub's own budget is spent",
+  budget_unpriced:"the budget's cap is in USD and no price is set",
+  project_budget:"a project's own cap stopped it",
+};
+const CALLS={completions:"completions",embeddings:"embeddings",claude_cli:"claude CLI"};
+const WINDOWS={daily:"daily",weekly:"weekly",monthly:"monthly"};
+const count=n=>Number(n||0).toLocaleString("en-US");
+
+// runRow is one command's last run. budget is the hub's budget as it is
+// now, for a run the budget stopped.
+function runRow(label, e, budget){
+  e=e||{state:"no_run"};
+  const line=(cls,text,more)=>`<div class="row"><span class="dim" style="width:90px">${esc(label)}</span><b class="${cls}">${esc(text)}</b></div>`
+    +more.filter(Boolean).map(t=>`<div class="row"><span style="width:90px"></span><span class="dim">${esc(t)}</span></div>`).join("");
+  const when=e.ended_at?"last run ended "+ago(e.ended_at)+(e.clock_ahead?" (its time is ahead of the hub's clock)":""):"";
+  const good=e.last_success?"last success "+ago(e.last_success):"no success recorded";
+  const late=e.overdue?"no run has ended for more than three intervals; one may still be running, or it is stopped before its end":"";
+  if(e.state==="unreadable") return line("warn","the record of the runs cannot be read",
+    [e.newer_version?"a newer version of aimem wrote it":"the next run writes it anew"]);
+  if(e.state==="no_run") return line("dim","no run recorded yet",[]);
+  if(e.state==="off") return line("dim","not configured",[when]);
+  if(e.state==="ok"||e.state==="idle"){
+    const text=e.state==="ok"?"ok":"ok, there was nothing to do";
+    return e.overdue?line("bad","failing: "+late,[when+", with: "+text, good]):line("ok",text,[when, good]);
+  }
+  let why=(Object.hasOwn(FAILURES,e.class)?FAILURES[e.class]:"another error; the service's journal has it")
+    +(e.http_status?" (HTTP "+Number(e.http_status)+")":"")+(Object.hasOwn(CALLS,e.call)?", "+CALLS[e.call]:"");
+  if(Object.hasOwn(WINDOWS,e.window)) why+=" ("+WINDOWS[e.window]+")";
+  const partly=e.state==="partly"&&!e.overdue;
+  const more=[late, e.no_call_since?"no run has called the provider since":"",
+    e.failing_since?"the failure began "+ago(e.failing_since):"", when, good,
+    e.failed?"projects tried: "+count(e.projects)+", failed: "+count(e.failed):"",
+    e.waiting?"events waiting unread: "+count(e.waiting):""];
+  if(e.class==="budget"&&budget&&(budget.state==="ok"||budget.state==="no_cap")){
+    const w=(budget.windows||[]).find(w=>w.window===e.window);
+    if(w&&w.spent) more.push("the budget starts again at "+String(w.next_at).replace("T"," ").replace(":00Z"," UTC"));
+    else if(!(budget.windows||[]).some(w=>w.spent)) more.push("the budget has room again; the next run can read");
+  }
+  return line(partly?"warn":"bad",(partly?"partly failing: ":"failing: ")+why,more);
+}
+
+// budgetRows is the hub's budget. The monthly cap is always named.
+function budgetRows(b){
+  const row=(cls,text,first="budget")=>`<div class="row"><span class="dim" style="width:90px">${esc(first)}</span><span class="${cls}">${esc(text)}</span></div>`;
+  if(!b) return "";
+  if(b.state==="no_cap") return row("dim","no monthly cap");
+  if(b.state==="unreadable") return row("bad","the budget setting cannot be read, and no run can start with it");
+  if(b.state!=="ok") return row("dim","not computed: the stores did not answer in time");
+  const num=l=>l.unit==="usd"?"$"+Number(l.used).toFixed(2)+" of $"+Number(l.cap).toFixed(2)
+    :count(l.used)+" of "+count(l.cap)+({tokens_in:" input",tokens_out:" output"}[l.unit]||"")+" tokens";
+  const ws=b.windows||[];
+  let out=ws.some(w=>w.window==="monthly")?"":row("dim","no monthly cap");
+  for(const w of ws){
+    let text=(WINDOWS[w.window]||"other")+" cap: "+(w.limits||[]).map(num).join(", ")+" used ("+Number(w.percent)+"%)";
+    if(w.unpriced) text+="; the cap is in USD and no price is set, so no run can start";
+    else if(w.spent) text+="; the next run does not fit";
+    else if(w.near) text+="; the use is near the cap";
+    out+=row(w.spent?"bad":w.near?"warn":"",text);
+    if(w.command) out+=row("dim","to change the cap, run on the hub host as the service's user: "+w.command,"");
+  }
+  if(b.stores_unread) out+=row("warn","stores that could not be read: "+count(b.stores_unread)+"; their use is missing here","");
+  return out;
+}
+
+// The page may stay open for days, so while it is visible it reads health
+// again: the header's mark, and the Health tab when that is shown.
+const HEALTH_EVERY=5*60*1000;
+async function refreshHealth(){
+  if(document.visibilityState!=="visible"||!TOK||!$("gate").classList.contains("hide")) return;
+  if(!$("t-health").hidden) return loadHealth();
+  try{ healthMark(await api("/v1/health")); }catch(e){ healthLost(e); }
+}
+function healthLost(e){ $("healthDot").textContent=e&&e.auth?"● token rejected":"● hub does not answer"; $("healthDot").className="bad"; }
+setInterval(refreshHealth, HEALTH_EVERY);
+document.addEventListener("visibilitychange", refreshHealth);
+
 async function loadHealth(){
-  let h; try{h=await api("/v1/health");}catch(e){$("healthBody").textContent=String(e);return;}
+  let h; try{h=await api("/v1/health");}catch(e){$("healthBody").textContent=String(e);healthLost(e);return;}
+  healthMark(h);
+  const c=h.curation||{};
   const r=h.resources||{};
   const bar=(label,pct,extra)=>{const cls=pct>=90?"bad":pct>=75?"warn":"";
     return `<div class="row"><span class="dim" style="width:60px">${label}</span>
@@ -1544,7 +1639,7 @@ async function loadHealth(){
       ${bar("mem", r.mem_used_pct, `<span class="dim">${r.mem_available_mb}MB free of ${r.mem_total_mb}MB</span>`)}
       ${bar("disk", r.disk_used_pct, `<span class="dim">${r.disk_free_mb}MB free</span>`)}
       <div class="row dim">service rss ${r.proc_rss_mb??"?"}MB</div>
-    </div>`;
+    </div>`+(h.curation?`<div class="card">${runRow("curation",c.runs,c.budget)}${runRow("embeddings",c.embeddings,c.budget)}${budgetRows(c.budget)}</div>`:"");
 }
 
 if(TOK && !FORWARDING) boot(); else $("gate").classList.remove("hide");

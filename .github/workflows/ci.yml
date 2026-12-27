@@ -97,6 +97,7 @@ jobs:
         run: |
           node scripts/test-epic-details.mjs
           node scripts/test-features-view.mjs
+          node scripts/test-health-view.mjs
       # The OpenCode plugin's message delivery, through its own setup with a
       # fake OpenCode context and a fake aimem built here; the runner's Node
       # strips the plugin's types (Node 22.13 or later, else it fails).

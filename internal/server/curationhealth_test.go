@@ -1,0 +1,160 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"aimem/internal/curate"
+	"aimem/internal/curation"
+	"aimem/internal/store"
+)
+
+func healthServer(t *testing.T) *Server {
+	t.Helper()
+	reg, err := store.NewRegistry(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(reg.Close)
+	return New(reg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+type healthAnswer struct {
+	Status   string `json:"status"`
+	Curation struct {
+		Mark       string             `json:"mark"`
+		Runs       curation.EntryView `json:"runs"`
+		Embeddings curation.EntryView `json:"embeddings"`
+		Budget     curate.Use         `json:"budget"`
+	} `json:"curation"`
+}
+
+func askHealth(t *testing.T, s *Server) (healthAnswer, string) {
+	t.Helper()
+	w := req(t, s.Handler(), "GET", "/v1/health", "")
+	var a healthAnswer
+	if err := json.Unmarshal(w.Body.Bytes(), &a); err != nil || w.Code != 200 {
+		t.Fatalf("%d %v %s", w.Code, err, w.Body)
+	}
+	return a, w.Body.String()
+}
+
+// The health answer carries the last runs and the budget; its status stays
+// "ok", which says that the service answers. Nothing of llmrate.json is in
+// the new part.
+func TestHealthCarriesCuration(t *testing.T) {
+	s := healthServer(t)
+	a, _ := askHealth(t, s)
+	if a.Status != "ok" || a.Curation.Mark != "ok" || a.Curation.Runs.State != "no_run" || a.Curation.Budget.State != "no_cap" {
+		t.Fatalf("a hub without a record: %+v", a)
+	}
+	if err := curation.WriteCurate(s.reg.Root(), curation.Result{Outcome: curation.Failed, Class: curation.KeyRefused, Status: 401}, true, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	a, _ = askHealth(t, s)
+	if a.Status != "ok" || a.Curation.Mark != "failed" || a.Curation.Runs.Class != "key_refused" || a.Curation.Embeddings.State != "off" {
+		t.Fatalf("a refused key: %+v", a)
+	}
+}
+
+// A budget that is slow, or never comes, holds the answer for one wait and
+// fails nothing. It is computed once at a time and used for a minute.
+func TestHealthDoesNotWaitForTheBudget(t *testing.T) {
+	s := healthServer(t)
+	now := time.Now()
+	waited, started := 0, make(chan struct{}, 10)
+	result := make(chan curate.Use)
+	s.budget.now = func() time.Time { return now }
+	over := make(chan time.Time)
+	close(over)
+	s.budget.wait = func() <-chan time.Time { waited++; return over }
+	s.budget.compute = func(context.Context) curate.Use { started <- struct{}{}; return <-result }
+	// finish lets the computation under way end with u.
+	finish := func(u curate.Use) {
+		t.Helper()
+		s.budget.mu.Lock()
+		running := s.budget.running
+		s.budget.mu.Unlock()
+		if running == nil {
+			t.Fatal("no computation is under way")
+		}
+		result <- u
+		<-running
+	}
+	for range 3 {
+		if a, _ := askHealth(t, s); a.Curation.Budget.State != "not_computed" || a.Status != "ok" {
+			t.Fatalf("got %+v", a)
+		}
+	}
+	<-started
+	if waited != 3 || len(started) != 0 {
+		t.Fatalf("%d waits, %d more computations", waited, len(started))
+	}
+	finish(curate.Use{State: "ok", ComputedAt: "first"})
+	if a, _ := askHealth(t, s); a.Curation.Budget.ComputedAt != "first" || waited != 3 {
+		t.Fatalf("got %+v after %d waits", a, waited)
+	}
+	now = now.Add(budgetFresh - time.Second)
+	askHealth(t, s)
+	if len(started) != 0 {
+		t.Fatal("computed again within the minute")
+	}
+	// Past the minute a slow one gives the result before it, with its time.
+	now = now.Add(time.Second)
+	if a, _ := askHealth(t, s); a.Curation.Budget.ComputedAt != "first" || waited != 4 {
+		t.Fatalf("got %+v after %d waits", a, waited)
+	}
+	<-started
+	// One that fails keeps it too, and is not tried again at once.
+	finish(curate.Use{State: "not_computed"})
+	if a, _ := askHealth(t, s); a.Curation.Budget.ComputedAt != "first" || waited != 4 || len(started) != 0 {
+		t.Fatalf("got %+v after %d waits", a, waited)
+	}
+}
+
+// The bounds an installer's wait rests on: scripts give the answer 2 s.
+func TestBudgetBounds(t *testing.T) {
+	if budgetWait > time.Second || budgetFresh > 5*time.Minute {
+		t.Fatalf("wait %s, fresh %s", budgetWait, budgetFresh)
+	}
+	page := string(adminHTML)
+	if !strings.Contains(page, "const HEALTH_EVERY=5*60*1000;") {
+		t.Fatal("the page's refresh interval is not five minutes")
+	}
+}
+
+// A store that another request works in, or that a writer has locked, does
+// not hold the budget back: the numbers come over connections of their own.
+func TestHealthWhileAStoreIsLocked(t *testing.T) {
+	s := healthServer(t)
+	udb, err := s.reg.Open(store.UserScopeProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := curate.SaveBudget(udb, &curate.Budget{Monthly: &curate.Cap{Tokens: 1000}}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := s.reg.Open("busy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AddCurateRun(&store.CurateRun{TS: time.Now().UTC().Format(time.RFC3339), InputTokens: 800}); err != nil {
+		t.Fatal(err)
+	}
+	// The write transaction holds both the lock and the store's one connection.
+	err = db.MetaTx(func(_ func(string) (string, error), _ func(string, string) error) error {
+		u := s.budget.compute(t.Context())
+		if u.State != "ok" || u.StoresUnread != 0 || !u.Windows[0].Near || u.Windows[0].Limits[0].Used != 800 {
+			t.Errorf("got %+v", u)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
