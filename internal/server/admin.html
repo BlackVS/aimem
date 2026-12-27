@@ -1604,6 +1604,7 @@ function budgetRows(b){
     else if(w.spent) text+="; the next run does not fit";
     else if(w.near) text+="; the use is near the cap";
     out+=row(w.spent?"bad":w.near?"warn":"",text);
+    if(w.unpriced) out+=row("dim","set AIMEM_PRICE_IN and AIMEM_PRICE_OUT in the env file on the hub host and restart the service, or set a cap in tokens","");
     if(w.command) out+=row("dim","to change the cap, run on the hub host as the service's user: "+w.command,"");
   }
   const age=Date.now()-Date.parse(b.computed_at);

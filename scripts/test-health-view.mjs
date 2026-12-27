@@ -160,6 +160,11 @@ t = await show(health('failed', stopped, {budget: {state: 'no_cap'}}));
 has(t, 'the budget has room again');
 t = await show(health('failed', stopped, {budget: {state: 'not_computed'}}));
 has(t, 'not computed: the stores did not answer in time'); hasNot(t, 'has room again');
+t = await show(health('failed', {...stopped, class: 'budget_unpriced'}, {budget: {state: 'ok', windows: [{window: 'monthly', percent: 90, near: true, spent: true,
+  unpriced: true, limits: [{unit: 'usd', used: 9, cap: 10}]}]}}));
+has(t, "failing: the budget's cap is in USD and no price is set (monthly)", '$9.00 of $10.00 used (90%); the cap is in USD and no price is set, so no run can start',
+  'set AIMEM_PRICE_IN and AIMEM_PRICE_OUT in the env file on the hub host and restart the service, or set a cap in tokens');
+hasNot(t, 'aimem budget', 'near the cap', 'does not fit');
 t = await show(health('ok', good, {budget: {state: 'unreadable'}}));
 has(t, 'the budget setting cannot be read');
 t = await show(health('ok', good, {budget: {state: 'ok', stores_unread: 2, windows: [{window: 'daily', percent: 90, limits: [{unit: 'usd', used: 1.8, cap: 2}]}]}}));

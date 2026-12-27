@@ -53,7 +53,8 @@ type WindowUse struct {
 	Unpriced bool   `json:"unpriced,omitempty"`
 	NextAt   string `json:"next_at"` // when the window starts again
 	// Command changes the cap, for a person on the hub host. It is given
-	// for the monthly window when it is near or spent.
+	// for the monthly window when it is near or spent, and not when it is
+	// unpriced: another cap in USD is refused as well.
 	Command string `json:"command,omitempty"`
 }
 
@@ -151,7 +152,7 @@ func windowUse(name string, c Cap, u *usageSum, proj Projection, now time.Time) 
 	}
 	if name == "monthly" {
 		w.Near = w.Percent >= NearPercent
-		if w.Near || w.Spent {
+		if (w.Near || w.Spent) && !w.Unpriced {
 			w.Command = "aimem budget --monthly " + capForm(c)
 		}
 	}

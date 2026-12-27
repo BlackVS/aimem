@@ -121,10 +121,20 @@ func TestUSDCap(t *testing.T) {
 			t.Fatalf("%v of %v: %+v", c.used, c.cap, w)
 		}
 	}
-	os.Unsetenv("AIMEM_PRICE_IN")
-	w := GlobalUse(context.Background(), useStore(t, &Budget{Monthly: &Cap{USD: 10}}, cost(1)), useNow).Windows[0]
-	if !w.Unpriced || !w.Spent {
-		t.Fatalf("without prices: %+v", w)
+}
+
+// Without prices a cap in USD refuses every run, whatever its number: no
+// command that sets another one is given, below 80 % and above it.
+func TestUnpricedCapGivesNoCommand(t *testing.T) {
+	for _, prices := range [][2]string{{"", ""}, {"1", ""}, {"", "1"}} {
+		t.Setenv("AIMEM_PRICE_IN", prices[0])
+		t.Setenv("AIMEM_PRICE_OUT", prices[1])
+		for _, used := range []float64{1, 9} {
+			reg := useStore(t, &Budget{Monthly: &Cap{USD: 10}}, map[string][]store.CurateRun{"p": {{TS: "2026-12-02T00:00:00Z", CostUSD: used}}})
+			if w := GlobalUse(context.Background(), reg, useNow).Windows[0]; !w.Unpriced || !w.Spent || w.Command != "" {
+				t.Errorf("prices %q, %v used: %+v", prices, used, w)
+			}
+		}
 	}
 }
 

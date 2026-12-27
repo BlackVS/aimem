@@ -729,6 +729,10 @@ whenever the next run no longer fits under it, the tab also gives the
 command that changes the cap, to be run on the hub host as the service's
 user. `--monthly` replaces the whole monthly cap, so the command names each
 number the cap has now, for example `aimem budget --monthly in:N,out:N`.
+Under a cap in USD without prices no run can start, and another cap in USD
+does not help: set both prices in the env file, or a cap in tokens. The
+service reads the prices when it starts, so restart it after you set them;
+until then the tab goes on to say that no price is set.
 The next run must fit whole (see above), so curation stops before 100%, and
 under a small cap even before 80%. The hub computes the numbers at most once
 a minute. When the stores do not answer in time, the tab shows the numbers
