@@ -51,8 +51,9 @@ const (
 )
 
 // Applies reports whether this binary asks and tells at all: a release
-// (not a source build) that `aimem upgrade` can upgrade, with the switch
-// on. self is the running binary.
+// that `aimem upgrade` can upgrade, with the switch on. A source build
+// counts as a release only when its version is exactly a release tag. self
+// is the running binary.
 func Applies(version, self string) bool {
 	if v := os.Getenv(Switch); v != "" && v != "1" {
 		return false

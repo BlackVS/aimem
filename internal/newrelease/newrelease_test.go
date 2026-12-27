@@ -704,20 +704,44 @@ func TestEndDuringARequest(t *testing.T) {
 	}
 }
 
-// Where the lookup and the notice do not apply.
-func TestApplies(t *testing.T) {
-	home := t.TempDir()
+// installedClient makes a client's installation in an empty home and
+// returns the home and the installed binary.
+func installedClient(t *testing.T) (home, self string) {
+	t.Helper()
+	home = t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("LOCALAPPDATA", home)
 	t.Setenv("AIMEM_BIN_DIR", filepath.Join(home, "bin"))
 	t.Setenv("AIMEM_HTTP_LISTEN", "")
 	t.Setenv(Switch, "")
-	self := upgrade.InstalledPath(runtime.GOOS)
+	self = upgrade.InstalledPath(runtime.GOOS)
 	if err := os.MkdirAll(filepath.Dir(self), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	write(t, self, "installed")
+	return home, self
+}
+
+// A source build whose version is exactly a release tag is treated as that
+// release. Any suffix after the tag makes it a source build that neither
+// asks nor tells.
+func TestSourceBuildAtAReleaseTag(t *testing.T) {
+	_, self := installedClient(t)
+	const tag = "v0.33.0"
+	if !Applies(tag, self) {
+		t.Errorf("a build at the tag %s does not apply", tag)
+	}
+	for _, suffix := range []string{"-3-g0a1b2c3", "-dirty", "-3-g0a1b2c3-dirty", "-rc1", "+local", ".1", " ", "\n"} {
+		if Applies(tag+suffix, self) {
+			t.Errorf("a build with the version %q applies", tag+suffix)
+		}
+	}
+}
+
+// Where the lookup and the notice do not apply.
+func TestApplies(t *testing.T) {
+	home, self := installedClient(t)
 	other := filepath.Join(home, "other")
 	write(t, other, "a build")
 	check := func(name, version, self string, want bool) {
@@ -727,7 +751,7 @@ func TestApplies(t *testing.T) {
 		}
 	}
 	check("the installed client", "v0.33.0", self, true)
-	for _, v := range []string{"dev", "v0.33.0-3-g0a1b2c3", "v0.33.0-dirty", "v0.33.0-3-g0a1b2c3-dirty", "0a1b2c3"} {
+	for _, v := range []string{"dev", "0a1b2c3"} {
 		check("a source build "+v, v, self, false)
 	}
 	check("another binary", "v0.33.0", other, false)
