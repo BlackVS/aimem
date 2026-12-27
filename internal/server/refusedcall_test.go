@@ -405,3 +405,17 @@ func TestRefusedCallOnceOverTwoDeliveries(t *testing.T) {
 		}
 	}
 }
+
+// A hook that is gone does not use up the line, which is said once.
+func TestRefusedCallNotToldToAHookThatIsGone(t *testing.T) {
+	s, _ := wakeWorld(t)
+	callAs(t, s, "send", "older", 403)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r := httptest.NewRequest("POST", "/v1/messages/deliver", strings.NewReader(`{"name":"b","session":"s-b","point":"prompt"}`)).WithContext(ctx)
+	r.Header.Set("Content-Type", "application/json")
+	s.LocalHandler().ServeHTTP(httptest.NewRecorder(), r)
+	if d := told(t, s, "s-b", "prompt"); !strings.Contains(d.Text, refusedLine("send")) {
+		t.Fatalf("%q", d.Text)
+	}
+}

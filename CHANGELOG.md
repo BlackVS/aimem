@@ -13,6 +13,17 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Data integrity
+
+- **A message is no longer marked read for a hook that was killed.** When
+  the client ended a delivery hook while the local service handled its
+  request, for example a prompt cancelled with Esc, the service finished
+  the delivery: the message counted as read, and no session ever showed it.
+  Now nothing is settled for such a hook, and the next delivery point
+  that can show the message gives it, for local and for hub names. A hook
+  killed after the service has answered can still lose the text; `find`
+  reads it (docs/MESSAGES.md, "Delivery into a session").
+
 ## [0.34.0] — 2026-12-27
 
 aimem says when a newer release is out. A critical message reaches a Claude

@@ -44,6 +44,7 @@ const fetchPath = "/v1/hub/messages/deliver"
 // the one budget of the hook's output (msgstore.DeliveryLimit), counted in
 // the measure of the hub name's client.
 type pointRun struct {
+	asker  context.Context // of the hook's request
 	ask    msgstore.HubPointAsk
 	quiet  bool // the end of a turn: no line is given or marked said
 	size   func(string) int
@@ -57,9 +58,9 @@ type pointRun struct {
 // does not show one: the end of a turn, and a prompt labelled context (the
 // OpenCode plugin's ask before a model request, which puts in only a
 // delivery).
-func newRun(t *target, ask msgstore.HubPointAsk) *pointRun {
+func newRun(t *target, asker context.Context, ask msgstore.HubPointAsk) *pointRun {
 	quiet := ask.Point == PointStop || ask.Point == PointPrompt && ask.Turn == msgstore.TurnContext
-	r := &pointRun{ask: ask, quiet: quiet, size: utf8.RuneCountInString, used: ask.BeforeRunes}
+	r := &pointRun{asker: asker, ask: ask, quiet: quiet, size: utf8.RuneCountInString, used: ask.BeforeRunes}
 	if t.b.Client == "codex" {
 		r.size, r.used = func(s string) int { return len(s) }, ask.BeforeBytes
 	}
@@ -109,10 +110,23 @@ func (r *pointRun) line(l string) {
 	r.lines = append(r.lines, l)
 }
 
+// gone reports that the hook has ended, so nobody reads the answer. A call
+// that is out then is still waited for: dropped, it could reach the hub
+// after a later fetch, and mark messages that nobody gets.
+func (r *pointRun) gone() bool { return r.asker.Err() != nil }
+
+// stopped reports that the point does nothing more for a hook that is gone.
+// A start still claims, since only a start claims over the file of another
+// session whose client is gone, and an end still releases: a client kills
+// its SessionEnd hooks soon.
+func (r *pointRun) stopped() bool {
+	return r.gone() && r.ask.Point != PointStart && r.ask.Point != PointEnd
+}
+
 // fits reports whether l fits in what is left and the hook still waits for
 // the answer.
 func (r *pointRun) fits(l string) bool {
-	return r.size(l) <= r.room() && (r.ask.Deadline.IsZero() || time.Now().Before(r.ask.Deadline))
+	return r.size(l) <= r.room() && !r.gone() && (r.ask.Deadline.IsZero() || time.Now().Before(r.ask.Deadline))
 }
 
 // tellRefused gives the session that holds the name the line of its last
@@ -199,7 +213,8 @@ func settledText(addr string) string {
 // advance takes a session's claim file through the order of a point: the
 // pending repeat, the claim when it is wanted, a new fetch. Each step
 // stops the rest when it leaves the fetch pending or the bound ends. A
-// start that only claims stops before the new fetch.
+// start that only claims stops before the new fetch, and so does one whose
+// hook is gone.
 func (c *Channel) advance(ctx context.Context, t *target, f *claimFile, r *pointRun) {
 	if f.NoChannelAt != "" {
 		return
@@ -213,7 +228,7 @@ func (c *Channel) advance(ctx context.Context, t *target, f *claimFile, r *point
 	if f.State == stateWanted {
 		c.claim(ctx, t, f, r)
 	}
-	if ctx.Err() != nil || r.ask.ClaimOnly {
+	if ctx.Err() != nil || r.ask.ClaimOnly || r.gone() {
 		return
 	}
 	c.fetch(ctx, t, f, r)
@@ -232,10 +247,10 @@ func deliverBody(t *target, fe fetchState, limit int) map[string]any {
 }
 
 // settle records the fetch as settled. It reports false when the file
-// could not be written or the bound has ended, so nothing is handed on:
-// the fetch then stays pending in the file, and is repeated.
-func (c *Channel) settle(ctx context.Context, t *target, f *claimFile) bool {
-	if ctx.Err() != nil {
+// could not be written, the bound has ended or the hook is gone, so nothing
+// is handed on: the fetch then stays pending in the file, and is repeated.
+func (c *Channel) settle(ctx context.Context, t *target, f *claimFile, r *pointRun) bool {
+	if ctx.Err() != nil || r.gone() {
 		return false
 	}
 	f.Fetch.State = fetchDone
@@ -275,7 +290,7 @@ func (c *Channel) repeat(ctx context.Context, t *target, f *claimFile, r *pointR
 			f.State, f.Handle, f.Lost = stateLost, "", "not_holder"
 			r.say(f, "not_holder", t.addr())
 		}
-		if !c.settle(ctx, t, f) {
+		if !c.settle(ctx, t, f, r) {
 			return false
 		}
 		c.log.Info("hub fetch settled", "name", t.addr(), "code", a.code)
@@ -298,16 +313,16 @@ func (c *Channel) repeat(ctx context.Context, t *target, f *claimFile, r *pointR
 	}
 	switch {
 	case d.Text == "":
-		return c.settle(ctx, t, f)
+		return c.settle(ctx, t, f, r)
 	case r.size(d.Text) > room:
-		if !c.settle(ctx, t, f) {
+		if !c.settle(ctx, t, f, r) {
 			return false
 		}
 		c.log.Info("hub fetch settled", "name", t.addr(), "code", "too_large")
 		r.give(settled)
 		return true
 	}
-	if !c.settle(ctx, t, f) {
+	if !c.settle(ctx, t, f, r) {
 		return false
 	}
 	r.give(d.Text)
@@ -381,7 +396,7 @@ func (c *Channel) fetch(ctx context.Context, t *target, f *claimFile, r *pointRu
 	if r.size(d.Text) > room {
 		return // more than was asked for: a hub fault, repeated as no answer
 	}
-	if !c.settle(ctx, t, f) || d.Text == "" {
+	if !c.settle(ctx, t, f, r) || d.Text == "" {
 		return
 	}
 	r.give(d.Text)

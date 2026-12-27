@@ -29,7 +29,7 @@ type fakeHubChannel struct {
 	pointAnswer      *msgstore.HubPointAnswer
 }
 
-func (f *fakeHubChannel) Point(ask msgstore.HubPointAsk) msgstore.HubPointAnswer {
+func (f *fakeHubChannel) Point(_ context.Context, ask msgstore.HubPointAsk) msgstore.HubPointAnswer {
 	f.point = append(f.point, ask.Point)
 	f.checkout, f.sessID, f.pid, f.deadline, f.ask = ask.Checkout, ask.Session, ask.PID, ask.Deadline, ask
 	if f.during != nil {

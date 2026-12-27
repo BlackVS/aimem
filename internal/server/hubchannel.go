@@ -20,7 +20,7 @@ import (
 // gives it (internal/hubchan): this package does not read the configured
 // hubs.
 type HubChannel interface {
-	Point(ask msgstore.HubPointAsk) msgstore.HubPointAnswer
+	Point(asker context.Context, ask msgstore.HubPointAsk) msgstore.HubPointAnswer
 	Send(checkout, session string, req msgstore.SendRequest) (msgstore.Message, error)
 	Find(checkout, session string, req msgstore.FindRequest) (msgstore.Thread, error)
 	Directory(checkout, session string) ([]msgstore.DirEntry, error)
@@ -115,7 +115,7 @@ func (s *Server) hubChannelPoint(w http.ResponseWriter, r *http.Request) {
 	ask := msgstore.HubPointAsk{Checkout: req.Checkout, Session: req.Session, PID: req.PID, Point: point,
 		Turn: req.Turn, BeforeRunes: req.Runes, BeforeBytes: req.Bytes, ClaimOnly: req.ClaimOnly, Deadline: deadline}
 	ended := s.hubPointMarks(ask)
-	a := s.hub.Point(ask)
+	a := s.hub.Point(r.Context(), ask)
 	ended(a)
 	s.ok(w, a)
 }

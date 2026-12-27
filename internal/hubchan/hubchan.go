@@ -289,8 +289,9 @@ func boundFor(deadline time.Time, bound time.Duration) (context.Context, context
 // claim again at a later point where the start's got no answer, the
 // release at its end. It returns the delivery's text, whether it refuses
 // the end of a turn, and the claim's lines, which never refuse one and are
-// held at the end of a turn. Nothing is settled past ask.Deadline.
-func (c *Channel) Point(ask msgstore.HubPointAsk) msgstore.HubPointAnswer {
+// held at the end of a turn. Nothing is settled past ask.Deadline, nor once
+// asker, the context of the hook's request, has ended: the hook is gone.
+func (c *Channel) Point(asker context.Context, ask msgstore.HubPointAsk) msgstore.HubPointAnswer {
 	if msgstore.ValidSession(ask.Session) != nil {
 		return msgstore.HubPointAnswer{}
 	}
@@ -318,7 +319,10 @@ func (c *Channel) Point(ask msgstore.HubPointAsk) msgstore.HubPointAnswer {
 		return msgstore.HubPointAnswer{}
 	}
 	defer unlock()
-	r := newRun(t, ask)
+	r := newRun(t, asker, ask)
+	if r.stopped() {
+		return msgstore.HubPointAnswer{} // the claim file stays as it is
+	}
 	switch ask.Point {
 	case PointStart:
 		c.start(ctx, t, r)
