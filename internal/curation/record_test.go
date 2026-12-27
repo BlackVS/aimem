@@ -169,6 +169,7 @@ func TestEmbeddingsOverdue(t *testing.T) {
 		{"curation never configured, the schedule stopped", off, hour(), 0, ok, 0, -time.Hour, three + time.Second, true, false},
 		{"no interval stated", ok, nil, three, ok, 0, -time.Hour, 1000 * time.Hour, false, false},
 		{"embeddings without a key", ok, hour(), three, off, 0, -time.Hour, three + time.Second, false, false},
+		{"nothing embedded yet", ok, hour(), three, Result{}, 0, -time.Hour, three + time.Second, false, false},
 		{"a failure stays one", ok, hour(), three, Result{Outcome: Failed, Class: KeyRefused}, 0, -time.Hour, three + time.Second, true, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -176,8 +177,10 @@ func TestEmbeddingsOverdue(t *testing.T) {
 			if err := WriteCurate(root, c.curate, false, c.interval, t0.Add(c.curated)); err != nil {
 				t.Fatal(err)
 			}
-			if err := WriteEmbed(root, c.embed, false, t0.Add(c.embedded)); err != nil {
-				t.Fatal(err)
+			if c.embed.Outcome != "" {
+				if err := WriteEmbed(root, c.embed, false, t0.Add(c.embedded)); err != nil {
+					t.Fatal(err)
+				}
 			}
 			v := Look(root, t0.Add(c.now), t0.Add(c.started))
 			failed := c.embeds || c.curates || c.embed.Outcome == Failed
