@@ -156,18 +156,35 @@ stay at 29 and the access store at 14.
   two with different sources overwrite each other's answers.
 - **Going back needs the installer's state copy; for 0.33.0 it did not.** The
   installer copies the state root to `<state root>.backup-<UTC time>` before
-  the new binary first opens it, and keeps the newest two copies. To go back
+  the new binary first opens it, and names the copy at its end. To go back
   to 0.33.0, stop the service and the scheduled sync, rename the state root
-  away, rename the copy into its place, and install 0.33.0. On a Linux
-  machine:
+  away, rename the copy into its place, and install 0.33.0. The right copy
+  is the one that the upgrade to 0.34.0 made. It is not always the newest: a
+  later install of 0.34.0 makes another, which 0.33.0 refuses too. Only the
+  newest two are kept, so rename the right one if you want to keep it
+  longer. On a Linux machine, list the copies:
 
   ```sh
-  systemctl --user stop aimem-sync.timer aimem-sync.service aimem.service
-  mv ~/.local/state/aimem ~/.local/state/aimem.at-0.34.0
-  mv ~/.local/state/aimem.backup-<UTC time> ~/.local/state/aimem
-  aimem upgrade --release v0.33.0
-  systemctl --user start aimem-sync.timer   # only where it ran before
+  ls -d ~/.local/state/aimem.backup-*
   ```
+
+  Then put the path of the right one into the first line. Until it names a
+  directory, the rest does nothing:
+
+  ```sh
+  copy=PATH-OF-THE-COPY
+  [ -d "$copy" ] && {
+    systemctl --user stop aimem-sync.timer aimem-sync.service
+    systemctl --user stop aimem.service &&
+      mv -T ~/.local/state/aimem ~/.local/state/aimem.at-0.34.0 &&
+      mv -T "$copy" ~/.local/state/aimem &&
+      aimem upgrade --release v0.33.0
+  }
+  ```
+
+  The first stop reports an error where no sync is set up; the rest goes on.
+  Where the sync ran before, start it again at the end: `systemctl --user
+  start aimem-sync.timer`.
 
   On a hub do the same as the hub's user, with `aimem-curate.timer` and
   `aimem-curate.service` in place of the two sync units. Then run the 0.33.0
