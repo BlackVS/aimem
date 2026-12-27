@@ -117,6 +117,113 @@ func TestHookGoneDuringTheFetch(t *testing.T) {
 	}
 }
 
+// askKilledAt asks at a point whose hook ends as the n-th request of route
+// reaches the hub.
+func (w *world) askKilledAt(point, route string, n int) msgstore.HubPointAnswer {
+	w.t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	seen := 0
+	w.hub.arrived = func(r string) {
+		if r == route {
+			if seen++; seen == n {
+				cancel()
+			}
+		}
+	}
+	defer func() { w.hub.arrived = nil }()
+	return w.ch.Point(ctx, msgstore.HubPointAsk{Checkout: w.checkout, Session: sessA, PID: 41, Point: point, Deadline: time.Now().Add(time.Minute)})
+}
+
+// Two hooks in a row are killed, each as its latest request is at the hub.
+// A point that hands on a repeat's text sends nothing after it that a kill
+// could cut, so the text comes exactly once, and then the newer message.
+func TestTwoHooksGoneInARow(t *testing.T) {
+	for _, point := range []string{PointStart, PointPrompt, PointStop} {
+		t.Run(point, func(t *testing.T) {
+			w := newWorld(t, "")
+			w.held(fetchState{})
+			w.hub.set(routeClaim, claimed(handleA))
+			w.hub.set(routeFetch, delivered("OLD", false), delivered("OLD", false), delivered("OLD", false), delivered("NEW", false), empty)
+			for range 2 {
+				if a := w.askKilledAt(point, routeFetch, 1); a != (msgstore.HubPointAnswer{}) || !w.file().Fetch.pending() {
+					t.Fatalf("the killed hook: %+v %+v", a, w.file())
+				}
+			}
+			// This hook would be killed in a second fetch, and sends none.
+			got := w.askKilledAt(PointPrompt, routeFetch, 2)
+			next := w.ask(msgstore.HubPointAsk{Session: sessA, PID: 41, Point: PointStop})
+			last := w.ask(msgstore.HubPointAsk{Session: sessA, PID: 41, Point: PointPrompt})
+			if got.Text != "OLD" || next.Text != "NEW" || last.Text != "" {
+				t.Fatalf("%q, %q, %q", got.Text, next.Text, last.Text)
+			}
+		})
+	}
+}
+
+// A living hook after a repeat: at each point the repeat's text comes alone,
+// and the newer message at the next point. A turn's end is refused by it.
+func TestANewerMessageComesAPointAfterTheRepeat(t *testing.T) {
+	for _, c := range []struct{ point, next string }{{PointStart, PointPrompt}, {PointPrompt, PointStop}, {PointStop, PointStop}, {PointStop, PointPrompt}} {
+		t.Run(c.point+", then "+c.next, func(t *testing.T) {
+			w := newWorld(t, "")
+			w.held(pendingOf(sessA, handleA, PointPrompt))
+			w.hub.set(routeClaim, claimed(handleA))
+			w.hub.set(routeFetch, delivered("OLD", false), delivered("NEW", false), empty)
+			a := w.ask(msgstore.HubPointAsk{Session: sessA, PID: 41, Point: c.point})
+			if a.Text != "OLD" || a.Refuse != (c.point == PointStop) || len(w.hub.requests(routeFetch)) != 1 {
+				t.Fatalf("%+v, %d fetches", a, len(w.hub.requests(routeFetch)))
+			}
+			if b := w.ask(msgstore.HubPointAsk{Session: sessA, PID: 41, Point: c.next}); b.Text != "NEW" {
+				t.Fatalf("the next point: %+v", b)
+			}
+		})
+	}
+	t.Run("a repeat with nothing to hand on", func(t *testing.T) {
+		w := newWorld(t, "")
+		w.held(pendingOf(sessA, handleA, PointPrompt))
+		w.hub.set(routeFetch, empty, delivered("NEW", false), empty)
+		if a := w.ask(msgstore.HubPointAsk{Session: sessA, PID: 41, Point: PointPrompt}); a.Text != "NEW" {
+			t.Fatalf("%+v", a)
+		}
+	})
+}
+
+// An open state, documented as it is today and not wanted: after the line in
+// place of a repeat's messages the new fetch goes out, and a hook killed
+// during it loses that line. find reads the messages.
+func TestHookGoneInTheFetchAfterTheLine(t *testing.T) {
+	w := newWorld(t, "")
+	w.held(pendingOf(sessA, handleA, PointPrompt))
+	w.hub.set(routeFetch, delivered(strings.Repeat("y", msgstore.DeliveryLimit), false), delivered("NEW", false), delivered("NEW", false), empty)
+	w.askKilledAt(PointPrompt, routeFetch, 2)
+	if a := w.ask(msgstore.HubPointAsk{Session: sessA, PID: 41, Point: PointPrompt}); a.Text != "NEW" || a.Line != "" {
+		t.Fatalf("the open state is closed: %+v", a)
+	}
+}
+
+// An open state, documented as it is today and not wanted: a claim that is
+// still wanted follows the repeat at the same point. The repeat is settled
+// by then, since a claim makes the hub forget it, so a hook killed during
+// that claim loses its text. find reads it.
+func TestHookGoneInTheClaimAfterARepeat(t *testing.T) {
+	for _, point := range []string{PointStart, PointPrompt} {
+		t.Run(point, func(t *testing.T) {
+			w := newWorld(t, "")
+			w.setFile(&claimFile{Session: sessA, State: stateWanted, Fetch: pendingOf(sessA, handleA, PointPrompt)})
+			w.hub.set(routeFetch, delivered("OLD", false), empty)
+			w.hub.set(routeClaim, claimed(handleB))
+			w.askKilledAt(point, routeClaim, 1)
+			if f := w.file(); f.State != stateHeld || f.Handle != handleB || f.Fetch.pending() {
+				t.Fatalf("%+v", f)
+			}
+			if a := w.ask(msgstore.HubPointAsk{Session: sessA, PID: 41, Point: PointPrompt}); a.Text != "" {
+				t.Fatalf("the open state is closed: %+v", a)
+			}
+		})
+	}
+}
+
 // The hook ends during a fetch that the hub refuses. Nothing was marked, so
 // nothing is lost, and the line with the cause waits for the next prompt.
 func TestHookGoneDuringAFetchThatIsRefused(t *testing.T) {

@@ -18,6 +18,11 @@ package hubchan
 //   - At a point, within its one bound: the repeat (without limit), then the
 //     claim when it is wanted, then a new fetch, with limit when any text
 //     comes before it. What the bound leaves out goes on at the next point.
+//   - A point that hands on a repeat's text sends no new fetch: the text is
+//     settled already, and a hook that ended during the new fetch would lose
+//     it. After the line in place of its messages the new fetch goes out: it
+//     begins a turn at the hub, which else would say at the turn's end that
+//     their text is above.
 //   - Every text and line of a point is counted in the one budget. The
 //     repeat keeps room for one line at its longest, the one the repeat
 //     itself or the claim after it may give; the new fetch's limit is what
@@ -213,14 +218,18 @@ func settledText(addr string) string {
 // advance takes a session's claim file through the order of a point: the
 // pending repeat, the claim when it is wanted, a new fetch. Each step
 // stops the rest when it leaves the fetch pending or the bound ends. A
-// start that only claims stops before the new fetch, and so does one whose
-// hook is gone.
+// start that only claims stops before the new fetch, and so do a start whose
+// hook is gone and a point that hands on the repeat's text.
 func (c *Channel) advance(ctx context.Context, t *target, f *claimFile, r *pointRun) {
 	if f.NoChannelAt != "" {
 		return
 	}
-	if f.Fetch.pending() && !c.repeat(ctx, t, f, r) {
-		return
+	repeated := false
+	if f.Fetch.pending() {
+		var settled bool
+		if settled, repeated = c.repeat(ctx, t, f, r); !settled {
+			return
+		}
 	}
 	if ctx.Err() != nil {
 		return
@@ -228,7 +237,7 @@ func (c *Channel) advance(ctx context.Context, t *target, f *claimFile, r *point
 	if f.State == stateWanted {
 		c.claim(ctx, t, f, r)
 	}
-	if ctx.Err() != nil || r.ask.ClaimOnly || r.gone() {
+	if ctx.Err() != nil || r.ask.ClaimOnly || r.gone() || repeated {
 		return
 	}
 	c.fetch(ctx, t, f, r)
@@ -264,25 +273,25 @@ func (c *Channel) settle(ctx context.Context, t *target, f *claimFile, r *pointR
 
 // repeat asks the pending fetch again, at its own point, under its key and
 // the claim it was made under, without limit, and reports whether it is
-// settled.
-func (c *Channel) repeat(ctx context.Context, t *target, f *claimFile, r *pointRun) bool {
+// settled, and whether its text was given.
+func (c *Channel) repeat(ctx context.Context, t *target, f *claimFile, r *pointRun) (settled, given bool) {
 	if p := t.hubProblem(); p != "" {
 		r.say(f, p, t.addr())
 		writeClaim(t.claim, f)
-		return false
+		return false, false
 	}
-	settled := settledText(t.addr())
+	line := settledText(t.addr())
 	// The room of the repeat's text keeps one line at its longest: a
 	// not_holder line beside the settling one, or the claim's after it.
 	room := r.room() - r.longestLine(t.addr())
-	if r.size(settled) > room {
-		return false // no room even for the settling line: it waits for a point with room
+	if r.size(line) > room {
+		return false, false // no room even for the settling line: it waits for a point with room
 	}
 	fe := f.Fetch
 	a := c.call(ctx, t, http.MethodPost, fetchPath, deliverBody(t, fe, 0))
 	switch {
 	case a.none:
-		return false
+		return false, false
 	case a.code == "not_holder" || a.code == "not_found":
 		// The claim it was made under ended: no repeat can succeed. Its
 		// messages are read at the hub.
@@ -291,42 +300,42 @@ func (c *Channel) repeat(ctx context.Context, t *target, f *claimFile, r *pointR
 			r.say(f, "not_holder", t.addr())
 		}
 		if !c.settle(ctx, t, f, r) {
-			return false
+			return false, false
 		}
 		c.log.Info("hub fetch settled", "name", t.addr(), "code", a.code)
-		r.give(settled)
-		return true
+		r.give(line)
+		return true, false
 	case a.old:
 		r.say(f, "no_channel", t.addr())
 		writeClaim(t.claim, f)
-		return false
+		return false, false
 	case a.code != "":
 		// It proves nothing of the first request, which may have been
 		// marked: the fetch stays pending, and the refusal's line is given.
 		r.say(f, a.code, t.addr())
 		writeClaim(t.claim, f)
-		return false
+		return false, false
 	}
 	var d msgstore.Delivery
 	if json.Unmarshal(a.body, &d) != nil {
-		return false
+		return false, false
 	}
 	switch {
 	case d.Text == "":
-		return c.settle(ctx, t, f, r)
+		return c.settle(ctx, t, f, r), false
 	case r.size(d.Text) > room:
 		if !c.settle(ctx, t, f, r) {
-			return false
+			return false, false
 		}
 		c.log.Info("hub fetch settled", "name", t.addr(), "code", "too_large")
-		r.give(settled)
-		return true
+		r.give(line)
+		return true, false
 	}
 	if !c.settle(ctx, t, f, r) {
-		return false
+		return false, false
 	}
 	r.give(d.Text)
-	return true
+	return true, true
 }
 
 // fetch sends a new fetch for the session that holds the claim. It is

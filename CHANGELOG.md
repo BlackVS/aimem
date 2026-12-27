@@ -19,10 +19,13 @@ currently 29); a binary refuses a database newer than it understands.
   the client ended a delivery hook while the local service handled its
   request, for example a prompt cancelled with Esc, the service finished
   the delivery: the message counted as read, and no session ever showed it.
-  Now nothing is settled for such a hook, and the next delivery point
-  that can show the message gives it, for local and for hub names. A hook
-  killed after the service has answered can still lose the text; `find`
-  reads it (docs/MESSAGES.md, "Delivery into a session").
+  Now a local name's message stays unread, and the next delivery point that
+  can show it gives it. For a hub name the hub may already show the message
+  as `read`; the service keeps that fetch open and gives its messages at the
+  next point. Newer hub messages then wait one more point. A hook killed
+  after the service has answered can still lose the text, and so can a few
+  rarer states; `find` reads it (docs/MESSAGES.md, "Delivery into a session"
+  and "A session on a hub name").
 
 ## [0.34.0] — 2026-12-27
 

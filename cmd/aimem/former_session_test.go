@@ -416,8 +416,8 @@ func TestFormerSessionLateStartBesideALostFetch(t *testing.T) {
 
 // The new session's own start over the former session's lost fetch leaves
 // the name too: its waiter wakes nobody, and its first prompt takes the name
-// and gives that message with the one that came since. A prompt whose start
-// was lost does the same.
+// and gives that message; the one that came since comes at that turn's end.
+// A prompt whose start was lost does the same.
 func TestFormerSessionTakesOverALostFetch(t *testing.T) {
 	for _, started := range []bool{true, false} {
 		t.Run(map[bool]string{true: "after its start", false: "its start is lost"}[started], func(t *testing.T) {
@@ -440,11 +440,13 @@ func TestFormerSessionTakesOverALostFetch(t *testing.T) {
 			if second == "" {
 				second = f.mail()
 			}
-			out := f.prompt("S2")
-			if strings.Count(out, "| "+first) != 1 || strings.Count(out, "| "+second) != 1 {
+			if out := f.prompt("S2"); strings.Count(out, "| "+first) != 1 || strings.Contains(out, second) {
 				t.Fatalf("the prompt: %q", out)
 			}
 			f.holds("S2")
+			if out := f.stop("S2"); strings.Count(out, "| "+second) != 1 || strings.Contains(out, first) {
+				t.Fatalf("the turn's end: %q", out)
+			}
 			if out := f.prompt("S2"); strings.Contains(out, first) || strings.Contains(out, second) {
 				t.Fatalf("given again: %q", out)
 			}

@@ -2972,7 +2972,13 @@ Then a session in the checkout:
   the line names `find` rather than a reminder. At the end of a turn the
   line refuses the stop once. Within the
   point's two seconds the order is the repeat, a claim that is due, and
-  then a new fetch; what is left goes on at the next point. Every text
+  then a new fetch; what is left goes on at the next point. A point that
+  gives a repeat's messages sends no new fetch, so newer messages wait for
+  the next point that can give them: a hook that ended during a new fetch
+  would lose the text it already held. A hook that ends during the claim
+  after a repeat still loses that text, and one that ends during the new
+  fetch after the line in place of the messages loses the line; `find`
+  reads the messages in either case. Every text
   and line of the point counts in the budget: the repeat keeps room for
   one line at its longest, and the new fetch asks for no more than is
   left after everything before it. A start that

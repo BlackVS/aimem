@@ -412,6 +412,64 @@ func TestHookGoneAfterTheFetch(t *testing.T) {
 	}
 }
 
+// Two prompts in a row are killed while the hub works on their fetch, with a
+// newer message between them. The third prompt gives the first message, and
+// that turn's end the newer one, each once.
+func TestTwoPromptsGoneInARow(t *testing.T) {
+	g := newGoneWorld(t, true)
+	g.start("S1")
+	first := g.mail()
+	kill := func() {
+		hold := newGate(t, true)
+		g.hubGate.Store(hold)
+		p := g.spawn("UserPromptSubmit", "S1", "", true)
+		seen(t, hold.reached, "the fetch, marked at the hub")
+		g.kill(p, true)
+		hold.open()
+		seen(t, g.served, "the end of the dead hook's request")
+	}
+	kill()
+	second := g.mail()
+	kill()
+	prompt, stop, later := g.prompt("S1"), g.stop("S1"), g.prompt("S1")+g.stop("S1")
+	if strings.Count(prompt, "| "+first) != 1 || strings.Contains(prompt, second) {
+		t.Fatalf("the prompt: %q", prompt)
+	}
+	if strings.Count(stop, "| "+second) != 1 || strings.Contains(stop, "| "+first) {
+		t.Fatalf("the turn's end: %q", stop)
+	}
+	if strings.Contains(later, first) || strings.Contains(later, second) {
+		t.Fatalf("given again: %q", later)
+	}
+}
+
+// What the hub says of a repeat's text, which goes alone: that turn's end
+// brings back the question it gave, whose text is above in this turn, with
+// the newer one in whole. After it nothing comes back.
+func TestTheTurnAfterARepeat(t *testing.T) {
+	f := newFormerWorld(t, true)
+	ask := func(text string) string {
+		f.other.send(t, "so", map[string]any{"to": []string{"hub:w1"}, "subject": text, "text": text, "reply_required": true, "idempotency_key": text})
+		return text
+	}
+	const above = "earlier in this turn, and it has no reply from you yet; its text is above."
+	f.start("S1")
+	first := ask("question one")
+	f.drop.Store(true)
+	f.prompt("S1") // marked at the hub, its answer lost
+	second := ask("question two")
+	if out := f.prompt("S1"); strings.Count(out, "| "+first) != 1 || strings.Contains(out, second) || strings.Contains(out, above) {
+		t.Fatalf("the prompt: %q", out)
+	}
+	out := f.stop("S1")
+	if strings.Contains(out, "| "+first) || strings.Count(out, "subject: "+first) != 1 || strings.Count(out, above) != 1 || strings.Count(out, "| "+second) != 1 {
+		t.Fatalf("the turn's end: %q", out)
+	}
+	if out := f.stop("S1") + f.prompt("S1") + f.stop("S1"); strings.Contains(out, first) || strings.Contains(out, second) {
+		t.Fatalf("later: %q", out)
+	}
+}
+
 // The window that stays open: the service has settled the delivery, and the
 // hook is killed before the client has its output. The text is lost, as
 // before, and find reads it.
