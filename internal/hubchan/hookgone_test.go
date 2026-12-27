@@ -2,6 +2,7 @@ package hubchan
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -187,6 +188,33 @@ func TestANewerMessageComesAPointAfterTheRepeat(t *testing.T) {
 			t.Fatalf("%+v", a)
 		}
 	})
+}
+
+// The line in place of a repeat's messages, when the claim the fetch was made
+// under has ended: the session's own claim and the new fetch still follow at
+// the same point, and the newer message comes beside the line.
+func TestTheNewFetchFollowsTheLineOfAnEndedClaim(t *testing.T) {
+	for _, r := range []reply{refused(403, "not_holder", "x"), refused(404, "not_found", "no hub name")} {
+		for _, point := range []string{PointStart, PointPrompt, PointStop} {
+			t.Run(fmt.Sprintf("%d at a %s", r.status, point), func(t *testing.T) {
+				w := newWorld(t, "")
+				w.setFile(&claimFile{Session: sessA, State: stateWanted, Fetch: pendingOf(sessB, handleA, PointPrompt)})
+				w.hub.set(routeFetch, r, delivered("NEW", false), empty)
+				w.hub.set(routeClaim, claimed(handleB))
+				a := w.ask(msgstore.HubPointAsk{Session: sessA, PID: 41, Point: point})
+				if a.Text != settledText("hub:w1")+"\n\nNEW" || a.Line != "" || a.Refuse != (point == PointStop) {
+					t.Fatalf("%+v", a)
+				}
+				reqs := w.hub.requests(routeFetch)
+				if len(reqs) != 2 || reqs[0].body["handle"] != handleA || reqs[1].body["handle"] != handleB || len(w.hub.requests(routeClaim)) != 1 {
+					t.Fatalf("%d claims, %+v", len(w.hub.requests(routeClaim)), reqs)
+				}
+				if f := w.file(); f.State != stateHeld || f.Fetch.pending() {
+					t.Fatalf("%+v", f)
+				}
+			})
+		}
+	}
 }
 
 // An open state, documented as it is today and not wanted: after the line in
