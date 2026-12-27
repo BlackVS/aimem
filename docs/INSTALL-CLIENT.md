@@ -251,11 +251,14 @@ for 7 days. The file names a source by its kind (`hub`, `forge`, `export`)
 and a digest of its address, never by the address. A failure prints
 nothing; in the file, an `asked_at` later than `answered_at` shows it.
 Without the service nothing is asked: a client that never ran it prints no
-notice. A hub's installation and a binary outside the installers' place
-neither ask nor print. A build from source does not either, except one whose
-version is exactly a release tag: it is treated as that release. `install.sh`
-gives a build that version when the checkout is at the tag and no tracked
-file is changed.
+notice. A hub installed by `install-hub.sh` and a binary outside the
+installers' place neither ask nor print. A build from source does not
+either, except one whose version is exactly a release tag: it is treated as
+that release. `install.sh` gives a build that version when the checkout is
+at the tag and no tracked file is changed. A machine set up by
+`install.sh deploy-server` counts as a client, as it does for
+`aimem upgrade`, so the notice can appear there when its build was made
+exactly at a release tag.
 
 To turn both the lookup and the line off, put this line into
 `~/.config/aimem/env` (on Windows `%USERPROFILE%\.config\aimem\env`) and
