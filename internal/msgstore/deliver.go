@@ -215,7 +215,7 @@ func (s *Store) deliver(name string, h holder, req DeliverRequest, key string) (
 		deadline = t
 	}
 	var out Delivery
-	err := s.write(func(tx *sql.Tx) error {
+	err := s.writeFor(h.gone(), func(tx *sql.Tx) error {
 		if err := s.actAs(tx, name, h); err != nil {
 			return err
 		}

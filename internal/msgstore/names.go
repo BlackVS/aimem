@@ -213,6 +213,19 @@ VALUES(?,?,?,?,?,?,?,'active',?,1,?,?)`, n.Name, s.registry, owner, n.Client, ho
 // write runs fn in one transaction: every write of the registry is whole
 // or absent.
 func (s *Store) write(fn func(tx *sql.Tx) error) error {
+	return s.writeFor(nil, fn)
+}
+
+// ErrCallerGone rolls back a hub call whose caller no longer waits for the
+// answer: nothing of it stands.
+var ErrCallerGone = errors.New("the caller no longer waits for the answer; nothing was changed")
+
+// writeFor is write for a caller that may give up: gone is asked as the last
+// step before the commit; nil never gives up. A caller that gave up has gone
+// on without this call, and carried out late it would undo what the caller
+// did since. One that gives up after the check is carried out before its next
+// call, which waits for the store's one connection.
+func (s *Store) writeFor(gone func() bool, fn func(tx *sql.Tx) error) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -220,6 +233,14 @@ func (s *Store) write(fn func(tx *sql.Tx) error) error {
 	defer tx.Rollback()
 	if err := fn(tx); err != nil {
 		return err
+	}
+	if gone != nil {
+		if err := s.step("asked"); err != nil {
+			return err
+		}
+		if gone() {
+			return ErrCallerGone
+		}
 	}
 	return tx.Commit()
 }

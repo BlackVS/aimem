@@ -67,6 +67,18 @@ type HubActor struct {
 	Label   string
 	UserID  string
 	TokenID string
+	// Gone reports that the caller no longer waits for the answer; nil when
+	// that cannot be told. A claim, a release and a fetch of a caller
+	// that is gone change nothing (ErrCallerGone); the other calls do not ask.
+	Gone func() bool
+}
+
+// gone is the caller's Gone; nil for a local holder, which has no actor.
+func (h holder) gone() func() bool {
+	if h.by == nil {
+		return nil
+	}
+	return h.by.Gone
 }
 
 // record is the actor as the history records it: never a secret.
@@ -346,7 +358,7 @@ func (s *Store) HubClaim(name, key, session string, takeOver bool, by HubActor) 
 	}
 	var refusal error
 	var out Name
-	err = s.write(func(tx *sql.Tx) error {
+	err = s.writeFor(by.Gone, func(tx *sql.Tx) error {
 		owner, state, digest, err := s.hubRow(tx, name)
 		if err != nil {
 			return err
@@ -463,7 +475,7 @@ func (s *Store) HubRelease(name, key, session string, by HubActor) (Name, error)
 		return Name{}, err
 	}
 	var out Name
-	err := s.write(func(tx *sql.Tx) error {
+	err := s.writeFor(by.Gone, func(tx *sql.Tx) error {
 		owner, _, digest, err := s.hubRow(tx, name)
 		if err != nil {
 			return err
