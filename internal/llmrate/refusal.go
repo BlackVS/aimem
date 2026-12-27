@@ -53,6 +53,32 @@ func Answered(status int, format string, args ...any) error {
 	return &AnswerError{Status: status, Err: fmt.Errorf(format, args...)}
 }
 
+// ErrorAnswer reads an OpenAI-compatible answer that is no Refusal and no
+// block, and returns the provider's error it carries, or nil. Every status
+// outside 2xx is one, whatever the body, and under 2xx a JSON object whose
+// error field is anything but null. what names the kind of call in the text.
+func ErrorAnswer(what string, status int, body []byte) error {
+	var out struct {
+		Error json.RawMessage `json:"error"`
+	}
+	_ = json.Unmarshal(body, &out)
+	hasError := len(out.Error) > 0 && string(out.Error) != "null"
+	if status/100 == 2 && !hasError {
+		return nil
+	}
+	msg := string(body)
+	if hasError {
+		msg = string(out.Error)
+		var e struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(out.Error, &e) == nil && e.Message != "" {
+			msg = e.Message
+		}
+	}
+	return Answered(status, "%s error (HTTP %d): %s", what, status, Clip(msg, 200))
+}
+
 // AsRefusal finds a Refusal in err's chain.
 func AsRefusal(err error) (*Refusal, bool) {
 	var r *Refusal

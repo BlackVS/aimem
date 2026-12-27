@@ -124,6 +124,7 @@ func (c *Client) Embed(texts []string) ([][]float32, int64, error) {
 		} `json:"usage"`
 	}
 	var status int
+	var tokens int64
 	for attempt := 0; ; attempt++ {
 		llmrate.Wait()
 		req, err := http.NewRequest("POST", strings.TrimRight(c.BaseURL, "/")+"/embeddings", bytes.NewReader(body))
@@ -163,24 +164,19 @@ func (c *Client) Embed(texts []string) ([][]float32, int64, error) {
 			return nil, 0, llmrate.Answered(status, "embeddings blocked upstream after %d attempts (HTTP %d): %s",
 				attempt+1, status, llmrate.Clip(string(raw), 200))
 		}
-		if jsonErr != nil && status/100 != 2 {
-			return nil, 0, llmrate.Answered(status, "bad embeddings response (HTTP %d): %s", status, llmrate.Clip(string(raw), 200))
+		if jsonErr == nil {
+			llmrate.Recover()
+		}
+		if tokens = out.Usage.TotalTokens; tokens == 0 {
+			tokens = out.Usage.PromptTokens
+		}
+		if err := llmrate.ErrorAnswer("embeddings", status, raw); err != nil {
+			return nil, tokens, err
 		}
 		if jsonErr != nil {
 			return nil, 0, fmt.Errorf("bad embeddings response (HTTP %d): %s", status, llmrate.Clip(string(raw), 200))
 		}
-		llmrate.Recover()
 		break
-	}
-	tokens := out.Usage.TotalTokens
-	if tokens == 0 {
-		tokens = out.Usage.PromptTokens
-	}
-	if out.Error != nil {
-		return nil, tokens, llmrate.Answered(status, "embeddings error (HTTP %d): %s", status, llmrate.Clip(out.Error.Message, 200))
-	}
-	if len(out.Data) != len(texts) && status/100 != 2 {
-		return nil, tokens, llmrate.Answered(status, "embeddings returned %d vectors for %d inputs (HTTP %d)", len(out.Data), len(texts), status)
 	}
 	if len(out.Data) != len(texts) {
 		return nil, tokens, fmt.Errorf("embeddings returned %d vectors for %d inputs", len(out.Data), len(texts))

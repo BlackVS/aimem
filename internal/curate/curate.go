@@ -997,20 +997,16 @@ func (o *OpenAIExtractor) Complete(prompt string) (string, Usage, error) {
 			return "", u, llmrate.Answered(status, "completions blocked upstream after %d attempts (HTTP %d): %s",
 				attempt+1, status, llmrate.Clip(string(raw), 200))
 		}
-		if jsonErr != nil && status/100 != 2 {
-			return "", u, llmrate.Answered(status, "bad completions response (HTTP %d): %s", status, llmrate.Clip(string(raw), 200))
+		if jsonErr == nil {
+			llmrate.Recover()
+		}
+		if err := llmrate.ErrorAnswer("completions", status, raw); err != nil {
+			return "", u, err
 		}
 		if jsonErr != nil {
 			return "", u, fmt.Errorf("bad completions response (HTTP %d): %s", status, llmrate.Clip(string(raw), 200))
 		}
-		llmrate.Recover()
 		break
-	}
-	if out.Error != nil {
-		return "", u, llmrate.Answered(status, "completions error (HTTP %d): %s", status, clip(out.Error.Message, 200))
-	}
-	if len(out.Choices) == 0 && status/100 != 2 {
-		return "", u, llmrate.Answered(status, "completions returned no choices (HTTP %d)", status)
 	}
 	if len(out.Choices) == 0 {
 		return "", u, fmt.Errorf("completions returned no choices (HTTP %d)", status)
