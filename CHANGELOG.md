@@ -13,6 +13,15 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+## [0.34.0] — 2026-12-27
+
+aimem says when a newer release is out. A critical message reaches a Claude
+Code or Codex session on the same machine in the middle of its turn, and a
+message through a hub wakes an idle OpenCode session. A name follows the
+session that its Claude Code client runs now. The messages stores move from
+schema 14 to 15, one way, on every machine and on a hub; the project stores
+stay at 29 and the access store at 14.
+
 ### Added
 
 - **aimem says when a newer release is out.** An installed client older
@@ -97,6 +106,103 @@ currently 29); a binary refuses a database newer than it understands.
   session could be woken twice, although the first woken turn gets both. The
   plugin's file changes, so running OpenCode sessions have no waiter until
   their next prompt.
+
+### Upgrade notes
+
+- **The messages stores move from schema 14 to 15, one way, on the hub and
+  on every machine.** A machine's `messages/messages.db` and the hub's
+  `messages/hub.db` each move the first time the service of this release
+  opens them. The move adds one column; no message changes and no command is
+  needed. An earlier aimem refuses a moved store, so going back takes the
+  state copy (below).
+- **Upgrade the hub and the machines in any order.** Nothing in the messages
+  between them changed. In a run with a hub of this release, machines at
+  0.33.0 and 0.31.0 went on sending and receiving through it, and their idle
+  sessions were woken. They have no critical messages and no notice of a
+  newer release until they are upgraded themselves. A critical message stays
+  on one machine: it needs this release there and nothing on the hub.
+- **A machine that comes from before 0.33.0 also needs the upgrade notes of
+  the releases it skips.** From 0.31.0 those are 0.32.0 and 0.33.0. One
+  `aimem wire` in each project adds the hook entries of all of them.
+- **For critical messages, run `aimem wire` once in each project whose
+  Claude Code sessions should get them, then restart those sessions.** It
+  adds one entry, `aimem deliver` at `PostToolBatch`, to the project's
+  `.claude/settings.json`, and needs Claude Code 2.1.358 or later. `aimem
+  upgrade` wires no project. Most projects commit this file: a collaborator
+  with an older Claude Code can then see a warning about an unknown hook
+  event.
+- **For critical messages in Codex, review one new hook.** The client
+  upgrade adds `aimem deliver` at `PostToolUse` to `~/.codex/hooks.json`.
+  Codex does not run it until you have reviewed it: start `codex` in a
+  terminal and trust the new hook. Until these steps are done a critical
+  message comes as an important one.
+- **Restart the sessions that are open during the upgrade once.** Until then
+  their MCP server is the earlier version, and its `send` does not know the
+  mark `critical`. An OpenCode session has no waiter until its next prompt,
+  because the plugin's file changes.
+- **To wake an idle OpenCode session through a hub, turn it on for the
+  name.** Run `aimem names wake on hub:NAME` on the machine where the
+  session runs. The upgrade turns waking on for no name.
+- **Decide whether the notice of a newer release suits you.** The first
+  release it can tell of is the next one. With a hub configured the service
+  asks only the hubs, about once a day, so upgrade the hub first when a new
+  release is out: until then its machines are told nothing. Without a hub
+  it asks github.com about once a day. To turn the lookup and the line off,
+  put `AIMEM_UPDATE_NOTICE=0` into `~/.config/aimem/env` and restart the
+  service. Three limits (docs/INSTALL-CLIENT.md, "The notice of a newer
+  release"): a build from source made exactly at a release tag counts as
+  that release; a machine set up by `install.sh deploy-server` counts as a
+  client; and the notice is made for one service on each state root, since
+  two with different sources overwrite each other's answers.
+- **Going back needs the installer's state copy; for 0.33.0 it did not.** The
+  installer copies the state root to `<state root>.backup-<UTC time>` before
+  the new binary first opens it, and names the copy at its end. To go back
+  to 0.33.0, stop the service and the scheduled sync, rename the state root
+  away, rename the copy into its place, and install 0.33.0. The right copy
+  is the one that the upgrade to 0.34.0 made. It is not always the newest: a
+  later install of 0.34.0 makes another, which 0.33.0 refuses too. Only the
+  newest two are kept, so rename the right one if you want to keep it
+  longer. On a Linux machine, list the copies:
+
+  ```sh
+  ls -d ~/.local/state/aimem.backup-*
+  ```
+
+  Then put the path of the right one into the first line. Until it names a
+  directory, the rest does nothing:
+
+  ```sh
+  copy=PATH-OF-THE-COPY
+  [ -d "$copy" ] && {
+    systemctl --user stop aimem-sync.timer aimem-sync.service
+    systemctl --user stop aimem.service &&
+      mv -T ~/.local/state/aimem ~/.local/state/aimem.at-0.34.0 &&
+      mv -T "$copy" ~/.local/state/aimem &&
+      aimem upgrade --release v0.33.0
+  }
+  ```
+
+  The first stop reports an error where no sync is set up; the rest goes on.
+  Where the sync ran before, start it again at the end: `systemctl --user
+  start aimem-sync.timer`.
+
+  On a hub do the same as the hub's user, with `aimem-curate.timer` and
+  `aimem-curate.service` in place of the two sync units. Then run the 0.33.0
+  hub one-liner as root; it starts the timer itself. On a Mac stop the
+  agents `io.github.blackvs.aimem` and `io.github.blackvs.aimem.sync` with
+  `launchctl bootout`. On Windows disable the scheduled task `aimem-sync`,
+  stop `aimem-serve`, end a remaining `aimem serve`, and enable `aimem-sync`
+  again at the end; rename both directories with `Rename-Item`, because a
+  plain copy loses the owner-only permissions. What the service wrote
+  after the upgrade is then lost, in every store of the state root and not
+  only the messages. The two new hook entries can stay: 0.33.0 prints
+  nothing there.
+- **A 0.33.0 binary on a moved store starts, but its messages do not
+  work.** Every call that reaches the store answers "the messages store is
+  unavailable" on a machine, or "the hub names store is unavailable" on a
+  hub, and the log names "the messages database has schema 15, newer than
+  this binary's 14". `aimem health` still answers ok. Put the state copy
+  back instead.
 
 ## [0.33.0] — 2026-12-25
 
