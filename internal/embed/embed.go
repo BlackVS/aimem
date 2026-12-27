@@ -195,6 +195,12 @@ func (c *Client) Embed(texts []string) ([][]float32, int64, error) {
 		}
 		vecs[d.Index] = d.Embedding
 	}
+	// An item can lack its vector, or two items name the same input.
+	for i, v := range vecs {
+		if len(v) == 0 {
+			return nil, tokens, fmt.Errorf("embeddings returned no vector for input %d of %d", i+1, len(vecs))
+		}
+	}
 	llmrate.Succeeded(llmrate.CallEmbeddings)
 	return vecs, tokens, nil
 }

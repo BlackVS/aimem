@@ -116,6 +116,27 @@ func TestClassify(t *testing.T) {
 			}
 		})
 	}
+	// An embeddings answer that leaves an input without a vector is no usable
+	// answer, as a wrong count is.
+	for _, body := range []string{
+		`{"data":[{"index":0,"embedding":[1]},{"index":1}]}`,
+		`{"data":[{"index":0},{"index":1,"embedding":[1]}]}`,
+		`{"data":[{"index":0,"embedding":[1]},{"index":1,"embedding":null}]}`,
+		`{"data":[{"index":0,"embedding":[1]},{"index":1,"embedding":[]}]}`,
+		`{"data":[{"index":0,"embedding":[1]},{"index":1,"error":{"message":"failed"}}]}`,
+		`{"data":[{"index":0,"embedding":[1]},{"index":0,"embedding":[2]}]}`,
+		`{"data":[{},{}]}`,
+	} {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, body) }))
+		reset()
+		vecs, _, err := (&embed.Client{BaseURL: ts.URL, Model: "m"}).Embed([]string{"x", "y"})
+		ts.Close()
+		if err == nil {
+			t.Errorf("%s: %v", body, vecs)
+		} else if class, _, status, _ := Classify(err); class != "other" || status != 0 {
+			t.Errorf("%s: %q %d for %v", body, class, status, err)
+		}
+	}
 	reset()
 	closed := httptest.NewServer(http.NotFoundHandler())
 	closed.Close()
