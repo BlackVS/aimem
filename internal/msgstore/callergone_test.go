@@ -59,7 +59,6 @@ func TestACallerThatIsGoneChangesNothing(t *testing.T) {
 		"take-over":   func(by HubActor) error { _, err := s.HubClaim("b", hubKey, "other", true, by); return err },
 		// Refused, which is recorded for a caller that waits.
 		"a held name": func(by HubActor) error { _, err := s.HubClaim("b", hubKey, "other", false, by); return err },
-		"release":     func(by HubActor) error { _, err := s.HubRelease("b", hubKey, "hs-b", by); return err },
 		"fetch": func(by HubActor) error {
 			_, err := s.HubDeliver("b", "hs-b", h["b"], by, DeliverRequest{Point: PointPrompt}, "K")
 			return err
@@ -119,6 +118,32 @@ func TestALateFetchTakesNoMessage(t *testing.T) {
 	}
 }
 
+// A fetch that was dropped gives its messages once when its key is repeated.
+func TestADroppedFetchIsRepeated(t *testing.T) {
+	s, _, h := hubPair(t)
+	fetch := func(by HubActor, key string) (int, error) {
+		d, err := s.HubDeliver("b", "hs-b", h["b"], by, DeliverRequest{Point: PointPrompt}, key)
+		return len(d.Read), err
+	}
+	if n, err := fetch(goneOwner(), "K"); n != 0 || !errors.Is(err, ErrCallerGone) {
+		t.Fatal(n, err)
+	}
+	if n, err := fetch(hubOwner, "K"); n != 1 || err != nil {
+		t.Fatal(n, err)
+	}
+	if n, err := fetch(hubOwner, "K2"); n != 0 || err != nil {
+		t.Fatal(n, err)
+	}
+}
+
+// A release does not ask: it frees the name although its caller is gone.
+func TestAReleaseOfACallerThatIsGone(t *testing.T) {
+	s, _, _ := hubPair(t)
+	if n, err := s.HubRelease("b", hubKey, "hs-b", goneOwner()); err != nil || n.Holder != "" {
+		t.Fatalf("%+v %v", n, err)
+	}
+}
+
 // A caller that gives up between the check and the commit: its call stands,
 // and its next one is carried out after it, so the newer handle is the one
 // that holds.
@@ -133,7 +158,6 @@ func TestACallerThatGivesUpAfterTheCheck(t *testing.T) {
 	}{
 		{"claim", func(s *Store, by HubActor) error { _, err := s.HubClaim("b", hubKey, "hs-b", false, by); return err }},
 		{"take-over", func(s *Store, by HubActor) error { _, err := s.HubClaim("b", hubKey, "hs-b2", true, by); return err }},
-		{"release", func(s *Store, by HubActor) error { _, err := s.HubRelease("b", hubKey, "hs-b", by); return err }},
 	} {
 		for _, next := range []string{"hs-b", "hs-b2", "hs-b3"} {
 			t.Run(c.name+", then "+next, func(t *testing.T) {

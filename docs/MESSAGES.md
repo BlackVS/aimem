@@ -2711,17 +2711,20 @@ holds `aimem-claim-handle-`, in any case, is refused.
 
 The hub carries out **nothing for a caller that no longer waits**. A slow
 hub can come to a request after its caller gave up and went on. The last
-step of a claim, a take-over, a release, a fetch and a find is therefore
-the question whether the request's connection has ended; if it has,
-nothing of the call stands, in the history neither. So a late claim does not
-end the handle of a newer one, a late release does not free a name claimed
-again, and a late fetch or find marks no message as read. A connection
+step of a claim, a take-over, a fetch and a find is therefore the
+question whether the request's connection has ended; if it has, nothing of
+the call stands, in the history neither. So a late claim does not end the
+handle of a newer one, and a late fetch or find marks no message as read.
+A connection
 whose end does not reach the hub, for example because the network dropped
 without a word, is not seen, and such a call is carried out as any other.
 A session can then be told that it no longer holds a name which it still
 holds under another handle; its next start claims it. Or the name can go
 to a session that has ended, and a new one is told that it is held. The
-other calls do not ask: a send is kept once under its `idempotency_key`,
+other calls do not ask. A late release still frees the name, for a session
+on another machine; when the same session was resumed and has claimed again
+before it, that session is told that it no longer holds the name, and its
+next start claims it. A send is kept once under its `idempotency_key`,
 and the commands of an owner or an administrator are carried out also when
 the command no longer waits.
 

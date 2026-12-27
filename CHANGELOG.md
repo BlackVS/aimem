@@ -39,9 +39,10 @@ currently 29); a binary refuses a database newer than it understands.
   slower hub carried the claim out later, after the session had claimed
   again, and that ended the newer claim: the session got no hub messages
   until its next start. A late claim could also give the name back to a
-  session that had ended, or take it from a newer one, and a late release
-  could free it. The hub now drops a claim or a release whose caller is
-  gone. Upgrading the hub is enough.
+  session that had ended, or take it from a newer one. The hub now drops a
+  claim whose caller is gone. Upgrading the hub is enough. A late release is
+  still carried out: a session resumed right after its end on a slow hub can
+  lose the name to it until its next start.
 
 ## [0.34.0] — 2026-12-27
 

@@ -19,7 +19,6 @@ func TestAHubCallWhoseConnectionHasEnded(t *testing.T) {
 	}{
 		{"claim again", "/v1/hub/names/w2/claim", func(string) string { return `{"key":"` + hubNameKey + `","session":"s-w2"}` }},
 		{"take-over", "/v1/hub/names/w2/claim", func(string) string { return `{"key":"` + hubNameKey + `","session":"other","take_over":true}` }},
-		{"release", "/v1/hub/names/w2/release", func(string) string { return `{"key":"` + hubNameKey + `","session":"s-w2"}` }},
 		{"fetch", "/v1/hub/messages/deliver", func(h string) string { return agentBody("w2", h, `"fetch_key":"late","point":"prompt"`) }},
 		{"find", "/v1/hub/messages/find", func(h string) string { return agentBody("w2", h, `"message":"hub:c1#1"`) }},
 	} {

@@ -68,8 +68,9 @@ type HubActor struct {
 	UserID  string
 	TokenID string
 	// Gone reports that the caller no longer waits for the answer; nil when
-	// that cannot be told. A claim, a release, a fetch and a find of a caller
-	// that is gone change nothing (ErrCallerGone); the other calls do not ask.
+	// that cannot be told. A claim, a fetch and a find of a caller that is
+	// gone change nothing (ErrCallerGone). The other calls do not ask: a
+	// release above all, which frees the name for a session elsewhere.
 	Gone func() bool
 }
 
@@ -475,7 +476,7 @@ func (s *Store) HubRelease(name, key, session string, by HubActor) (Name, error)
 		return Name{}, err
 	}
 	var out Name
-	err := s.writeFor(by.Gone, func(tx *sql.Tx) error {
+	err := s.write(func(tx *sql.Tx) error {
 		owner, _, digest, err := s.hubRow(tx, name)
 		if err != nil {
 			return err

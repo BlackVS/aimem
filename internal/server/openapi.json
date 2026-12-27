@@ -12246,7 +12246,7 @@
     "/v1/hub/names/{name}/release": {
       "post": {
         "summary": "Release a hub name's claim",
-        "description": "The name's owner's token only. Body {key, session}: only the holding session releases, with the key. The generation stays, and the same session claiming again with no claim between takes it back with that generation and a new handle. The release ends the claim's handle. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused. A request whose connection has ended before the hub commits it changes nothing.",
+        "description": "The name's owner's token only. Body {key, session}: only the holding session releases, with the key. The generation stays, and the same session claiming again with no claim between takes it back with that generation and a new handle. The release ends the claim's handle. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
         "x-role": "writer",
         "responses": {
           "200": {
