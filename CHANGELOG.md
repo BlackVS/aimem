@@ -26,6 +26,22 @@ currently 29); a binary refuses a database newer than it understands.
   after the service has answered can still lose the text, and so can a few
   rarer states; `find` reads it (docs/MESSAGES.md, "Delivery into a session"
   and "A session on a hub name").
+- **A slow hub no longer marks messages read for a session that stopped
+  waiting.** A fetch or a find that the hub came to after its caller had
+  given up marked messages as read, and nobody saw them. Now the hub drops
+  such a call. Upgrading the hub is enough; the machines may stay on their
+  release (docs/MESSAGES.md, "Hub names").
+
+### Fixed
+
+- **A session no longer loses its hub name to its own earlier request.** The
+  local service waits up to two seconds for a hub's answer to a claim. A
+  slower hub carried the claim out later, after the session had claimed
+  again, and that ended the newer claim: the session got no hub messages
+  until its next start. A late claim could also give the name back to a
+  session that had ended, or take it from a newer one, and a late release
+  could free it. The hub now drops a claim or a release whose caller is
+  gone. Upgrading the hub is enough.
 
 ## [0.34.0] — 2026-12-27
 
