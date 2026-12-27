@@ -15,6 +15,17 @@ currently 29); a binary refuses a database newer than it understands.
 
 ### Added
 
+- **aimem says when a newer release is out.** An installed client older
+  than the newest version it knows of says so in one line: in `aimem
+  version` at a terminal, and at a session's start, where the agent is
+  asked to tell its person once and not to run the upgrade. A person runs
+  `aimem upgrade`. The local service asks in the background, about once a
+  day, and a session's start only reads the kept answer. It asks the
+  configured hubs for the version they run, so a hub that is not upgraded
+  hides newer releases. **A client without a hub now contacts github.com
+  about once a day**, which its service did not do before.
+  `AIMEM_UPDATE_NOTICE=0` in `~/.config/aimem/env` turns the lookup and the
+  line off (docs/INSTALL-CLIENT.md, "The notice of a newer release").
 - **An agent is told how to write its first message.** The MCP server's
   instructions now say how to list the names a session may write to, what
   `send` needs, how to see that the message arrived, and what to do when
@@ -52,6 +63,12 @@ currently 29); a binary refuses a database newer than it understands.
 
 ### Fixed
 
+- **A session's start text keeps its limit in every case but one.** Without
+  a selected process, a long handoff is now cut to the room that remains
+  too. With or without one, a handoff is left out when not even its header
+  and its note fit. Before, the text passed the limit in both cases, and the
+  client showed only the first 2,000 characters. It still does when the
+  notices alone pass the limit.
 - **A delivery hook no longer waits until the client closes its input.** It
   goes on as soon as the input is complete. Before, a client that kept the
   pipe open made the hook wait as long, past the hook's own limit. No
