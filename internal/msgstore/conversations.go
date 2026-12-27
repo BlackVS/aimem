@@ -801,7 +801,7 @@ func (s *Store) find(name string, h holder, req FindRequest) (Thread, error) {
 		return Thread{}, refuse("invalid", "after is a position among a thread's replies: give it with thread")
 	}
 	var out Thread
-	err := s.write(func(tx *sql.Tx) error {
+	err := s.writeFor(h.gone(), func(tx *sql.Tx) error {
 		if err := s.actAs(tx, name, h); err != nil {
 			return err
 		}

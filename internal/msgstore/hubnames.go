@@ -68,7 +68,7 @@ type HubActor struct {
 	UserID  string
 	TokenID string
 	// Gone reports that the caller no longer waits for the answer; nil when
-	// that cannot be told. A claim, a release and a fetch of a caller
+	// that cannot be told. A claim, a release, a fetch and a find of a caller
 	// that is gone change nothing (ErrCallerGone); the other calls do not ask.
 	Gone func() bool
 }

@@ -64,6 +64,14 @@ func TestACallerThatIsGoneChangesNothing(t *testing.T) {
 			_, err := s.HubDeliver("b", "hs-b", h["b"], by, DeliverRequest{Point: PointPrompt}, "K")
 			return err
 		},
+		"find": func(by HubActor) error {
+			_, err := s.HubFind("b", "hs-b", h["b"], by, FindRequest{Message: "hub:c1#1"})
+			return err
+		},
+		"find a thread": func(by HubActor) error {
+			_, err := s.HubFind("b", "hs-b", h["b"], by, FindRequest{Message: "hub:c1#1", Thread: true})
+			return err
+		},
 	}
 	for name, call := range calls {
 		t.Run(name, func(t *testing.T) {
