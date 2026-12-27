@@ -201,3 +201,17 @@ func TestGlobalUseWithoutEveryStore(t *testing.T) {
 		t.Fatalf("got %+v", u)
 	}
 }
+
+// A service that has just started has opened no store yet.
+func TestGlobalUseReadsClosedStores(t *testing.T) {
+	first := useStore(t, &Budget{Monthly: &Cap{Tokens: 1000}}, used(700, 0))
+	first.Close()
+	reg, err := store.NewRegistry(first.Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reg.Close()
+	if u := GlobalUse(context.Background(), reg, useNow); u.State != UseOK || u.StoresUnread != 0 || u.Windows[0].Limits[0].Used != 700 {
+		t.Fatalf("got %+v", u)
+	}
+}
