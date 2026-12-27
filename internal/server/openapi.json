@@ -7295,7 +7295,7 @@
     "/v1/health": {
       "get": {
         "summary": "Service health: project count, state root, version, resources, LLM pacing, skills store, text check (filter switch and model stage), curation (how the last runs ended, and the hub's budget)",
-        "description": "`status` says that the service answers and stays ok while curation fails. `curation.mark` is ok, partly or failed. `curation.runs` (`aimem curate --all`) and `curation.embeddings` (`aimem embed --all`) say how the last run ended: state (no_run, unreadable, off, ok, idle, partly, failed), overdue, and for a failure its class, the kind of call, the HTTP status and the budget window, with times and counts; nothing of a provider's answer. `curation.budget` has the hub's global caps and their use, computed at most once a minute; its state is not_computed when the stores did not answer in time.",
+        "description": "`status` says that the service answers and stays ok while curation fails. `curation.mark` is ok, partly or failed. `curation.runs` (`aimem curate --all`) and `curation.embeddings` (`aimem embed --all`) say how the last run ended: state (no_run, unreadable, off, ok, idle, partly, failed), overdue, and for a failure its class, the kind of call, the HTTP status and the budget window, with times and counts; nothing of a provider's answer. `curation.budget` has the hub's global caps and their use, computed at most once a minute; its state is not_computed when the stores did not answer in time or when a cost or a price is not a finite number.",
         "x-role": "writer",
         "responses": {
           "200": {

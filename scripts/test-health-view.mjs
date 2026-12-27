@@ -154,10 +154,14 @@ const stopped = {state: 'failed', class: 'budget', window: 'monthly', ended_at: 
 t = await show(health('failed', stopped, {budget: month(99, {near: true, spent: true, command})}));
 has(t, "failing: the hub's own budget is spent (monthly)", 'the failure began 2d ago', 'events waiting unread: 1,720',
   'the budget starts again at 2027-01-01 00:00 UTC', 'the next run does not fit', "service's user: " + command);
-t = await show(health('failed', stopped, {budget: month(62)}));
-has(t, 'the budget has room again; the next run can read'); hasNot(t, command);
-t = await show(health('failed', stopped, {budget: {state: 'no_cap'}}));
-has(t, 'the budget has room again');
+// "Room again" needs a budget computed after the run that was refused.
+for (const budget of [month(62), {state: 'no_cap'}]) {
+  for (const [computed, room] of [[ago(9), true], [new Date(NOW - 10 * 60e3 + 1000).toISOString(), true], [ago(10), false], [ago(11), false], [undefined, false]]) {
+    t = await show(health('failed', stopped, {budget: {...budget, computed_at: computed}}));
+    assert.equal(t.includes('the budget has room again; the next run can read'), room, `${budget.state} computed at ${computed}`);
+    hasNot(t, command);
+  }
+}
 t = await show(health('failed', stopped, {budget: {state: 'not_computed'}}));
 has(t, 'not computed: the stores did not answer in time'); hasNot(t, 'has room again');
 t = await show(health('failed', {...stopped, class: 'budget_unpriced'}, {budget: {state: 'ok', windows: [{window: 'monthly', percent: 90, near: true, spent: true,
@@ -172,8 +176,12 @@ has(t, 'no monthly cap', 'daily cap: $1.80 of $2.00 used (90%)', 'stores that co
 
 t = await show(health('ok', good, {budget: {...month(79), computed_at: ago(2)}}));
 hasNot(t, 'computed');
+for (const state of ['no_cap', 'unreadable']) {
+  t = await show(health('ok', good, {budget: {state, computed_at: ago(30)}}));
+  has(t, 'this was computed 30m ago');
+}
 t = await show(health('ok', good, {budget: {...month(79), computed_at: ago(30)}}));
-has(t, 'these numbers were computed 30m ago');
+has(t, 'this was computed 30m ago');
 
 // A hub's answer without the part (an older service behind this page).
 t = await show({status: 'ok', projects: 1, resources: {}});

@@ -37,6 +37,8 @@ func TestClassify(t *testing.T) {
 		{"a rate block", 429, `{"error":{"message":"slow down"}}`, "provider_error", 429},
 		{"a server error", 503, "line one\nline two", "provider_error", 503},
 		{"an unknown model", 404, `{"error":{"message":"no such model"}}`, "provider_error", 404},
+		{"an error of another form", 404, `{"detail":"Not Found ` + secret + `"}`, "provider_error", 404},
+		{"an answer without content", 200, `{"detail":"` + secret + `"}`, "other", 0},
 		{"an error without JSON", 400, secret, "provider_error", 400},
 		{"an answer that is no JSON", 200, "well", "other", 0},
 	} {

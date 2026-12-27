@@ -192,11 +192,11 @@ func WriteCurate(root string, r Result, embedOff bool, interval *int64, now time
 	})
 }
 
-// WriteEmbed records the end of `aimem embed --all`; Off says that no
-// embedding model is set.
-func WriteEmbed(root string, r Result, now time.Time) error {
+// WriteEmbed records the end of `aimem embed --all`; embedOff is as for
+// WriteCurate.
+func WriteEmbed(root string, r Result, embedOff bool, now time.Time) error {
 	return update(root, func(rec *Record) {
-		if rec.EmbedOff = r.Outcome == Off; rec.EmbedOff {
+		if rec.EmbedOff = embedOff; embedOff {
 			rec.Embed = nil
 			return
 		}

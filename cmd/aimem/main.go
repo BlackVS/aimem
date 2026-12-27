@@ -2784,7 +2784,7 @@ func embedCmd(args []string) error {
 	reg, err := store.NewRegistry(root)
 	if err != nil {
 		if recorded {
-			recordEmbed(root, 0, false, err)
+			recordEmbed(root, 0, err)
 		}
 		return err
 	}
@@ -2794,7 +2794,7 @@ func embedCmd(args []string) error {
 	case *all:
 		if projects, err = reg.Projects(); err != nil {
 			if recorded {
-				recordEmbed(root, 0, false, err)
+				recordEmbed(root, 0, err)
 			}
 			return err
 		}
@@ -2819,13 +2819,15 @@ func embedCmd(args []string) error {
 	n := 0
 	c := embed.ForRoot(root)
 	if c == nil {
-		err = &errBackend{text: "embedding not configured: " + embed.Why(root), unset: os.Getenv("AIMEM_EMBED_MODEL") == ""}
+		// As for curation: a model without a binding lacks only the key.
+		model := os.Getenv("AIMEM_EMBED_MODEL")
+		_, isBound, _ := provider.ResolveBound(root, model)
+		err = &errBackend{text: "embedding not configured: " + embed.Why(root), unset: model == "" || !isBound}
 	} else {
 		n, err = embedProjects(reg, c, projects, *batch)
 	}
 	if recorded {
-		off, _ := backendErrorKind(err)
-		recordEmbed(root, n, off, err)
+		recordEmbed(root, n, err)
 	}
 	return err
 }

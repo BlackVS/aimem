@@ -27,14 +27,16 @@ const (
 	UseOK          = "ok"
 	UseNoCap       = "no_cap"       // no cap is set
 	UseUnreadable  = "unreadable"   // the budget setting cannot be read
-	UseNotComputed = "not_computed" // the stores did not answer in time
+	UseNotComputed = "not_computed" // the stores did not answer in time, or a cost is not finite
 )
 
 // Use is the hub's own budget against what was used of it.
 type Use struct {
-	State      string      `json:"state"`
-	Windows    []WindowUse `json:"windows,omitempty"`
-	ComputedAt string      `json:"computed_at,omitempty"`
+	State   string      `json:"state"`
+	Windows []WindowUse `json:"windows,omitempty"`
+	// ComputedAt is when the computation began: what it read is not older.
+	// It is empty when the stores did not answer.
+	ComputedAt string `json:"computed_at,omitempty"`
 	// StoresUnread counts the stores whose run history could not be read;
 	// what they used is missing from the numbers.
 	StoresUnread int `json:"stores_unread,omitempty"`
@@ -69,20 +71,21 @@ type LimitUse struct {
 // connection of its own (store.PeekCurateRuns). With no cap set it reads no
 // store but the one that holds the setting.
 func GlobalUse(ctx context.Context, reg *store.Registry, now time.Time) Use {
+	at := now.UTC().Format(time.RFC3339)
 	raw, err := reg.PeekMeta(ctx, store.UserScopeProject, budgetMetaKey)
 	switch {
 	case errors.Is(err, store.ErrNoSuchProject):
-		return Use{State: UseNoCap}
+		return Use{State: UseNoCap, ComputedAt: at}
 	case err != nil && ctx.Err() != nil:
 		return Use{State: UseNotComputed}
 	case err != nil:
-		return Use{State: UseUnreadable}
+		return Use{State: UseUnreadable, ComputedAt: at}
 	case raw == "":
-		return Use{State: UseNoCap}
+		return Use{State: UseNoCap, ComputedAt: at}
 	}
 	var b Budget
 	if json.Unmarshal([]byte(raw), &b) != nil {
-		return Use{State: UseUnreadable}
+		return Use{State: UseUnreadable, ComputedAt: at}
 	}
 	type window struct {
 		name  string
@@ -104,13 +107,13 @@ func GlobalUse(ctx context.Context, reg *store.Registry, now time.Time) Use {
 		ws = append(ws, w)
 	}
 	if len(ws) == 0 {
-		return Use{State: UseNoCap}
+		return Use{State: UseNoCap, ComputedAt: at}
 	}
 	ids, err := reg.Projects()
 	if err != nil {
 		return Use{State: UseNotComputed}
 	}
-	u := Use{State: UseOK, ComputedAt: now.UTC().Format(time.RFC3339)}
+	u := Use{State: UseOK, ComputedAt: at}
 	for _, id := range ids {
 		err := reg.PeekCurateRuns(ctx, id, earliest, func(r *store.CurateRun) {
 			for _, w := range ws {
@@ -126,10 +129,17 @@ func GlobalUse(ctx context.Context, reg *store.Registry, now time.Time) Use {
 	}
 	proj := ProjectRun(DefaultMaxEvents, DefaultMaxFacts)
 	for _, w := range ws {
+		// JSON has no form for a number that is not finite, and the whole
+		// health answer would be lost with it.
+		if w.cap.USD > 0 && !(finite(w.sum.usd) && finite(proj.USD)) {
+			return Use{State: UseNotComputed, ComputedAt: at}
+		}
 		u.Windows = append(u.Windows, windowUse(w.name, *w.cap, w.sum, proj, now))
 	}
 	return u
 }
+
+func finite(f float64) bool { return !math.IsInf(f, 0) && !math.IsNaN(f) }
 
 func windowUse(name string, c Cap, u *usageSum, proj Projection, now time.Time) WindowUse {
 	w := WindowUse{Window: name, NextAt: nextWindow(name, now)}

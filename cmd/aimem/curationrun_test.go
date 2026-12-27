@@ -55,6 +55,7 @@ type hubRun struct {
 	state string
 	env   []string
 	p     *fakeProvider
+	n     int // events written
 }
 
 func newHubRun(t *testing.T, projects ...string) *hubRun {
@@ -85,11 +86,9 @@ func (h *hubRun) with(project string, fn func(*store.DB)) {
 	fn(db)
 }
 
-var eventNo int
-
 func (h *hubRun) event(project string) {
-	eventNo++
-	h.with(project, func(db *store.DB) { seedEvent(h.t, db, fmt.Sprint(project, "-", eventNo)) })
+	h.n++
+	h.with(project, func(db *store.DB) { seedEvent(h.t, db, fmt.Sprint(project, "-", h.n)) })
 }
 
 // aimem runs one command and returns its exit status and standard error.
@@ -283,6 +282,19 @@ func TestEmbedAllRecordsItsEnd(t *testing.T) {
 	}
 	if exit, _ := h.aimem([]string{model, "AIMEM_OPENAI_API_KEY="}, "embed", "--all"); exit != 1 || h.look().Embeddings.Class != "not_configured" {
 		t.Fatalf("a model without a key: exit %d, %+v", exit, h.look().Embeddings)
+	}
+	// The first run of a hub without a key is no failure; one with a binding
+	// that names no provider is.
+	first := newHubRun(t)
+	if exit, _ := first.aimem([]string{model, "AIMEM_OPENAI_API_KEY="}, "embed", "--all"); exit != 1 || first.look().Embeddings.State != "off" || first.look().Mark != "ok" {
+		t.Fatalf("a first run without a key: exit %d, %+v", exit, first.look())
+	}
+	bound := newHubRun(t)
+	if err := os.WriteFile(filepath.Join(bound.state, "providers.json"), []byte(`{"providers":{},"models":{"em":{"provider":"gone"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if exit, errOut := bound.aimem([]string{model}, "embed", "--all"); exit != 1 || bound.look().Embeddings.State != "failed" || bound.look().Embeddings.Class != "not_configured" {
+		t.Fatalf("a wrong binding on a first run: exit %d, %+v\n%s", exit, bound.look(), errOut)
 	}
 	// The model is taken away: the schedule then runs curate alone.
 	h.curate()

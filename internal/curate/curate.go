@@ -1009,6 +1009,9 @@ func (o *OpenAIExtractor) Complete(prompt string) (string, Usage, error) {
 	if out.Error != nil {
 		return "", u, llmrate.Answered(status, "completions error (HTTP %d): %s", status, clip(out.Error.Message, 200))
 	}
+	if len(out.Choices) == 0 && status/100 != 2 {
+		return "", u, llmrate.Answered(status, "completions returned no choices (HTTP %d)", status)
+	}
 	if len(out.Choices) == 0 {
 		return "", u, fmt.Errorf("completions returned no choices (HTTP %d)", status)
 	}

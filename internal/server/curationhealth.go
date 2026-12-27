@@ -85,9 +85,9 @@ func (b *budgetView) run(done chan struct{}) {
 	u := b.compute(ctx)
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	// A computation that failed keeps the result before it, whose time the
-	// answer carries; it too is not tried again before budgetFresh.
-	if u.State != curate.UseNotComputed || b.last.State == "" {
+	// When the stores did not answer, the result before it stays, whose time
+	// the answer carries; that too is not tried again before budgetFresh.
+	if u.State != curate.UseNotComputed || u.ComputedAt != "" || b.last.State == "" {
 		b.last = u
 	}
 	b.at, b.running = b.now(), nil

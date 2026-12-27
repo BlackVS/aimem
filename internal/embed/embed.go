@@ -179,6 +179,9 @@ func (c *Client) Embed(texts []string) ([][]float32, int64, error) {
 	if out.Error != nil {
 		return nil, tokens, llmrate.Answered(status, "embeddings error (HTTP %d): %s", status, llmrate.Clip(out.Error.Message, 200))
 	}
+	if len(out.Data) != len(texts) && status/100 != 2 {
+		return nil, tokens, llmrate.Answered(status, "embeddings returned %d vectors for %d inputs (HTTP %d)", len(out.Data), len(texts), status)
+	}
 	if len(out.Data) != len(texts) {
 		return nil, tokens, fmt.Errorf("embeddings returned %d vectors for %d inputs", len(out.Data), len(texts))
 	}

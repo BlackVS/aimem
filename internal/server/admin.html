@@ -1582,7 +1582,8 @@ function runRow(label, e, budget){
   if(e.class==="budget"&&budget&&(budget.state==="ok"||budget.state==="no_cap")){
     const w=(budget.windows||[]).find(w=>w.window===e.window);
     if(w&&w.spent) more.push("the budget starts again at "+String(w.next_at).replace("T"," ").replace(":00Z"," UTC"));
-    else if(!(budget.windows||[]).some(w=>w.spent)) more.push("the budget has room again; the next run can read");
+    // A budget computed before the run ended says nothing about what came after.
+    else if(!(budget.windows||[]).some(w=>w.spent)&&Date.parse(budget.computed_at)>Date.parse(e.ended_at)) more.push("the budget has room again; the next run can read");
   }
   return line(partly?"warn":"bad",(partly?"partly failing: ":"failing: ")+why,more);
 }
@@ -1591,9 +1592,10 @@ function runRow(label, e, budget){
 function budgetRows(b){
   const row=(cls,text,first="budget")=>`<div class="row"><span class="dim" style="width:90px">${esc(first)}</span><span class="${cls}">${esc(text)}</span></div>`;
   if(!b) return "";
-  if(b.state==="no_cap") return row("dim","no monthly cap");
-  if(b.state==="unreadable") return row("bad","the budget setting cannot be read, and no run can start with it");
-  if(b.state!=="ok") return row("dim","not computed: the stores did not answer in time");
+  const old=Date.now()-Date.parse(b.computed_at)>2*60*1000?row("warn","this was computed "+ago(b.computed_at),""):"";
+  if(b.state==="no_cap") return row("dim","no monthly cap")+old;
+  if(b.state==="unreadable") return row("bad","the budget setting cannot be read, and no run can start with it")+old;
+  if(b.state!=="ok") return row("dim","not computed: the stores did not answer in time, or a cost or a price is not a usable number");
   const num=l=>l.unit==="usd"?"$"+Number(l.used).toFixed(2)+" of $"+Number(l.cap).toFixed(2)
     :count(l.used)+" of "+count(l.cap)+({tokens_in:" input",tokens_out:" output"}[l.unit]||"")+" tokens";
   const ws=b.windows||[];
@@ -1607,10 +1609,8 @@ function budgetRows(b){
     if(w.unpriced) out+=row("dim","set AIMEM_PRICE_IN and AIMEM_PRICE_OUT in the env file on the hub host and restart the service, or set a cap in tokens","");
     if(w.command) out+=row("dim","to change the cap, run on the hub host as the service's user: "+w.command,"");
   }
-  const age=Date.now()-Date.parse(b.computed_at);
-  if(age>2*60*1000) out+=row("warn","these numbers were computed "+ago(b.computed_at),"");
   if(b.stores_unread) out+=row("warn","stores that could not be read: "+count(b.stores_unread)+"; their use is missing here","");
-  return out;
+  return out+old;
 }
 
 // The page may stay open for days, so while it is visible it reads health

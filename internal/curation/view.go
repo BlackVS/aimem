@@ -67,20 +67,10 @@ func Look(root string, now, started time.Time) View {
 	if r.Embed == nil && r.EmbedOff {
 		v.Embeddings.State = Off
 	}
+	// The schedule runs both commands, and the first one states its interval.
 	limit := time.Duration(v.Runs.IntervalS) * time.Second * overdueAfter
-	if limit > 0 && v.Runs.State != Off {
-		ended, _ := time.Parse(time.RFC3339, v.Runs.EndedAt)
-		base := started
-		if ended.After(base) && !v.Runs.ClockAhead {
-			base = ended
-		}
-		v.Runs.Overdue = now.Sub(base) > limit
-		// The schedule runs both commands. While the first goes on ending
-		// and the second does not, the second is overdue.
-		if embedded, err := time.Parse(time.RFC3339, v.Embeddings.EndedAt); err == nil {
-			v.Embeddings.Overdue = ended.Sub(embedded) > limit
-		}
-	}
+	v.Runs.Overdue = overdue(v.Runs, limit, now, started)
+	v.Embeddings.Overdue = overdue(v.Embeddings, limit, now, started)
 	v.Mark = OK
 	for _, e := range []EntryView{v.Runs, v.Embeddings} {
 		switch {
@@ -91,6 +81,20 @@ func Look(root string, now, started time.Time) View {
 		}
 	}
 	return v
+}
+
+// overdue says that more than limit has passed since the entry's last end or
+// the start of the service, whichever is later. An end in the future does not
+// count. An entry without a run, or one that is off, is never overdue.
+func overdue(e EntryView, limit time.Duration, now, started time.Time) bool {
+	if limit <= 0 || e.State == Off || e.State == NoRun {
+		return false
+	}
+	base := started
+	if ended, err := time.Parse(time.RFC3339, e.EndedAt); err == nil && ended.After(base) && !e.ClockAhead {
+		base = ended
+	}
+	return now.Sub(base) > limit
 }
 
 func look(e *Entry, now time.Time) EntryView {

@@ -159,7 +159,7 @@ func TestNoCap(t *testing.T) {
 	for name, b := range map[string]*Budget{"no setting": nil, "cleared": {}, "all numbers 0": {Monthly: &Cap{}},
 		"below 0": {Monthly: &Cap{Tokens: -5, USD: -1}}} {
 		reg := useStore(t, b, used(5, 5))
-		if u := GlobalUse(context.Background(), reg, useNow); u.State != UseNoCap || len(u.Windows) != 0 {
+		if u := GlobalUse(context.Background(), reg, useNow); u.State != UseNoCap || len(u.Windows) != 0 || u.ComputedAt != "2026-12-27T12:00:00Z" {
 			t.Errorf("%s: %+v", name, u)
 		}
 		// Reading creates nothing: a machine without a budget has no user store.
@@ -207,7 +207,7 @@ func TestGlobalUseWithoutEveryStore(t *testing.T) {
 	}
 	db, _ := reg.Open(store.UserScopeProject)
 	db.SetMeta(budgetMetaKey, "{cut")
-	if u := GlobalUse(context.Background(), reg, useNow); u.State != UseUnreadable {
+	if u := GlobalUse(context.Background(), reg, useNow); u.State != UseUnreadable || u.ComputedAt == "" {
 		t.Fatalf("got %+v", u)
 	}
 }

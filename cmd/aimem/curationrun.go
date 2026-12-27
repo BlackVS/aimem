@@ -98,21 +98,22 @@ func (a *allRun) record(root string, reg *store.Registry, runErr error) {
 
 // recordEmbed writes the end of `aimem embed --all`, which stops at its
 // first error.
-func recordEmbed(root string, embedded int, off bool, err error) {
+func recordEmbed(root string, embedded int, err error) {
 	r := curation.Result{Outcome: curation.Idle}
 	switch {
-	case off:
-		r.Outcome = curation.Off
 	case err != nil:
 		r.Outcome = curation.Failed
 		r.Class, r.Call, r.Status, r.Window = curate.Classify(err)
-		if _, ok := backendErrorKind(err); ok {
+		if unset, ok := backendErrorKind(err); ok {
 			r.Class = curation.NotConfigured
+			if unset {
+				r.Outcome = curation.Off
+			}
 		}
 	case embedded > 0:
 		r.Outcome = curation.OK
 	}
-	sayUnrecorded(curation.WriteEmbed(root, r, time.Now()))
+	sayUnrecorded(curation.WriteEmbed(root, r, os.Getenv("AIMEM_EMBED_MODEL") == "", time.Now()))
 }
 
 func sayUnrecorded(err error) {

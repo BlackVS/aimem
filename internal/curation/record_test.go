@@ -144,51 +144,98 @@ func TestParseInterval(t *testing.T) {
 	}
 }
 
+// The embeddings follow the same rule by their own end, whatever curation
+// does. Curation states the interval for both.
+func TestEmbeddingsOverdue(t *testing.T) {
+	const three = 3 * time.Hour
+	ok, off := Result{Outcome: OK}, Result{Outcome: Off, Class: NotConfigured}
+	for _, c := range []struct {
+		name            string
+		curate          Result
+		interval        *int64
+		curated         time.Duration
+		embed           Result
+		embedded        time.Duration
+		started, now    time.Duration
+		embeds, curates bool
+	}{
+		{"three intervals to the second", ok, hour(), three, ok, 0, -time.Hour, three, false, false},
+		{"a second more, curation goes on", ok, hour(), three, ok, 0, -time.Hour, three + time.Second, true, false},
+		{"the whole schedule stopped", ok, hour(), 0, ok, 0, -time.Hour, three + time.Second, true, true},
+		{"the service started later", ok, hour(), 0, ok, 0, time.Hour, three + time.Second, false, false},
+		{"an end in the future", ok, hour(), three, ok, 1000 * time.Hour, 0, three, false, false},
+		{"an end in the future, a second more", ok, hour(), three, ok, 1000 * time.Hour, 0, three + time.Second, true, false},
+		{"curation never configured", off, hour(), three, ok, 0, -time.Hour, three + time.Second, true, false},
+		{"curation never configured, the schedule stopped", off, hour(), 0, ok, 0, -time.Hour, three + time.Second, true, false},
+		{"no interval stated", ok, nil, three, ok, 0, -time.Hour, 1000 * time.Hour, false, false},
+		{"embeddings without a key", ok, hour(), three, off, 0, -time.Hour, three + time.Second, false, false},
+		{"a failure stays one", ok, hour(), three, Result{Outcome: Failed, Class: KeyRefused}, 0, -time.Hour, three + time.Second, true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := WriteCurate(root, c.curate, false, c.interval, t0.Add(c.curated)); err != nil {
+				t.Fatal(err)
+			}
+			if err := WriteEmbed(root, c.embed, false, t0.Add(c.embedded)); err != nil {
+				t.Fatal(err)
+			}
+			v := Look(root, t0.Add(c.now), t0.Add(c.started))
+			failed := c.embeds || c.curates || c.embed.Outcome == Failed
+			if v.Embeddings.Overdue != c.embeds || v.Runs.Overdue != c.curates || (v.Mark == Failed) != failed {
+				t.Fatalf("got %+v", v)
+			}
+		})
+	}
+}
+
 // Embeddings that were switched off leave no entry to go stale, and a
-// failure of theirs goes too. Embeddings that are on and stop ending are
-// overdue by the curation runs that go on ending.
+// failure of theirs goes too.
 func TestEmbeddingsEntry(t *testing.T) {
 	root := t.TempDir()
-	curated := func(off bool, at time.Duration) {
+	hours := time.Duration(0)
+	look := func() View { return Look(root, t0.Add(hours*time.Hour), t0) }
+	curated := func(off bool) View {
 		t.Helper()
-		if err := WriteCurate(root, Result{Outcome: OK}, off, hour(), t0.Add(at)); err != nil {
+		hours++
+		if err := WriteCurate(root, Result{Outcome: OK}, off, hour(), t0.Add(hours*time.Hour)); err != nil {
 			t.Fatal(err)
 		}
+		return look()
 	}
-	embedded := func(r Result, at time.Duration) {
+	embedded := func(r Result, off bool) View {
 		t.Helper()
-		if err := WriteEmbed(root, r, t0.Add(at)); err != nil {
+		if err := WriteEmbed(root, r, off, t0.Add(hours*time.Hour)); err != nil {
 			t.Fatal(err)
 		}
+		return look()
 	}
-	look := func(at time.Duration) View { return Look(root, t0.Add(at), t0) }
-	curated(true, 0)
-	if v := look(0); v.Embeddings.State != Off || v.Mark != OK {
+	noKey := Result{Outcome: Off, Class: NotConfigured}
+	if v := curated(true); v.Embeddings.State != Off || v.Mark != OK {
 		t.Fatalf("no embedding model was ever set: %+v", v)
 	}
-	curated(false, time.Hour)
-	if v := look(time.Hour); v.Embeddings.State != NoRun || v.Mark != OK {
+	if v := curated(false); v.Embeddings.State != NoRun || v.Mark != OK {
 		t.Fatalf("a model is set and nothing was embedded yet: %+v", v)
 	}
-	embedded(Result{Outcome: Failed, Class: KeyRefused, Call: "embeddings", Status: 401}, time.Hour)
-	if v := look(time.Hour); v.Embeddings.State != Failed || v.Runs.State != OK || v.Mark != Failed {
+	if v := embedded(noKey, false); v.Embeddings.State != Off || v.Mark != OK {
+		t.Fatalf("a first run without a key: %+v", v)
+	}
+	if v := curated(false); v.Embeddings.State != Off || v.Mark != OK {
+		t.Fatalf("the next curation run: %+v", v)
+	}
+	if v := embedded(Result{Outcome: OK}, false); v.Embeddings.State != OK {
+		t.Fatalf("the key was set: %+v", v)
+	}
+	if v := embedded(noKey, false); v.Embeddings.State != Failed || v.Embeddings.Class != NotConfigured || v.Mark != Failed {
+		t.Fatalf("the key was taken away: %+v", v)
+	}
+	if v := embedded(Result{Outcome: Failed, Class: KeyRefused, Call: "embeddings", Status: 401}, false); v.Embeddings.State != Failed || v.Runs.State != OK || v.Mark != Failed {
 		t.Fatalf("a refused embedding: %+v", v)
 	}
-	curated(false, 4*time.Hour)
-	if v := look(4 * time.Hour); v.Embeddings.Overdue {
-		t.Fatalf("overdue at three intervals: %+v", v)
-	}
-	curated(false, 4*time.Hour+time.Second)
-	if v := look(4*time.Hour + time.Second); !v.Embeddings.Overdue || v.Runs.Overdue || v.Mark != Failed {
-		t.Fatalf("not overdue past three intervals: %+v", v)
-	}
-	curated(true, 5*time.Hour)
-	if v := look(8 * time.Hour); v.Embeddings.State != Off || v.Embeddings.Overdue || v.Mark != OK {
+	if v := curated(true); v.Embeddings.State != Off || v.Mark != OK {
 		t.Fatalf("embeddings were switched off: %+v", v)
 	}
-	embedded(Result{Outcome: OK}, 6*time.Hour)
-	embedded(Result{Outcome: Off}, 7*time.Hour)
-	if v := look(8 * time.Hour); v.Embeddings.State != Off {
+	embedded(Result{Outcome: OK}, false)
+	if v := embedded(noKey, true); v.Embeddings.State != Off || v.Mark != OK {
 		t.Fatalf("a backfill by hand without a model: %+v", v)
 	}
 }
@@ -293,7 +340,7 @@ func TestTwoRunsEndAtOnce(t *testing.T) {
 			}
 		})
 		wg.Go(func() {
-			if err := WriteEmbed(root, Result{Outcome: OK}, t0.Add(time.Hour)); err != nil {
+			if err := WriteEmbed(root, Result{Outcome: OK}, false, t0.Add(time.Hour)); err != nil {
 				t.Error(err)
 			}
 		})

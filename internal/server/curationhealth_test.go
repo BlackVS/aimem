@@ -127,6 +127,80 @@ func TestHealthDoesNotWaitForTheBudget(t *testing.T) {
 	}
 }
 
+// A cost or a price that is not finite has no form in JSON. The answer then
+// goes without the budget, and not without a body.
+func TestHealthWithACostThatIsNotFinite(t *testing.T) {
+	month := time.Now().UTC().Format(time.RFC3339)
+	huge := store.CurateRun{TS: month, CostUSD: 1e308}
+	plain := store.CurateRun{TS: month, InputTokens: 5}
+	for _, c := range []struct {
+		name, price string
+		cap         curate.Cap
+		runs        []store.CurateRun
+		state       string
+	}{
+		{"a finite sum", "1", curate.Cap{USD: 10}, []store.CurateRun{huge}, "ok"},
+		{"a sum that overflows", "1", curate.Cap{USD: 10}, []store.CurateRun{huge, huge}, "not_computed"},
+		{"a price of inf", "inf", curate.Cap{USD: 10}, []store.CurateRun{plain}, "not_computed"},
+		{"a price of inf and no run", "inf", curate.Cap{USD: 10}, nil, "not_computed"},
+		{"a price of nan", "nan", curate.Cap{USD: 10}, []store.CurateRun{plain}, "not_computed"},
+		{"a price of inf under a cap in tokens", "inf", curate.Cap{Tokens: 10}, []store.CurateRun{plain}, "ok"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("AIMEM_PRICE_IN", c.price)
+			t.Setenv("AIMEM_PRICE_OUT", "1")
+			s := healthServer(t)
+			udb, err := s.reg.Open(store.UserScopeProject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := curate.SaveBudget(udb, &curate.Budget{Monthly: &c.cap}); err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range c.runs {
+				if err := udb.AddCurateRun(&r); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.budget.wait = func() <-chan time.Time { return nil } // until it is computed
+			if a, body := askHealth(t, s); a.Status != "ok" || a.Curation.Budget.State != c.state {
+				t.Fatalf("got %s", body)
+			}
+		})
+	}
+}
+
+// A cost that stops being finite while the service runs replaces the numbers
+// before it: they would stay for good.
+func TestHealthDropsNumbersOnceACostIsNotFinite(t *testing.T) {
+	t.Setenv("AIMEM_PRICE_IN", "1")
+	t.Setenv("AIMEM_PRICE_OUT", "1")
+	s := healthServer(t)
+	udb, err := s.reg.Open(store.UserScopeProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := curate.SaveBudget(udb, &curate.Budget{Monthly: &curate.Cap{USD: 10}}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	s.budget.now = func() time.Time { return now }
+	s.budget.wait = func() <-chan time.Time { return nil }
+	for i, want := range []string{"ok", "not_computed"} {
+		if i > 0 {
+			for range 2 {
+				if err := udb.AddCurateRun(&store.CurateRun{TS: now.UTC().Format(time.RFC3339), CostUSD: 1e308}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			now = now.Add(2 * time.Minute)
+		}
+		if a, body := askHealth(t, s); a.Curation.Budget.State != want {
+			t.Fatalf("answer %d: %s", i, body)
+		}
+	}
+}
+
 // Closing the server ends a computation under way and starts no other.
 func TestCloseEndsTheBudgetComputation(t *testing.T) {
 	s := healthServer(t)

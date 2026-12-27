@@ -536,7 +536,9 @@ every client first.
 - A run that is killed before its end writes nothing, so the page then shows
   the run before it, with its age. When no run has ended for more than three
   intervals, counted from the last end or from the service's start if that
-  is later, the page calls curation failing. `curate-all.sh` states the
+  is later, the page calls curation failing. Embeddings follow the same rule
+  by their own last end, so when the whole schedule stops, both are called
+  failing. `curate-all.sh` states the
   interval, 3600 seconds. If you change the timer, set
   `AIMEM_CURATE_INTERVAL` in the env file to the new number of seconds (60
   to 2678400), or to 0 for runs without a fixed interval, which are never
@@ -737,7 +739,8 @@ The next run must fit whole (see above), so curation stops before 100%, and
 under a small cap even before 80%. The hub computes the numbers at most once
 a minute. When the stores do not answer in time, the tab shows the numbers
 before them with their age, or says "not computed" when there are none, as
-can happen right after a start. `aimem health` has the numbers under
+can happen right after a start. It says "not computed" also when a recorded
+cost or a price is not a finite number. `aimem health` has the numbers under
 `curation.budget`.
 
 ## 3e. Readability check on task writes
