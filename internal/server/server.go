@@ -116,6 +116,7 @@ func (s *Server) setEmbedModel(model string) {
 
 func New(reg *store.Registry, log *slog.Logger) *Server {
 	s := &Server{reg: reg, log: log, introspect: newIntrospectionClient()}
+	s.budget.ctx, s.budget.stop = context.WithCancel(context.Background())
 	s.budget.now = time.Now
 	s.budget.wait = func() <-chan time.Time { return time.After(budgetWait) }
 	s.budget.compute = func(ctx context.Context) curate.Use { return curate.GlobalUse(ctx, reg, time.Now()) }

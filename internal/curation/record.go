@@ -56,7 +56,7 @@ type Entry struct {
 	Window  string `json:"window,omitempty"`      // the budget window that stopped the run
 	// Idle marks a failure kept over a later run that called no provider.
 	Idle         bool   `json:"no_call_since,omitempty"`
-	Projects     int    `json:"projects,omitempty"` // with unread events
+	Projects     int    `json:"projects,omitempty"` // tried, with unread events
 	Read         int    `json:"read,omitempty"`     // of them, read at least in part
 	Failed       int    `json:"failed,omitempty"`   // of them, ended with an error
 	Waiting      int64  `json:"waiting,omitempty"`  // events left unread by the failure
@@ -82,6 +82,8 @@ const (
 	version   = 1
 	maxRecord = 64 << 10
 	lockWait  = 5 * time.Second
+
+	renameTries = 10
 )
 
 // Path is the record's file under the state root.
@@ -248,5 +250,11 @@ func update(root string, change func(*Record)) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), Path(root))
+	// Windows refuses to replace a file while the service reads it.
+	for try := 0; ; try++ {
+		if err = os.Rename(tmp.Name(), Path(root)); err == nil || try == renameTries {
+			return err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }

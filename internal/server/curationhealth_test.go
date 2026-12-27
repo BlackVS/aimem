@@ -21,7 +21,9 @@ func healthServer(t *testing.T) *Server {
 		t.Fatal(err)
 	}
 	t.Cleanup(reg.Close)
-	return New(reg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s := New(reg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	t.Cleanup(func() { s.Close() })
+	return s
 }
 
 type healthAnswer struct {
@@ -73,7 +75,15 @@ func TestHealthDoesNotWaitForTheBudget(t *testing.T) {
 	over := make(chan time.Time)
 	close(over)
 	s.budget.wait = func() <-chan time.Time { waited++; return over }
-	s.budget.compute = func(context.Context) curate.Use { started <- struct{}{}; return <-result }
+	s.budget.compute = func(ctx context.Context) curate.Use {
+		started <- struct{}{}
+		select {
+		case u := <-result:
+			return u
+		case <-ctx.Done():
+			return curate.Use{State: curate.UseNotComputed}
+		}
+	}
 	// finish lets the computation under way end with u.
 	finish := func(u curate.Use) {
 		t.Helper()
@@ -114,6 +124,30 @@ func TestHealthDoesNotWaitForTheBudget(t *testing.T) {
 	finish(curate.Use{State: "not_computed"})
 	if a, _ := askHealth(t, s); a.Curation.Budget.ComputedAt != "first" || waited != 4 || len(started) != 0 {
 		t.Fatalf("got %+v after %d waits", a, waited)
+	}
+}
+
+// Closing the server ends a computation under way and starts no other.
+func TestCloseEndsTheBudgetComputation(t *testing.T) {
+	s := healthServer(t)
+	started, ended := make(chan struct{}, 2), false
+	over := make(chan time.Time)
+	close(over)
+	s.budget.wait = func() <-chan time.Time { return over }
+	s.budget.compute = func(ctx context.Context) curate.Use {
+		started <- struct{}{}
+		<-ctx.Done()
+		ended = true
+		return curate.Use{State: curate.UseNotComputed}
+	}
+	s.budget.get()
+	<-started
+	s.budget.close()
+	if !ended {
+		t.Fatal("closed while the stores were being read")
+	}
+	if u := s.budget.get(); u.State != curate.UseNotComputed || len(started) != 0 {
+		t.Fatalf("after the close: %+v, %d computations", u, len(started))
 	}
 }
 

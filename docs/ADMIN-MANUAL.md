@@ -730,8 +730,10 @@ command that changes the cap, to be run on the hub host as the service's
 user. `--monthly` replaces the whole monthly cap, so the command names each
 number the cap has now, for example `aimem budget --monthly in:N,out:N`.
 The next run must fit whole (see above), so curation stops before 100%, and
-under a small cap even before 80%. The numbers are at most a minute old, or are marked as not computed when the
-stores did not answer in time. `aimem health` has them under
+under a small cap even before 80%. The hub computes the numbers at most once
+a minute. When the stores do not answer in time, the tab shows the numbers
+before them with their age, or says "not computed" when there are none, as
+can happen right after a start. `aimem health` has the numbers under
 `curation.budget`.
 
 ## 3e. Readability check on task writes

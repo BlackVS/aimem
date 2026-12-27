@@ -165,6 +165,11 @@ has(t, 'the budget setting cannot be read');
 t = await show(health('ok', good, {budget: {state: 'ok', stores_unread: 2, windows: [{window: 'daily', percent: 90, limits: [{unit: 'usd', used: 1.8, cap: 2}]}]}}));
 has(t, 'no monthly cap', 'daily cap: $1.80 of $2.00 used (90%)', 'stores that could not be read: 2'); hasNot(t, 'near', 'aimem budget');
 
+t = await show(health('ok', good, {budget: {...month(79), computed_at: ago(2)}}));
+hasNot(t, 'computed');
+t = await show(health('ok', good, {budget: {...month(79), computed_at: ago(30)}}));
+has(t, 'these numbers were computed 30m ago');
+
 // A hub's answer without the part (an older service behind this page).
 t = await show({status: 'ok', projects: 1, resources: {}});
 hasNot(t, 'curation', 'budget');
