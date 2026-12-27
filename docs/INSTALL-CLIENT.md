@@ -273,6 +273,12 @@ shell, the variable hides the line there, and the service goes on asking.
 `AIMEM_BASE` and `AIMEM_REPO` belong into that file for the same reason:
 the service and the commands must name the same source.
 
+The notice is made for one service per state root. Two services with
+different sources on one state root replace each other's entries in the kept
+file. Each can then ask its sources at every hourly look, up to 24 requests
+a day in place of one, and the line can be missing until the next look. It
+never names a version of the other service's source.
+
 ## 2. Options
 
 Set these before running the one-liner:

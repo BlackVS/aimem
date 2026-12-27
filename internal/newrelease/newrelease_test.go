@@ -274,10 +274,14 @@ func TestSeveralHubs(t *testing.T) {
 	if got := Newer(root, noForge(t), "v0.33.0", t0); got != "v0.34.0" {
 		t.Fatalf("with the higher answer too old: %q", got)
 	}
-	// A hub removed from the list is not read.
+	// A hub removed from the list is not read, and leaves the file.
 	setHubs(t, root, map[string]string{"b": b.URL, "c": c.URL})
 	if got := Newer(root, noForge(t), "v0.33.0", t0); got != "" {
 		t.Fatalf("a removed hub's answer: %q", got)
+	}
+	wakeAt(root, noForge(t), t0.Add(afterAnswer))
+	if m := load(root); len(m) != 2 {
+		t.Fatalf("kept %v", m)
 	}
 }
 
@@ -450,21 +454,28 @@ func TestHubAndExportAtOneAddress(t *testing.T) {
 	}
 }
 
-// An entry of a source that is not configured is no answer. It goes when
-// its last attempt is over 7 days old or lies in the future.
-func TestEntriesOfOtherSources(t *testing.T) {
-	for age, stays := range map[time.Duration]bool{0: true, 7 * 24 * time.Hour: true, 7*24*time.Hour + time.Second: false, -time.Second: false} {
-		root := t.TempDir()
-		p := newPlace(t, false, status("v0.34.0"))
-		setHubs(t, root, map[string]string{"team": p.URL})
-		keep(t, root, map[string]entry{"other": {AskedAt: t0.Add(-age), AnsweredAt: t0, Version: "v0.90.0"}})
-		if got := Newer(root, noForge(t), "v0.33.0", t0); got != "" {
-			t.Fatalf("shown %q", got)
-		}
-		wakeAt(root, noForge(t), t0)
-		m := load(root)
-		if _, ok := m["other"]; ok != stays || m[key("hub", p.URL)].Version != "v0.34.0" {
-			t.Errorf("asked %v ago: kept %v", age, m)
+// An entry of a source that is not configured is no answer. It leaves the
+// file at the next save, not at a wake where nothing is due.
+func TestEntryNoLongerConfigured(t *testing.T) {
+	root := t.TempDir()
+	p := newPlace(t, false, status("v0.34.0"))
+	setHubs(t, root, map[string]string{"team": p.URL})
+	keep(t, root, map[string]entry{
+		key("hub", p.URL): {AskedAt: t0, AnsweredAt: t0, Version: "v0.33.0"},
+		p.URL:             {AskedAt: t0, AnsweredAt: t0, Version: "v0.90.0"},
+	})
+	for _, c := range []struct {
+		after          time.Duration
+		kept, requests int
+		want           string
+	}{
+		{afterAnswer - time.Second, 2, 0, ""},
+		{afterAnswer, 1, 1, "v0.34.0"},
+	} {
+		at := t0.Add(c.after)
+		wakeAt(root, noForge(t), at)
+		if got := Newer(root, noForge(t), "v0.33.0", at); got != c.want || len(load(root)) != c.kept || len(p.paths) != c.requests {
+			t.Errorf("after %v: shown %q, kept %v, requests %v", c.after, got, load(root), p.paths)
 		}
 	}
 }
@@ -482,26 +493,6 @@ func TestAnswerKeptAfterClockChange(t *testing.T) {
 	}
 }
 
-// Two services on one state root with different sources, waking in turn:
-// each source is asked once a day, and each reader sees its own answer.
-func TestTwoServicesOnOneRoot(t *testing.T) {
-	root := t.TempDir()
-	a, b := newPlace(t, true, forgeSays("v0.34.0")), newPlace(t, true, says("aiforge-export 1\naimem v0.35.0\n"))
-	export := forge(b)
-	export.Base = b.URL
-	for h := range 25 {
-		at := t0.Add(time.Duration(h) * time.Hour)
-		wakeAt(root, forge(a), at)
-		wakeAt(root, export, at.Add(30*time.Minute))
-		if x, y := Newer(root, forge(a), "v0.33.0", at.Add(time.Hour)), Newer(root, export, "v0.33.0", at.Add(time.Hour)); x != "v0.34.0" || y != "v0.35.0" {
-			t.Fatalf("hour %d: shown %q and %q", h, x, y)
-		}
-	}
-	if len(a.paths) != 2 || len(b.paths) != 2 {
-		t.Fatalf("requests in 24 hours, both ends included: %d and %d, want 2 and 2", len(a.paths), len(b.paths))
-	}
-}
-
 // One hub listed under two spellings of its address is asked for each.
 func TestTwoSpellingsOfOneHub(t *testing.T) {
 	root := t.TempDir()
@@ -511,6 +502,23 @@ func TestTwoSpellingsOfOneHub(t *testing.T) {
 	wakeAt(root, noForge(t), t0.Add(time.Hour))
 	if len(load(root)) != 2 || !slices.Equal(p.paths, []string{"/v1/status", "/v1/status"}) {
 		t.Fatalf("kept %v, requests %v", load(root), p.paths)
+	}
+}
+
+// Two hub names with exactly one address are one source: a failed attempt
+// under one name is not repeated under the other before six hours.
+func TestTwoNamesOfOneHub(t *testing.T) {
+	root := t.TempDir()
+	p := newPlace(t, false, http.NotFound)
+	setHubs(t, root, map[string]string{"a": p.URL, "b": p.URL})
+	for _, c := range []struct {
+		after    time.Duration
+		requests int
+	}{{0, 1}, {6*time.Hour - time.Second, 1}, {6 * time.Hour, 2}} {
+		wakeAt(root, noForge(t), t0.Add(c.after))
+		if len(load(root)) != 1 || len(p.paths) != c.requests {
+			t.Errorf("after %v: kept %v, requests %v, want %d", c.after, load(root), p.paths, c.requests)
+		}
 	}
 }
 
