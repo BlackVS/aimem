@@ -83,6 +83,11 @@ func (s *Server) closeMessages() error {
 // nameError answers a refusal with its status and reason, and anything else
 // as an internal error whose detail stays in the log.
 func (s *Server) nameError(w http.ResponseWriter, err error) {
+	if errors.Is(err, msgstore.ErrCallerGone) {
+		s.log.Info("a hub call's caller gave up before it was carried out")
+		s.fail(w, http.StatusServiceUnavailable, err) // nobody reads it
+		return
+	}
 	var r *msgstore.Refusal
 	if !errors.As(err, &r) {
 		s.log.Error("names", "err", err)

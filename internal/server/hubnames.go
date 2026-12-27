@@ -76,6 +76,9 @@ func (s *Server) hubNames(next hubNameHandler) http.HandlerFunc {
 			s.failCode(w, http.StatusForbidden, errors.New("this credential is not accepted for hub names: use the hub administrator's credential, or a hub user's own token with the user scope"), "credential_refused")
 			return
 		}
+		// The request's context ends when the caller closes the connection or
+		// drops the request.
+		by.Gone = func() bool { return r.Context().Err() != nil }
 		next(w, r, by)
 	}
 }
