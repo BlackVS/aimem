@@ -67,6 +67,26 @@ func TestClassify(t *testing.T) {
 				answer{fmt.Sprintf("error %s beside a good answer under %d", e, status), status, `{"error":` + e + `,` + good + `}`, "provider_error", status})
 		}
 	}
+	// Every member that the decoder reads as the error counts, in any order:
+	// a null hides nothing.
+	const failed = `{"message":"failed"}`
+	for _, members := range []string{
+		`"error":` + failed + `,"Error":null`,
+		`"Error":null,"error":` + failed,
+		`"error":` + failed + `,"error":null`,
+		`"error":null,"error":` + failed,
+		`"ERROR":` + failed,
+		`"ERROR":` + failed + `,"error":null`,
+		`"err\u006fr":` + failed + `,"error":null`,
+		`"error":null,"Error":` + failed + `,"ERROR":null`,
+		`"error":"failed","Error":null`,
+	} {
+		for _, status := range []int{200, 201} {
+			answers = append(answers, answer{fmt.Sprintf("%s beside a good answer under %d", members, status), status, `{` + members + `,` + good + `}`, "provider_error", status},
+				answer{fmt.Sprintf("a good answer before %s under %d", members, status), status, `{` + good + `,` + members + `}`, "provider_error", status})
+		}
+	}
+	answers = append(answers, answer{"two errors that are null", 200, `{"error":null,"Error":null,` + good + `}`, "", 0})
 	for _, c := range answers {
 		t.Run(c.name, func(t *testing.T) {
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

@@ -53,16 +53,28 @@ func Answered(status int, format string, args ...any) error {
 	return &AnswerError{Status: status, Err: fmt.Errorf(format, args...)}
 }
 
+// nonNull keeps the raw value of a JSON member that is not null. The decoder
+// gives a field every member of its name, in any mix of case, one after
+// another: a null does not replace what came before it.
+type nonNull []byte
+
+func (v *nonNull) UnmarshalJSON(b []byte) error {
+	if string(b) != "null" {
+		*v = append(nonNull(nil), b...)
+	}
+	return nil
+}
+
 // ErrorAnswer reads an OpenAI-compatible answer that is no Refusal and no
 // block, and returns the provider's error it carries, or nil. Every status
-// outside 2xx is one, whatever the body, and under 2xx a JSON object whose
-// error field is anything but null. what names the kind of call in the text.
+// outside 2xx is one, whatever the body, and under 2xx a JSON object with an
+// error member at its top level that is not null. what names the kind of call in the text.
 func ErrorAnswer(what string, status int, body []byte) error {
 	var out struct {
-		Error json.RawMessage `json:"error"`
+		Error nonNull `json:"error"`
 	}
 	_ = json.Unmarshal(body, &out)
-	hasError := len(out.Error) > 0 && string(out.Error) != "null"
+	hasError := len(out.Error) > 0
 	if status/100 == 2 && !hasError {
 		return nil
 	}
