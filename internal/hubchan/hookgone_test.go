@@ -117,6 +117,37 @@ func TestHookGoneDuringTheFetch(t *testing.T) {
 	}
 }
 
+// The hook ends during a fetch that the hub refuses. Nothing was marked, so
+// nothing is lost, and the line with the cause waits for the next prompt.
+func TestHookGoneDuringAFetchThatIsRefused(t *testing.T) {
+	for code, c := range map[string]struct {
+		answer reply
+		line   string
+	}{
+		"not_holder":     {refused(403, "not_holder", "no"), "no longer holds hub:w1"},
+		"disabled":       {refused(403, "disabled", "no"), "hub:w1 is disabled on the hub"},
+		"key":            {refused(403, "key", "no"), "the key of hub:w1 is refused"},
+		"forbidden":      {refused(403, "forbidden", "no"), "(forbidden)"},
+		"no hub channel": {reply{status: 404, body: "404 page not found"}, "has no hub channel"},
+	} {
+		t.Run(code, func(t *testing.T) {
+			w := newWorld(t, "")
+			w.held(fetchState{})
+			w.hub.set(routeFetch, c.answer)
+			ctx, cancel := context.WithCancel(context.Background())
+			w.hub.arrived = func(string) { cancel() }
+			a := w.ch.Point(ctx, msgstore.HubPointAsk{Checkout: w.checkout, Session: sessA, PID: 41, Point: PointPrompt, Deadline: time.Now().Add(time.Minute)})
+			if a != (msgstore.HubPointAnswer{}) || len(w.hub.requests(routeFetch)) != 1 || w.file().Fetch.pending() {
+				t.Fatalf("%+v, %d fetches, %+v", a, len(w.hub.requests(routeFetch)), w.file())
+			}
+			b := w.ask(msgstore.HubPointAsk{Session: sessA, PID: 41, Point: PointPrompt})
+			if b.Text != "" || !strings.Contains(b.Line, c.line) {
+				t.Fatalf("the next prompt: %+v", b)
+			}
+		})
+	}
+}
+
 // The line about a refused call waits for a hook that can print it.
 func TestHubRefusedCallNotToldToAHookThatIsGone(t *testing.T) {
 	for _, point := range []string{PointStart, PointPrompt, PointStop} {
