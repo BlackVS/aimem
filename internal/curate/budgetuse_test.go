@@ -75,7 +75,7 @@ func TestMonthlyCapHint(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			reg := useStore(t, &Budget{Monthly: &c.cap}, used(c.in, c.out))
 			u := GlobalUse(context.Background(), reg, useNow)
-			if u.State != UseOK || len(u.Windows) != 1 {
+			if u.State != UseOK || len(u.Windows) != 1 || u.ComputedAt != "2026-12-27T12:00:00Z" {
 				t.Fatalf("got %+v", u)
 			}
 			w := u.Windows[0]
@@ -166,6 +166,14 @@ func TestNoCap(t *testing.T) {
 		if ok, _ := reg.HasJournal(store.UserScopeProject); ok != (b != nil) {
 			t.Errorf("%s: the user store exists: %v", name, ok)
 		}
+	}
+	// The usual hub: the user store exists, and no budget was ever set.
+	reg := useStore(t, nil, map[string][]store.CurateRun{store.UserScopeProject: nil})
+	if ok, _ := reg.HasJournal(store.UserScopeProject); !ok {
+		t.Fatal("the user store does not exist")
+	}
+	if u := GlobalUse(context.Background(), reg, useNow); u.State != UseNoCap || u.ComputedAt != "2026-12-27T12:00:00Z" {
+		t.Errorf("never set: %+v", u)
 	}
 }
 

@@ -261,11 +261,15 @@ func TestOtherCommandsWriteNoRecord(t *testing.T) {
 // `aimem embed --all`: a refusal, a backfill, nothing to do, and no model.
 func TestEmbedAllRecordsItsEnd(t *testing.T) {
 	h := newHubRun(t)
-	h.with("store-one", func(db *store.DB) {
-		if _, _, err := db.Remember("a fact of some length", "tester", store.RememberOpts{Kind: "fact"}); err != nil {
-			t.Fatal(err)
-		}
-	})
+	remember := func(fact string) {
+		t.Helper()
+		h.with("store-one", func(db *store.DB) {
+			if _, _, err := db.Remember(fact, "tester", store.RememberOpts{Kind: "fact"}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	remember("a fact of some length")
 	model := "AIMEM_EMBED_MODEL=em"
 	h.p.set(401, "sk-secret-9XYZ")
 	exit, _ := h.aimem([]string{model}, "embed", "--all")
@@ -300,6 +304,14 @@ func TestEmbedAllRecordsItsEnd(t *testing.T) {
 	h.curate()
 	if v := h.look(); v.Embeddings.State != "off" || v.Mark != "ok" {
 		t.Fatalf("after the model was removed: %+v", v)
+	}
+	// So does `aimem embed --all` by hand without a model, after a success.
+	remember("another fact, unlike the first")
+	if exit, errOut := h.aimem([]string{model}, "embed", "--all"); exit != 0 || h.look().Embeddings.State != "ok" {
+		t.Fatalf("exit %d, %+v\n%s", exit, h.look().Embeddings, errOut)
+	}
+	if exit, _ := h.aimem([]string{"AIMEM_EMBED_MODEL="}, "embed", "--all"); exit != 1 || h.look().Embeddings.State != "off" || h.look().Mark != "ok" {
+		t.Fatalf("without a model: exit %d, %+v", exit, h.look())
 	}
 }
 
