@@ -144,6 +144,56 @@ func TestAReleaseOfACallerThatIsGone(t *testing.T) {
 	}
 }
 
+// A caller that is there when the work begins and gone at the last step before
+// the commit: nothing of the call stands. The caller of a claim or a fetch
+// gives up while it is written, the caller of a find when the work is done.
+func TestACallerThatGivesUpDuringTheWork(t *testing.T) {
+	for _, c := range []struct {
+		name, step string
+		call       func(s *Store, handle string, by HubActor) error
+	}{
+		{"claim", "claim", func(s *Store, _ string, by HubActor) error {
+			_, err := s.HubClaim("b", hubKey, "hs-b", false, by)
+			return err
+		}},
+		{"take-over", "claim", func(s *Store, _ string, by HubActor) error {
+			_, err := s.HubClaim("b", hubKey, "other", true, by)
+			return err
+		}},
+		{"fetch", "deliver", func(s *Store, h string, by HubActor) error {
+			_, err := s.HubDeliver("b", "hs-b", h, by, DeliverRequest{Point: PointPrompt}, "K")
+			return err
+		}},
+		{"find", "asked", func(s *Store, h string, by HubActor) error {
+			_, err := s.HubFind("b", "hs-b", h, by, FindRequest{Message: "hub:c1#1"})
+			return err
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, _, h := hubPair(t)
+			before := everything(t, s)
+			gone := false
+			by := hubOwner
+			by.Gone = func() bool { return gone }
+			s.fault = func(at string) error {
+				gone = gone || at == c.step
+				return nil
+			}
+			err := c.call(s, h["b"], by)
+			s.fault = nil
+			if !gone {
+				t.Fatalf("the call did not come to the step %q", c.step)
+			}
+			if !errors.Is(err, ErrCallerGone) {
+				t.Fatalf("%v", err)
+			}
+			if after := everything(t, s); after != before {
+				t.Fatalf("before:\n%s\nafter:\n%s", before, after)
+			}
+		})
+	}
+}
+
 // A caller that gives up between the check and the commit: its call stands,
 // and its next one is carried out after it, so the newer handle is the one
 // that holds.
@@ -163,8 +213,10 @@ func TestACallerThatGivesUpAfterTheCheck(t *testing.T) {
 			t.Run(c.name+", then "+next, func(t *testing.T) {
 				s, _, _ := hubPair(t)
 				newer := make(chan result, 1)
+				asked := false
 				by := hubOwner
 				by.Gone = func() bool {
+					asked = true
 					go func() {
 						n, err := s.HubClaim("b", hubKey, next, true, hubOwner)
 						newer <- result{n, err}
@@ -173,6 +225,9 @@ func TestACallerThatGivesUpAfterTheCheck(t *testing.T) {
 				}
 				if err := c.call(s, by); err != nil {
 					t.Fatal(err)
+				}
+				if !asked {
+					t.Fatal("the call was committed without the question, so nothing follows it")
 				}
 				r := <-newer
 				if r.err != nil || r.n.Holder != next {
@@ -183,5 +238,31 @@ func TestACallerThatGivesUpAfterTheCheck(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A fetch whose caller gives up after the check stands, and its repeat, which
+// comes after it, gives the message.
+func TestAFetchGivenUpAfterTheCheck(t *testing.T) {
+	s, _, h := hubPair(t)
+	fetch := func(by HubActor, key string) Delivery {
+		t.Helper()
+		d, err := s.HubDeliver("b", "hs-b", h["b"], by, DeliverRequest{Point: PointPrompt}, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	asked := false
+	by := hubOwner
+	by.Gone = func() bool { asked = true; return false }
+	if d := fetch(by, "K"); !asked || len(d.Read) != 1 {
+		t.Fatalf("asked %v, %+v", asked, d)
+	}
+	if d := fetch(hubOwner, "K"); !strings.Contains(d.Text, "first") {
+		t.Fatalf("the repeat: %+v", d)
+	}
+	if d := fetch(hubOwner, "K2"); d.Text != "" {
+		t.Fatalf("the next: %+v", d)
 	}
 }
