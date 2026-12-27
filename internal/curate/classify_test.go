@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -33,6 +34,7 @@ func TestClassify(t *testing.T) {
 		{"a refused key without JSON", 401, secret, "key_refused", 401},
 		{"a forbidden key", 403, `{"error":{"message":"no"}}`, "key_refused", 403},
 		{"a block page", 403, "<html>" + secret, "provider_error", 403},
+		{"a block page under 200", 200, "<html>" + secret, "provider_error", 200},
 		{"no credit", 402, secret, "no_credit", 402},
 		{"no quota", 429, `{"error":{"type":"insufficient_quota","message":"` + secret + `"}}`, "no_credit", 429},
 		{"a type that goes on", 400, `{"error":{"type":"insufficient ` + secret + strings.Repeat("x", 5000) + `"}}`, "no_credit", 400},
@@ -116,9 +118,15 @@ func TestClassify(t *testing.T) {
 			}
 		})
 	}
-	// An embeddings answer that leaves an input without a vector is no usable
-	// answer, as a wrong count is.
+	// The checks of an embeddings answer for two inputs: one item for each, an
+	// index inside them, and a vector of numbers for each.
 	for _, body := range []string{
+		`{}`,
+		`{"data":[]}`,
+		`{"data":[{"index":0,"embedding":[1]}]}`,
+		`{"data":[{"index":0,"embedding":[1]},{"index":1,"embedding":[2]},{"index":1,"embedding":[3]}]}`,
+		`{"data":[{"index":0,"embedding":[1]},{"index":2,"embedding":[2]}]}`,
+		`{"data":[{"index":-1,"embedding":[1]},{"index":1,"embedding":[2]}]}`,
 		`{"data":[{"index":0,"embedding":[1]},{"index":1}]}`,
 		`{"data":[{"index":0},{"index":1,"embedding":[1]}]}`,
 		`{"data":[{"index":0,"embedding":[1]},{"index":1,"embedding":null}]}`,
@@ -126,6 +134,10 @@ func TestClassify(t *testing.T) {
 		`{"data":[{"index":0,"embedding":[1]},{"index":1,"error":{"message":"failed"}}]}`,
 		`{"data":[{"index":0,"embedding":[1]},{"index":0,"embedding":[2]}]}`,
 		`{"data":[{},{}]}`,
+		`{"data":[{"index":0,"embedding":[1]},{"index":1,"embedding":[null]}]}`,
+		`{"data":[{"index":0,"embedding":[null,null]},{"index":1,"embedding":[1,2]}]}`,
+		`{"data":[{"index":0,"embedding":[1,2,3]},{"index":1,"embedding":[1,null,3]}]}`,
+		`{"data":[{"index":0,"embedding":[1]},{"index":1,"embedding":["1"]}]}`,
 	} {
 		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, body) }))
 		reset()
@@ -135,6 +147,27 @@ func TestClassify(t *testing.T) {
 			t.Errorf("%s: %v", body, vecs)
 		} else if class, _, status, _ := Classify(err); class != "other" || status != 0 {
 			t.Errorf("%s: %q %d for %v", body, class, status, err)
+		}
+	}
+	// 0 is a number, and a set dimension is checked.
+	for _, c := range []struct {
+		vector string
+		dim    int
+		want   []float32
+	}{{"[0]", 0, []float32{0}}, {"[0,0]", 0, []float32{0, 0}}, {"[1,-2.5,3]", 3, []float32{1, -2.5, 3}}, {"[1,2]", 3, nil}, {"[1,2,3,4]", 3, nil}} {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprintf(w, `{"data":[{"index":0,"embedding":%s}]}`, c.vector)
+		}))
+		reset()
+		vecs, _, err := (&embed.Client{BaseURL: ts.URL, Model: "m", Dim: c.dim}).Embed([]string{"x"})
+		ts.Close()
+		if c.want != nil && (err != nil || len(vecs) != 1 || !slices.Equal(vecs[0], c.want)) {
+			t.Errorf("%s with the dimension %d: %v, %v", c.vector, c.dim, vecs, err)
+		}
+		if c.want == nil {
+			if class, _, status, _ := Classify(err); err == nil || class != "other" || status != 0 {
+				t.Errorf("%s with the dimension %d: %v, %v", c.vector, c.dim, vecs, err)
+			}
 		}
 	}
 	reset()

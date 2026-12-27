@@ -112,8 +112,9 @@ func (c *Client) Embed(texts []string) ([][]float32, int64, error) {
 	body, _ := json.Marshal(payload)
 	var out struct {
 		Data []struct {
-			Index     int       `json:"index"`
-			Embedding []float32 `json:"embedding"`
+			Index int `json:"index"`
+			// Pointers, because the decoder reads a null among plain numbers as 0.
+			Embedding []*float32 `json:"embedding"`
 		} `json:"data"`
 		Error *struct {
 			Message string `json:"message"`
@@ -193,7 +194,14 @@ func (c *Client) Embed(texts []string) ([][]float32, int64, error) {
 			return nil, tokens, fmt.Errorf("provider ignored dimensions=%d and returned %d (model %q)",
 				c.Dim, len(d.Embedding), c.Model)
 		}
-		vecs[d.Index] = d.Embedding
+		vec := make([]float32, len(d.Embedding))
+		for i, n := range d.Embedding {
+			if n == nil {
+				return nil, tokens, fmt.Errorf("embeddings returned null as number %d of input %d", i+1, d.Index+1)
+			}
+			vec[i] = *n
+		}
+		vecs[d.Index] = vec
 	}
 	// An item can lack its vector, or two items name the same input.
 	for i, v := range vecs {

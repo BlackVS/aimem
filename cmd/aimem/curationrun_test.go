@@ -276,16 +276,19 @@ func TestEmbedAllRecordsItsEnd(t *testing.T) {
 	if e := h.look().Embeddings; exit != 6 || e.State != "failed" || e.Class != "key_refused" || e.Call != "embeddings" || e.Status != 401 {
 		t.Fatalf("exit %d, %+v", exit, e)
 	}
-	// An answer without the vector stores nothing, so a later run asks again.
-	h.p.set(200, `{"data":[{"index":0}]}`)
-	if exit, _ := h.aimem([]string{model}, "embed", "--all"); exit != 1 || h.look().Embeddings.State != "failed" || h.look().Embeddings.Class != "other" {
-		t.Fatalf("no vector: exit %d, %+v", exit, h.look().Embeddings)
-	}
-	h.with("store-one", func(db *store.DB) {
-		if keys, err := db.EmbedKeys(); err != nil || len(keys) != 0 {
-			t.Fatalf("stored vectors: %v (%v)", keys, err)
+	// An answer without the vector, or with a null for a number of it, stores
+	// nothing, so a later run asks again.
+	for _, item := range []string{`{"index":0}`, `{"index":0,"embedding":[null]}`} {
+		h.p.set(200, `{"data":[`+item+`]}`)
+		if exit, _ := h.aimem([]string{model}, "embed", "--all"); exit != 1 || h.look().Embeddings.State != "failed" || h.look().Embeddings.Class != "other" || h.look().Embeddings.Status != 0 {
+			t.Fatalf("%s: exit %d, %+v", item, exit, h.look().Embeddings)
 		}
-	})
+		h.with("store-one", func(db *store.DB) {
+			if keys, err := db.EmbedKeys(); err != nil || len(keys) != 0 {
+				t.Fatalf("%s: stored vectors: %v (%v)", item, keys, err)
+			}
+		})
+	}
 	h.p.set(200, `{"data":[{"index":0,"embedding":[0.1,0.2]}],"usage":{"total_tokens":3}}`)
 	if exit, errOut := h.aimem([]string{model}, "embed", "--all"); exit != 0 || h.look().Embeddings.State != "ok" {
 		t.Fatalf("exit %d, %+v\n%s", exit, h.look().Embeddings, errOut)
