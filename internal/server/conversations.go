@@ -384,6 +384,8 @@ func (s *Server) deliverMessages(w http.ResponseWriter, r *http.Request) {
 	if told = told && call.Holder == session; told {
 		req.Keep = call.Line(msgstore.Address(name))
 	}
+	// The request's context ends when the hook's process does.
+	req.Gone = func() bool { return r.Context().Err() != nil }
 	d, err := db.Deliver(name, session, req)
 	if err != nil {
 		var ref *msgstore.Refusal
@@ -393,7 +395,7 @@ func (s *Server) deliverMessages(w http.ResponseWriter, r *http.Request) {
 		s.nameError(w, err)
 		return
 	}
-	if told {
+	if told && !req.Gone() {
 		s.refused.Tell(&d, name, session, req)
 	}
 	// A stop that refused the turn's end sets nothing: the turn goes on,

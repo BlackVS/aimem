@@ -1069,12 +1069,17 @@ stays for the next point.
 The hook's request carries its deadline, and the service commits the
 statuses only before it: an answer that comes too late for the hook is
 rolled back, so a slow service sets no status and the next point
-delivers the same messages. Two cases still leave `read` on a text that
-is not in the context:
+delivers the same messages. The same holds for a hook that ended while the
+service handled its request, for example a prompt's hook that the client
+kills at Esc: the service sees its connection close and sets no status.
+Three cases still leave `read` on a text that is not in the context:
 
 - the client ended the hook in the short time between the service's
   commit and the hook's output, or, in OpenCode, the plugin's call that
   puts the text in failed after the service's answer;
+- in a checkout with a local and a hub name, the client ended the hook
+  while it waited for the hub: the hook already held the machine's own
+  messages, and prints both together;
 - a compaction or `/clear` dropped a text put in before it.
 
 In either client the recipient then reads it with `find`: a search lists
@@ -2954,7 +2959,12 @@ Then a session in the checkout:
   can no longer be shown. A fetch with no answer, or a cut one, is asked
   again first at the session's next point, at its own point and under
   the claim it was made under, after a restart of the service too; no
-  claim and no new fetch go out before it is settled. A repeat that does
+  claim and no new fetch go out before it is settled. A fetch whose hook
+  ended before the answer was settled is treated the same: the hub may
+  show its messages as `read`, and the next point gives them. For a hook
+  that has ended, a prompt or an end of a turn sends nothing more and
+  leaves the claim as it is, a start still claims but gives no message,
+  and a session's end releases as always. A repeat that does
   not fit into what is left, or whose claim has ended, is settled with
   one line in place of its messages: they were fetched, `find` reads
   them, and its status `unanswered` lists those that ask for a reply. A
@@ -2962,7 +2972,13 @@ Then a session in the checkout:
   the line names `find` rather than a reminder. At the end of a turn the
   line refuses the stop once. Within the
   point's two seconds the order is the repeat, a claim that is due, and
-  then a new fetch; what is left goes on at the next point. Every text
+  then a new fetch; what is left goes on at the next point. A point that
+  gives a repeat's messages sends no new fetch, so newer messages wait for
+  the next point that can give them: a hook that ended during a new fetch
+  would lose the text it already held. A hook that ends during the claim
+  after a repeat still loses that text, and one that ends during the new
+  fetch after the line in place of the messages loses the line; `find`
+  reads the messages in either case. Every text
   and line of the point counts in the budget: the repeat keeps room for
   one line at its longest, and the new fetch asks for no more than is
   left after everything before it. A start that

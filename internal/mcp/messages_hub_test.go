@@ -54,7 +54,7 @@ func (f *hubChannelFake) Wait(context.Context, msgstore.HubWaitAsk) msgstore.Hub
 	return msgstore.HubWaitAnswer{State: msgstore.HubWaitUnclaimed}
 }
 
-func (f *hubChannelFake) Point(msgstore.HubPointAsk) msgstore.HubPointAnswer {
+func (f *hubChannelFake) Point(context.Context, msgstore.HubPointAsk) msgstore.HubPointAnswer {
 	return msgstore.HubPointAnswer{}
 }
 

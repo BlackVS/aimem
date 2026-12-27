@@ -77,6 +77,9 @@ type DeliverRequest struct {
 	// Keep is a line the service puts after a local delivery: its room is
 	// kept free. No request carries it.
 	Keep string `json:"-"`
+	// Gone reports that the hook has ended, so nobody reads the answer;
+	// nil when the caller cannot tell. No request carries it.
+	Gone func() bool `json:"-"`
 }
 
 // MinDeliveryLimit is the lowest Limit a fetch may give: room for the
@@ -116,8 +119,8 @@ const (
 	TurnContext = "context" // an ask before a model request of a turn already begun
 )
 
-// errLate rolls back a delivery whose hook has stopped waiting.
-var errLate = errors.New("the hook's deadline passed")
+// errLate rolls back a delivery whose hook has stopped waiting or has ended.
+var errLate = errors.New("the hook no longer waits")
 
 // Delivery is what the hook puts in: the text, or "" when nothing waits.
 // At the end of a turn Refuse says to refuse the stop with the text as
@@ -271,8 +274,9 @@ func (s *Store) deliver(name string, h holder, req DeliverRequest, key string) (
 			}
 		}
 		// Checked after the statuses are set and before they commit: past
-		// the deadline the hook prints nothing, so none of them stands.
-		if !deadline.IsZero() && !s.clockNow().Before(deadline) {
+		// the deadline, or once it has ended, the hook prints nothing, so
+		// none of them stands.
+		if !deadline.IsZero() && !s.clockNow().Before(deadline) || req.Gone != nil && req.Gone() {
 			return errLate
 		}
 		return nil

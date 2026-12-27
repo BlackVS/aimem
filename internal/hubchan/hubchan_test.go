@@ -237,7 +237,7 @@ func (w *world) ask(a msgstore.HubPointAsk) msgstore.HubPointAnswer {
 	if a.Deadline.IsZero() {
 		a.Deadline = time.Now().Add(time.Minute)
 	}
-	out := w.ch.Point(a)
+	out := w.ch.Point(context.Background(), a)
 	noSecret(w.t, "a point's line", out.Line)
 	noSecret(w.t, "a point's text", out.Text)
 	return out
@@ -247,7 +247,7 @@ func (w *world) ask(a msgstore.HubPointAsk) msgstore.HubPointAnswer {
 // that has not answered counts as none, without waiting on any clock.
 func (w *world) pointPast(session string, point string) string {
 	w.t.Helper()
-	return w.ch.Point(msgstore.HubPointAsk{Checkout: w.checkout, Session: session, PID: 7, Point: point, Deadline: time.Now().Add(-time.Second)}).Line
+	return w.ch.Point(context.Background(), msgstore.HubPointAsk{Checkout: w.checkout, Session: session, PID: 7, Point: point, Deadline: time.Now().Add(-time.Second)}).Line
 }
 
 func (w *world) file() *claimFile {

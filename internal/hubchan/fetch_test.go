@@ -179,8 +179,10 @@ func TestFetchRepeat(t *testing.T) {
 			if c.pending && len(reqs) != 1 {
 				t.Fatalf("a new fetch went out while one is pending: %d", len(reqs))
 			}
-			if !c.pending && c.wantState == stateHeld && len(reqs) != 2 {
-				t.Fatalf("no new fetch after the repeat settled: %d", len(reqs))
+			// The repeat's text goes alone; after the line in place of its
+			// messages a new fetch goes out.
+			if want := map[bool]int{true: 1, false: 2}[c.wantText == hubText]; !c.pending && c.wantState == stateHeld && len(reqs) != want {
+				t.Fatalf("%d fetches after the repeat settled, want %d", len(reqs), want)
 			}
 			if a.Text != "" && msgstore.DeliveryLimit < c.before+2+utf8.RuneCountInString(a.Text) {
 				t.Fatalf("the output passes the budget: %d + %d", c.before, utf8.RuneCountInString(a.Text))
@@ -222,16 +224,17 @@ func TestPendingFetchKeepsTheClaimBack(t *testing.T) {
 		if f.State != stateWanted || !f.Fetch.pending() || f.Fetch.Handle != handleA {
 			t.Fatalf("%+v", f)
 		}
-		// The next point: the repeat settles, then the claim, then a new fetch.
+		// The next point: the repeat settles, then the claim. The new fetch
+		// goes out at the point after it, under the new claim.
 		w.hub.set(routeFetch, delivered(hubText, false), empty)
 		a := w.ask(msgstore.HubPointAsk{Session: sessA, Point: PointPrompt})
 		reqs := w.hub.requests(routeFetch)
-		if a.Text != hubText || len(w.hub.requests(routeClaim)) != 1 || len(reqs) != 3 || reqs[2].body["handle"] != handleB {
+		if a.Text != hubText || len(w.hub.requests(routeClaim)) != 1 || len(reqs) != 2 {
 			t.Fatalf("the order at the next point: %+v, %d claims, %+v", a, len(w.hub.requests(routeClaim)), reqs)
 		}
-		// The new fetch comes after a text: it carries limit, the room left.
-		if lim, ok := reqs[2].body["limit"].(float64); !ok || int(lim) != msgstore.DeliveryLimit-utf8.RuneCountInString(hubText)-2 {
-			t.Fatalf("the new fetch's limit: %v", reqs[2].body["limit"])
+		w.point(sessA, 41, PointStop)
+		if reqs = w.hub.requests(routeFetch); len(reqs) != 3 || reqs[2].body["handle"] != handleB || reqs[2].body["limit"] != nil {
+			t.Fatalf("the new fetch: %+v", reqs)
 		}
 	})
 	for _, c := range []struct {
