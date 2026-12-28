@@ -13,6 +13,14 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+## [0.35.0] — 2026-12-28
+
+The hub's pages say when curation is failing, and why. Three faults that
+lost messages or a hub name are fixed; two of them need only the hub
+upgraded. A bad answer of an embeddings provider is an error now and is not
+stored. No store moves to a new schema: the project stores stay at 29, the
+access store at 14 and the messages stores at 15.
+
 ### Added
 
 - **The hub's Health view shows when curation is failing, and why.** A hub
@@ -57,6 +65,83 @@ currently 29); a binary refuses a database newer than it understands.
   claim whose caller is gone. Upgrading the hub is enough. A late release is
   still carried out: a session resumed right after its end on a slow hub can
   lose the name to it until its next start.
+- **An embeddings answer without a vector is an error now.** When a
+  provider's answer had no vector or an empty one for a text, aimem could
+  store an empty vector and never ask for that text again. Now it refuses
+  the answer, stores nothing of it, and asks again at the next run.
+- **A `null` inside a vector is an error now.** aimem read it as 0 and
+  stored the vector. Now it refuses the answer in the same way.
+- **An answer with an error status is an error now.** When a provider sent a
+  status outside 2xx with a complete result in the body, aimem used the
+  result. Now it refuses the answer, for completions and for embeddings.
+
+### Upgrade notes
+
+- **Upgrade the hub and the machines in any order.** No store moves and
+  nothing between them changed. The two fixes for a slow hub need only the
+  hub. The fix for a hook that was killed is in each machine's service, so
+  it needs the machine upgraded. No project needs `aimem wire`, no Codex
+  hook needs a review, and the OpenCode plugin is the same.
+- **Machines at 0.34.0 can now tell you of this release.** A machine with a
+  hub says so only after its hub runs 0.35.0, so upgrade the hub first if
+  you want that line.
+- **What the hub upgrade changes on the host.** The script
+  `~/.local/sbin/curate-all.sh` now states how often it runs. The systemd
+  units are the same as in 0.34.0, and the env file is not changed. As at
+  every hub upgrade the installer writes the units and the script anew, so
+  a change of your own survives only in a drop-in file.
+- **Before the first curation run the Health tab says "no run recorded
+  yet"**, for curation and for embeddings, and the mark in the header stays
+  "ok". The timer runs hourly, about a quarter past. After that run a hub
+  that was already failing says so: the upgrade did not break it, it only
+  shows it. A hub without a model says "not configured", which is no
+  failure. The record is `curation.json` in the state root.
+- **If you changed how often curation runs, say so in the env file.** Set
+  `AIMEM_CURATE_INTERVAL` in the hub's `~/.config/aimem/env` to the number
+  of seconds, or to 0 for runs without a fixed interval. Otherwise the page
+  calls a slower schedule failing after three hours without a run.
+- **If you switched curation off, switch it off again.** Every hub upgrade
+  enables and starts `aimem-curate.timer`, this one too. As root on the
+  hub's host, with your `AIMEM_HUB_USER` for `sessiond` if you set one:
+
+  ```sh
+  systemctl --user -M sessiond@ disable --now aimem-curate.timer
+  rm -f ~sessiond/.local/state/aimem/curation.json
+  ```
+
+  With the record left in place the page would call the missing runs a
+  failure.
+- **To run curation by hand on a hub, start its unit**, as root:
+  `systemctl --user -M sessiond@ start aimem-curate.service`. The page shows
+  how the last run ended, also one by hand. `aimem curate --all` typed in a
+  shell reads the env file too, but without `AIMEM_CURATE_BACKEND` it takes
+  the `claude` backend, where the timer's script takes `openai`. Such a run
+  can fail on a hub that is well, and the page then says "failing" until a
+  later run reads events.
+- **With a monthly cap, the Health tab shows its use**, and from 80% the
+  command that changes the cap, with the letter N where your number goes.
+  Run it on the hub's host as the hub's user. The number replaces the whole
+  monthly cap. Nothing changes in how the caps work.
+- **A provider whose answers are errors now (the last three entries under
+  Fixed) shows as failing**, where the runs looked well before. An empty
+  vector, or a 0 in place of a `null`, that an earlier release stored stays
+  stored, and its text is not asked for again. No command finds such
+  vectors.
+- **A machine or hub that comes from before 0.34.0 also needs the upgrade
+  notes of the releases it skips.** Two points of the 0.34.0 notes, said in
+  full:
+  - Where `AIMEM_BASE` names an export, the notice of a newer release asks
+    that export alone. The sentences on the hubs and on github.com hold only
+    without one.
+  - Going back on a hub has its own steps and its own commands now, in
+    docs/ADMIN-MANUAL.md, "Going back on a hub". The last command of the
+    machine's block, `aimem upgrade --release`, is refused on a hub.
+- **Going back to 0.34.0 needs no state copy.** On a machine run `aimem
+  upgrade --release v0.34.0`; on a hub run the 0.34.0 hub one-liner as root.
+  0.34.0 does not read `curation.json` and leaves it in place. Going back
+  to 0.33.0 or earlier still needs the copy that the upgrade to 0.34.0
+  made: the installer keeps only the newest two copies, and this upgrade
+  makes one more.
 
 ## [0.34.0] — 2026-12-27
 
