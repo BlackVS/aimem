@@ -13,7 +13,7 @@ deployment.
 ## 1. One command, as root
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.34.0/install-hub.sh | bash
+curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.35.0/install-hub.sh | bash
 ```
 
 It creates the service user, installs the release named in the URL
@@ -142,10 +142,10 @@ of the next run must fit under the cap — so a cap cannot be overrun.
 
 ## 5. Verify
 
-On the hub:
+On the hub, as root:
 
 ```sh
-systemctl --user -M sessiond@ status aimem      # or: runuser -u sessiond -- systemctl --user status aimem
+runuser -u sessiond -- env "XDG_RUNTIME_DIR=/run/user/$(id -u sessiond)" systemctl --user status aimem
 curl -sk https://127.0.0.1:8440/v1/status       # public: liveness, build, uptime
 ```
 

@@ -10,7 +10,7 @@ One-liner in any project directory (installs the binary if missing, then
 wires the project):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.34.0/boot.sh | bash
+curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.35.0/boot.sh | bash
 ```
 
 Windows (supported, tested less than Linux), in a PowerShell window.
@@ -18,7 +18,7 @@ From cmd, or from the Run dialog (Win+R) for an upgrade, type
 `powershell` first:
 
 ```powershell
-irm https://github.com/BlackVS/aimem/releases/download/v0.34.0/boot.ps1 | iex
+irm https://github.com/BlackVS/aimem/releases/download/v0.35.0/boot.ps1 | iex
 ```
 
 `boot.ps1` checks the aimem binary against the release's `SHA256SUMS`
@@ -86,7 +86,7 @@ never wires the home directory.
 `AIMEM_USER_ONLY=1` upgrades the user level and wires nothing:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.34.0/boot.sh | AIMEM_USER_ONLY=1 bash
+curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.35.0/boot.sh | AIMEM_USER_ONLY=1 bash
 ```
 
 The `VAR=value bash` form sets the knob for that `bash` only; your shell
@@ -97,7 +97,7 @@ On Windows, set the knob just before the run and take it out again in a
 `AIMEM_*` variable:
 
 ```powershell
-$env:AIMEM_USER_ONLY = 1; try { irm https://github.com/BlackVS/aimem/releases/download/v0.34.0/boot.ps1 | iex } finally { Remove-Item Env:AIMEM_USER_ONLY }
+$env:AIMEM_USER_ONLY = 1; try { irm https://github.com/BlackVS/aimem/releases/download/v0.35.0/boot.ps1 | iex } finally { Remove-Item Env:AIMEM_USER_ONLY }
 ```
 
 `$env:` is the whole process's environment: a knob set in your window
@@ -192,6 +192,51 @@ or `AIMEM_NO_SYSTEMD=1`, or no login session on a Mac) the installer
 still takes the backup and swaps, but it refuses to run while an
 unmanaged `aimem serve` answers, and leaves starting the service to you.
 
+### Going back on a hub
+
+An earlier release's hub one-liner, run as root, puts that release back.
+When no store has moved to a new schema since (the upgrade notes in
+CHANGELOG.md say so for each release), that is all. From an export
+(`AIMEM_BASE`), also set `AIMEM_VERSION` to the release you go back to:
+without it, the earlier script installs the release that the export's
+`MANIFEST` names.
+
+When a store has moved, the earlier release refuses it, and the state copy
+from before the move has to go back first. What the hub wrote after that
+copy is then lost in every store. The commands below are for a hub with
+systemd and the default state root, `~sessiond/.local/state/aimem`. With
+`hubdo` from the second block, `hubdo ~sessiond/.local/bin/aimem state-root`
+prints your hub's; if it is another, write it instead. Stop and start a hub
+without systemd as in "Installing without systemd" below. As root, list the
+copies:
+
+```sh
+ls -d ~sessiond/.local/state/aimem.backup-*
+```
+
+The right copy is the one that the upgrade over the move made, which is not
+always the newest. Put its path into the first line. Until it names a
+directory, the rest does nothing:
+
+```sh
+copy=PATH-OF-THE-COPY
+hubdo() { runuser -u sessiond -- env "XDG_RUNTIME_DIR=/run/user/$(id -u sessiond)" "$@"; }
+[ -d "$copy" ] && {
+  hubdo systemctl --user stop aimem-curate.timer aimem-curate.service &&
+    hubdo systemctl --user stop aimem.service &&
+    hubdo mv -T ~sessiond/.local/state/aimem ~sessiond/.local/state/aimem.set-aside &&
+    hubdo mv -T "$copy" ~sessiond/.local/state/aimem &&
+    echo "the copy is in place; now run the earlier release's one-liner"
+}
+```
+
+Run the one-liner only after that last line: it starts the service and the
+timer. Do not use `aimem upgrade --release` here: it is for a machine, and a
+hub refuses it. If the one-liner fails, it can start the newer release
+again, which moves the restored store once more; `aimem.set-aside` holds the
+state from before you went back. With another `AIMEM_HUB_USER`, write that
+name for `sessiond` everywhere.
+
 ## 2. Hub setup
 
 The hub is the same binary run as a server. Throughout this manual
@@ -203,7 +248,7 @@ Fresh host (Debian/Ubuntu LXC or VM), as root — one command does user,
 binary, env, units, timers:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.34.0/install-hub.sh | bash
+curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.35.0/install-hub.sh | bash
 ```
 
 Knobs (env): `AIMEM_HUB_USER` (default sessiond), `AIMEM_HTTP_LISTEN`
@@ -237,7 +282,7 @@ directory, a share, or an internal https server. Its layout (format 1):
 
 ```text
 <base>/MANIFEST                 aiforge-export 1
-                                aimem v0.34.0
+                                aimem v0.35.0
                                 <product> <tag> ...
 <base>/aimem/<tag>/             the release's assets as published,
                                 with its SHA256SUMS
@@ -259,13 +304,13 @@ that does not match. Several releases can sit side by side;
 
 ```sh
 # a workstation, the export mounted at /media/aiforge-export
-AIMEM_BASE=/media/aiforge-export bash /media/aiforge-export/aimem/v0.34.0/boot.sh
+AIMEM_BASE=/media/aiforge-export bash /media/aiforge-export/aimem/v0.35.0/boot.sh
 
 # the same from an internal https server
-curl -fsSL https://dist.example.internal/aiforge/aimem/v0.34.0/boot.sh | AIMEM_BASE=https://dist.example.internal/aiforge bash
+curl -fsSL https://dist.example.internal/aiforge/aimem/v0.35.0/boot.sh | AIMEM_BASE=https://dist.example.internal/aiforge bash
 
 # a hub, as root
-AIMEM_BASE=/media/aiforge-export bash /media/aiforge-export/aimem/v0.34.0/install-hub.sh
+AIMEM_BASE=/media/aiforge-export bash /media/aiforge-export/aimem/v0.35.0/install-hub.sh
 ```
 
 On Windows, set `AIMEM_BASE` to the export (a drive path such as
@@ -282,7 +327,7 @@ never run:
 $env:AIMEM_BASE = '\\fileserver.example.internal\aiforge-export'
 $boot = Join-Path $env:TEMP 'aimem-boot.ps1'
 try {
-  Copy-Item -LiteralPath "$env:AIMEM_BASE\aimem\v0.34.0\boot.ps1" -Destination $boot -ErrorAction Stop
+  Copy-Item -LiteralPath "$env:AIMEM_BASE\aimem\v0.35.0\boot.ps1" -Destination $boot -ErrorAction Stop
   powershell -NoProfile -ExecutionPolicy RemoteSigned -File $boot
 } finally { Remove-Item Env:AIMEM_BASE; Remove-Item -LiteralPath $boot -ErrorAction SilentlyContinue }
 ```
@@ -486,13 +531,27 @@ client to its own writer token:
    trust; an `--insecure` flag that is not restated is dropped.
 3. When no client holds the env token any more, replace
    `AIMEM_HTTP_TOKEN` in `~/.config/aimem/env` on the hub with a new
-   random value, restart the service (`systemctl --user -M sessiond@
-   restart aimem`), and paste the new value into the console.
+   random value, restart the service (`hubdo systemctl --user restart
+   aimem`, with `hubdo` as in "Hub timers" below), and paste the new value
+   into the console.
 
 Step 3 ends the old token everywhere at once, so finish steps 1 and 2 on
 every client first.
 
 ### Hub timers
+
+The `systemctl --user` commands for the hub's units run as the service user
+and need that user's runtime directory, which a plain `su` does not set. As
+root on the hub's host, define this once in the shell, with your
+`AIMEM_HUB_USER` for `sessiond` if you set one, and put `hubdo` before each
+of them:
+
+```sh
+hubdo() { runuser -u sessiond -- env "XDG_RUNTIME_DIR=/run/user/$(id -u sessiond)" "$@"; }
+```
+
+For example, `hubdo systemctl --user status aimem-curate.service`. The
+shorter `systemctl --user -M sessiond@` does not work on every host.
 
 - `aimem-curate.timer` — hourly at :15 (+ <=5min jitter; drop-in
   `aimem-curate.timer.d/override.conf`) + `OnStartupSec=5min` +
@@ -543,9 +602,18 @@ every client first.
   `AIMEM_CURATE_INTERVAL` in the env file to the new number of seconds (60
   to 2678400), or to 0 for runs without a fixed interval, which are never
   called overdue.
-- To switch curation off for good, stop the timer (`systemctl --user disable
-  --now aimem-curate.timer`) and remove `curation.json` from the state root.
-  Otherwise the page goes on to report the runs that no longer come.
+- To switch curation off for good, stop the timer (`hubdo systemctl --user
+  disable --now aimem-curate.timer`), then a run that is still active
+  (`hubdo systemctl --user stop aimem-curate.service`), which would write its
+  record at its end, and remove `curation.json` from the state root.
+  Otherwise the page goes on to report the runs that no longer come. Every
+  hub upgrade enables and starts the timer again, so do all three once more
+  after each upgrade.
+- To run curation by hand, start the unit: `hubdo systemctl --user start
+  aimem-curate.service`. `aimem curate --all` in a shell reads the env file
+  too, but without `AIMEM_CURATE_BACKEND` there it takes the `claude`
+  backend, where `curate-all.sh` takes `openai`; give `--backend` then. The
+  page shows how that run ended as it shows a run of the timer.
 - Check runs: `journalctl --user -u aimem-curate.service`; per-project
   reports include token usage. A run that ends as **failed**, with status
   6 in `systemctl --user status aimem-curate.service`, met a provider that
