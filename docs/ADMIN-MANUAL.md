@@ -523,13 +523,27 @@ client to its own writer token:
    trust; an `--insecure` flag that is not restated is dropped.
 3. When no client holds the env token any more, replace
    `AIMEM_HTTP_TOKEN` in `~/.config/aimem/env` on the hub with a new
-   random value, restart the service (`systemctl --user -M sessiond@
-   restart aimem`), and paste the new value into the console.
+   random value, restart the service (`hubdo systemctl --user restart
+   aimem`, with `hubdo` as in "Hub timers" below), and paste the new value
+   into the console.
 
 Step 3 ends the old token everywhere at once, so finish steps 1 and 2 on
 every client first.
 
 ### Hub timers
+
+The `systemctl --user` commands for the hub's units run as the service user
+and need that user's runtime directory, which a plain `su` does not set. As
+root on the hub's host, define this once in the shell, with your
+`AIMEM_HUB_USER` for `sessiond` if you set one, and put `hubdo` before each
+of them:
+
+```sh
+hubdo() { runuser -u sessiond -- env "XDG_RUNTIME_DIR=/run/user/$(id -u sessiond)" "$@"; }
+```
+
+For example, `hubdo systemctl --user status aimem-curate.service`. The
+shorter `systemctl --user -M sessiond@` does not work on every host.
 
 - `aimem-curate.timer` — hourly at :15 (+ <=5min jitter; drop-in
   `aimem-curate.timer.d/override.conf`) + `OnStartupSec=5min` +
@@ -580,12 +594,12 @@ every client first.
   `AIMEM_CURATE_INTERVAL` in the env file to the new number of seconds (60
   to 2678400), or to 0 for runs without a fixed interval, which are never
   called overdue.
-- To switch curation off for good, stop the timer (`systemctl --user disable
-  --now aimem-curate.timer`) and remove `curation.json` from the state root.
-  Otherwise the page goes on to report the runs that no longer come. Every
-  hub upgrade enables and starts the timer again, so do both once more after
-  each upgrade.
-- To run curation by hand, start the unit: `systemctl --user start
+- To switch curation off for good, stop the timer (`hubdo systemctl --user
+  disable --now aimem-curate.timer`) and remove `curation.json` from the
+  state root. Otherwise the page goes on to report the runs that no longer
+  come. Every hub upgrade enables and starts the timer again, so do both
+  once more after each upgrade.
+- To run curation by hand, start the unit: `hubdo systemctl --user start
   aimem-curate.service`. `aimem curate --all` in a shell reads the env file
   too, but without `AIMEM_CURATE_BACKEND` there it takes the `claude`
   backend, where `curate-all.sh` takes `openai`; give `--backend` then. The

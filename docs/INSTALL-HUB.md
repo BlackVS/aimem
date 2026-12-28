@@ -142,10 +142,10 @@ of the next run must fit under the cap — so a cap cannot be overrun.
 
 ## 5. Verify
 
-On the hub:
+On the hub, as root:
 
 ```sh
-systemctl --user -M sessiond@ status aimem      # or: runuser -u sessiond -- systemctl --user status aimem
+runuser -u sessiond -- env "XDG_RUNTIME_DIR=/run/user/$(id -u sessiond)" systemctl --user status aimem
 curl -sk https://127.0.0.1:8440/v1/status       # public: liveness, build, uptime
 ```
 

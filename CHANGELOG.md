@@ -105,19 +105,20 @@ access store at 14 and the messages stores at 15.
   hub's host, with your `AIMEM_HUB_USER` for `sessiond` if you set one:
 
   ```sh
-  systemctl --user -M sessiond@ disable --now aimem-curate.timer
-  rm -f ~sessiond/.local/state/aimem/curation.json
+  hubdo() { runuser -u sessiond -- env "XDG_RUNTIME_DIR=/run/user/$(id -u sessiond)" "$@"; }
+  hubdo systemctl --user disable --now aimem-curate.timer
+  hubdo rm -f ~sessiond/.local/state/aimem/curation.json
   ```
 
   With the record left in place the page would call the missing runs a
   failure.
-- **To run curation by hand on a hub, start its unit**, as root:
-  `systemctl --user -M sessiond@ start aimem-curate.service`. The page shows
-  how the last run ended, also one by hand. `aimem curate --all` typed in a
-  shell reads the env file too, but without `AIMEM_CURATE_BACKEND` it takes
-  the `claude` backend, where the timer's script takes `openai`. Such a run
-  can fail on a hub that is well, and the page then says "failing" until a
-  later run reads events.
+- **To run curation by hand on a hub, start its unit**: as root, with the
+  `hubdo` line of the block above, `hubdo systemctl --user start
+  aimem-curate.service`. The page shows how the last run ended, also one by
+  hand. `aimem curate --all` typed in a shell reads the env file too, but
+  without `AIMEM_CURATE_BACKEND` it takes the `claude` backend, where the
+  timer's script takes `openai`. Such a run can fail on a hub that is well,
+  and the page then says "failing" until a later run reads events.
 - **With a monthly cap, the Health tab shows its use**, and from 80% the
   command that changes the cap, with the letter N where your number goes.
   Run it on the hub's host as the hub's user. The number replaces the whole
