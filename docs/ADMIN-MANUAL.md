@@ -518,6 +518,34 @@ every client first.
   CLI's own login under the service user's home. `ANTHROPIC_BASE_URL`,
   `CLAUDE_CONFIG_DIR` and `CLAUDE_CODE_GIT_BASH_PATH` pass too. No `AIMEM_*` variable reaches the
   CLI, so the admin token and the provider keys stay with the hub.
+- The console's Health tab says how the last run ended, and so does
+  `aimem health` on the hub, under `curation`: when it ended, when one last
+  succeeded, and for a failing one the class of the failure (the provider
+  refused the key, is unreachable, has no credit, answers with an error, or
+  is not configured; or the hub's budget is spent). The mark in the page's
+  header then reads "curation failing" instead of a plain "ok"; `status` in
+  the health answer stays `ok`, since the service itself answers. A page
+  that stays open and visible reads this again every five minutes. The runs
+  write it to `curation.json` in the state root when they end: `aimem curate
+  --all` and `aimem embed --all`, from the timer or by hand. A run of one
+  project, a dry run, `aimem dedup` and `aimem doc` write nothing there. The
+  file holds the class, the HTTP status, times and counts, and nothing of a
+  provider's answer; the journal has that. After an upgrade from a release
+  without this record, the page says "no run recorded yet" until the first
+  run ends.
+- A run that is killed before its end writes nothing, so the page then shows
+  the run before it, with its age. When no run has ended for more than three
+  intervals, counted from the last end or from the service's start if that
+  is later, the page calls curation failing. Embeddings follow the same rule
+  by their own last end, so when the whole schedule stops, both are called
+  failing. `curate-all.sh` states the
+  interval, 3600 seconds. If you change the timer, set
+  `AIMEM_CURATE_INTERVAL` in the env file to the new number of seconds (60
+  to 2678400), or to 0 for runs without a fixed interval, which are never
+  called overdue.
+- To switch curation off for good, stop the timer (`systemctl --user disable
+  --now aimem-curate.timer`) and remove `curation.json` from the state root.
+  Otherwise the page goes on to report the runs that no longer come.
 - Check runs: `journalctl --user -u aimem-curate.service`; per-project
   reports include token usage. A run that ends as **failed**, with status
   6 in `systemctl --user status aimem-curate.service`, met a provider that
@@ -696,6 +724,24 @@ LiteLLM's `x-litellm-response-cost` header when present. NOTE: budget
 config is machine-local (meta does not sync) — set it on the hub too,
 where the hourly curation actually runs. The TUI AI tab shows global
 budget windows with a warning at 80%.
+
+The console's Health tab shows the hub's global caps with their use, and
+says so when there is no monthly cap. From 80% of the monthly cap, and
+whenever the next run no longer fits under it, the tab also gives the
+command that changes the cap, to be run on the hub host as the service's
+user. `--monthly` replaces the whole monthly cap, so the command names each
+number the cap has now, for example `aimem budget --monthly in:N,out:N`.
+Under a cap in USD without prices no run can start, and another cap in USD
+does not help: set both prices in the env file, or a cap in tokens. The
+service reads the prices when it starts, so restart it after you set them;
+until then the tab goes on to say that no price is set.
+The next run must fit whole (see above), so curation stops before 100%, and
+under a small cap even before 80%. The hub computes the numbers at most once
+a minute. When the stores do not answer in time, the tab shows the numbers
+before them with their age, or says "not computed" when there are none, as
+can happen right after a start. It says "not computed" also when a recorded
+cost or a price is not a finite number. `aimem health` has the numbers under
+`curation.budget`.
 
 ## 3e. Readability check on task writes
 
@@ -1484,7 +1530,7 @@ request.
 | No checkpoints appearing | `systemctl --user status aimem`; hooks in `~/.claude/settings.json`; `aimem health` |
 | Hub push failing | token file perms; `curl -H "Authorization: Bearer $T" https://hub.example.com:8440/v1/health`; spool flushes automatically |
 | Duplicate journal events | hooks registered at both user and project level — remove project-level ones |
-| Curation produces nothing | hub → LiteLLM route (HTTP 200 from the hub?); key valid; cursor already past events |
+| Curation produces nothing | **the console's Health tab first** (or `aimem health` on the hub, under `curation`): it says when the last run ended and why it fails; then hub → LiteLLM route (HTTP 200 from the hub?); key valid; cursor already past events |
 | `... command not found` sourcing env | unquoted value with spaces in `~/.config/aimem/env` |
 | Recall misses obvious semantic matches | embeddings backfilled under the current key (console setup tab, `aimem embed --all`)? the env file changed by hand without a restart or a save in the console? |
 | A dropped project keeps reappearing on a hub | Some machine still holds a LOCAL database for that id. Memory sync is filtered by hub binding, so every sync re-pushes it and re-creates the project. Fix it at the source, in this order: drop it on BOTH hubs first, then `aimem drop-project -p <id> --yes` on the machine, then sync. Dropping locally while a hub still has it just lets the next pull restore it. |

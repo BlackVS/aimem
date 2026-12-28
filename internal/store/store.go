@@ -5,6 +5,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -126,6 +127,59 @@ func (r *Registry) EmbedKeyRows(projectID, model string) (EmbedKeyUsage, error) 
 	}
 	err = sdb.QueryRow(`SELECT COUNT(*), COALESCE(SUM(LENGTH(vec)),0) FROM memory_embeddings WHERE model = ?`, model).Scan(&u.Rows, &u.Bytes)
 	return u, err
+}
+
+// peek opens a project's database read-only on a connection of its own, so
+// that the reader neither waits for the store's one connection nor holds it,
+// and creates and migrates nothing. A missing database is ErrNoSuchProject.
+func (r *Registry) peek(projectID string) (*sql.DB, error) {
+	path := filepath.Join(r.root, "projects", projectID, "journal.db")
+	if !schema.ValidProjectID(projectID) {
+		return nil, fmt.Errorf("%w: invalid project id %q", ErrNoSuchProject, projectID)
+	}
+	if _, err := os.Stat(path); err != nil {
+		return nil, classifyMissing(projectID, err)
+	}
+	return sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(1000)")
+}
+
+// PeekMeta is GetMeta over peek; a missing key is "".
+func (r *Registry) PeekMeta(ctx context.Context, projectID, key string) (string, error) {
+	sdb, err := r.peek(projectID)
+	if err != nil {
+		return "", err
+	}
+	defer sdb.Close()
+	var v string
+	err = sdb.QueryRowContext(ctx, `SELECT value FROM meta WHERE key=?`, key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return v, err
+}
+
+// PeekCurateRuns gives each run at or after since to visit, over peek. Only
+// what a budget counts is filled in: the time, the host, the tokens and the
+// cost.
+func (r *Registry) PeekCurateRuns(ctx context.Context, projectID, since string, visit func(*CurateRun)) error {
+	sdb, err := r.peek(projectID)
+	if err != nil {
+		return err
+	}
+	defer sdb.Close()
+	rows, err := sdb.QueryContext(ctx, `SELECT ts, host, input_tokens, output_tokens, cost_usd FROM curate_runs WHERE ts >= ?`, since)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var c CurateRun
+		if err := rows.Scan(&c.TS, &c.Host, &c.InputTokens, &c.OutputTokens, &c.CostUSD); err != nil {
+			return err
+		}
+		visit(&c)
+	}
+	return rows.Err()
 }
 
 // Open returns the store for one project, creating it if needed.
@@ -1651,6 +1705,12 @@ func (d *DB) EventsSince(since string, limit int) ([]StoredEvent, error) {
 		return nil, err
 	}
 	return scan(rows)
+}
+
+// CountEventsSince counts the events with id > since.
+func (d *DB) CountEventsSince(since string) (n int64, err error) {
+	err = d.sql.QueryRow(`SELECT COUNT(*) FROM events WHERE id > ?`, since).Scan(&n)
+	return n, err
 }
 
 // Dump writes every event as one JSON line in the adapter payload shape

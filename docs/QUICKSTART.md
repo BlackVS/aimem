@@ -261,6 +261,7 @@ certificate (`--pin`, as the hub installer printed it, for a self-signed
 one). Nothing is lost while
 it fails — events spool and flush later.
 
-**Curation produces nothing.** Check the model's test button in the
+**Curation produces nothing.** Look at the Health tab in the console: it
+says how the last run ended. Then check the model's test button in the
 console, that the hub can reach the endpoint, and the Log tab — a
 zero-yield run reports why.

@@ -2213,7 +2213,7 @@ func postSyncEmbed() {
 	}
 	defer reg.Close()
 	if projects, err := reg.Projects(); err == nil {
-		if err := embedProjects(reg, c, projects, 64); err != nil {
+		if _, err := embedProjects(reg, c, projects, 64); err != nil {
 			fmt.Fprintln(os.Stderr, "aimem: post-sync embed:", err)
 		}
 	}
@@ -2525,6 +2525,8 @@ type curateBackendImpl interface {
 // model); backend (claude|openai) applies only to unbound models. Payloads
 // use the resolved upstream name; run history keeps the local alias for
 // attribution.
+//
+// An error of it is an errBackend.
 func curateBackend(root, model, backend string) (curateBackendImpl, string, error) {
 	// Run the claude turn from a scratch workdir so the curator's own
 	// claude session doesn't checkpoint into a real project's journal.
@@ -2541,7 +2543,7 @@ func curateBackend(root, model, backend string) (curateBackendImpl, string, erro
 	if isBound && why != "" {
 		// A binding that cannot be honored never falls through to the
 		// backend choice: that would run the model on the wrong service.
-		return nil, "", fmt.Errorf("no curate endpoint: %s", why)
+		return nil, "", &errBackend{text: "no curate endpoint: " + why}
 	}
 	if isBound {
 		if ep.Kind == "claude" {
@@ -2552,11 +2554,12 @@ func curateBackend(root, model, backend string) (curateBackendImpl, string, erro
 	switch backend {
 	case "openai":
 		if m == "" {
-			return nil, "", fmt.Errorf("openai backend needs --model or AIMEM_CURATE_MODEL")
+			return nil, "", &errBackend{text: "openai backend needs --model or AIMEM_CURATE_MODEL", unset: true}
 		}
 		ep, why := provider.Lookup(root, m, "openai")
 		if why != "" {
-			return nil, "", fmt.Errorf("no openai endpoint: %s", why)
+			// The model has no binding, so what is missing is the key.
+			return nil, "", &errBackend{text: "no openai endpoint: " + why, unset: true}
 		}
 		return &curate.OpenAIExtractor{BaseURL: ep.BaseURL, APIKey: ep.Token, Model: ep.Model}, m, nil
 	case "claude":
@@ -2565,15 +2568,33 @@ func curateBackend(root, model, backend string) (curateBackendImpl, string, erro
 		}
 		return claudeEx(m), m, nil
 	}
-	return nil, "", fmt.Errorf("unknown backend %q (claude|openai)", backend)
+	return nil, "", &errBackend{text: fmt.Sprintf("unknown backend %q (claude|openai)", backend)}
+}
+
+// errBackend is a model no provider serves. unset says that no model or no
+// key is set at all, as on a hub where nobody switched curation on.
+type errBackend struct {
+	text  string
+	unset bool
+}
+
+func (e *errBackend) Error() string { return e.text }
+
+// backendErrorKind reports whether err is an errBackend, and its unset.
+func backendErrorKind(err error) (unset, ok bool) {
+	var e *errBackend
+	if ok = errors.As(err, &e); ok {
+		unset = e.unset
+	}
+	return unset, ok
 }
 
 func curateCmd(args []string) error {
 	fs := flag.NewFlagSet("curate", flag.ExitOnError)
 	p := projectFlag(fs, "project id (default: current directory's project)")
 	dry := fs.Bool("dry-run", false, "print proposals without writing or advancing the cursor")
-	maxFacts := fs.Int("max", 10, "max facts per run")
-	maxEvents := fs.Int("events", 50, "max journal events consumed per run")
+	maxFacts := fs.Int("max", curate.DefaultMaxFacts, "max facts per run")
+	maxEvents := fs.Int("events", curate.DefaultMaxEvents, "max journal events consumed per run")
 	force := fs.Bool("force", false, "bypass budget caps for this run")
 	rounds := fs.Int("rounds", 10, "max passes per project while the journal backlog lasts")
 	backend := fs.String("backend", envOr("AIMEM_CURATE_BACKEND", "claude"),
@@ -2583,8 +2604,14 @@ func curateCmd(args []string) error {
 	rewind := fs.String("rewind", "", "set the curation cursor and exit (no LLM call): an event id to replay FROM (inclusive), or 'start' for the whole journal")
 	fs.Parse(args)
 	root := stateRoot()
+	// Only a real run over all projects is recorded for the health view.
+	run := &allRun{}
+	recorded := *all && !*dry && *rewind == ""
 	reg, err := store.NewRegistry(root)
 	if err != nil {
+		if recorded {
+			run.record(root, nil, err)
+		}
 		return err
 	}
 	if *rewind != "" {
@@ -2615,9 +2642,28 @@ func curateCmd(args []string) error {
 		return nil
 	}
 	defer reg.Close()
+	err = curateProjects(reg, root, run, curateArgs{all: *all, project: *p, model: *model, backend: *backend, rounds: *rounds,
+		opts: curate.RunOpts{DryRun: *dry, MaxFacts: *maxFacts, MaxEvents: *maxEvents, Force: *force}})
+	if recorded {
+		run.record(root, reg, err)
+	}
+	return err
+}
+
+// curateArgs is what curateCmd's flags ask for.
+type curateArgs struct {
+	all                     bool
+	project, model, backend string
+	rounds                  int
+	opts                    curate.RunOpts
+}
+
+// curateProjects is curateCmd's pass over the projects; run gathers how it
+// goes.
+func curateProjects(reg *store.Registry, root string, run *allRun, a curateArgs) error {
 	var projects []string
 	switch {
-	case *all:
+	case a.all:
 		ids, err := reg.Projects()
 		if err != nil {
 			return err
@@ -2644,8 +2690,8 @@ func curateCmd(args []string) error {
 			}
 			projects = append(projects, id)
 		}
-	case *p != "":
-		projects = []string{*p}
+	case a.project != "":
+		projects = []string{a.project}
 	default:
 		id, err := ident.ProjectID(".")
 		if err != nil {
@@ -2653,7 +2699,7 @@ func curateCmd(args []string) error {
 		}
 		projects = []string{id}
 	}
-	ex, runModel, err := curateBackend(root, *model, *backend)
+	ex, runModel, err := curateBackend(root, a.model, a.backend)
 	if err != nil {
 		return err
 	}
@@ -2668,26 +2714,31 @@ func curateCmd(args []string) error {
 	if c := embed.ForRoot(root); c != nil && dedupSim > 0 {
 		embedder, embedModel = c, c.Key()
 	}
-	for _, proj := range projects {
+	opts := a.opts
+	opts.Model, opts.Embedder, opts.EmbedModel, opts.DedupSim = runModel, embedder, embedModel, dedupSim
+	for i, proj := range projects {
 		// Active development outruns a single capped pass (one nightly run
 		// x 10 facts starves busy projects), so drain the backlog: keep
 		// running while full batches keep coming, bounded by --rounds and
 		// still subject to the budget gate on every round.
 		for round := 1; ; round++ {
-			rep, err := curate.Run(reg, root, proj, ex,
-				curate.RunOpts{DryRun: *dry, MaxFacts: *maxFacts, MaxEvents: *maxEvents, Model: runModel, Force: *force,
-					Embedder: embedder, EmbedModel: embedModel, DedupSim: dedupSim})
+			rep, err := curate.Run(reg, root, proj, ex, opts)
 			if err != nil {
 				// A refusal of the provider account would refuse every
 				// further store too: stop the run at the first one.
-				if _, refused := llmrate.AsRefusal(err); refused || !*all {
+				if _, refused := llmrate.AsRefusal(err); refused || !a.all {
+					run.fail(proj, round > 1, err, projects[i+1:])
 					return err
 				}
+				run.fail(proj, round > 1, err, nil)
 				fmt.Fprintf(os.Stderr, "aimem: curate %s: %v\n", proj, err)
 				break
 			}
+			if round == 1 && rep.EventsRead > 0 {
+				run.read()
+			}
 			out, _ := json.MarshalIndent(rep, "", "  ")
-			if *all || round > 1 {
+			if a.all || round > 1 {
 				fmt.Printf("== %s (round %d)\n", proj, round)
 			}
 			fmt.Println(string(out))
@@ -2701,13 +2752,13 @@ func curateCmd(args []string) error {
 				fmt.Fprintf(os.Stderr, "aimem: curate %s: %s %s (sim %.3f)\n  old: %s\n  new: %s\n",
 					proj, c.Action, c.OldID, c.Sim, clipLine(c.OldText), clipLine(c.NewText))
 			}
-			if !*dry && rep.ZeroYield() {
+			if !opts.DryRun && rep.ZeroYield() {
 				fmt.Fprintf(os.Stderr, "aimem: curate %s: ZERO-YIELD run — consumed %d events (%s..%s), wrote nothing; if suspicious, replay it: aimem curate -p %s --rewind %s\n",
 					proj, rep.EventsRead, rep.FirstEvent, rep.LastEvent, proj, rep.FirstEvent)
 			}
 			// A short batch means the cursor caught up with the journal;
 			// dry runs never advance the cursor, so they get one round.
-			if *dry || rep.EventsRead < *maxEvents || round >= *rounds {
+			if opts.DryRun || rep.EventsRead < opts.MaxEvents || round >= a.rounds {
 				break
 			}
 		}
@@ -2728,8 +2779,13 @@ func embedCmd(args []string) error {
 	dry := fs.Bool("dry-run", false, "with --drop: print what would be removed and remove nothing")
 	fs.Parse(args)
 	root := stateRoot()
+	// Only a backfill of all projects is recorded for the health view.
+	recorded := *all && !*keys && *drop == ""
 	reg, err := store.NewRegistry(root)
 	if err != nil {
+		if recorded {
+			recordEmbed(root, 0, err)
+		}
 		return err
 	}
 	defer reg.Close()
@@ -2737,6 +2793,9 @@ func embedCmd(args []string) error {
 	switch {
 	case *all:
 		if projects, err = reg.Projects(); err != nil {
+			if recorded {
+				recordEmbed(root, 0, err)
+			}
 			return err
 		}
 	case *p != "":
@@ -2757,11 +2816,20 @@ func embedCmd(args []string) error {
 	if *dry {
 		return errors.New("--dry-run goes with --drop")
 	}
+	n := 0
 	c := embed.ForRoot(root)
 	if c == nil {
-		return fmt.Errorf("embedding not configured: %s", embed.Why(root))
+		// As for curation: a model without a binding lacks only the key.
+		model := os.Getenv("AIMEM_EMBED_MODEL")
+		_, isBound, _ := provider.ResolveBound(root, model)
+		err = &errBackend{text: "embedding not configured: " + embed.Why(root), unset: model == "" || !isBound}
+	} else {
+		n, err = embedProjects(reg, c, projects, *batch)
 	}
-	return embedProjects(reg, c, projects, *batch)
+	if recorded {
+		recordEmbed(root, n, err)
+	}
+	return err
 }
 
 // embedKeys prints each embedding key stored in the projects.
@@ -2897,20 +2965,22 @@ func embedDrop(projects []string, all bool, key string, dry bool, own string,
 // embedProjects backfills pending memory embeddings for the given
 // projects; shared by `embed` and the post-sync backfill. Spend is
 // budget-gated per batch and recorded into each project's run history
-// under the embedding model's name by curate.Backfill.
-func embedProjects(reg *store.Registry, c *embed.Client, projects []string, batch int) error {
+// under the embedding model's name by curate.Backfill. It answers how many
+// memories it embedded.
+func embedProjects(reg *store.Registry, c *embed.Client, projects []string, batch int) (embedded int, err error) {
 	for _, proj := range projects {
 		db, err := reg.Open(proj)
 		if err != nil {
-			return err
+			return embedded, err
 		}
 		total, _, err := curate.Backfill(reg, db, c, c.Key(), c.Model, batch)
+		embedded += total
 		if err != nil {
-			return fmt.Errorf("embed %s: %w", proj, err)
+			return embedded, fmt.Errorf("embed %s: %w", proj, err)
 		}
 		fmt.Printf("%s: %d embedded (model %q)\n", proj, total, c.Key())
 	}
-	return nil
+	return embedded, nil
 }
 
 // hubUsage is the usage text of `aimem hub`.

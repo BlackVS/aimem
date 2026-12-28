@@ -13,6 +13,20 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Added
+
+- **The hub's Health view shows when curation is failing, and why.** A hub
+  whose provider refused its key, or whose curation budget was spent, looked
+  healthy on every page while nothing was curated. Now the Health tab says
+  when the last run ended, when one last succeeded, and the class of a
+  failure, for curation and for embeddings, and the mark in the page's header
+  no longer reads a plain "ok" while they fail. It also shows the monthly cap
+  of the curation budget with its use, and from 80% the command that changes
+  the cap. `aimem health` on the hub has the same under `curation`. Until the
+  first run after the upgrade it says "no run recorded yet". If you changed
+  the interval of `aimem-curate.timer`, set `AIMEM_CURATE_INTERVAL` in the
+  env file (docs/ADMIN-MANUAL.md, "Hub timers" and "Curation budgets").
+
 ### Data integrity
 
 - **A message is no longer marked read for a hook that was killed.** When
