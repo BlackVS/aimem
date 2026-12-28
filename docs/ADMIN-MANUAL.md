@@ -196,11 +196,19 @@ unmanaged `aimem serve` answers, and leaves starting the service to you.
 
 An earlier release's hub one-liner, run as root, puts that release back.
 When no store has moved to a new schema since (the upgrade notes in
-CHANGELOG.md say so for each release), that is all.
+CHANGELOG.md say so for each release), that is all. From an export
+(`AIMEM_BASE`), also set `AIMEM_VERSION` to the release you go back to:
+without it, the earlier script installs the release that the export's
+`MANIFEST` names.
 
 When a store has moved, the earlier release refuses it, and the state copy
 from before the move has to go back first. What the hub wrote after that
-copy is then lost in every store. As root, list the copies:
+copy is then lost in every store. The commands below are for a hub with
+systemd and the default state root, `~sessiond/.local/state/aimem`. With
+`hubdo` from the second block, `hubdo ~sessiond/.local/bin/aimem state-root`
+prints your hub's; if it is another, write it instead. Stop and start a hub
+without systemd as in "Installing without systemd" below. As root, list the
+copies:
 
 ```sh
 ls -d ~sessiond/.local/state/aimem.backup-*
@@ -214,8 +222,8 @@ directory, the rest does nothing:
 copy=PATH-OF-THE-COPY
 hubdo() { runuser -u sessiond -- env "XDG_RUNTIME_DIR=/run/user/$(id -u sessiond)" "$@"; }
 [ -d "$copy" ] && {
-  hubdo systemctl --user stop aimem-curate.timer aimem-curate.service
-  hubdo systemctl --user stop aimem.service &&
+  hubdo systemctl --user stop aimem-curate.timer aimem-curate.service &&
+    hubdo systemctl --user stop aimem.service &&
     hubdo mv -T ~sessiond/.local/state/aimem ~sessiond/.local/state/aimem.set-aside &&
     hubdo mv -T "$copy" ~sessiond/.local/state/aimem &&
     echo "the copy is in place; now run the earlier release's one-liner"
@@ -595,10 +603,12 @@ shorter `systemctl --user -M sessiond@` does not work on every host.
   to 2678400), or to 0 for runs without a fixed interval, which are never
   called overdue.
 - To switch curation off for good, stop the timer (`hubdo systemctl --user
-  disable --now aimem-curate.timer`) and remove `curation.json` from the
-  state root. Otherwise the page goes on to report the runs that no longer
-  come. Every hub upgrade enables and starts the timer again, so do both
-  once more after each upgrade.
+  disable --now aimem-curate.timer`), then a run that is still active
+  (`hubdo systemctl --user stop aimem-curate.service`), which would write its
+  record at its end, and remove `curation.json` from the state root.
+  Otherwise the page goes on to report the runs that no longer come. Every
+  hub upgrade enables and starts the timer again, so do all three once more
+  after each upgrade.
 - To run curation by hand, start the unit: `hubdo systemctl --user start
   aimem-curate.service`. `aimem curate --all` in a shell reads the env file
   too, but without `AIMEM_CURATE_BACKEND` there it takes the `claude`

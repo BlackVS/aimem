@@ -102,16 +102,19 @@ access store at 14 and the messages stores at 15.
   calls a slower schedule failing after three hours without a run.
 - **If you switched curation off, switch it off again.** Every hub upgrade
   enables and starts `aimem-curate.timer`, this one too. As root on the
-  hub's host, with your `AIMEM_HUB_USER` for `sessiond` if you set one:
+  hub's host, with your `AIMEM_HUB_USER` for `sessiond` if you set one (for
+  a hub with systemd and the default state root):
 
   ```sh
   hubdo() { runuser -u sessiond -- env "XDG_RUNTIME_DIR=/run/user/$(id -u sessiond)" "$@"; }
   hubdo systemctl --user disable --now aimem-curate.timer
+  hubdo systemctl --user stop aimem-curate.service
   hubdo rm -f ~sessiond/.local/state/aimem/curation.json
   ```
 
-  With the record left in place the page would call the missing runs a
-  failure.
+  The `stop` ends a run that is still active: it would write the record
+  again at its end. With the record left in place the page would call the
+  missing runs a failure.
 - **To run curation by hand on a hub, start its unit**: as root, with the
   `hubdo` line of the block above, `hubdo systemctl --user start
   aimem-curate.service`. The page shows how the last run ended, also one by
@@ -139,6 +142,8 @@ access store at 14 and the messages stores at 15.
     machine's block, `aimem upgrade --release`, is refused on a hub.
 - **Going back to 0.34.0 needs no state copy.** On a machine run `aimem
   upgrade --release v0.34.0`; on a hub run the 0.34.0 hub one-liner as root.
+  From an export, set `AIMEM_VERSION=v0.34.0` for it, because the script
+  otherwise installs the release that the export's `MANIFEST` names.
   0.34.0 does not read `curation.json` and leaves it in place. Going back
   to 0.33.0 or earlier still needs the copy that the upgrade to 0.34.0
   made: the installer keeps only the newest two copies, and this upgrade
