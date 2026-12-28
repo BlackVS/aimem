@@ -89,23 +89,6 @@ start_limit() {
     fail "six restarts did not bring the unit to its start limit"
   echo "ok: the unit is at its start limit (Result=start-limit-hit)"
 }
-# EVIDENCE ONLY, not for master: window_edge opens a new start-rate window
-# with one restart, the first counted start, and returns 20 ms before that
-# window ends, so that the restarts after it fall on both sides of the end.
-window_edge() {
-  local begin end now
-  sleep 11 # an older window is over
-  systemctl --user restart aimem.service
-  begin=$(systemctl --user show aimem.service -p InactiveExitTimestampMonotonic --value)
-  [ "$begin" -gt 0 ] || fail "window_edge: no start time of the unit"
-  # The end of the window (10 s) in microseconds of the clock bash reads.
-  end=$(python3 -c 'import sys, time; print(int(sys.argv[1]) + 10_000_000 + (time.time_ns() - time.monotonic_ns()) // 1000)' "$begin")
-  sleep 9
-  echo "window_edge: waiting until 20 ms before the window's end"
-  now=${EPOCHREALTIME/./}
-  [ "$now" -lt $((end - 20000)) ] || fail "window_edge: the window's end came too early"
-  while [ "${EPOCHREALTIME/./}" -lt $((end - 20000)) ]; do :; done
-}
 # at_least a b: release a is b or later.
 at_least() {
   awk -v a="${1#v}" -v b="${2#v}" 'BEGIN { split(a, x, "."); split(b, y, ".")
@@ -208,7 +191,6 @@ for c in joined alone; do echo "$FROM lists $(tools "$c" | wc -l | tr -d ' ') to
 
 if [ "$asset" = aimem-linux-amd64 ]; then
   echo "--- the unit at its start limit, then $TO with a binary that never answers health: the rollback must bring $FROM back"
-  window_edge
   start_limit
   rc=0
   AIMEM_BASE="$tmp/fail-export" AIMEM_UPGRADE_WAIT=2 "$bin" upgrade --release "$TO" > "$tmp/fail-limit.log" 2>&1 || rc=$?
