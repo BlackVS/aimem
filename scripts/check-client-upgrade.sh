@@ -77,9 +77,13 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 # start_limit: restart the unit until systemd refuses a start, as a crash
 # loop leaves it, and check that it says so. install.sh resets this
 # before a start of its own (svc_reset); without that, the upgrade's or
-# the rollback's start is refused here (task 01a208ef-65c1).
+# the rollback's start is refused here (task 01a208ef-65c1). systemd counts
+# starts in a window that begins with the first counted one, so the count
+# is cleared first: a window that a start before this step opened can end
+# among the six restarts, and then neither part reaches the limit.
 start_limit() {
   local i
+  systemctl --user reset-failed aimem.service || fail "the unit's start count was not cleared"
   for i in 1 2 3 4 5 6; do systemctl --user restart aimem.service 2>/dev/null || true; done
   [ "$(systemctl --user show aimem.service -p Result --value)" = start-limit-hit ] ||
     fail "six restarts did not bring the unit to its start limit"
