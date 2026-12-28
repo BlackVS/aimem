@@ -293,6 +293,13 @@ func TestNamesHubOnAnOlderHub(t *testing.T) {
 			t.Errorf("%s: %v", label, err)
 		}
 	}
+	// show --json writes nothing for a program to read.
+	if out, err := g.owner(t, "show", "w1", "--json"); err == nil || err.Error() != errNoHubChannel.Error() || out != "" {
+		t.Errorf("owner show --json: %q, %v", out, err)
+	}
+	if out, err := g.admin(t, "show", "w1", "--json"); err == nil || err.Error() != errNoHubChannel.Error() || out != "" {
+		t.Errorf("admin show --json: %q, %v", out, err)
+	}
 	if _, err := os.Stat(g.defaultKey(t, "h1", g.ts.URL, "w1")); err == nil {
 		t.Fatal("a key file was written for an older hub")
 	}

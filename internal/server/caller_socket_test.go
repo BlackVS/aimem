@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"aimem/internal/msgstore"
+	"aimem/internal/msgstore/holdtest"
 	"aimem/internal/store"
 )
 
@@ -88,9 +89,9 @@ func TestReleaseGuardOverTheSocket(t *testing.T) {
 	}
 }
 
-// seedHold holds local:c1 at the pair's bound in the service's own store,
-// as two agents sending past it would, and answers whether c1 is still held
-// as GET /v1/holds lists it.
+// seedHold holds local:c1 in the service's own store as a version up to
+// 0.29.0 did, and answers whether c1 is still held as GET /v1/holds lists
+// it. The hold comes after the service opened the store, which ends holds.
 func seedHold(t *testing.T, s *Server, root string) func() bool {
 	t.Helper()
 	db, err := msgstore.Open(root)
@@ -106,18 +107,10 @@ func seedHold(t *testing.T, s *Server, root string) func() bool {
 			t.Fatal(err)
 		}
 	}
-	var heldErr error
-	for i := 0; i < 20 && heldErr == nil; i++ {
-		req := msgstore.SendRequest{To: []string{"worker"}, Subject: "ping", Text: "t", IdempotencyKey: fmt.Sprintf("p%d", i)}
-		if i > 0 {
-			req.Conversation = "local:c1"
-		}
-		_, heldErr = db.Send("arch", "s-arch", req)
+	if _, err := db.Send("arch", "s-arch", msgstore.SendRequest{To: []string{"worker"}, Subject: "ping", Text: "t", IdempotencyKey: "p0"}); err != nil {
+		t.Fatal(err)
 	}
-	if heldErr == nil || !strings.Contains(heldErr.Error(), "local:c1 is held") {
-		t.Fatalf("no hold: %v", heldErr)
-	}
-	return func() bool {
+	held := func() bool {
 		r := httptest.NewRequest("GET", "/v1/holds", nil)
 		w := httptest.NewRecorder()
 		s.LocalHandler().ServeHTTP(w, r)
@@ -126,6 +119,14 @@ func seedHold(t *testing.T, s *Server, root string) func() bool {
 		}
 		return strings.Contains(w.Body.String(), "local:c1")
 	}
+	if held() {
+		t.Fatal("held before the hold")
+	}
+	if err := holdtest.Write(filepath.Join(msgstore.Dir(root), "messages.db"), holdtest.Hold{Reg: "local", Conv: 1, Bound: "pair per minute", Kind: "pair",
+		Key: "arch>worker", Limit: 4, At: time.Now(), Refused: []string{"arch"}}); err != nil {
+		t.Fatal(err)
+	}
+	return held
 }
 
 // skipOutsideCI skips a case that cannot run here, except in CI, where the

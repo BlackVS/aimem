@@ -2,8 +2,8 @@ package main
 
 // aimem deliver: the hook that puts a session's waiting messages into its
 // context (docs/DESIGN-agent-messaging.md, section 5). Claude Code's and
-// Codex's hooks run it at the session's start, at each new prompt and at
-// the end of each turn, with the same input and output forms;
+// Codex's hooks run it at the session's start, at each new prompt, after
+// tool calls and at the end of each turn, with the same input and output forms;
 // it reads the hook's input, asks the local service once, and prints what
 // the service answers. It never blocks a session: where the service does
 // not answer in time, or is not running, it prints nothing. Claude Code's
@@ -39,6 +39,9 @@ type hookInput struct {
 	StopHookActive bool   `json:"stop_hook_active"`
 	AimemPoint     string `json:"aimem_point"`
 	Source         string `json:"source"`
+	// Agent is set on a subagent's tool call, whose session id is its
+	// parent's.
+	Agent json.RawMessage `json:"agent_id"`
 	// TranscriptPath is the session's transcript; Codex keeps it under its
 	// home, which locates Codex's control socket for its waiter.
 	TranscriptPath string `json:"transcript_path"`
@@ -64,6 +67,10 @@ type deliverEnv struct {
 	// host names the program of the nearest ancestor that is not a shell:
 	// `codex` for a hook of Codex. nil: unknown.
 	host func() string
+	// team: a team conversation, which uses the hub channel only: no
+	// local delivery, no local claim, and no turn marks, which only a
+	// waiter reads.
+	team bool
 }
 
 // releaseBudget is the release's whole time from the hook's start,
@@ -78,16 +85,38 @@ func deliverCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	if teamsession.Active() {
-		return nil // messages are not offered in a team conversation
-	}
-	return runDeliver(deliverEnv{
-		call: namesSocket, root: stateRoot(), dir: dir, getenv: os.Getenv,
+	env := deliverEnv{
+		dir: dir, getenv: os.Getenv,
 		in: os.Stdin, out: os.Stdout, deadline: adapter.HookDeadline(),
 		releaseBy: adapter.HookDeadline().Add(releaseBudget - adapter.HookBudget),
 		client:    procid.Client,
 		host:      func() string { _, name, _ := procid.Host(); return name },
-	})
+	}
+	if teamsession.Active() {
+		team, ok := teamDeliverEnv(env)
+		if !ok {
+			return nil // no home's state root, or another socket: nothing
+		}
+		return runDeliver(team)
+	}
+	env.call, env.root = namesSocket, stateRoot()
+	return runDeliver(env)
+}
+
+// teamDeliverEnv is a team conversation's delivery: only the home's hub
+// name, under the home's state root and through the home's local service
+// (teamsession.HubChannel), never another root's; false without them.
+func teamDeliverEnv(env deliverEnv) (deliverEnv, bool) {
+	root, sock, err := teamsession.HubChannel(env.getenv)
+	if err != nil {
+		return env, false
+	}
+	hub := socketClient(sock)
+	env.call = func(method, path string, body any) (int, []byte, error) {
+		return socketRequestOn(hub, method, path, body, 0)
+	}
+	env.root, env.team = root, true
+	return env, true
 }
 
 // deliverMargin is the time the hook keeps after the service's commit to
@@ -99,17 +128,22 @@ var hookPoints = map[string]string{
 	"SessionStart":     msgstore.PointStart,
 	"UserPromptSubmit": msgstore.PointPrompt,
 	"Stop":             msgstore.PointStop,
+	"PostToolBatch":    msgstore.PointStep, // Claude Code
+	"PostToolUse":      msgstore.PointStep, // Codex
 }
+
+// stepBudget is a step's time from the hook's start: it runs after every
+// tool call, so a service that hangs costs a turn this much each time. It
+// does not bound the read of the hook's input.
+const stepBudget = time.Second
 
 // runDeliver prints nothing, one line, or the delivery. Its errors are
 // never the session's: every failure is silence.
 func runDeliver(env deliverEnv) error {
-	raw, err := io.ReadAll(io.LimitReader(env.in, 1<<20))
-	if err != nil {
-		return nil
-	}
+	// Decode returns once the JSON value is complete: a client can hold the
+	// pipe open after it.
 	var in hookInput
-	if json.Unmarshal(raw, &in) != nil || in.Session == "" {
+	if json.NewDecoder(io.LimitReader(env.in, 1<<20)).Decode(&in) != nil || in.Session == "" {
 		return nil
 	}
 	point, ok := hookPoints[in.Event]
@@ -127,15 +161,20 @@ func runDeliver(env deliverEnv) error {
 	}
 	if in.Event == "SessionEnd" {
 		hub := hubAtPoint(env, hubAsk{session: in.Session, point: hubPointEnd, by: env.releaseBy, wait: env.releaseBy})
-		releaseAtEnd(env, in.Session)
+		if !env.team {
+			releaseAtEnd(env, in.Session)
+		}
 		<-hub
 		return nil
+	}
+	if point == msgstore.PointStep {
+		return stepDeliver(env, in)
 	}
 	// The clients whose waiter reads the turn: Claude Code, the only one
 	// that gives CLAUDE_PROJECT_DIR, and Codex, whose hooks run under its
 	// app server (no Codex variable reaches a hook: the lab, app server
 	// 0.174.0). OpenCode's plugin keeps no turn state.
-	marks := pd != "" || env.host != nil && env.host() == "codex"
+	marks := !env.team && (pd != "" || env.host != nil && env.host() == "codex")
 	if marks {
 		markTurn(env, in, point)
 	}
@@ -148,13 +187,22 @@ func runDeliver(env deliverEnv) error {
 	if point != msgstore.PointStop && (in.AimemPoint == msgstore.TurnPrompt || in.AimemPoint == msgstore.TurnContext) {
 		turn = in.AimemPoint
 	}
-	text, refuse, asked := deliverText(env, in.Session, point, turn, turnMark(in, point, marks))
+	left := newStartWait(env, in)
+	var text string
+	var refuse bool
+	var asked time.Time
+	if !env.team {
+		text, refuse, asked = deliverText(env, in.Session, point, turn, turnMark(in, point, marks), left)
+	}
 	// The hub channel after the local delivery, so its fetch knows the room
 	// the local text leaves in the one output. It settles nothing after
 	// the commit time, and the hook waits for it to its own deadline.
-	h := <-hubAtPoint(env, hubAsk{session: in.Session, point: point, turn: turn, before: text,
+	began := stampNow()
+	var hubAsked time.Time
+	h := <-hubAtPoint(env, hubAsk{session: in.Session, point: point, turn: turn, before: text, left: left,
 		by: env.deadline.Add(-deliverMargin), wait: env.deadline})
 	if h.Text != "" {
+		hubAsked = began
 		if text != "" {
 			text += "\n\n"
 		}
@@ -174,7 +222,7 @@ func runDeliver(env deliverEnv) error {
 	if marks {
 		// Before the hook answers: when the asking began, and at a refused
 		// end that the turn goes on, so no waiter wakes it.
-		markAsked(env, in.Session, asked, blocked)
+		markAsked(env, in.Session, asked, hubAsked, blocked)
 	}
 	if text == "" {
 		return nil
@@ -185,6 +233,10 @@ func runDeliver(env deliverEnv) error {
 		}
 		return json.NewEncoder(env.out).Encode(map[string]any{"decision": "block", "reason": text})
 	}
+	return printContext(env, in, text)
+}
+
+func printContext(env deliverEnv, in hookInput, text string) error {
 	return json.NewEncoder(env.out).Encode(map[string]any{
 		"hookSpecificOutput": map[string]any{
 			"hookEventName":     in.Event,
@@ -193,14 +245,41 @@ func runDeliver(env deliverEnv) error {
 	})
 }
 
+// stepDeliver gives the critical messages that wait for the session's local
+// name, after a tool call. It has nothing else to say: no reason why there
+// is none, no claim, no turn mark, and it never asks the hub, whose channel
+// takes no critical message. A subagent's call gives nothing, since the
+// text would go into the subagent's context and count as read.
+func stepDeliver(env deliverEnv, in hookInput) error {
+	if env.team || in.subagent() {
+		return nil
+	}
+	env.deadline = env.deadline.Add(stepBudget - adapter.HookBudget)
+	text, _, _ := deliverText(env, in.Session, msgstore.PointStep, "", "", startWait{})
+	if text == "" {
+		return nil
+	}
+	return printContext(env, in, text)
+}
+
+func (in hookInput) subagent() bool {
+	switch string(in.Agent) {
+	case "", "null", `""`:
+		return false
+	}
+	return true
+}
+
 // hubPointEnd is the hub channel's point at a session's end.
 const hubPointEnd = "end"
 
 // hubAsk is one ask of the hub channel: by is when the service stops,
 // wait when the hook stops waiting for its answer. before is the text the
-// hook puts before the hub's.
+// hook puts before the hub's, left the start's decision to leave messages
+// to the waiter.
 type hubAsk struct {
 	session, point, turn, before string
+	left                         startWait
 	by, wait                     time.Time
 }
 
@@ -218,7 +297,8 @@ func hubAtPoint(env deliverEnv, ask hubAsk) <-chan msgstore.HubPointAnswer {
 		out <- msgstore.HubPointAnswer{}
 		return out
 	}
-	if b, err := msgstore.FindHubBinding(env.root, dir); err == nil && b == nil {
+	b, err := msgstore.FindHubBinding(env.root, dir)
+	if err == nil && b == nil {
 		out <- msgstore.HubPointAnswer{} // no hub name here: nothing to ask
 		return out
 	}
@@ -240,7 +320,16 @@ func hubAtPoint(env deliverEnv, ask hubAsk) <-chan msgstore.HubPointAnswer {
 	}
 	done := make(chan msgstore.HubPointAnswer, 1)
 	go func() {
+		if b != nil && ask.left.leaves(func() bool { return hubWakeOn(env, b) }) {
+			req["claim_only"] = true
+		}
 		code, data, err := env.call(http.MethodPost, "/v1/hub-channel/points/"+ask.point, req)
+		if _, sent := req["claim_only"]; sent && err == nil && code == http.StatusBadRequest {
+			// A service older than the field refuses it as unknown: the
+			// start fetches, as that service knows it.
+			delete(req, "claim_only")
+			code, data, err = env.call(http.MethodPost, "/v1/hub-channel/points/"+ask.point, req)
+		}
 		var a msgstore.HubPointAnswer
 		if err != nil || code != http.StatusOK || json.Unmarshal(data, &a) != nil {
 			done <- msgstore.HubPointAnswer{} // an older service, or none running: nothing
@@ -292,7 +381,7 @@ func turnMark(in hookInput, point string, marks bool) string {
 // delivery, one line on why there is none, or "". asked is when the
 // asking that the service answered began, zero when none was answered in
 // time.
-func deliverText(env deliverEnv, session, point, turn, mark string) (string, bool, time.Time) {
+func deliverText(env deliverEnv, session, point, turn, mark string, left startWait) (string, bool, time.Time) {
 	type answer struct {
 		text   string
 		refuse bool
@@ -300,7 +389,7 @@ func deliverText(env deliverEnv, session, point, turn, mark string) (string, boo
 	}
 	done := make(chan answer, 1)
 	go func() {
-		t, r, at := deliverAsk(env, session, point, turn, mark)
+		t, r, at := deliverAsk(env, session, point, turn, mark, left)
 		done <- answer{t, r, at}
 	}()
 	wait := time.Until(env.deadline)
@@ -315,7 +404,7 @@ func deliverText(env deliverEnv, session, point, turn, mark string) (string, boo
 	}
 }
 
-func deliverAsk(env deliverEnv, session, point, turn, mark string) (string, bool, time.Time) {
+func deliverAsk(env deliverEnv, session, point, turn, mark string, left startWait) (string, bool, time.Time) {
 	id, err := msgstore.Resolve(env.root, env.dir, "", "", env.getenv)
 	if errors.Is(err, msgstore.ErrNoName) {
 		return "", false, time.Time{} // the checkout configures no name: messaging is not used here
@@ -333,7 +422,17 @@ func deliverAsk(env deliverEnv, session, point, turn, mark string) (string, bool
 		if line, ok := claimAtStart(env, id, session); !ok {
 			return line, false, time.Time{}
 		}
+		if left.leaves(func() bool { return localWakeOn(env, id.Name) }) {
+			return "", false, time.Time{} // the woken turn or the first prompt gives them
+		}
 	}
+	return deliverLocal(env, id, session, point, turn, mark, false)
+}
+
+// deliverLocal asks the service for the local name's messages. A prompt
+// that does not hold the name claims it once from a session its own client
+// has left, and asks again.
+func deliverLocal(env deliverEnv, id msgstore.Identity, session, point, turn, mark string, again bool) (string, bool, time.Time) {
 	// The service commits only before this time, so an answer the hook
 	// would no longer wait for sets no status.
 	commitBy := env.deadline.Add(-deliverMargin).UTC().Format(time.RFC3339Nano)
@@ -355,7 +454,13 @@ func deliverAsk(env deliverEnv, session, point, turn, mark string) (string, bool
 		if !ok || code == http.StatusNotFound {
 			return "", false, time.Time{} // an older service without delivery
 		}
+		if point == msgstore.PointStep {
+			return "", false, time.Time{} // no second request for the reason; an older service does not know the point
+		}
 		if e.Code == "not_holder" {
+			if point == msgstore.PointPrompt && !again && claimInClient(env, id, session) {
+				return deliverLocal(env, id, session, point, turn, mark, true)
+			}
 			return advise(env, id, point), false, time.Time{}
 		}
 		return noMessages(point, refusedLine(e.Code)), false, time.Time{}
@@ -480,7 +585,8 @@ func claimAtStart(env deliverEnv, id msgstore.Identity, session string) (string,
 		return "", false // the service is not running: no claim, nothing printed
 	}
 	if code >= 200 && code <= 299 {
-		return "", true
+		var n msgstore.Name
+		return "", json.Unmarshal(data, &n) != nil || !n.InClient
 	}
 	e, ok := refusalOf(data)
 	if !ok {
@@ -506,9 +612,29 @@ func claimAtStart(env deliverEnv, id msgstore.Identity, session string) (string,
 	return noMessages(msgstore.PointStart, refusedLine(e.Code)), false
 }
 
+// claimInClient claims the name for a session whose prompt found that it
+// does not hold it, when its own client process ran the session that holds
+// the name or released it last: that session's end, or this one's start, was
+// lost or late. The service decides; one older than the field refuses it.
+func claimInClient(env deliverEnv, id msgstore.Identity, session string) bool {
+	if env.client == nil {
+		return false
+	}
+	p, ok := env.client()
+	if !ok {
+		return false
+	}
+	key, err := msgstore.ReadKey(id.KeyFile)
+	if err != nil {
+		return false
+	}
+	code, _, err := env.call(http.MethodPost, namePath(id.Name, "/claim"),
+		map[string]any{"key": key, "session": session, "pid": p.PID, "in_client": true})
+	return err == nil && code >= 200 && code <= 299
+}
+
 // advise is the line for a session the service says does not act as the
-// name, from the name's record: the hook never repeats the service's text,
-// and a prompt never claims.
+// name, from the name's record: the hook never repeats the service's text.
 func advise(env deliverEnv, id msgstore.Identity, point string) string {
 	n, found, ok := nameRecord(env, id.Name)
 	switch {
@@ -565,9 +691,10 @@ func keyFileState(id msgstore.Identity) string {
 
 // noMessages is the one line for a session that gets no messages although
 // its checkout configures a name. The end of a turn prints none: a line
-// there would refuse the stop.
+// there would refuse the stop. Nor does a step, which would repeat it after
+// every tool call.
 func noMessages(point, why string) string {
-	if point == msgstore.PointStop {
+	if point == msgstore.PointStop || point == msgstore.PointStep {
 		return ""
 	}
 	return "aimem: this session gets no messages from other agents: " + why

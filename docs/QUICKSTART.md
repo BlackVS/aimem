@@ -4,7 +4,9 @@ For project task boards and agent task access, see the
 [Kanban quickstart](KANBAN-QUICKSTART.md). To add one new project on a
 fresh workstation to a hub that already runs, with tasks, the session
 handoff and design documents, follow
-[the new-project quickstart](QUICKSTART-NEW-PROJECT.md).
+[the new-project quickstart](QUICKSTART-NEW-PROJECT.md). To let two sessions
+write to each other, follow
+[the messages quickstart](QUICKSTART-MESSAGES.md).
 
 Fifteen minutes from nothing to a hub your agents share. Three stages,
 each useful on its own — stop after any of them.
@@ -24,13 +26,13 @@ plenty).
 Run this **inside a project directory**:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.27.0/boot.sh | bash
+curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.35.0/boot.sh | bash
 ```
 
 On Windows, in a PowerShell window (from cmd, type `powershell` first):
 
 ```powershell
-irm https://github.com/BlackVS/aimem/releases/download/v0.27.0/boot.ps1 | iex
+irm https://github.com/BlackVS/aimem/releases/download/v0.35.0/boot.ps1 | iex
 ```
 
 **Restart your Claude Code or OpenCode session** — hooks and plugins load
@@ -91,7 +93,7 @@ On the hub host, **as root**:
 ```sh
 AIMEM_HUB_NAME=home \
 AIMEM_DOMAIN=hub.example.com \
-bash <(curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.27.0/install-hub.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.35.0/install-hub.sh)
 ```
 
 Substitute your own hostname. `AIMEM_DOMAIN` generates a self-signed
@@ -259,6 +261,7 @@ certificate (`--pin`, as the hub installer printed it, for a self-signed
 one). Nothing is lost while
 it fails — events spool and flush later.
 
-**Curation produces nothing.** Check the model's test button in the
+**Curation produces nothing.** Look at the Health tab in the console: it
+says how the last run ended. Then check the model's test button in the
 console, that the hub can reach the endpoint, and the Log tab — a
 zero-yield run reports why.

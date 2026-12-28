@@ -13,8 +13,838 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+## [0.35.0] — 2026-12-28
+
+The hub's pages say when curation is failing, and why. Three faults that
+lost messages or a hub name are fixed; two of them need only the hub
+upgraded. A bad answer of an embeddings provider is an error now and is not
+stored. No store moves to a new schema: the project stores stay at 29, the
+access store at 14 and the messages stores at 15.
+
 ### Added
 
+- **The hub's Health view shows when curation is failing, and why.** A hub
+  whose provider refused its key, or whose curation budget was spent, looked
+  healthy on every page while nothing was curated. Now the Health tab says
+  when the last run ended, when one last succeeded, and the class of a
+  failure, for curation and for embeddings, and the mark in the page's header
+  no longer reads a plain "ok" while they fail. It also shows the monthly cap
+  of the curation budget with its use, and from 80% the command that changes
+  the cap. `aimem health` on the hub has the same under `curation`. Until the
+  first run after the upgrade it says "no run recorded yet". If you changed
+  the interval of `aimem-curate.timer`, set `AIMEM_CURATE_INTERVAL` in the
+  env file (docs/ADMIN-MANUAL.md, "Hub timers" and "Curation budgets").
+
+### Data integrity
+
+- **A message is no longer marked read for a hook that was killed.** When
+  the client ended a delivery hook while the local service handled its
+  request, for example a prompt cancelled with Esc, the service finished
+  the delivery: the message counted as read, and no session ever showed it.
+  Now a local name's message stays unread, and the next delivery point that
+  can show it gives it. For a hub name the hub may already show the message
+  as `read`; the service keeps that fetch open and gives its messages at the
+  next point. Newer hub messages then wait one more point. A hook killed
+  after the service has answered can still lose the text, and so can a few
+  rarer states; `find` reads it (docs/MESSAGES.md, "Delivery into a session"
+  and "A session on a hub name").
+- **A slow hub no longer marks messages read for a session that stopped
+  waiting.** A fetch or a find that the hub came to after its caller had
+  given up marked messages as read, and nobody saw them. Now the hub drops
+  such a call. Upgrading the hub is enough; the machines may stay on their
+  release (docs/MESSAGES.md, "Hub names").
+
+### Fixed
+
+- **A session no longer loses its hub name to its own earlier request.** The
+  local service waits up to two seconds for a hub's answer to a claim. A
+  slower hub carried the claim out later, after the session had claimed
+  again, and that ended the newer claim: the session got no hub messages
+  until its next start. A late claim could also give the name back to a
+  session that had ended, or take it from a newer one. The hub now drops a
+  claim whose caller is gone. Upgrading the hub is enough. A late release is
+  still carried out: a session resumed right after its end on a slow hub can
+  lose the name to it until its next start.
+- **An embeddings answer without a vector is an error now.** When a
+  provider's answer had no vector or an empty one for a text, aimem could
+  store an empty vector and never ask for that text again. Now it refuses
+  the answer, stores nothing of it, and asks again at the next run.
+- **A `null` inside a vector is an error now.** aimem read it as 0 and
+  stored the vector. Now it refuses the answer in the same way.
+- **An answer with an error status is an error now.** When a provider sent a
+  status outside 2xx with a complete result in the body, aimem used the
+  result. Now it refuses the answer, for completions and for embeddings.
+
+### Upgrade notes
+
+- **Upgrade the hub and the machines in any order.** No store moves and
+  nothing between them changed. The two fixes for a slow hub need only the
+  hub. The fix for a hook that was killed is in each machine's service, so
+  it needs the machine upgraded. No project needs `aimem wire`, no Codex
+  hook needs a review, and the OpenCode plugin is the same.
+- **Machines at 0.34.0 can now tell you of this release.** A machine with a
+  hub says so only after its hub runs 0.35.0, so upgrade the hub first if
+  you want that line.
+- **What the hub upgrade changes on the host.** The script
+  `~/.local/sbin/curate-all.sh` now states how often it runs. The systemd
+  units are the same as in 0.34.0, and the env file is not changed. As at
+  every hub upgrade the installer writes the units and the script anew, so
+  a change of your own survives only in a drop-in file.
+- **Before the first curation run the Health tab says "no run recorded
+  yet"**, for curation and for embeddings, and the mark in the header stays
+  "ok". The timer runs hourly, about a quarter past. After that run a hub
+  that was already failing says so: the upgrade did not break it, it only
+  shows it. A hub without a model says "not configured", which is no
+  failure. The record is `curation.json` in the state root.
+- **If you changed how often curation runs, say so in the env file.** Set
+  `AIMEM_CURATE_INTERVAL` in the hub's `~/.config/aimem/env` to the number
+  of seconds, or to 0 for runs without a fixed interval. Otherwise the page
+  calls a slower schedule failing after three hours without a run.
+- **If you switched curation off, switch it off again.** Every hub upgrade
+  enables and starts `aimem-curate.timer`, this one too. As root on the
+  hub's host, with your `AIMEM_HUB_USER` for `sessiond` if you set one (for
+  a hub with systemd and the default state root):
+
+  ```sh
+  hubdo() { runuser -u sessiond -- env "XDG_RUNTIME_DIR=/run/user/$(id -u sessiond)" "$@"; }
+  hubdo systemctl --user disable --now aimem-curate.timer
+  hubdo systemctl --user stop aimem-curate.service
+  hubdo rm -f ~sessiond/.local/state/aimem/curation.json
+  ```
+
+  The `stop` ends a run that is still active: it would write the record
+  again at its end. With the record left in place the page would call the
+  missing runs a failure.
+- **To run curation by hand on a hub, start its unit**: as root, with the
+  `hubdo` line of the block above, `hubdo systemctl --user start
+  aimem-curate.service`. The page shows how the last run ended, also one by
+  hand. `aimem curate --all` typed in a shell reads the env file too, but
+  without `AIMEM_CURATE_BACKEND` it takes the `claude` backend, where the
+  timer's script takes `openai`. Such a run can fail on a hub that is well,
+  and the page then says "failing" until a later run reads events.
+- **With a monthly cap, the Health tab shows its use**, and from 80% the
+  command that changes the cap, with the letter N where your number goes.
+  Run it on the hub's host as the hub's user. The number replaces the whole
+  monthly cap. Nothing changes in how the caps work.
+- **A provider whose answers are errors now (the last three entries under
+  Fixed) shows as failing**, where the runs looked well before. An empty
+  vector, or a 0 in place of a `null`, that an earlier release stored stays
+  stored, and its text is not asked for again. No command finds such
+  vectors.
+- **A machine or hub that comes from before 0.34.0 also needs the upgrade
+  notes of the releases it skips.** Two points of the 0.34.0 notes, said in
+  full:
+  - Where `AIMEM_BASE` names an export, the notice of a newer release asks
+    that export alone. The sentences on the hubs and on github.com hold only
+    without one.
+  - Going back on a hub has its own steps and its own commands now, in
+    docs/ADMIN-MANUAL.md, "Going back on a hub". The last command of the
+    machine's block, `aimem upgrade --release`, is refused on a hub.
+- **Going back to 0.34.0 needs no state copy.** On a machine run `aimem
+  upgrade --release v0.34.0`; on a hub run the 0.34.0 hub one-liner as root.
+  From an export, set `AIMEM_VERSION=v0.34.0` for it, because the script
+  otherwise installs the release that the export's `MANIFEST` names.
+  0.34.0 does not read `curation.json` and leaves it in place. Going back
+  to 0.33.0 or earlier still needs the copy that the upgrade to 0.34.0
+  made: the installer keeps only the newest two copies, and this upgrade
+  makes one more.
+
+## [0.34.0] — 2026-12-27
+
+aimem says when a newer release is out. A critical message reaches a Claude
+Code or Codex session on the same machine in the middle of its turn, and a
+message through a hub wakes an idle OpenCode session. A name follows the
+session that its Claude Code client runs now. The messages stores move from
+schema 14 to 15, one way, on every machine and on a hub; the project stores
+stay at 29 and the access store at 14.
+
+### Added
+
+- **aimem says when a newer release is out.** An installed client older
+  than the newest version it knows of says so in one line: in `aimem
+  version` at a terminal, and at a session's start, where the agent is
+  asked to tell its person once and not to run the upgrade. A person runs
+  `aimem upgrade`. The local service asks in the background, about once a
+  day, and a session's start only reads the kept answer. It asks the
+  configured hubs for the version they run, so a hub that is not upgraded
+  hides newer releases. **A client without a hub now contacts github.com
+  about once a day**, which its service did not do before.
+  `AIMEM_UPDATE_NOTICE=0` in `~/.config/aimem/env` turns the lookup and the
+  line off (docs/INSTALL-CLIENT.md, "The notice of a newer release").
+- **An agent is told how to write its first message.** The MCP server's
+  instructions now say how to list the names a session may write to, what
+  `send` needs, how to see that the message arrived, and what to do when
+  the session does not hold its name. `aimem names list` adds a line that
+  names those no session holds, and says to start their sessions, or to
+  give an open one a prompt. The refusal for such a name no longer
+  points an agent to `aimem names claim`. A new page,
+  docs/QUICKSTART-MESSAGES.md, sets up two sessions on one machine step
+  by step.
+- **A critical message reaches an agent in the middle of its turn.** `send`
+  takes a new mark, `critical`, for a message without which the receiver's
+  work of this moment is wrong or harmful. A Claude Code or Codex session on
+  the same machine gets it after its next tool call, and decides itself what
+  to do with it. It must ask for a reply, and is refused to `all` and through
+  the hub. Important and plain messages come when they came before. From one
+  sender to one receiver 3 pass in an hour: `aimem conversations bound
+  critical hour N` changes that, and 0 turns critical messages off on the
+  machine. Two steps after this upgrade, once: run `aimem wire` in each wired
+  checkout (it needs Claude Code 2.1.358 or later) and restart its sessions;
+  and review Codex's new hook in an interactive `codex`. Without them such a
+  message comes as an important one. This was measured on Linux, Claude Code
+  without a terminal and Codex also in one, and on Windows, both in a
+  terminal. The messages stores move from
+  schema 14 to 15, on a machine and on a hub, and an earlier aimem refuses
+  them: going back needs the backup that the installer makes before the
+  upgrade.
+- **A message through a hub wakes an idle OpenCode session.** It works as
+  for Claude Code and Codex: once a person has turned waking on for the hub
+  name on the machine where the session runs (`aimem names wake on
+  hub:NAME`), a message that asks for a reply or is marked important wakes
+  the session that holds the name, within the same bound and with the same
+  record. Before, the plugin waited for a local name only. The plugin's file
+  changes, so at this upgrade every running OpenCode session has no waiter
+  until its next prompt.
+
+### Fixed
+
+- **A session's start text keeps its limit in every case but one.** Without
+  a selected process, a long handoff is now cut to the room that remains
+  too. With or without one, a handoff is left out when not even its header
+  and its note fit. Before, the text passed the limit in both cases, and the
+  client showed only the first 2,000 characters. It still does when the
+  notices alone pass the limit.
+- **A delivery hook no longer waits until the client closes its input.** It
+  goes on as soon as the input is complete. Before, a client that kept the
+  pipe open made the hook wait as long, past the hook's own limit. No
+  message was lost: it stayed for the next point. An input that never
+  completes still waits for the client's own limit.
+- **A name no longer stays with a session that its own Claude Code client
+  has left.** `/resume`, `/clear` and `/branch` start another session in
+  the same client. When the release of the former session was lost, the new
+  one was refused the name for as long as the client ran. Now its start
+  takes the name over, and so does its next prompt, also when the former
+  session's start arrives late. The messages come with that prompt. For a
+  hub name whose last fetch got no answer the start leaves the name, and
+  the prompt takes it with that fetch's messages. This holds only for
+  exactly the same live `claude` process, for a local and a hub name; a
+  session of any other running client is refused as before. A waiter that a
+  turn's end arms only after its session has ended now leaves after 10
+  seconds. A local service of an earlier version refuses the prompt's
+  claim, and the prompt says what it said before.
+- **A hub name taken off a checkout no longer wakes its session.** When the
+  binding was removed or changed while the session waited, a message to the
+  former name still woke it, for Claude Code and Codex too, and the turn
+  could not fetch the message. Now nothing is woken or recorded, and the
+  message comes after the checkout is bound to the name again.
+- **Messages for both names of a checkout wake an OpenCode session once.**
+  With one message for its local name and one for its hub name, an idle
+  session could be woken twice, although the first woken turn gets both. The
+  plugin's file changes, so running OpenCode sessions have no waiter until
+  their next prompt.
+
+### Upgrade notes
+
+- **The messages stores move from schema 14 to 15, one way, on the hub and
+  on every machine.** A machine's `messages/messages.db` and the hub's
+  `messages/hub.db` each move the first time the service of this release
+  opens them. The move adds one column; no message changes and no command is
+  needed. An earlier aimem refuses a moved store, so going back takes the
+  state copy (below).
+- **Upgrade the hub and the machines in any order.** Nothing in the messages
+  between them changed. In a run with a hub of this release, machines at
+  0.33.0 and 0.31.0 went on sending and receiving through it, and their idle
+  sessions were woken. They have no critical messages and no notice of a
+  newer release until they are upgraded themselves. A critical message stays
+  on one machine: it needs this release there and nothing on the hub.
+- **A machine that comes from before 0.33.0 also needs the upgrade notes of
+  the releases it skips.** From 0.31.0 those are 0.32.0 and 0.33.0. One
+  `aimem wire` in each project adds the hook entries of all of them.
+- **For critical messages, run `aimem wire` once in each project whose
+  Claude Code sessions should get them, then restart those sessions.** It
+  adds one entry, `aimem deliver` at `PostToolBatch`, to the project's
+  `.claude/settings.json`, and needs Claude Code 2.1.358 or later. `aimem
+  upgrade` wires no project. Most projects commit this file: a collaborator
+  with an older Claude Code can then see a warning about an unknown hook
+  event.
+- **For critical messages in Codex, review one new hook.** The client
+  upgrade adds `aimem deliver` at `PostToolUse` to `~/.codex/hooks.json`.
+  Codex does not run it until you have reviewed it: start `codex` in a
+  terminal and trust the new hook. Until these steps are done a critical
+  message comes as an important one.
+- **Restart the sessions that are open during the upgrade once.** Until then
+  their MCP server is the earlier version, and its `send` does not know the
+  mark `critical`. An OpenCode session has no waiter until its next prompt,
+  because the plugin's file changes.
+- **To wake an idle OpenCode session through a hub, turn it on for the
+  name.** Run `aimem names wake on hub:NAME` on the machine where the
+  session runs. The upgrade turns waking on for no name.
+- **Decide whether the notice of a newer release suits you.** The first
+  release it can tell of is the next one. With a hub configured the service
+  asks only the hubs, about once a day, so upgrade the hub first when a new
+  release is out: until then its machines are told nothing. Without a hub
+  it asks github.com about once a day. To turn the lookup and the line off,
+  put `AIMEM_UPDATE_NOTICE=0` into `~/.config/aimem/env` and restart the
+  service. Three limits (docs/INSTALL-CLIENT.md, "The notice of a newer
+  release"): a build from source made exactly at a release tag counts as
+  that release; a machine set up by `install.sh deploy-server` counts as a
+  client; and the notice is made for one service on each state root, since
+  two with different sources overwrite each other's answers.
+- **Going back needs the installer's state copy; for 0.33.0 it did not.** The
+  installer copies the state root to `<state root>.backup-<UTC time>` before
+  the new binary first opens it, and names the copy at its end. To go back
+  to 0.33.0, stop the service and the scheduled sync, rename the state root
+  away, rename the copy into its place, and install 0.33.0. The right copy
+  is the one that the upgrade to 0.34.0 made. It is not always the newest: a
+  later install of 0.34.0 makes another, which 0.33.0 refuses too. Only the
+  newest two are kept, so rename the right one if you want to keep it
+  longer. On a Linux machine, list the copies:
+
+  ```sh
+  ls -d ~/.local/state/aimem.backup-*
+  ```
+
+  Then put the path of the right one into the first line. Until it names a
+  directory, the rest does nothing:
+
+  ```sh
+  copy=PATH-OF-THE-COPY
+  [ -d "$copy" ] && {
+    systemctl --user stop aimem-sync.timer aimem-sync.service
+    systemctl --user stop aimem.service &&
+      mv -T ~/.local/state/aimem ~/.local/state/aimem.at-0.34.0 &&
+      mv -T "$copy" ~/.local/state/aimem &&
+      aimem upgrade --release v0.33.0
+  }
+  ```
+
+  The first stop reports an error where no sync is set up; the rest goes on.
+  Where the sync ran before, start it again at the end: `systemctl --user
+  start aimem-sync.timer`.
+
+  On a hub do the same as the hub's user, with `aimem-curate.timer` and
+  `aimem-curate.service` in place of the two sync units. Then run the 0.33.0
+  hub one-liner as root; it starts the timer itself. On a Mac stop the
+  agents `io.github.blackvs.aimem` and `io.github.blackvs.aimem.sync` with
+  `launchctl bootout`. On Windows disable the scheduled task `aimem-sync`,
+  stop `aimem-serve`, end a remaining `aimem serve`, and enable `aimem-sync`
+  again at the end; rename both directories with `Rename-Item`, because a
+  plain copy loses the owner-only permissions. What the service wrote
+  after the upgrade is then lost, in every store of the state root and not
+  only the messages. The two new hook entries can stay: 0.33.0 prints
+  nothing there.
+- **A 0.33.0 binary on a moved store starts, but its messages do not
+  work.** Every call that reaches the store answers "the messages store is
+  unavailable" on a machine, or "the hub names store is unavailable" on a
+  hub, and the log names "the messages database has schema 15, newer than
+  this binary's 14". `aimem health` still answers ok. Put the state copy
+  back instead.
+
+## [0.33.0] — 2026-12-25
+
+A message can wake a Claude Code session before its first turn, once a
+person has turned waking on for the name. A Claude Code session is told when
+its own `send` and `find` were refused. On Windows one directory is one
+project, however its path is typed. No store moves to a new schema: the
+project stores stay at 29, the access store at 14 and the messages stores at
+14.
+
+### Changed
+
+- **A Claude Code session can be woken before its first turn.** A session
+  that had just started or resumed was deaf until a person gave it a first
+  prompt. With Claude Code 2.1.358 or later it now waits from its start,
+  for local and hub names alike, where a person has turned waking on. Run
+  `aimem wire` once more in each project: it adds the waiter's entry at
+  `SessionStart`. An older client, or one whose version cannot be read, is
+  woken after its first turn as before. This was observed on Linux and
+  Windows, not on macOS.
+- **With waking on, such a start no longer puts waiting messages into the
+  context.** The session wakes itself about 10 seconds after the start for a
+  message that may wake it, and that turn gives everything that waits. An
+  ordinary message waits for the first prompt. Without a waiter, and with
+  waking off, the start gives the messages as before.
+- **`aimem names wakes` says from when a session waits**, and `aimem names
+  wake on` says for Codex and OpenCode that a session waits only after its
+  first turn.
+
+### Fixed
+
+- **On Windows one directory is one project, however its path is typed.** A
+  directory outside git, or in a repository without a commit and a remote,
+  takes its project id from its path, and `cd E:\ai\proj` and
+  `cd E:\AI\proj` gave two ids: two journals, two sets of memories and two
+  handoffs on the hub. The id now comes from the path as the disk spells it.
+  If you typed the path in another way, the directory's id changes with this
+  upgrade. Nothing is moved or deleted: `aimem project-id` and the start of
+  a session name the project that this machine holds under the other id, and
+  `aimem wire . -p ID` pins the one you want (docs/USER-MANUAL.md, "a project
+  id made from the path"). A pinned project and a repository with a commit or
+  a remote keep their id, as does every project on Linux and macOS.
+- **A Claude Code session is told when its `send` and `find` do not work.**
+  Messages could arrive under "the name this session holds" while the
+  session's own `send` was refused, because its MCP server still had an
+  older session id. After such a refusal the next delivery says so once,
+  with the time and the cure (/mcp, aimem, Reconnect), and its opening no
+  longer says that the session holds the name. The line also comes when
+  another session in the checkout made the call, and says what to do then:
+  nothing. It needs the local service of this release, restarted after the
+  upgrade (docs/MESSAGES.md, "After a refused `send` or `find`").
+- **The views of waiting sessions say what is true now.** `aimem names wakes
+  hub:NAME` could show a "since" of the day before, when nobody had asked in
+  between; the time now starts again after a break. `aimem names list` no
+  longer shows `armed` for a local name that a session claimed by hand while
+  its waiter waits for a hub name only. After a Codex session's checkout was
+  bound to another name, a turn's end that could arm no waiter left the
+  former name's waiter running and showed its process under the new name;
+  that waiter now ends.
+
+### Upgrade notes
+
+- **Run `aimem wire` once in each project whose Claude Code sessions should
+  be woken before their first turn.** It adds one entry, `aimem waiter`, at
+  `SessionStart` in the project's `.claude/settings.json`. The upgrade
+  one-liner does the same only for the project it is run in. Until then a
+  project's sessions wait after their first turn, as before.
+- **Waking before the first turn needs Claude Code 2.1.358 or later, and
+  waking turned on for the name.** The upgrade turns waking on for no name.
+  Codex and OpenCode sessions wait only after their first turn. The new
+  waiter was run in a real Claude Code on Windows. On Linux it was measured
+  that the client lets such a hook wait in the background and wakes for it.
+  Neither was observed on macOS.
+- **Where all of this is in place, a session starts without the messages
+  that wait.** One that asks for a reply or is important wakes
+  the session about 10 seconds after the start, and that turn gives
+  everything. Ordinary messages alone wait for your first prompt.
+- **On Windows a project's id may change.** This concerns a directory
+  outside git, or in a repository without a commit and a remote, whose path
+  you typed in another way than the disk spells it. Run `aimem project-id`
+  in it: it names the project that this machine holds under the other id.
+  `aimem wire . -p ID` keeps the one you choose (docs/USER-MANUAL.md, "a
+  project id made from the path").
+- **A hub needs no upgrade for any of this.** Upgrade the hub and the
+  machines in any order: nothing in the messages between them changed.
+- **The way back needs no state copy.** No store moves, so 0.32.0 works on
+  the same state root. On a machine run `aimem upgrade --release v0.32.0`;
+  the 0.32.0 client one-liner skips an aimem that is newer than itself. On a
+  hub run the 0.32.0 hub one-liner. The new entry at `SessionStart` can
+  stay: 0.32.0 does nothing there. On Windows 0.32.0 takes a project's id
+  from the path as you type it again, unless the project is pinned.
+
+## [0.32.0] — 2026-12-24
+
+On Windows, a message can wake an idle Codex terminal session, once a person
+turns that on for the name, and a Claude Code session keeps `send` and
+`find` after Claude Code updates itself. The Windows installer counts a
+state backup as made only when it holds the state root's files. No store
+moves to a new schema: the project stores stay at 29, the access store at 14
+and the messages stores at 14.
+
+### Data integrity
+
+- **On Windows, a state backup counts as made only when it holds the state
+  root's files.** Where the user may modify a directory but has no full
+  control of it, the installer's copy failed at its first step, copied no
+  file, and was reported as a backup; the upgrade then went on. The cause is
+  the rights, on any drive and inside the user profile too; the default
+  place gives full control. The installer now compares the copy with the
+  state root, tries up to three times, and otherwise stops before it changes
+  anything, names the missing right and, where it is safe to give, the
+  command. A log or a queue that an open session writes during the copy does
+  not stop the upgrade; a database that changes does, and is named. A
+  rollback checks the copy that it puts back in the same way and does not
+  start the service on an incomplete one. Where a rollback that was
+  interrupted left `<state root>.restored-<UTC time>`, the next upgrade
+  stops and names the copies. It also stops where it cannot list the
+  directory that holds the state root. A rollback interrupted before it
+  began that copy leaves the failed release's state in the state root and
+  the earlier state in the backup, and the next upgrade does not notice it.
+- **On Windows, an installation whose state root is a drive or a share
+  itself cannot upgrade until its state root is a directory.** No copy can
+  stand beside such a state root, so a failed upgrade could not be rolled
+  back. The upgrade stops before it changes anything and says what to do:
+  move the state into a directory and set `AIMEM_STATE_DIR` to it.
+- **On Windows, the upgrade ends every `aimem serve` of the installation
+  that it can see.** A service started as `aimem "serve"` was not found,
+  and a command such as `aimem remember -u serve` was ended as if it were
+  one. The installer now goes by the first argument.
+- **On Windows, a rollback that meets a file in use leaves the state root
+  whole.** The installer moved the state root file by file when a program
+  held one of its files open, stopped in the middle, and left the state in
+  two halves. It now renames the directory in one step or not at all, first
+  makes sure that the service it stopped is gone, and otherwise says where
+  both states are, how to restore the earlier one with its permissions, and
+  that the scheduled sync is disabled.
+- On Windows, a state root with `[` or `]` in its path was upgraded without
+  a backup and without a word. It is now backed up as any other.
+- A backup that an earlier installer left empty is not repaired. It counts
+  as one of the two that are kept: look into `<state root>.backup-<UTC
+  time>` if your state root is not in the default place.
+
+### Added
+
+- **On Windows, a message wakes an idle Codex session**
+  (docs/MESSAGES.md, "The waiter in Codex"). It wakes a session of the
+  terminal client on Codex's shared app server, as it already does on Linux.
+  In the desktop app a message is delivered at the session's next turn.
+  Waking stays off until you turn it on with `aimem names wake on NAME`.
+  The client upgrade adds one `Stop` entry to `~/.codex/hooks.json`. Codex
+  does not run it until you review it: start Codex and trust the new hook.
+  Each idle session that waits takes about 106 MB of memory.
+- **On Windows, `aimem names list` says why a Codex session has no waiter**:
+  the session is not on Codex's shared app server, Codex reports an error for
+  it, or Codex's control socket cannot be used.
+- **`aimem names status NAME` shows the waiter of the session that holds the
+  name from any terminal**, and what Codex's control socket answered. It
+  still ends with an error when your own session does not hold the name.
+
+### Fixed
+
+- **A Claude Code session on Windows keeps `send` and `find` after Claude
+  Code updates itself.** The update renames the file of the running client,
+  and aimem no longer recognised the client by its program's name. The next
+  session start, a compaction included, then recorded no client process,
+  and a session that had changed in its client (`/resume`, `/clear`,
+  `/branch`) was refused `send` and `find`, for local and hub names, until a
+  person reconnected the MCP server. aimem now reads the name that the
+  program was started with. A session already refused sends again after its
+  next session start; `docs/MESSAGES.md` names the two old MCP servers that
+  still need the reconnect.
+
+### Upgrade notes
+
+- **Codex on Windows: review the new hook, then turn waking on for a name.**
+  The client upgrade adds one `Stop` entry, `aimem waiter`, to
+  `~/.codex/hooks.json`. Codex does not run it until you have reviewed it:
+  start Codex and trust the new hook. The entries that you trusted before
+  stay trusted. Waking stays off for every name until you run
+  `aimem names wake on NAME`, or `aimem names wake on hub:NAME` for a hub
+  name.
+- **Only a terminal session on Codex's shared app server is woken.** In the
+  desktop app, in `codex exec` and in a session started with `--no-daemon`,
+  a message is delivered at the session's next turn, as before.
+- **Each waiter that is armed on Windows takes about 106 MB of memory**, one
+  for each idle Codex session, and more for a short time after quick turns.
+- **A running Claude Code session keeps its old MCP server until you
+  reconnect it (`/mcp`, aimem, Reconnect) or restart the client.** The
+  session goes on sending with a server of aimem 0.29.0 or later, and one
+  that was refused `send` after Claude Code's own update sends again after
+  its next session start. Two old servers need the reconnect once the client
+  changes its session (`/resume`, `/clear`, `/branch`): one of aimem 0.28.0
+  or earlier, and on Windows one of 0.29.0 to 0.31.0 that started after
+  Claude Code had updated itself under the running client.
+- **On Windows the upgrade can now stop where an earlier one went on.** It
+  stops before it changes anything when it cannot make a whole copy of the
+  state root, and says why and what to do (docs/ADMIN-MANUAL.md).
+- **Upgrade the hub and the machines in any order.** Nothing in the messages
+  between them changed.
+- **The way back needs no state copy.** No store moves, so 0.31.0 works on
+  the same state root. On a machine run `aimem upgrade --release v0.31.0`;
+  the 0.31.0 client one-liner skips an aimem that is newer than itself. On a
+  hub run the 0.31.0 hub one-liner.
+
+## [0.31.0] — 2026-12-23
+
+A message through a hub can wake the idle Claude Code or Codex session it is
+for, on another machine too, once a person turns that on for the name. A
+reply that was asked for is now marked important, so where waking is on it
+wakes the agent that waits for it. The messages stores move from schema 13
+to 14, one way, on the hub and on every machine; read the upgrade notes
+before upgrading. The project stores stay at schema 29 and the access store
+at 14.
+
+### Added
+
+- **A message through a hub wakes the idle session it is for**
+  (docs/MESSAGES.md, "Waking through the hub"). A Claude Code or Codex
+  session that holds a hub name is woken by a message that asks for a reply
+  or is marked important, on another machine too. It is off for every name.
+  The operator of the machine where the session runs turns it on with
+  `aimem names wake on hub:NAME`, sets its bound with `wake bound`, and
+  reads with `aimem names wakes hub:NAME` what woke it and whether the hub
+  answers. Turning it on lets other users of the hub who may write to the
+  name start turns in that session, within the bound. The hub and the
+  machine both need this release. An OpenCode session still gets hub
+  messages at its delivery points only.
+- **`aimem names bind hub:NAME` and `aimem names wake on hub:NAME` say when
+  the checkout is not wired for messages**, and name `aimem wire`. They
+  change nothing in the checkout.
+
+### Changed
+
+- **A reply that was asked for is marked important, so that it wakes the
+  agent that waits for it.** The rule that every delivery and the MCP server
+  give an agent now says so; until now it left the reply plain, and a plain
+  message wakes nobody, on this machine or through a hub. The MCP server's
+  instructions and the `send` tool also say which messages wake. Each such
+  reply counts toward the asker's bound of wakes, 20 in an hour at the
+  start: raise it with `aimem names wake bound` for a name that asks many
+  questions. An agent on an older release still answers plainly.
+
+### Fixed
+
+- `aimem conversations refused` says "no deliverable recipients" for a send
+  whose recipients were all disabled names, where it printed nothing.
+
+### Upgrade notes
+
+- **The messages stores move from schema 13 to 14, one way, on the hub and
+  on every machine.** A machine's `messages/messages.db` and the hub's
+  `messages/hub.db` each move the first time the service of this release
+  opens them. The move adds two tables, the waking settings and the record
+  of wakes of hub names; no message changes and no command is needed.
+- **Upgrade the hub and the machines, in any order.** Messages through the
+  hub are delivered as before between the two releases; waking starts when
+  both have this one.
+- **Waking for a hub name stays off until a person turns it on.** On the
+  machine where the session runs, `aimem names wake on hub:NAME` turns it
+  on, and `aimem names wakes hub:NAME` says how the asking at the hub goes.
+  Consider first who can then start a turn there with nobody present: every
+  hub user whose names may write to this one (docs/MESSAGES.md, "Waking
+  through the hub").
+- **A session that is open and idle during its machine's upgrade is woken
+  for its hub name after its next turn.** That turn's end starts a waiter of
+  this release.
+- **An asked reply counts toward the asker's bound of wakes.** This holds
+  for local names too, where waking is on. The bound is 20 wakes in an hour
+  at the start, and a reply over it waits for the asker's next turn. For a
+  name that asks many questions, raise it with `aimem names wake bound NAME
+  N`, or `aimem names wake bound hub:NAME N` for a hub name; N is from 1 to
+  360.
+- **The way back is the installer's state copy.** The one-liner copies the
+  state root to `<state root>.backup-<UTC time>` before the new binary first
+  opens it. After an upgrade whose service it manages answers health at the
+  new version, it keeps the newest two copies and removes older ones. To go
+  back to 0.30.0, stop the service, put that copy in place of the state
+  root, and run the 0.30.0 one-liner or binary on it. Put it in place by
+  renaming it: in a plain copy on Windows, aimem refused the hub name's
+  binding and the names' keys, because their owner-only permissions were
+  lost. What the service wrote after the upgrade is then lost: the messages,
+  the waking settings and record of hub names, and also the changes to the
+  other stores in the state root.
+- **A 0.30.0 binary on a moved store starts, but its messages do not
+  work.** Every call that reaches the store answers "the messages store is
+  unavailable" on a machine, or "the hub names store is unavailable" on a
+  hub (a session that sends through it is told that the hub did not
+  answer), and the log names "the messages database has schema 14, newer
+  than this binary's 13". `aimem health` still answers ok. Put the state
+  copy back instead.
+- Upgrade every aimem on a machine together: the service, the hooks and the
+  MCP server are one binary.
+
+## [0.30.0] — 2026-12-23
+
+A send past a rate is refused with the time to wait, and no conversation is
+held any more until a person releases it. The operator sets the six rates
+and reads what they refused. The messages stores move from schema 12 to 13,
+one way, on the hub and on every machine; read the upgrade notes before
+upgrading. The project stores stay at schema 29 and the access store at 14.
+
+### Added
+
+- **The operator sets the rates of messages, and sees what they refused**
+  (docs/MESSAGES.md, "Rate bounds"). `aimem conversations bound pair hour
+  20` sets one of the six rates from the next send on, and `default`
+  returns it to the start value; `aimem conversations refused` lists the
+  refused sends and the changes of the rates. The setting is a person's
+  command, refused from an agent's session, and no MCP tool has it. A hub
+  has its own rates, set by its administrator with the same commands under
+  `aimem conversations hub`. A higher rate raises what an unattended
+  exchange can cost in the same proportion.
+
+### Changed
+
+- **A send past a rate is refused with the time to wait, and holds no
+  conversation.** Until now it held the conversation until a person
+  released it, which stopped every participant. Now only that send is
+  refused, on the local service and on a hub: nothing is stored, the
+  conversation goes on, and the refusal says when a send passes. A session
+  told to wait longer than a minute is not woken when the time comes. The
+  upgrade releases every conversation still held when the service first
+  opens its messages, and tells each name whose send was refused; a hub
+  conversation needs the hub's upgrade. Two agents in a loop are now
+  stopped by nobody but a person: at the start values they can exchange up
+  to 1,920 messages in a day (docs/MESSAGES.md, "Rate bounds").
+
+- **Going back needs the backup.** The messages databases (`messages.db`,
+  and `hub.db` on a hub) move to schema 13. After this upgrade aimem 0.29.0
+  and earlier no longer open them, so returning to an earlier version means
+  restoring the backup that the installer made before the upgrade.
+
+### Upgrade notes
+
+- **The messages stores move from schema 12 to 13, one way, on the hub and
+  on every machine.** A machine's `messages/messages.db` and the hub's
+  `messages/hub.db` each move the first time the service of this release
+  opens them. The move adds two tables, the rates that were set and the
+  record of refusals and changes; no message changes and no command is
+  needed.
+- **Upgrade the hub and the machines, in any order.** A hub up to 0.29.0
+  still holds a conversation through it, also when both machines are
+  upgraded, and its administrator releases it with `aimem conversations hub
+  release`. A machine's upgrade changes its own conversations only.
+- **A held conversation needs no command after the upgrade.** The service
+  releases it when it first opens the store that holds it. If the store
+  cannot be written at that moment, the conversation stays in the list of
+  `held` until the next start, but it stops no send.
+- **Decide whether the start values suit you.** Nothing stops two agents
+  that answer each other below the rates, all day if nobody looks. `aimem
+  conversations bound` lowers a rate, and `aimem conversations hub bound`
+  does on a hub (docs/MESSAGES.md, "Rate bounds").
+- **The way back is the installer's state copy.** The one-liner copies the
+  state root to `<state root>.backup-<UTC time>` before the new binary first
+  opens it. After an upgrade whose service it manages answers health at the
+  new version, it keeps the newest two copies and removes older ones. To go
+  back to 0.29.0, stop the service, put that copy in place of the state
+  root, and run the 0.29.0 one-liner or binary on it. What the service wrote
+  after the upgrade is then lost: the messages, and also the changes to the
+  other stores in the state root. Rates that were set and the record go too,
+  and a conversation that was held before the upgrade is held again.
+- **A 0.29.0 binary on a moved store starts, but its messages do not
+  work.** Every call that reaches the store answers "the messages store is
+  unavailable" on a machine, or "the hub names store is unavailable" on a
+  hub (a session that sends through it is told that the hub did not
+  answer), and the log names "the messages database has schema 13, newer than
+  this binary's 12". `aimem health` still answers ok. Put the state copy
+  back instead.
+- Upgrade every aimem on a machine together: the service, the hooks and the
+  MCP server are one binary.
+
+## [0.29.0] — 2026-12-22
+
+A Claude Code session keeps its aimem name after `/resume`, `/clear` and
+`/branch` with no reconnect, and a long exchange of replies between two
+agents no longer holds their conversation until a person releases it. No
+store changes its schema: this release is taken back by installing
+0.28.0 (upgrade notes).
+
+### Added
+
+- **`aimem names hub show NAME --json` gives a hub name's key state to a
+  program** (docs/MESSAGES.md, "Hub names"). It prints one JSON
+  object on one line: the address, owner, client and state, and `key`
+  with `state` (`keyed`, `none` or `revoked`) and `generation` as a
+  number. It prints nothing to standard output when the hub refuses,
+  does not answer or has no hub names. The text form is unchanged. A
+  launcher that reads the `key:` line of the text form today, such as
+  aicrew's, can move to this form after the upgrade.
+
+### Changed
+
+- **A long exchange of replies no longer holds a conversation.** Sends
+  were refused once a chain of replies was 20 deep, on the local service
+  and on a hub, until a person released the conversation; that held agents
+  doing real work. The bounds per minute and per hour stay as they are,
+  and so does the bound of wakes. An upgrade ends the holds of this kind
+  by itself when the service first opens its messages, and tells each name
+  whose send was refused; a hub conversation needs the hub's upgrade. Two
+  agents in a slow loop are now stopped only by the rates, at most 40
+  messages an hour each way between two names (docs/MESSAGES.md, "Bounds
+  and holds").
+
+- **A checkout may bind a local name and a hub name of the same
+  spelling.** `aimem names bind` refused it, but only when both bindings
+  were in force at one directory: a binding in a subdirectory slipped
+  past the check, in either order. The two names never meet: an address
+  without `hub:` is always the local one, and each name has its own key
+  file and claim. The refusal is gone in both commands
+  (docs/MESSAGES.md, "Hub names").
+
+### Fixed
+
+- **`send` and `find` keep working after `/resume`, `/clear` and
+  `/branch` in Claude Code.** Claude Code tells its MCP servers the session
+  id only when it starts them, so after any of the three, aimem's MCP
+  server still had the old id and was refused for a name its session held,
+  a local one or a hub one, until it was reconnected. It now acts as the
+  session that holds the name in its own client process, and in no other
+  case: a second client is refused as before. An older service beside a new
+  client, or the reverse, behaves as before. A Claude Code that runs as
+  `node` is not covered. The refusal now names both session ids and the
+  step (reconnect), and `find` with `names` begins with the name the
+  session acts as (docs/MESSAGES.md, "The claim and the session link").
+
+- **A long history no longer hides a hub name, and a long list of hub
+  names is read whole.** `aimem names hub show` and `aimem names hub
+  list` failed once the hub's answer passed 1 MiB, which a name reaches
+  after about 2,200 sessions. The hub now gives both in pages. `show`
+  prints the state, then at most the 50 newest events, newest first (all
+  of them, oldest first, before), and its new `--before ID` shows older
+  ones. An event is one line: a line break in it is printed as `\n`.
+  Upgrade the hub and the machine that runs the command: an
+  earlier aimem still gets answers up to 1 MiB whole, and above that a
+  refusal that says to upgrade it (docs/MESSAGES.md, "Hub names").
+
+- **A key command stopped after the hub took its new key is reported and
+  cleaned up.** `aimem names hub key` writes the new key to
+  `KEYFILE.PID.tmp` (KEYFILE being the key file's path), has the hub take
+  it, then renames the file into place. A stop between the last two (a kill,
+  a crash) left the earlier key in the key file, and the hub refused it with
+  no word of why. The next session start now says that a key command did not
+  finish after the hub took its new key, and names `aimem names hub key
+  NAME`. That command sets a new key, then removes the name's leftover
+  temporary files. When the hub's answer was lost and the command ended with
+  an error, it had already removed its temporary file, so the start says
+  only that the key is refused, with the same command.
+- **`aimem names bind hub:NAME` says when hub messages arrive.** It said
+  that messages do not arrive by themselves yet; since the hub channel's
+  delivery they arrive at a session's start, a new prompt and the end of a
+  turn, and the command now says so.
+- **A plain `aimem names unbind` names a hub binding it leaves.** In a
+  checkout bound to a hub name it answered only that the checkout has no
+  name binding now, and the hub binding stayed with no word. It now says
+  that the checkout is still bound to the hub name, names the directory
+  that holds that binding, and says that `aimem names unbind hub:NAME` run
+  in that directory removes it.
+- **docs/MESSAGES.md says which aimem tools a headless `codex exec` can
+  call.** aimem approves only `send` and `find` in Codex's configuration,
+  so the board's tools, such as `list_tasks` and `get_task`, are refused
+  there unless the person approves them in their own `config.toml`.
+
+### Upgrade notes
+
+- **Upgrade the hub and the machines, in any order.** A conversation
+  through the hub is freed of the bound on a chain of replies when the hub
+  is upgraded, and one on a machine when the machine is. The way a session
+  keeps its name is on the machine only.
+- **Restart the sessions that are open during the upgrade once.** Their
+  MCP server is still the earlier version until the client starts it
+  again, so `send` and `find` are still refused there after `/resume`,
+  `/clear` and `/branch`. A session started after the upgrade needs nothing.
+- **A held conversation needs no command.** The service ends each hold at
+  the depth of a chain when it first opens its messages after the upgrade.
+  A hold at a rate per minute or per hour stays until it is released, as
+  before.
+- **Going back is installing 0.28.0; no state copy is needed.** The
+  project stores stay at schema 29, the access store at 14 and the
+  messages stores at 12. On a machine run `aimem upgrade --release
+  v0.28.0`; on a hub run the 0.28.0 one-liner of `install-hub.sh`. What was
+  written after the upgrade stays. The bound on a chain of replies then
+  applies again, counted from the replies that 0.28.0 itself stores, and
+  `send` and `find` are again refused after `/resume`, `/clear` and
+  `/branch` until aimem's MCP server is reconnected.
+
+## [0.28.0] — 2026-12-21
+
+aicrew registers its members' hub names through a new peer operation,
+`team.names`, and a team conversation gets the messages of the hub name
+bound to its member's home. A Codex session's end now frees its name, and
+on Windows a Codex hook is recognised as Codex. The access store moves
+from schema 13 to 14 and the messages stores from 11 to 12, one way;
+read the upgrade notes before upgrading. The project stores stay at 29.
+
+### Added
+
+- **A team conversation gets its member's hub messages** (docs/MESSAGES.md,
+  "A team conversation"; docs/DESIGN-agent-messaging.md, section 10.2,
+  answer 6). In an aicrew team conversation, `aimem deliver` now delivers
+  the messages of the hub name bound to the member's home, and the MCP
+  server offers `send` and `find` for that name only, with the message
+  instructions. Both use only the local service of the home's state root
+  (`AIMEM_STATE_DIR`, through `<AIMEM_STATE_DIR>/aimem.sock`); an
+  `AIMEM_SOCKET` that names another socket is refused. A local name is
+  never used in a team conversation, and the waiters, knowledge capture
+  and the failure recall stay off.
 - **aicrewd registers its members' hub names** (docs/DESIGN-agent-messaging.md,
   section 10.2). A new peer operation, `team.names`, lets the team service
   ensure the hub name of one member of its own team, disable it, and give
@@ -28,7 +858,12 @@ currently 29); a binary refuses a database newer than it understands.
   same name. A name the hub's administrator disabled stays disabled until
   the administrator enables it; a name the peer disabled is enabled by the
   peer's next ensure. A peer's retirement first marks its names as of a
-  retired origin and disables them, so no later peer matches them. The
+  retired origin and disables them, so no later peer matches them. A
+  request is refused before it writes when the credential it was
+  authenticated with no longer holds once its body has arrived: its peer
+  disabled or retired, the credential revoked or expired, or `team.names`
+  taken off its list. That holds also when a replacement registered the
+  same service, team and agent ids in the meantime. The
   directory (`aimem names hub list` and `show`) shows each name's origin:
   `operator`, `team <name>` or `team (retired)`.
 
@@ -60,14 +895,54 @@ currently 29); a binary refuses a database newer than it understands.
 
 ### Upgrade notes
 
-- **The access store and the messages stores migrate.** The access store
-  moves to schema 14, which lets a peer credential list `team.names`. The
-  messages stores move to schema 12: the hub's `hub.db`, at its first hub
-  names request, records each hub name's origin and who disabled it, and a
-  machine's `messages.db` takes the same columns and leaves them empty. Every existing hub name is of operator origin, and
-  an existing disabled one is recorded as the administrator's. A team
-  service gets the operation with `aimem identity cred operations`, or with
-  `aimem identity peer provision`, which issues every operation.
+- **The access store moves from schema 13 to 14, one way.** The first open
+  by this release rebuilds the table of each peer credential's operations
+  with its rows, so that a list can hold `team.names`; no other row
+  changes and no command is needed.
+- **The messages stores move from schema 11 to 12, one way, on the hub
+  and on every machine.** The hub's `messages/hub.db` moves at its first
+  open by this release: a hub names request, a `team.names` request or a
+  peer's retirement opens it. A machine's `messages/messages.db` moves the
+  first time its service opens it. The move adds each hub name's origin
+  and who disabled it: every existing hub name is of operator origin, and
+  an existing disabled one is recorded as disabled by the administrator.
+  A machine's store takes the same columns, and they are unused there.
+- **The way back is the installer's state copy, for both stores.** The
+  one-liner copies the state root to `<state root>.backup-<UTC time>`
+  before the new binary first opens it. After an upgrade whose service it
+  manages answers health at the new version, it keeps the newest two
+  copies and removes older ones. An upgrade without a managed service
+  (`install-hub.sh` in its install-only mode, or `install.sh` where it
+  manages none) makes the copy and removes none, so older copies stay.
+  To go back to 0.27.0, stop the service, put that copy back in place of
+  the state root, and run the 0.27.0 one-liner or binary on it. Whatever
+  the service wrote after the upgrade is lost on the way back: the
+  messages, the hub names, and the changes to the project stores and the
+  access store are as they were in the copy.
+- **A 0.27.0 binary on the moved stores starts, but does not work.** It
+  refuses the access store at 14 ("access schema 14 is newer than
+  supported schema 13" in the service's log). A 0.27.0 hub then answers
+  every user token and every peer token as not authenticated, and its
+  identity and access routes answer "access store unavailable". On a
+  messages store at 12, a messaging call that reaches the store answers
+  "the hub names store is unavailable" on the hub, or "the messages store
+  is unavailable" on a machine; a call with a user token is refused as
+  not authenticated before that. The log names "the messages database
+  has schema 12, newer than this binary's 11". `aimem health` still
+  answers ok, so the installer's check after a swap does not catch it.
+  Put the state copy back instead.
+- **A team service gets `team.names` on its existing credential.** List
+  the credential's operations, then set the whole new list with
+  `team.names` added; `--operation` replaces the list, it does not add to
+  it:
+
+      aimem identity cred list SERVICE --hub https://HOST:PORT --admin-token-file FILE
+      aimem identity cred operations --peer SERVICE --credential ID \
+        --operation <the operations it lists>,team.names --hub https://HOST:PORT --admin-token-file FILE
+
+  `aimem identity peer provision` issues a new credential with every
+  operation instead. Upgrade the hub first: a 0.27.0 hub refuses
+  `team.names` in a list.
 - **Run the installer again, then trust the new hook.** The `SessionEnd`
   entry is added by the installer, and Codex runs a new hook only after a
   person trusts it: until then a Codex session's end still frees nothing.
@@ -76,6 +951,30 @@ currently 29); a binary refuses a database newer than it understands.
   waiter` only; the entries already trusted stay trusted. Until it is
   reviewed, each Codex session leaves a small turn-state file in the
   state root's `waiters` directory.
+- **Limits this release names.**
+  - A team member's turn killed without its end leaves its claim of the
+    hub name behind. The next turn takes the claim over when the killed
+    turn recorded its client's process, as `claude -p` does. When it
+    recorded none, the name stays held: the next turn's start says
+    another session holds it, nothing is delivered, and `send` and
+    `find` are refused, until the administrator revokes the name's key
+    (docs/MESSAGES.md, "A team conversation").
+  - A `team.names` request is checked against its credential once its
+    body has arrived, then writes. A retirement, a replacement's
+    registration and its ensure that all complete in the interval
+    between that check and the write would let the old request act on
+    the successor's name: a given right would stand until withdrawn, and
+    a disable would be undone by the next ensure. The interval is short,
+    but it has no fixed bound: the write can wait for the hub's lock on
+    its names store, for that store's one connection, and then for
+    SQLite's lock.
+  - A retired peer's names stay in the hub's store, disabled and shown
+    as `team (retired)`, and keep their strings: no command frees one. A
+    member of a new service whose label and team name give the same
+    string is refused as a clash; a team of another name gives another
+    string.
+- Upgrade every aimem on a machine together: the service, the hooks and
+  the MCP server are one binary.
 
 ## [0.27.0] — 2026-12-18
 

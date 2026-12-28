@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -47,6 +48,8 @@ func codexCommands(t *testing.T, path string) map[string][]string {
 			Hooks []struct {
 				Command string `json:"command"`
 				Timeout int    `json:"timeout"`
+				Async   bool   `json:"async"`
+				Status  string `json:"statusMessage"`
 			} `json:"hooks"`
 		} `json:"hooks"`
 	}
@@ -61,6 +64,15 @@ func codexCommands(t *testing.T, path string) map[string][]string {
 				if ev == "SessionEnd" {
 					c += " " + strings.Repeat("|", h.Timeout) // the timeout, readable in a failure
 				}
+				if ev == "PostToolUse" {
+					c += " " + strconv.Itoa(h.Timeout) + "s"
+					if h.Status == "" {
+						c += " no status"
+					}
+				}
+				if h.Async {
+					c += " async " + strconv.Itoa(h.Timeout)
+				}
 				out[ev] = append(out[ev], c)
 			}
 		}
@@ -68,10 +80,10 @@ func codexCommands(t *testing.T, path string) map[string][]string {
 	return out
 }
 
-// install.ps1's Codex hooks: the delivery's entries, and at a session's
-// end the waiter's entry too, which removes the turn state the delivery
-// writes; no waiter entry at Stop. A second install changes nothing, and
-// the uninstall, run twice, leaves only the person's own entry.
+// install.ps1's Codex hooks: the delivery's entries, and the waiter's, an
+// async one at Stop that arms it and one at a session's end that removes
+// the turn state the delivery writes. A second install changes nothing, and
+// the uninstall, run twice, leaves only the person's own entries.
 func TestPowerShellCodexHooks(t *testing.T) {
 	ps := powerShell(t)
 	script := read(t, "install.ps1")
@@ -95,7 +107,7 @@ func TestPowerShellCodexHooks(t *testing.T) {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	own := `{"hooks": {"SessionEnd": [{"hooks": [{"type": "command", "command": "my-own-hook"}]}]}}`
+	own := `{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "aimem waiter --mine"}]}], "SessionEnd": [{"hooks": [{"type": "command", "command": "my-own-hook"}]}]}}`
 	if err := os.WriteFile(hooks, []byte(own), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -118,8 +130,9 @@ func TestPowerShellCodexHooks(t *testing.T) {
 	want := map[string][]string{
 		"SessionStart":     {"aimem deliver"},
 		"UserPromptSubmit": {"aimem deliver"},
-		"Stop":             {"aimem submit-codex", "aimem deliver"},
+		"Stop":             {"aimem waiter --mine", "aimem submit-codex", "aimem deliver", "aimem waiter async 86400"},
 		"PreCompact":       {"aimem submit-codex"},
+		"PostToolUse":      {"aimem deliver 5s no status"},
 		"SessionEnd":       {"my-own-hook ", "aimem deliver |||", "aimem waiter |||"},
 	}
 	for ev, w := range want {
@@ -135,7 +148,7 @@ func TestPowerShellCodexHooks(t *testing.T) {
 	}
 
 	removed := run("uninstall", uninstall)
-	if got := codexCommands(t, hooks); len(got) != 1 || !slices.Equal(got["SessionEnd"], []string{"my-own-hook "}) {
+	if got := codexCommands(t, hooks); len(got) != 2 || !slices.Equal(got["SessionEnd"], []string{"my-own-hook "}) || !slices.Equal(got["Stop"], []string{"aimem waiter --mine"}) {
 		t.Errorf("after the uninstall: %v", got)
 	}
 	if again := run("uninstall", uninstall); string(again) != string(removed) {

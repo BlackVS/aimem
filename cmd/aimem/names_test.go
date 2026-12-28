@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -186,14 +187,14 @@ func TestNamesScenarios(t *testing.T) {
 	w.env["CLAUDE_CODE_SESSION_ID"] = ""
 	w.refused("no session id", "status")
 	w.env["CLAUDE_CODE_SESSION_ID"] = "s9"
-	w.refused("held by another session", "status")
+	w.refused("this process has session id s9, and the claim records session s1", "status")
 
 	// A second live claim is refused; a take-over is recorded, and the old
 	// session no longer holds the name.
 	w.refused("held by another session", "claim", "--session", "s9")
 	w.ok("claim", "--session", "s9", "--take-over")
 	w.ok("status")
-	w.refused("held by another session", "status", "--session", "s1")
+	w.refused("this process has session id s1, and the claim records session s9", "status", "--session", "s1")
 
 	// AIMEM_NAME overrides the binding: a second session in the same
 	// checkout acts under another name.
@@ -324,6 +325,44 @@ func TestNamesRoutesAreLocalOnly(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("socket GET /v1/names = %d", resp.StatusCode)
+	}
+}
+
+// noAdvice takes the table and fails at the line below it.
+type noAdvice struct{}
+
+func (noAdvice) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("No session holds")) {
+		return 0, io.ErrClosedPipe
+	}
+	return len(p), nil
+}
+
+// The list says what to do about the names a session could take and none
+// holds; a held, a disabled and a keyless name are not among them.
+func TestNamesListSaysWhatToDoForAnUnheldName(t *testing.T) {
+	w := newNamesWorld(t)
+	if out := w.ok("list"); strings.Contains(out, "No session holds") {
+		t.Fatalf("no names: %q", out)
+	}
+	for _, n := range []string{"free1", "free2", "held", "off", "keyless"} {
+		w.ok("register", n, "--client", "claude-code", "--role", "a role")
+	}
+	w.ok("claim", "held", "--session", "S")
+	w.ok("disable", "off")
+	w.ok("revoke-key", "keyless")
+	_, line, _ := strings.Cut(w.ok("list"), "\n\n")
+	if want := "No session holds local:free1, local:free2. A session takes its name at its start: start it in the name's checkout. When it is open, give it a prompt, and restart it if that changes nothing.\n"; line != want {
+		t.Fatalf("got %q, want %q", line, want)
+	}
+	env := namesEnv{call: namesSocket, root: w.root, dir: w.checkout, getenv: func(string) string { return "" }, out: noAdvice{}}
+	if err := runNames([]string{"list"}, env); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("the table is written and the line is not: %v", err)
+	}
+	w.ok("claim", "free1", "--session", "S1")
+	w.ok("claim", "free2", "--session", "S2")
+	if out := w.ok("list"); strings.Contains(out, "No session holds") {
+		t.Fatalf("all held: %q", out)
 	}
 }
 

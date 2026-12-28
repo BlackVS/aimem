@@ -108,16 +108,15 @@ func TestDeliverAtTheEndOfATurn(t *testing.T) {
 	}
 }
 
-// The service's notice of a hold never refuses a stop: it is put in whole
+// The notice of a hold that an earlier version left never refuses a stop: it is put in whole
 // at the next start or prompt. A held conversation still delivers.
 func TestDeliverTheHoldNotice(t *testing.T) {
 	s, _ := bounded(t, "a", "b")
-	for i := range 5 {
-		trySend(s, "a", SendRequest{To: []string{"b"}, Subject: fmt.Sprintf("m%d", i), Text: "t", Conversation: map[bool]string{true: "", false: "local:c1"}[i == 0]})
+	send(t, s, "a", SendRequest{To: []string{"b"}, Subject: "m0", Text: "t"})
+	for i := range 3 {
+		send(t, s, "a", SendRequest{Conversation: "local:c1", To: []string{"b"}, Subject: fmt.Sprintf("m%d", i+1), Text: "t"})
 	}
-	if len(held(t, s)) != 1 {
-		t.Fatal("no hold")
-	}
+	oldHold(t, s, 1, boundNamed("pair per minute"), "a>b", "a")
 	if d := deliver(t, s, "b", PointStop); d.Refuse || strings.Contains(d.Text, Address(ServiceSender)) {
 		t.Fatalf("the notice refused a stop: %+v", d)
 	}
@@ -230,10 +229,14 @@ func TestDeliverFrame(t *testing.T) {
 func TestDeliverReplyRule(t *testing.T) {
 	s := world(t, "a", "b")
 	head := strings.SplitN(deliveryHead(LocalReg, "b", DeliverRequest{Point: PointPrompt}), "\n", 3)
-	for _, p := range []string{PointStart, PointPrompt, PointStop} {
-		if h := deliveryHead(LocalReg, "b", DeliverRequest{Point: p}); !strings.HasSuffix(h, "of the person. "+ReplyRule+" find reads any message by its address.") {
+	for _, p := range []string{PointStart, PointPrompt, PointStop, PointStep} {
+		if h := deliveryHead(LocalReg, "b", DeliverRequest{Point: p}); !strings.HasSuffix(h, "of the person. "+ReplyRule+" "+CriticalRule+" find reads any message by its address.") {
 			t.Fatalf("%s: %q", p, h)
 		}
+	}
+	// The hub takes no critical message, so its delivery has no word of one.
+	if h := deliveryHead(HubReg, "b", DeliverRequest{Point: PointStop}); !strings.HasSuffix(h, "of the person. "+ReplyRule+" find reads any message by its address.") {
+		t.Fatalf("the hub's: %q", h)
 	}
 	if len(head) != 2 {
 		t.Fatalf("%q", head)

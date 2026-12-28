@@ -112,8 +112,9 @@ func (c *Client) Embed(texts []string) ([][]float32, int64, error) {
 	body, _ := json.Marshal(payload)
 	var out struct {
 		Data []struct {
-			Index     int       `json:"index"`
-			Embedding []float32 `json:"embedding"`
+			Index int `json:"index"`
+			// Pointers, because the decoder reads a null among plain numbers as 0.
+			Embedding []*float32 `json:"embedding"`
 		} `json:"data"`
 		Error *struct {
 			Message string `json:"message"`
@@ -124,6 +125,7 @@ func (c *Client) Embed(texts []string) ([][]float32, int64, error) {
 		} `json:"usage"`
 	}
 	var status int
+	var tokens int64
 	for attempt := 0; ; attempt++ {
 		llmrate.Wait()
 		req, err := http.NewRequest("POST", strings.TrimRight(c.BaseURL, "/")+"/embeddings", bytes.NewReader(body))
@@ -160,21 +162,22 @@ func (c *Client) Embed(texts []string) ([][]float32, int64, error) {
 				llmrate.SleepRetry(d)
 				continue
 			}
-			return nil, 0, fmt.Errorf("embeddings blocked upstream after %d attempts (HTTP %d): %s",
+			return nil, 0, llmrate.Answered(status, "embeddings blocked upstream after %d attempts (HTTP %d): %s",
 				attempt+1, status, llmrate.Clip(string(raw), 200))
+		}
+		if jsonErr == nil {
+			llmrate.Recover()
+		}
+		if tokens = out.Usage.TotalTokens; tokens == 0 {
+			tokens = out.Usage.PromptTokens
+		}
+		if err := llmrate.ErrorAnswer("embeddings", status, raw); err != nil {
+			return nil, tokens, err
 		}
 		if jsonErr != nil {
 			return nil, 0, fmt.Errorf("bad embeddings response (HTTP %d): %s", status, llmrate.Clip(string(raw), 200))
 		}
-		llmrate.Recover()
 		break
-	}
-	tokens := out.Usage.TotalTokens
-	if tokens == 0 {
-		tokens = out.Usage.PromptTokens
-	}
-	if out.Error != nil {
-		return nil, tokens, fmt.Errorf("embeddings error (HTTP %d): %s", status, llmrate.Clip(out.Error.Message, 200))
 	}
 	if len(out.Data) != len(texts) {
 		return nil, tokens, fmt.Errorf("embeddings returned %d vectors for %d inputs", len(out.Data), len(texts))
@@ -191,7 +194,20 @@ func (c *Client) Embed(texts []string) ([][]float32, int64, error) {
 			return nil, tokens, fmt.Errorf("provider ignored dimensions=%d and returned %d (model %q)",
 				c.Dim, len(d.Embedding), c.Model)
 		}
-		vecs[d.Index] = d.Embedding
+		vec := make([]float32, len(d.Embedding))
+		for i, n := range d.Embedding {
+			if n == nil {
+				return nil, tokens, fmt.Errorf("embeddings returned null as number %d of input %d", i+1, d.Index+1)
+			}
+			vec[i] = *n
+		}
+		vecs[d.Index] = vec
+	}
+	// An item can lack its vector, or two items name the same input.
+	for i, v := range vecs {
+		if len(v) == 0 {
+			return nil, tokens, fmt.Errorf("embeddings returned no vector for input %d of %d", i+1, len(vecs))
+		}
 	}
 	llmrate.Succeeded(llmrate.CallEmbeddings)
 	return vecs, tokens, nil

@@ -22,7 +22,7 @@ func hubPair(t *testing.T) (*Store, string, map[string]string) {
 	return s, root, handles
 }
 
-// hubActs runs a send, a fetch and a find as name with the session and the
+// hubActs runs a send, a fetch, a find and a wait as name with the session and the
 // handle given, and returns each answer's error.
 func hubActs(s *Store, name, session, handle string, by HubActor) []error {
 	other := map[string]string{"a": "b", "b": "a"}[name]
@@ -30,7 +30,8 @@ func hubActs(s *Store, name, session, handle string, by HubActor) []error {
 	_, e1 := s.HubSend(name, session, handle, by, SendRequest{Conversation: "hub:c1", To: []string{other}, Subject: "act " + id, Text: "t", IdempotencyKey: "act-" + id})
 	_, e2 := s.HubDeliver(name, session, handle, by, DeliverRequest{Point: PointPrompt}, "act-key")
 	_, e3 := s.HubFind(name, session, handle, by, FindRequest{Message: "hub:c1#1"})
-	return []error{e1, e2, e3}
+	_, e4 := s.HubWaiting(name, session, handle, by)
+	return []error{e1, e2, e3, e4}
 }
 
 // mustAllRefuse fails unless every error is the one not-holder answer for
@@ -281,14 +282,14 @@ func TestHubHandleShownOnlyInItsClaim(t *testing.T) {
 		}
 	}
 	// The repeated claim records the rotation; no record names a handle.
-	list, err := s.HubList(hubOwner)
+	list, _, err := s.HubList(hubOwner, HubPage{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, n := range list {
 		texts = append(texts, fmt.Sprintf("%+v", n))
 	}
-	events, err := s.HubEvents("w1", hubAdmin)
+	events, _, err := s.HubEvents("w1", hubAdmin, HubPage{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -607,7 +608,7 @@ func TestHubFetchKey(t *testing.T) {
 
 	// The disposition of the first external return of pull request 499:
 	// a reminder repeated at the end of a turn is left out once no reply
-	// can be given, by dueAtEnd's own condition, for each change between
+	// can be given, by canReply's own condition, for each change between
 	// the lost answer and the repeat.
 	for label, change := range map[string]struct{ do, undo func(conv string) }{
 		"the sender disabled": {
@@ -635,23 +636,6 @@ func TestHubFetchKey(t *testing.T) {
 			},
 			undo: func(conv string) {
 				if _, err := s.Admit(conv, "a", true); err != nil {
-					t.Fatal(err)
-				}
-			},
-		},
-		"the conversation held": {
-			do: func(conv string) {
-				s.unbounded = false
-				for i := 0; i < 7; i++ {
-					s.HubSend("a", "hs-a", h["a"], hubOwner, SendRequest{Conversation: conv, To: []string{"b"}, Subject: fmt.Sprintf("burst %d", i), Text: "t", IdempotencyKey: fmt.Sprintf("burst-%s-%d", conv, i)})
-				}
-				s.unbounded = true
-				if held, err := s.Held(); err != nil || len(held) != 1 {
-					t.Fatalf("no hold: %+v, %v", held, err)
-				}
-			},
-			undo: func(conv string) {
-				if _, err := s.Release(conv, "operator"); err != nil {
 					t.Fatal(err)
 				}
 			},

@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"unicode/utf8"
 
 	"aimem/internal/msgstore"
+	"aimem/internal/procid"
 )
 
 // hubTextLimit is the most of a hub's own refusal text a tool answer
@@ -39,17 +41,54 @@ func (c *Channel) Directory(checkout, session string) ([]msgstore.DirEntry, erro
 	var out struct {
 		Names []msgstore.DirEntry `json:"names"`
 	}
-	err := c.toolCall(checkout, session, "/v1/hub/messages/directory", false, struct{}{}, &out)
-	var r *msgstore.Refusal
-	if errors.As(err, &r) && r.Kind == "no_channel" {
-		// The session holds its claim, so the hub has the channel: a hub
-		// of 0.26.0 or earlier, which has no directory.
-		return nil, refusal("no_channel", "the hub's release lists no names: upgrade the hub to a release with the directory")
-	}
+	err := c.toolCall(checkout, session, directoryPath, false, struct{}{}, &out)
 	if out.Names == nil {
 		out.Names = []msgstore.DirEntry{}
 	}
 	return out.Names, err
+}
+
+// HolderIn is the session whose claim of the checkout's hub name this
+// machine's claim file records for exactly the client process proc, "" when
+// there is none (msgstore.Store.HolderIn's rule, for a Claude Code name).
+// It gives the session in every state of the file: a call made as it is
+// answered by that state.
+func (c *Channel) HolderIn(checkout string, proc procid.Process) (string, error) {
+	t, err := c.resolve(checkout)
+	if errors.Is(err, errUnbound) {
+		return "", ErrUnbound
+	} else if err != nil {
+		return "", err
+	}
+	if t.b.Client != msgstore.ClaudeCode {
+		return "", nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ToolBound)
+	defer cancel()
+	unlock, ok := c.lock(ctx, t.lockID)
+	if !ok {
+		return "", refusal("busy", "another call for %s is running; try again", t.addr())
+	}
+	f, err := readClaim(t.claim)
+	unlock()
+	if err != nil || f == nil || !procid.SameClaude(f.Process.proc(), proc, c.check) {
+		return "", nil
+	}
+	return f.Session, nil
+}
+
+// LocalHolder is the session that holds the binding's hub name by this
+// machine's own claim file, "" when none does or it cannot be read.
+func LocalHolder(root string, b msgstore.HubBinding) string {
+	p, err := claimPath(root, b.Hub, b.Base, b.Name)
+	if err != nil {
+		return ""
+	}
+	f, err := readClaim(p)
+	if err != nil || f == nil || f.State != stateHeld {
+		return ""
+	}
+	return f.Session
 }
 
 // ErrUnbound is the refusal of a tool call in a checkout bound to no hub
@@ -74,6 +113,13 @@ func (c *Channel) toolCall(checkout, session, path string, send bool, req any, o
 	} else if err != nil {
 		return err
 	}
+	tool := "find"
+	switch {
+	case send:
+		tool = "send"
+	case path == directoryPath:
+		tool = "" // the list of names: its refusal is not told, as on the local channel
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), ToolBound)
 	defer cancel()
 	// The lock is held only to read the claim: the hub call itself would
@@ -85,6 +131,9 @@ func (c *Channel) toolCall(checkout, session, path string, send bool, req any, o
 	f, rerr := readClaim(t.claim)
 	unlock()
 	if why := holds(t, f, rerr, session, startsLater(f, rerr)); why != nil {
+		if tool != "" {
+			c.refused.Note(t.lockID, tool, why)
+		}
 		return why
 	}
 	body := map[string]json.RawMessage{}
@@ -100,6 +149,10 @@ func (c *Channel) toolCall(checkout, session, path string, send bool, req any, o
 		return refusal("hub_unavailable", "the hub did not answer; sending the same again with the same idempotency_key stores it once")
 	case a.none:
 		return refusal("hub_unavailable", "the hub did not answer; try again")
+	case a.old && path == directoryPath:
+		// The session holds its claim, so the hub has the channel: a hub
+		// of 0.26.0 or earlier, which has no directory.
+		return refusal("no_directory", "the hub's release lists no names: upgrade the hub to a release with the directory")
 	case a.old:
 		return refusal("no_channel", "%s", toolReason("no_channel", t.addr()))
 	case a.code == "not_holder":
@@ -111,6 +164,9 @@ func (c *Channel) toolCall(checkout, session, path string, send bool, req any, o
 	if json.Unmarshal(a.body, out) != nil {
 		return refusal("hub_unavailable", "the hub's answer could not be read; try again")
 	}
+	if tool != "" {
+		c.refused.EndOf(t.lockID, session)
+	}
 	return nil
 }
 
@@ -121,14 +177,23 @@ func holds(t *target, f *claimFile, rerr error, session string, later bool) erro
 	switch {
 	case later:
 		return refusal("not_holder", "this session holds no claim of %s; its next prompt claims it", t.addr())
+	case rerr == nil && f != nil && f.Session != session && (f.State == stateHeld || f.State == stateWanted) && t.b.Client == msgstore.ClaudeCode:
+		return &msgstore.Refusal{Kind: "held", Holder: f.Session, Reason: fmt.Sprintf("this session does not act as %s: %s.\n%s",
+			t.addr(), msgstore.OtherSession(session, f.Session), msgstore.ReconnectStep)}
 	case rerr == nil && f != nil && f.Session != session && (f.State == stateHeld || f.State == stateWanted):
 		return refusal("held", "%s", toolReason("held", t.addr()))
 	case rerr != nil, f == nil, f.Session != session, f.State == stateEnding:
 		return refusal("not_holder", "this session holds no claim of %s; it claims at its next start", t.addr())
 	case f.State == stateWanted:
 		return refusal("not_holder", "the claim of %s that this session's start sent got no answer; the session's next prompt claims it again", t.addr())
+	case f.State == stateLost && f.Lost == keyPendingCode:
+		return refusal("key", "%s", toolReason(f.Lost, t.addr()))
 	case f.State == stateLost:
-		return refusal(safeCode(f.Lost), "%s", toolReason(f.Lost, t.addr()))
+		code := safeCode(f.Lost)
+		if !DirectoryCodes[code] {
+			code = "refused" // a later hub's code: the reason still names it
+		}
+		return refusal(code, "%s", toolReason(f.Lost, t.addr()))
 	case f.Handle == "":
 		return refusal("not_holder", "this session holds no claim of %s; it claims at its next start", t.addr())
 	}
@@ -157,6 +222,7 @@ func (c *Channel) lost(ctx context.Context, t *target, session, handle, code str
 	}
 	f.State, f.Handle, f.Lost = stateLost, "", code
 	writeClaim(t.claim, f)
+	c.refused.EndOf(t.lockID, session)
 }
 
 // nameCodes are the refusals about the name, its key or the token: the
@@ -210,6 +276,9 @@ func carriesPrefix(text string) bool {
 	}
 	return false
 }
+
+// Reason is a refusal's reason for a person's command, by its code.
+func Reason(code, addr string) string { return toolReason(code, addr) }
 
 // toolReason is a refused tool call's reason, by its code: the line a
 // point gives, without its opening.

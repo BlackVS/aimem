@@ -34,7 +34,13 @@ func open(t *testing.T) (*Store, string) {
 // rollBack11 undoes migrate11's rights table; the wider CHECK of
 // name_events stays, as rollBack7 leaves it.
 // rollBack12 undoes migrate12: a hub name's origin and who disabled it.
-const rollBack12 = `DROP INDEX names_team_membership; ALTER TABLE names DROP COLUMN origin; ALTER TABLE names DROP COLUMN origin_service; ALTER TABLE names DROP COLUMN origin_agent; ALTER TABLE names DROP COLUMN origin_team; ALTER TABLE names DROP COLUMN disabled_by; `
+// rollBack14 undoes migrate14: the hub names' waking settings and wakes.
+const rollBack14 = rollBack15 + `DROP TABLE hub_wake_settings; DROP TABLE hub_wakes; `
+
+// rollBack13 undoes migrate13: the rates and the record.
+const rollBack13 = rollBack14 + `DROP TABLE rates; DROP TABLE bound_log; `
+
+const rollBack12 = rollBack13 + `DROP INDEX names_team_membership; ALTER TABLE names DROP COLUMN origin; ALTER TABLE names DROP COLUMN origin_service; ALTER TABLE names DROP COLUMN origin_agent; ALTER TABLE names DROP COLUMN origin_team; ALTER TABLE names DROP COLUMN disabled_by; `
 
 const rollBack11 = rollBack12 + `DROP TABLE rights; `
 
@@ -233,13 +239,13 @@ func TestHoldsIsTheSessionLink(t *testing.T) {
 	}
 	check("s1", true, "")
 	check("", false, "no session id")
-	check("s2", false, "held by another session")
+	check("s2", false, "this process has session id s2, and the claim records session s1")
 	// The hook claims again with a new session id: the MCP server that
 	// still presents the old one no longer holds the name.
 	if _, err := s.Claim("arch", "k1", "s2", true); err != nil {
 		t.Fatal(err)
 	}
-	check("s1", false, "held by another session")
+	check("s1", false, "this process has session id s1, and the claim records session s2")
 	check("s2", true, "")
 	if holds, why, err := s.Holds("ghost", "s1"); holds || err != nil || !strings.Contains(why, "no name ghost") {
 		t.Fatalf("Holds of an unknown name = %v %q %v", holds, why, err)
@@ -429,3 +435,6 @@ func TestBindingWritersKeepWhatTheyCannotRead(t *testing.T) {
 		t.Fatalf("unbind left the binding: %v", err)
 	}
 }
+
+// rollBack15 takes step 15 out: the mark of a critical message.
+const rollBack15 = `ALTER TABLE messages DROP COLUMN critical; `

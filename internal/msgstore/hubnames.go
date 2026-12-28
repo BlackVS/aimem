@@ -67,6 +67,19 @@ type HubActor struct {
 	Label   string
 	UserID  string
 	TokenID string
+	// Gone reports that the caller no longer waits for the answer; nil when
+	// that cannot be told. A claim, a fetch and a find of a caller that is
+	// gone change nothing (ErrCallerGone). The other calls do not ask: a
+	// release above all, which frees the name for a session elsewhere.
+	Gone func() bool
+}
+
+// gone is the caller's Gone; nil for a local holder, which has no actor.
+func (h holder) gone() func() bool {
+	if h.by == nil {
+		return nil
+	}
+	return h.by.Gone
 }
 
 // record is the actor as the history records it: never a secret.
@@ -346,7 +359,7 @@ func (s *Store) HubClaim(name, key, session string, takeOver bool, by HubActor) 
 	}
 	var refusal error
 	var out Name
-	err = s.write(func(tx *sql.Tx) error {
+	err = s.writeFor(by.Gone, func(tx *sql.Tx) error {
 		owner, state, digest, err := s.hubRow(tx, name)
 		if err != nil {
 			return err
@@ -522,31 +535,4 @@ func (s *Store) HubGet(name string, by HubActor) (Name, error) {
 		return Name{}, errHubUnknown(name)
 	}
 	return n, nil
-}
-
-// HubList lists the hub names by may read: every one for the
-// administrator, a hub user's own for their token.
-func (s *Store) HubList(by HubActor) ([]Name, error) {
-	if err := s.hubOnly(); err != nil {
-		return nil, err
-	}
-	all, err := s.List()
-	if err != nil {
-		return nil, err
-	}
-	out := []Name{}
-	for _, n := range all {
-		if mayAct(by, n.Owner, true) {
-			out = append(out, n)
-		}
-	}
-	return out, nil
-}
-
-// HubEvents is a hub name's history for by, as HubGet decides who reads it.
-func (s *Store) HubEvents(name string, by HubActor) ([]Event, error) {
-	if _, err := s.HubGet(name, by); err != nil {
-		return nil, err
-	}
-	return s.Events(name)
 }

@@ -19,9 +19,6 @@ func namesBindHub(env namesEnv, addr, hubFlag, keyFile, dir string) error {
 	if err != nil {
 		return err
 	}
-	if b, err := msgstore.FindBinding(env.root, dir); err == nil && b != nil && b.Name == name {
-		return fmt.Errorf("this checkout is bound to the local name %s; one checkout does not hold one name in both registries: bind a hub name of another name, or `aimem names unbind` first", msgstore.Address(name))
-	}
 	c, err := ownerHubClient(env, hubFlag)
 	if err != nil {
 		return err
@@ -52,7 +49,8 @@ func namesBindHub(env namesEnv, addr, hubFlag, keyFile, dir string) error {
 	if _, err := msgstore.ReadHubKey(b.KeyFile, name, c.base); err != nil {
 		fmt.Fprintf(env.out, "The key file holds no key of %s on this hub yet: its owner sets one with `aimem names hub key %s`.\n", msgstore.HubReg.Name(name), name)
 	}
-	fmt.Fprintln(env.out, "The local service claims the name at each session's start in this checkout. Messages do not arrive by themselves yet: a session reads them with the tool find.")
+	fmt.Fprintln(env.out, "The local service claims the name at each session's start in this checkout. Messages through the hub arrive by themselves at a session's start, a new prompt and the end of a turn.")
+	printMessageWiring(env, *b)
 	return nil
 }
 

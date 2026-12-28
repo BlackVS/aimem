@@ -105,14 +105,6 @@ func (r Reg) ParseName(addr string) (string, error) {
 	return name, nil
 }
 
-// releaseHint says who releases a held conversation, and with what.
-func (r Reg) releaseHint(conv int64) string {
-	if r == HubReg {
-		return fmt.Sprintf("the hub's administrator releases it with `aimem conversations hub release %s --hold N`, N from `aimem conversations hub held`", r.Conv(conv))
-	}
-	return fmt.Sprintf("the operator releases it with `aimem conversations release %s`", r.Conv(conv))
-}
-
 // addHint says who admits a name to a conversation, and with what.
 func (r Reg) addHint() string {
 	if r == HubReg {

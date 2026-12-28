@@ -54,7 +54,7 @@ func powershell(t *testing.T) string {
 // directory, is never selected, and neither is any other aimem command.
 func TestRestartSelectsOnlyThisInstallationsService(t *testing.T) {
 	ps := powershell(t)
-	fn := extract(t, "Get-ComparablePath") + extract(t, "Select-ServeProcess")
+	fn := extract(t, "Get-ComparablePath") + extract(t, "Select-ServeProcess") + extract(t, "Select-SyncProcess")
 	mine := `C:\Users\op\AppData\Local\aimem\bin\aimem.exe`
 	script := fn + `
 $exe = '` + mine + `'
@@ -70,7 +70,26 @@ $procs = @(
   [pscustomobject]@{ ProcessId = 9; ExecutablePath = $exe + '.old-backup\bin\aimem.exe'; CommandLine = '"' + $exe + '.old-backup\bin\aimem.exe" serve' },
   [pscustomobject]@{ ProcessId = 10; ExecutablePath = $exe + '.old-manual'; CommandLine = '"' + $exe + '.old-manual" serve' }
 )
-ConvertTo-Json -Compress @(Select-ServeProcess $exe $procs | ForEach-Object { $_.ProcessId })
+$n = 20
+foreach ($rest in 'serve', '"serve"', 'serve --flag x', '"serve" --flag', 'remember -u serve', 'recall -q "why does serve stop"', 'recall serve', '"serve now"', 'SERVE', '') {
+  foreach ($head in ('"' + $exe + '"'), $exe) {
+    $procs += [pscustomobject]@{ ProcessId = $n++; ExecutablePath = $exe; CommandLine = "$head $rest" }
+  }
+}
+$procs += [pscustomobject]@{ ProcessId = 40; ExecutablePath = $exe; CommandLine = '' }
+$procs += [pscustomobject]@{ ProcessId = 41; ExecutablePath = $exe; CommandLine = $null }
+$procs += [pscustomobject]@{ ProcessId = 42; ExecutablePath = $exe; CommandLine = 'aimem  serve' }
+$ids = @(Select-ServeProcess $exe $procs | ForEach-Object { $_.ProcessId })
+# The same with a space in the installation's path.
+$exe = 'C:\Program Files\serve it\aimem.exe'
+$n = 50
+$spaced = foreach ($rest in 'serve', '"serve"', 'mcp') {
+  foreach ($head in ('"' + $exe + '"'), $exe) {
+    [pscustomobject]@{ ProcessId = $n++; ExecutablePath = $exe; CommandLine = "$head $rest" }
+  }
+}
+$ids += @(Select-ServeProcess $exe $spaced | ForEach-Object { $_.ProcessId })
+ConvertTo-Json -Compress $ids
 `
 	// -File, not -Command -: PowerShell reads standard input line by line
 	// and drops a multi-line function definition.
@@ -87,8 +106,8 @@ ConvertTo-Json -Compress @(Select-ServeProcess $exe $procs | ForEach-Object { $_
 		t.Fatalf("output %q: %v", out, err)
 	}
 	slices.Sort(ids)
-	if want := []int{1, 2, 6, 10}; !slices.Equal(ids, want) {
-		t.Fatalf("selected %v, want %v: this binary and its parked copies beside it (any case, any suffix after .old-), never another installation (one under a directory named like a parked copy included), another command or an unreadable path", ids, want)
+	if want := []int{1, 2, 6, 10, 20, 21, 22, 23, 24, 25, 26, 27, 42, 50, 51, 52, 53}; !slices.Equal(ids, want) {
+		t.Fatalf("selected %v, want %v: this binary and its parked copies beside it (any case, any suffix after .old-), never another installation (one under a directory named like a parked copy included), another command (one with `serve` as a later argument or inside a text included) or an unreadable path", ids, want)
 	}
 }
 

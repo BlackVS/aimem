@@ -179,8 +179,10 @@ func TestFetchRepeat(t *testing.T) {
 			if c.pending && len(reqs) != 1 {
 				t.Fatalf("a new fetch went out while one is pending: %d", len(reqs))
 			}
-			if !c.pending && c.wantState == stateHeld && len(reqs) != 2 {
-				t.Fatalf("no new fetch after the repeat settled: %d", len(reqs))
+			// The repeat's text goes alone; after the line in place of its
+			// messages a new fetch goes out.
+			if want := map[bool]int{true: 1, false: 2}[c.wantText == hubText]; !c.pending && c.wantState == stateHeld && len(reqs) != want {
+				t.Fatalf("%d fetches after the repeat settled, want %d", len(reqs), want)
 			}
 			if a.Text != "" && msgstore.DeliveryLimit < c.before+2+utf8.RuneCountInString(a.Text) {
 				t.Fatalf("the output passes the budget: %d + %d", c.before, utf8.RuneCountInString(a.Text))
@@ -222,16 +224,17 @@ func TestPendingFetchKeepsTheClaimBack(t *testing.T) {
 		if f.State != stateWanted || !f.Fetch.pending() || f.Fetch.Handle != handleA {
 			t.Fatalf("%+v", f)
 		}
-		// The next point: the repeat settles, then the claim, then a new fetch.
+		// The next point: the repeat settles, then the claim. The new fetch
+		// goes out at the point after it, under the new claim.
 		w.hub.set(routeFetch, delivered(hubText, false), empty)
 		a := w.ask(msgstore.HubPointAsk{Session: sessA, Point: PointPrompt})
 		reqs := w.hub.requests(routeFetch)
-		if a.Text != hubText || len(w.hub.requests(routeClaim)) != 1 || len(reqs) != 3 || reqs[2].body["handle"] != handleB {
+		if a.Text != hubText || len(w.hub.requests(routeClaim)) != 1 || len(reqs) != 2 {
 			t.Fatalf("the order at the next point: %+v, %d claims, %+v", a, len(w.hub.requests(routeClaim)), reqs)
 		}
-		// The new fetch comes after a text: it carries limit, the room left.
-		if lim, ok := reqs[2].body["limit"].(float64); !ok || int(lim) != msgstore.DeliveryLimit-utf8.RuneCountInString(hubText)-2 {
-			t.Fatalf("the new fetch's limit: %v", reqs[2].body["limit"])
+		w.point(sessA, 41, PointStop)
+		if reqs = w.hub.requests(routeFetch); len(reqs) != 3 || reqs[2].body["handle"] != handleB || reqs[2].body["limit"] != nil {
+			t.Fatalf("the new fetch: %+v", reqs)
 		}
 	})
 	for _, c := range []struct {
@@ -281,6 +284,48 @@ func TestPendingFetchKeepsTheClaimBack(t *testing.T) {
 		w.point(sessA, 0, PointEnd)
 		if f := w.file(); f == nil || !f.Fetch.pending() {
 			t.Fatalf("%+v", f)
+		}
+	})
+}
+
+// A start that only claims sends no new fetch: the next point's brings the
+// messages. A fetch left pending is repeated before the claim as at any
+// start, since its messages may be marked, and its text is given.
+func TestStartThatOnlyClaims(t *testing.T) {
+	for _, resumed := range []bool{false, true} {
+		w := newWorld(t, "")
+		if resumed {
+			w.held(fetchState{})
+		}
+		w.hub.set(routeClaim, claimed(handleA))
+		w.hub.set(routeFetch, delivered(hubText, false))
+		a := w.ask(msgstore.HubPointAsk{Session: sessA, PID: 41, Point: PointStart, ClaimOnly: true})
+		if a != (msgstore.HubPointAnswer{}) || len(w.hub.requests(routeClaim)) != 1 || len(w.hub.requests(routeFetch)) != 0 {
+			t.Fatalf("resumed %v: %+v, %+v", resumed, a, w.hub.all())
+		}
+		if f := w.file(); f.State != stateHeld || f.Fetch.pending() {
+			t.Fatalf("resumed %v: %+v", resumed, f)
+		}
+		if a := w.ask(msgstore.HubPointAsk{Session: sessA, Point: PointPrompt}); a.Text != hubText || len(w.hub.requests(routeFetch)) != 1 {
+			t.Fatalf("resumed %v, the prompt: %+v", resumed, a)
+		}
+	}
+	t.Run("a refused claim gives its line and no fetch", func(t *testing.T) {
+		w := newWorld(t, "")
+		w.hub.set(routeClaim, refused(409, "held", "x"))
+		a := w.ask(msgstore.HubPointAsk{Session: sessA, PID: 41, Point: PointStart, ClaimOnly: true})
+		if a.Text != "" || a.Line != lineFor("held", "hub:w1") || len(w.hub.requests(routeFetch)) != 0 {
+			t.Fatalf("%+v", a)
+		}
+	})
+	t.Run("a pending fetch", func(t *testing.T) {
+		w := newWorld(t, "")
+		w.held(pendingOf(sessA, handleA, PointPrompt))
+		w.hub.set(routeFetch, delivered(hubText, false))
+		w.hub.set(routeClaim, claimed(handleB))
+		a := w.ask(msgstore.HubPointAsk{Session: sessA, PID: 41, Point: PointStart, ClaimOnly: true})
+		if a.Text != hubText || len(w.hub.requests(routeFetch)) != 1 || len(w.hub.requests(routeClaim)) != 1 {
+			t.Fatalf("%+v, %+v", a, w.hub.all())
 		}
 	})
 }

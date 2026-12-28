@@ -148,7 +148,7 @@ func TestHubChannelEndToEnd(t *testing.T) {
 		h.ownerOK(t, "key", n)
 	}
 	c1, c2 := t.TempDir(), t.TempDir()
-	if out, err := h.bind(t, c1, "hub:w1"); err != nil || !strings.Contains(out, "bound ") || !strings.Contains(out, "do not arrive by themselves") {
+	if out, err := h.bind(t, c1, "hub:w1"); err != nil || !strings.Contains(out, "bound ") || !strings.Contains(out, "Messages through the hub arrive by themselves at a session's start, a new prompt and the end of a turn.") {
 		t.Fatalf("bind: %v %s", err, out)
 	}
 	if _, err := h.bind(t, c2, "hub:w2"); err != nil {
@@ -157,10 +157,6 @@ func TestHubChannelEndToEnd(t *testing.T) {
 	// An older client reads no hub binding: the local name stays unbound.
 	if b, err := msgstore.FindBinding(h.root, c1); err != nil || b != nil {
 		t.Fatalf("a hub binding read as a local one: %+v %v", b, err)
-	}
-	// One string in both registries is refused, in either order.
-	if _, err := h.bind(t, c1, "w1"); err == nil || !strings.Contains(err.Error(), "both registries") {
-		t.Fatalf("a local bind of the hub name's string: %v", err)
 	}
 
 	if out := h.hook(t, c1, "SessionStart", "s1"); out != "" {
@@ -189,7 +185,7 @@ func TestHubChannelEndToEnd(t *testing.T) {
 	}
 	// A session that holds no claim, while another holds the name, is
 	// refused with that reason.
-	if code, body := h.tool(t, "/v1/hub-channel/messages/find", map[string]any{"checkout": c2, "session": "s9"}, nil); code != 409 || !strings.Contains(body, "hub:w2 is held by another session") {
+	if code, body := h.tool(t, "/v1/hub-channel/messages/find", map[string]any{"checkout": c2, "session": "s9"}, nil); code != 409 || !strings.Contains(body, "does not act as hub:w2: this process has session id s9, and the claim records session s2") {
 		t.Fatalf("find by another session: %d %s", code, body)
 	}
 
@@ -200,7 +196,7 @@ func TestHubChannelEndToEnd(t *testing.T) {
 	}
 	// s3 holds nothing; its tool calls say why each time.
 	for range 2 {
-		if code, body := h.tool(t, "/v1/hub-channel/messages", map[string]any{"checkout": c1, "session": "s3", "subject": "x", "text": "y", "idempotency_key": "k3"}, nil); code == 200 || !strings.Contains(body, "held by another session") {
+		if code, body := h.tool(t, "/v1/hub-channel/messages", map[string]any{"checkout": c1, "session": "s3", "subject": "x", "text": "y", "idempotency_key": "k3"}, nil); code == 200 || !strings.Contains(body, "this process has session id s3, and the claim records session s1") {
 			t.Fatalf("send by s3: %d %s", code, body)
 		}
 	}

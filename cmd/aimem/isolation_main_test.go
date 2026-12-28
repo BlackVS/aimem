@@ -4,11 +4,11 @@ import (
 	"io"
 	"os"
 	"testing"
-	"time"
 
 	"aimem/internal/adapter"
 	"aimem/internal/isolation"
 	"aimem/internal/processctx"
+	"aimem/internal/procid/procidtest"
 	"aimem/internal/server"
 	"aimem/internal/taskcred"
 	"aimem/internal/textcheck"
@@ -24,22 +24,25 @@ import (
 // adds an example.com-style hub never reaches the network; the hub add
 // warning tests restore it against their own httptest hubs.
 func TestMain(m *testing.M) {
+	if procidtest.Main() {
+		return // a client process of a test
+	}
 	isolation.ClearInherited()
 	os.Setenv(textcheck.ModelKey, "") // no real model behind an in-process hub
 	os.Setenv(textcheck.FilterKey, "")
-	wiring.ClaudeVersion = func() string { return wiring.WaiterFloor } // never a real client
+	wiring.ClaudeVersion = func() string { return wiring.StepFloor } // never a real client
 	hubAddWarn = func(io.Writer, string, *adapter.HubConfig) {}
 	// The fake hubs answer on loopback, later than these bounds on a
 	// loaded machine, which no test here is about.
-	adapter.PushTimeout = time.Minute
-	sourceTimeout = time.Minute
-	taskcred.ClientTimeout = time.Minute
+	adapter.PushTimeout = hangGuard
+	sourceTimeout = hangGuard
+	taskcred.ClientTimeout = hangGuard
 	localClientTimeout = hangGuard // a service the test paused still answers
-	groupMetaTimeout = time.Minute // a fake hub the machine paused still answers
-	hubAddProbeTimeout = time.Minute
+	groupMetaTimeout = hangGuard   // a fake hub the machine paused still answers
+	hubAddProbeTimeout = hangGuard
 	server.LocalDeadline = hangGuard // the in-process local service, paused, still answers
 	// The process context's and a team conversation's reads at session
 	// start (internal/processctx, 1.5s each) against the in-process hubs.
-	processctx.SetTimeoutsForTest(time.Minute)
+	processctx.SetTimeoutsForTest(hangGuard)
 	os.Exit(m.Run())
 }

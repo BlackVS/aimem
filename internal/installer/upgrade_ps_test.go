@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -37,7 +38,14 @@ func runPowerShellUpgradeRefusing(t *testing.T, s *sandbox, newBinary, wait stri
 
 // runPowerShellUpgradeWith is runPowerShellUpgradeRefusing with extraEnv
 // added to the harness's environment (SERVE_FAILS=n makes stop n's serve
-// part throw).
+// part throw, ROBOCOPY_LIES=n makes every copy from the n-th on copy nothing
+// and report success, STORE_WRITTEN=1 writes a database during every copy,
+// HOLD=1 keeps a file of the state root open during the upgrade,
+// SECOND_RENAME_FAILS=1 is a rollback's last rename that fails). STATE_GONE leaves what a rollback stopped before its last rename
+// leaves, with the state root "absent" or "there"; "moved" is "absent", and
+// then does what the stop says and upgrades again; "removed" is a state root
+// that a person removed, with only older copies beside it. LIMITED=1 runs it
+// all without administrator rights (testdata/limited).
 func runPowerShellUpgradeWith(t *testing.T, s *sandbox, newBinary, wait string, refuse int, extraEnv []string, stuck ...string) string {
 	t.Helper()
 	if runtime.GOOS != "windows" {
@@ -59,7 +67,45 @@ function Say($m) { Write-Host "==> $m" }
 		extract(t, "install.ps1", "Select-SyncProcess") +
 		extract(t, "install.ps1", "Stop-AimemSync") + `
 $Exe = Join-Path $env:SANDBOX 'bin\aimem.exe'
+if ($env:LIMITED -and (New-Object Security.Principal.WindowsPrincipal ([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+  throw 'LIMITED: the harness still has administrator rights'
+}
+# From call ROBOCOPY_LIES on, robocopy copies nothing and exits with 0, as it
+# does where the user may modify a directory but has no full control.
+if ($env:ROBOCOPY_LIES) {
+  $global:copies = 0
+  function robocopy {
+    $global:copies++
+    if ($global:copies -ge [int]$env:ROBOCOPY_LIES) { $null = New-Item -ItemType Directory $args[1]; $global:LASTEXITCODE = 0; return }
+    & robocopy.exe @args
+  }
+}
+# With SECOND_RENAME_FAILS the state root can be renamed away, and the copy
+# cannot be renamed into its place; with "hook" a hook of an open session has
+# made the state root again in between, with its queue in it.
+if ($env:SECOND_RENAME_FAILS) {
+  function Move-StateRoot($from, $to, $tries) {
+    Write-Host "RENAME, UP TO $tries TRIES"
+    if ($from -like '*.restored-*' -and $env:SECOND_RENAME_FAILS -eq 'hook') {
+      $null = New-Item -ItemType Directory (Join-Path $to 'spool')
+      [IO.File]::WriteAllText((Join-Path $to 'spool\pending.jsonl'), 'x')
+    }
+    if ($from -like '*.restored-*') { return "$from could not be renamed (stand-in)" }
+    [IO.Directory]::Move($from, $to)
+    return ''
+  }
+}
+# With STORE_WRITTEN a program writes a database of the state root, and the
+# log beside it, during every copy.
+if ($env:STORE_WRITTEN) {
+  function robocopy {
+    & robocopy.exe @args; $code = $LASTEXITCODE
+    foreach ($f in 'written.db', 'adapter.log') { [IO.File]::AppendAllText((Join-Path $args[0] $f), 'x') }
+    $global:LASTEXITCODE = $code
+  }
+}
 $global:svc = $null
+$global:held = $null
 $global:starts = 0
 $global:stuck = [ordered]@{}
 function Start-Stuck($name, $path, $verb) {
@@ -111,6 +157,7 @@ function Stop-AimemService {
     if ($env:STOP_REFUSES) { Write-Host "SERVE STOPPED $n" }
   }
 }
+function Get-SyncNotice { ' SYNC NOTICE' }
 function Start-AimemService {
   $global:starts++
   if ($env:STOP_REFUSES) { Write-Host "STARTED $($global:starts)" }
@@ -146,8 +193,36 @@ try {
     if (-not (Wait-AimemHealth $Exe 'v0.0.1' 20)) { Write-Host 'SETUP: the old release did not come up'; exit 99 }
   }
   [IO.File]::WriteAllText((Join-Path $env:STATE 'marker'), 'before' + [char]10)
+  if ($env:HOLD) {
+    # Shared for reading and writing, as SQLite and Go open files: the
+    # backup can read it, and the state root cannot be renamed.
+    $global:held = [IO.File]::Open((Join-Path $env:STATE 'marker'), 'Open', 'Read', 'ReadWrite')
+  }
+  if ($env:STATE_GONE) {
+    Stop-StandInServe
+    foreach ($k in 'backup', 'restored') {
+      if ($k -eq 'restored' -and $env:STATE_GONE -eq 'removed') { continue }
+      Copy-Item -Recurse -LiteralPath $env:STATE "$env:STATE.$k-20000101T000000Z" -Exclude aimem.sock
+    }
+    if ($env:STATE_GONE -ne 'there') { [IO.Directory]::Move($env:STATE, "$env:STATE.failed-20000101T000000Z") }
+  }
+  $parent = Split-Path -Parent $env:STATE
+  if ($env:PARENT -eq 'absent') {
+    Stop-StandInServe
+    [IO.Directory]::Move($parent, (Join-Path $env:SANDBOX 'gone'))
+  }
+  $me = '*' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  if ($env:PARENT -eq 'unlisted') { & icacls.exe $parent /deny "${me}:(RD)" | Out-Null }
   try { Invoke-Upgrade $Exe $env:NEW_BINARY } catch { Write-Host "THROWN: $($_.Exception.Message)" }
+  finally { if ($env:PARENT -eq 'unlisted') { & icacls.exe $parent /remove:d $me | Out-Null } }
+  if ($env:STATE_GONE -eq 'moved') {
+    # What the stop says to do, and the upgrade again.
+    Move-Item -LiteralPath "$env:STATE.restored-20000101T000000Z" (Join-Path $env:SANDBOX 'aside')
+    Write-Host 'AGAIN'
+    try { Invoke-Upgrade $Exe $env:NEW_BINARY } catch { Write-Host "THROWN AGAIN: $($_.Exception.Message)" }
+  }
 } finally {
+  if ($global:held) { $global:held.Dispose() }
   Stop-AimemService
   Stop-Stuck
 }
@@ -156,7 +231,11 @@ try {
 	if err := os.WriteFile(file, []byte(script), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file)
+	argv := []string{ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file}
+	if slices.Contains(extraEnv, "LIMITED=1") {
+		argv = append([]string{binary(t, "limited")}, argv...)
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
 	// The sandbox USERPROFILE has no local application data folder, so
 	// PowerShell would write its module analysis cache relative to the
 	// working directory, which is this package in the tree. Name the
@@ -320,7 +399,7 @@ func TestPowerShellRollbackEndsWhenTheServeStopFails(t *testing.T) {
 	}
 	s := newSandbox(t, binary(t, "v0.0.1"), false)
 	out := runPowerShellUpgradeWith(t, s, binary(t, "broken"), "15", 0, []string{"SERVE_FAILS=2"})
-	if !strings.Contains(out, "THROWN: a stand-in serve stop failure") {
+	if !strings.Contains(out, "THROWN: the rollback stopped before it put anything back: a stand-in serve stop failure") || !strings.Contains(out, " SYNC NOTICE") {
 		t.Errorf("want the serve stop's failure to end the rollback:\n%s", out)
 	}
 	if strings.Contains(out, "rolling back while") || strings.Contains(out, "ROLLED BACK") {

@@ -608,12 +608,23 @@ func (s *Store) AuthenticatePeerContext(ctx context.Context, secret string) (Pee
 	return s.lookupPeer(ctx, secret)
 }
 
+// PeerStillValid re-reads, outside the gate, that the credential a request
+// was authenticated with still holds for operation, with the gate's own
+// predicate keyed by the credential's id. A request that writes another
+// store calls it as its last read of this one: retirement deletes the
+// peer's credentials, and a replacement's credential has another id.
+func (s *Store) PeerStillValid(p PeerIdentity, operation string) error {
+	return peerStillValid(s.db, p, operation, s.now())
+}
+
 // peerStillValid re-checks, inside a write's transaction, that the
 // credential is still active and still lists the operation the write uses:
 // a list changed after authentication is seen here.
-func peerStillValid(tx *sql.Tx, p PeerIdentity, operation string, now time.Time) error {
+func peerStillValid(q interface {
+	QueryRow(string, ...any) *sql.Row
+}, p PeerIdentity, operation string, now time.Time) error {
 	var n int
-	err := tx.QueryRow(`SELECT count(*) FROM identity_peer_credentials c
+	err := q.QueryRow(`SELECT count(*) FROM identity_peer_credentials c
 JOIN identity_peer_credential_operations o ON o.credential_id=c.id AND o.operation=?
 JOIN identity_peers p ON p.service_id=c.service_id
 JOIN hub_identity h ON h.id=p.hub_id

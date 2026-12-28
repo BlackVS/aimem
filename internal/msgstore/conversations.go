@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -164,6 +165,7 @@ type SendRequest struct {
 	Text           string   `json:"text"`
 	ReplyTo        int64    `json:"reply_to,omitempty"`
 	Important      bool     `json:"important,omitempty"`
+	Critical       bool     `json:"critical,omitempty"`
 	ReplyRequired  bool     `json:"reply_required,omitempty"`
 	ReplyBy        string   `json:"reply_by,omitempty"`
 	Refs           []string `json:"refs,omitempty"`
@@ -190,6 +192,7 @@ type Message struct {
 	Text          string      `json:"text,omitempty"`
 	ReplyTo       int64       `json:"reply_to,omitempty"`
 	Important     bool        `json:"important,omitempty"`
+	Critical      bool        `json:"critical,omitempty"`
 	ReplyRequired bool        `json:"reply_required,omitempty"`
 	ReplyBy       string      `json:"reply_by,omitempty"`
 	Refs          []string    `json:"refs,omitempty"`
@@ -281,6 +284,9 @@ func (r *SendRequest) validate(reg Reg) error {
 			return refuse("invalid", "reply_by is a time such as 2026-12-31T18:00:00Z")
 		}
 	}
+	if err := r.validCritical(reg); err != nil {
+		return err
+	}
 	if len(r.Refs) > 10 {
 		return refuse("invalid", "a message carries at most 10 refs")
 	}
@@ -336,12 +342,15 @@ func (s *Store) actAs(tx *sql.Tx, name string, h holder) error {
 	if s.registry == RegistryHub {
 		return s.hubActAs(tx, name, h)
 	}
-	ok, reason, err := s.holds(tx, name, h.session)
+	ok, reason, other, err := s.holds(tx, name, h.session)
 	if err != nil {
 		return err
 	}
 	if !ok {
-		return refuse("not_holder", "this session does not act as %s: %s", s.reg.Name(name), reason)
+		if other != "" {
+			reason += ".\n" + ReconnectStep
+		}
+		return &Refusal{Kind: "not_holder", Reason: fmt.Sprintf("this session does not act as %s: %s", s.reg.Name(name), reason), Holder: other}
 	}
 	return nil
 }
@@ -464,8 +473,7 @@ func (s *Store) send(from string, h holder, req SendRequest) (Message, error) {
 	}
 	digest := req.digest()
 	var out Message
-	// A refusal at a bound, or by a hold, is returned after its record
-	// commits: the hold, its notice and the count of refused sends.
+	// A refusal at a bound is returned after its record commits.
 	var pending error
 	err := s.write(func(tx *sql.Tx) error {
 		if err := s.actAs(tx, from, h); err != nil {
@@ -505,17 +513,6 @@ func (s *Store) send(from string, h holder, req SendRequest) (Message, error) {
 				return err
 			}
 			conv = num
-			// The hold comes after the admission check, so a name that is
-			// not a participant learns nothing of it.
-			if id, bound, limit, err := openHold(tx, conv); err != nil {
-				return err
-			} else if id != 0 {
-				if err := s.countRefused(tx, id, from); err != nil {
-					return err
-				}
-				pending = refuse("on_hold", "%s", holdReason(s.reg, conv, bound, limit))
-				return nil
-			}
 			if current, err = participants(tx, conv); err != nil {
 				return err
 			}
@@ -642,10 +639,6 @@ func (s *Store) send(from string, h holder, req SendRequest) (Message, error) {
 		}
 
 		// The bounds, last: the pair counts need the names the message reaches.
-		depth, err := replyDepth(tx, conv, req.ReplyTo)
-		if err != nil {
-			return err
-		}
 		var reachedNames []string
 		for _, r := range rcpts {
 			if r.status != "undeliverable" {
@@ -653,16 +646,13 @@ func (s *Store) send(from string, h holder, req SendRequest) (Message, error) {
 			}
 		}
 		now := s.now()
-		if b, key, err := s.passed(tx, now, from, conv, depth, reachedNames); err != nil {
+		if o, err := s.passed(tx, now, from, conv, reachedNames, req.Critical); err != nil {
 			return err
-		} else if b.Name != "" {
-			if req.Conversation == "" {
-				return refuse("bound", "%s reached the bound %s (%d); nothing was stored, and the count frees as its window moves on", s.reg.Name(from), b.Name, b.Limit)
-			}
-			if err := s.hold(tx, now, conv, b, key, from); err != nil {
+		} else if o != nil {
+			if err := s.recordRefused(tx, now, from, conv, reachedNames, *o); err != nil {
 				return err
 			}
-			pending = refuse("on_hold", "%s", holdReason(s.reg, conv, b.Name, b.Limit))
+			pending = o.refusal(s.reg, from, conv, now)
 			return nil
 		}
 
@@ -684,8 +674,8 @@ func (s *Store) send(from string, h holder, req SendRequest) (Message, error) {
 			return err
 		}
 		refs, _ := json.Marshal(req.Refs)
-		if _, err := tx.Exec(`INSERT INTO messages(conv, seq, id, sender, to_all, subject, body, reply_to, important, reply_required, reply_by, refs, retry_key, content_digest, at, depth)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, conv, seq, uuidv7.New(), from, toAll, req.Subject, req.Text, req.ReplyTo, req.Important, req.ReplyRequired, req.ReplyBy, string(refs), req.IdempotencyKey, digest, now, depth); err != nil {
+		if _, err := tx.Exec(`INSERT INTO messages(conv, seq, id, sender, to_all, subject, body, reply_to, important, critical, reply_required, reply_by, refs, retry_key, content_digest, at)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, conv, seq, uuidv7.New(), from, toAll, req.Subject, req.Text, req.ReplyTo, req.Important || req.Critical, req.Critical, req.ReplyRequired, req.ReplyBy, string(refs), req.IdempotencyKey, digest, now); err != nil {
 			return err
 		}
 		if err := s.step("send"); err != nil {
@@ -725,8 +715,8 @@ func message(q interface {
 }, reg Reg, conv, seq int64, withText bool) (Message, error) {
 	m := Message{Conversation: reg.Conv(conv), Seq: seq, Address: reg.Msg(conv, seq)}
 	var refs, text string
-	err := q.QueryRow(`SELECT id, sender, to_all, subject, body, reply_to, important, reply_required, reply_by, refs, at FROM messages WHERE conv = ? AND seq = ?`, conv, seq).
-		Scan(&m.ID, &m.From, &m.ToAll, &m.Subject, &text, &m.ReplyTo, &m.Important, &m.ReplyRequired, &m.ReplyBy, &refs, &m.At)
+	err := q.QueryRow(`SELECT id, sender, to_all, subject, body, reply_to, important, critical, reply_required, reply_by, refs, at FROM messages WHERE conv = ? AND seq = ?`, conv, seq).
+		Scan(&m.ID, &m.From, &m.ToAll, &m.Subject, &text, &m.ReplyTo, &m.Important, &m.Critical, &m.ReplyRequired, &m.ReplyBy, &refs, &m.At)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Message{}, refuse("not_found", "no message %s", m.Address)
 	}
@@ -811,7 +801,7 @@ func (s *Store) find(name string, h holder, req FindRequest) (Thread, error) {
 		return Thread{}, refuse("invalid", "after is a position among a thread's replies: give it with thread")
 	}
 	var out Thread
-	err := s.write(func(tx *sql.Tx) error {
+	err := s.writeFor(h.gone(), func(tx *sql.Tx) error {
 		if err := s.actAs(tx, name, h); err != nil {
 			return err
 		}

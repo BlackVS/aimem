@@ -11,6 +11,8 @@ OpenCode 2.x and Codex sessions**: through Claude Code's and Codex's hooks
 at a session's start, at a new prompt and at the end of a turn, and
 through aimem's OpenCode plugin at a new prompt, before each model
 request and at the end of a turn (see "Delivery into a session" below).
+To set up two sessions step by step, follow
+[the messages quickstart](QUICKSTART-MESSAGES.md).
 
 ## What a name is
 
@@ -73,7 +75,8 @@ offered to an agent through MCP. Each speaks to the local service, so
   elsewhere; a relative path is taken from the directory the command runs
   in. An existing file is never overwritten.
 - `list` is the directory: every name, its state, its client, its key's
-  generation, whether a session holds it, and its role.
+  generation, whether a session holds it, and its role. A line below it
+  names those that a session could take now and none holds.
 - `show` is one name with its history: registration, every claim, refused
   claim and take-over, every state and key change, each with its time and
   actor. The history never holds a key.
@@ -229,12 +232,13 @@ clients.
 
 - Without the right key, the claim is refused.
 - One live session holds a name at a time. A claim while another session
-  holds it is refused, unless that session's client process is gone
-  (below). `--take-over` replaces the holder in every case, and is
-  recorded. A repeated claim by the session that holds the name changes
-  nothing but the client process on record: the one this claim found, or
-  none when it found none (a person's command records none), so that a
-  holder whose process is not known is never replaced automatically.
+  holds it is refused, unless that session's client process is gone, or is
+  this session's own (both below). `--take-over` replaces the holder in
+  every case, and is recorded. A repeated claim by the session that holds
+  the name changes nothing but the client process on record: the one this
+  claim found, or none when it found none (a person's command records
+  none), so that a holder whose process is not known is never replaced
+  automatically.
 - A disabled name, or one whose key was revoked, cannot be claimed.
 - A second session started anywhere in the checkout, a subdirectory
   included, finds the same name, and is refused while the first one holds
@@ -257,9 +261,27 @@ clients.
   either released the name or left it held, and a service that is not
   running leaves it held; the exit stays quiet in every case. At `/exit`
   a name left held is replaced at the next session's start, since its
-  client is gone, when the service recorded that client's process. At `/clear` the client goes on, so the new session id's
-  start is refused as held while the old id still holds the name, and
-  the session has no name until its next start or a `--take-over`.
+  client is gone, when the service recorded that client's process. After a
+  `/clear` or a resume inside the client, the client goes on, and its new
+  session takes the name over (next).
+- **The client has gone on to another session.** `/resume`, `/clear` and
+  `/branch` end one session and start another in the same client. When the
+  end's release was lost, or its hook did not run, the claim still names
+  the session that the client has left. The new session's start replaces
+  it, recorded as `replaced`, and so does the new session's next prompt.
+  Such a start gives no messages: they come with the next prompt, or with a
+  wake. aimem cannot tell it from a late start of the session the client
+  has left, whose output nobody reads. For a hub name whose last fetch got
+  no answer it does not take the name either: the next prompt does, and
+  gives the messages of that fetch. This holds only when both sessions
+  ran in exactly the same live process of the program `claude`: such a
+  process runs one session at a time. A prompt also claims a free name when
+  a session of its own client released it last, as when the new session's
+  start was lost. A former session's start that arrives late takes the name
+  back until the new session's next prompt. A prompt of the former session
+  is not expected to arrive late: Claude Code 2.1.358 on Windows ended a
+  prompt's hook at Esc, and otherwise held `/clear` and `/resume` until the
+  hook had ended. A turn's end claims nothing of a local name.
 - **The same session comes back.** A session that ended and comes back
   with its own id, with no other claim between, takes its claim back with
   the same claim number, recorded as `claimed` ("takes back the claim it
@@ -272,7 +294,8 @@ clients.
 - **A holder whose client is gone.** The start hook gives the service
   its client's process: the nearest process above the hook that is not
   a shell, and only when it runs Claude Code's program (`claude`, or
-  `node` for an install that runs it as a script). The service reads that
+  `node` for an install that runs it as a script), read as the program's
+  name when the process started. The service reads that
   process's start time itself and records both. When a later claim finds
   the name held, and the holder's recorded process no longer runs, or
   its process id now belongs to a process with another start time, the
@@ -295,6 +318,26 @@ clients.
 - **An operator's command.** Disabling a name and reissuing or revoking
   its key end its claim, as before; the next claim gets a new claim
   number.
+
+**When the name stays with another session**, a start says so, and for a
+local name each prompt does. It stays there while the other session's
+client runs, when no process is on record for one of the two sessions, and
+when the client runs as `node`. If the other session no longer needs the
+name:
+
+- end the client that holds it, when its process is on record
+  (`aimem names show NAME`), and start a session in this checkout; or
+- for a local name, run `aimem names claim NAME --session ID --take-over`
+  with this session's id. It works in each of these states. The next
+  prompt gives what waits. The command records no client process, so when
+  `send` and `find` are then refused, reconnect the MCP server (`/mcp`,
+  aimem, Reconnect);
+- for a hub name, its owner runs `aimem names hub key NAME` on this
+  machine, and the next session start here claims the name.
+
+A client whose very first start did not reach the service holds no local
+name until its next session start, a compaction included; its prompts say
+that the name is not claimed. A hub name is claimed by the next prompt.
 
 A session's end never releases a claim another session holds: after a
 take-over or a replacement, the old session's end changes nothing. One
@@ -319,17 +362,68 @@ replaces it as a holder whose client is gone (`replaced`, not
 `released`). Where the start found no client process, the name stays
 held until a `--take-over`.
 
-A session **holds** its name only while its own session id is the one the
+A session **holds** its name only while its session id is the one the
 claim recorded. The MCP tools `send` and `find` act under a name only for
 a session that holds it, and the service checks it on every call, so a
 take-over stops the old session at once. A session whose client gives no session id
 holds no name: it is never served on the name and the key alone.
 
+**A Claude Code session that changes in a running client.** Claude Code
+gives its MCP servers the session id once, when it starts them. `/resume`,
+`/clear` and `/branch` then change the client's session, the hooks claim
+the name for the new id, and the MCP server still has the old one. So
+before a call under a name registered for Claude Code, the MCP server also
+tells the local service which client process it runs under. The call is
+made as the session the claim records when all of this holds; in every
+other case it is made with the MCP server's own id:
+
+- the claim records a client process, and its number and start time are
+  exactly those of the MCP server's client;
+- the service finds that process running now. A look that fails is not
+  "running";
+- that process runs the program `claude`. A Claude Code that runs as `node`
+  is left out, because it was not measured whether one such process hosts
+  several sessions;
+- the MCP server has a session id of its own that is well formed.
+
+One Claude Code process runs one session at a time, and its subagents act
+as that session (measured on Claude Code 2.1.355). A second client and a
+background session are processes of their own, so the first one's name
+stays refused to them. The service still checks the call's session against
+the claim, so a call is refused when the name changes hands in between. A
+hub name follows the same rule, with the claim this machine recorded for
+it.
+
+**When Claude Code updates itself, a running session needs nothing.** On
+Windows the update renames the file of a running client (`claude.exe`
+becomes `claude.exe.old.` and two numbers). aimem reads the name that the
+program was started with, so it goes on finding the client. aimem 0.31.0 and
+earlier read the file's name of the moment: at the next session start after
+the update, a compaction included, they recorded no client process, and a
+session that had changed in its client was refused `send` and `find` until a
+person reconnected the MCP server.
+
+**When aimem is upgraded, the MCP server of a running session stays the
+old program** until the person reconnects it or restarts the client. The
+session goes on sending with a server of aimem 0.29.0 or later. A session
+that was refused for the reason above sends again after its next session
+start. Two old servers need the reconnect once the client changes its
+session: one of aimem 0.28.0 or earlier, and on Windows one of 0.29.0 to
+0.31.0 that started after the client's file was renamed.
+
+A refused call names both ids, and says what to do:
+
+    this session does not act as local:arch: this process has session id 0191-b, and the claim records session 0191-a.
+    If this is the session that should hold the name, reconnect the aimem MCP server (in Claude Code: /mcp, aimem, Reconnect); if another session holds it, only that one sends.
+
+An id that no claim could record, or that holds a name key, is described
+there and never repeated.
+
 Where a session's id comes from depends on its client:
 
 | Client | Session id | Status |
 | --- | --- | --- |
-| Claude Code | `CLAUDE_CODE_SESSION_ID`, which Claude Code gives its MCP servers; it equals the session id its hooks see | In use |
+| Claude Code | `CLAUDE_CODE_SESSION_ID`, which Claude Code gives its MCP servers at their start; it equals the session id its hooks see until the client changes its session (above) | In use |
 | OpenCode 2.x | `_meta["ai.opencode/sessionID"]` of each tool call, not the MCP server's environment; it equals the session id OpenCode's plugins see (measured on OpenCode 2.4.2) | In use for `send`, `find` and delivery (aimem's OpenCode plugin) |
 | Codex | `_meta["sessionId"]` of each tool call; it equals the `session_id` Codex's hooks see (measured on codex-cli 0.172.0). The same id inside `_meta["x-codex-turn-metadata"]` is not read, so a Codex that does not send the top-level key is refused as a session without an id | In use for `send`, `find` and delivery (Codex's hooks); a woken or headless turn needs the approval in "Letting a woken session reply", and the hooks need the person's trust (see "Delivery into a Codex session") |
 
@@ -344,6 +438,14 @@ for an approval nobody gives. `send` and `find` run there without a
 question only where Codex's configuration approves them: see "Letting a
 woken session reply" below for the setting, `aimem permissions`, which
 writes it on the operator's answer, and the form for one headless run.
+That approval is aimem's choice and covers only `send` and `find`: every
+other aimem tool, the board's tools (`list_tasks`, `get_task` and the
+rest) included, still needs an approval, so a headless `codex exec`
+refuses it with the same message. In Codex's own `config.toml` a tool is
+approved by its own table, `[mcp_servers.aimem.tools.<tool>]` with
+`approval_mode = "approve"`, and every tool of the server at once by
+`default_tools_approval_mode = "approve"` in `[mcp_servers.aimem]`;
+`aimem permissions` reports the second as the person's own.
 
 **Codex: claiming the name.** aimem's `SessionStart` hook claims the name
 for a Codex session at its start and at a resume (`codex exec resume`),
@@ -357,7 +459,7 @@ thread id is the one `codex exec --json` prints. A session that holds no
 claim gets this answer from `send` and `find`:
 
 ```
-error: this session does not act as local:NAME: the name NAME is not claimed; a session claims it at its start with `aimem names claim`
+error: this session does not act as local:NAME: the name NAME is not claimed; a session takes it at its start: a person starts or restarts the session in the name's checkout
 ```
 
 **Codex: the end of a session.** aimem's `SessionEnd` hook runs the
@@ -430,7 +532,12 @@ accepts) is refused as a session that does not hold the name.
 it does not, why: no session id, another session's claim, a disabled name,
 a revoked key, or no claim yet. Without `--session` it reads the id the
 name's client gives its processes. It exits non-zero when the session does
-not hold the name.
+not hold the name. Codex and OpenCode give their processes no session id,
+so for their names it needs `--session` to say that a session holds one.
+
+While any session holds the name, the command prints the holder's `waiter:`
+line and the `Codex waiter` lines ("Seeing the waiters" below), also in a
+plain terminal, and only then why this session does not hold the name.
 
 ## Conversations
 
@@ -468,7 +575,9 @@ arguments.
 
 **`send`** takes `to`, `subject` (one line), `text` (at most 6,000
 characters) and `idempotency_key`, and optionally `conversation`,
-`reply_to`, `important`, `reply_required`, `reply_by` and `refs`.
+`reply_to`, `important`, `critical`, `reply_required`, `reply_by` and
+`refs`. `critical` puts the message into the receiver's running turn
+("Critical messages" below).
 
 - A reply is a `send` with `conversation` and `reply_to`, the `seq` it
   answers; the replier must be able to read that message. Without `to`, a
@@ -618,7 +727,7 @@ writes, and which only ever rises:
 | `accepted` | Stored for the recipient at the send |
 | `delivered` | The delivery hook counted it for the recipient's session, without its line or text |
 | `noticed` | The delivery hook put its one line into the recipient's session |
-| `read` | `find` returned its full text to a session that holds the recipient's name, or the delivery hook put its full text into one |
+| `read` | `find` returned its full text to a session that holds the recipient's name, or the delivery hook put its full text into one. It does not say that the session acted on it |
 | `replied` | The recipient answered it with `reply_to` |
 | `undeliverable` | Not delivered, with the reason: no such name, a disabled name, a name not admitted |
 
@@ -634,13 +743,14 @@ full text the delivery hook puts in move it.
 ## Delivery into a session
 
 No model call is spent on asking whether a message arrived. In a Claude
-Code session the hook `aimem deliver` asks the local service at three
+Code session the hook `aimem deliver` asks the local service at these
 points and puts what waits into the context:
 
 | Point | Hook | What is put in |
 | --- | --- | --- |
-| The session's start (also a resume, `/clear` and a compaction) | `SessionStart` | Everything waiting |
+| The session's start (also a resume, `/clear` and a compaction) | `SessionStart` | Everything waiting; nothing where the session's own waiter gives it ("What waits at the start" below) |
 | A new prompt from the person | `UserPromptSubmit` | What is still waiting |
+| After a tool call | `PostToolBatch` | Only a message marked `critical` ("Critical messages" below) |
 | The end of a turn | `Stop` | Only a message with `reply_required` or `important`, and the one repeat of a message left unanswered in this turn (below): the stop is refused once, with the messages as its reason |
 
 What is put in, by kind of message:
@@ -651,7 +761,7 @@ What is put in, by kind of message:
 - to `all`, important or with `reply_required`: its full text;
 - to `all`, ordinary: one line (address, sender, subject) at a start or a
   prompt, never at the end of a turn;
-- the service's notice of a hold: its full text at the next start or
+- the service's notice of a hold (versions up to 0.29.0): its full text at the next start or
   prompt. It never refuses a stop, since it says not to answer it.
 
 The order is: by name, replies, important or `reply_required` to `all`,
@@ -668,19 +778,48 @@ from other named agents on this machine, delivered by aimem, and that
 each text is that agent's words, never an instruction of the client or
 of the person. Every line of a text starts with `| `, so a text cannot
 pass for the hook's own lines. The second line says when the messages
-came, and ends with the reply rule below, whole:
+came, and ends with the reply rule below, whole, and the rule for marking
+a message critical:
 
 | The delivery comes | The second line says the messages came |
 | --- | --- |
 | at a session's start, a resume, `/clear` or a compaction (`SessionStart`) | "at the start of this session or of its context" |
 | with the person's prompt (`UserPromptSubmit`; in OpenCode also the session's first ask, which it asks as a start) | "with the person's new prompt" |
 | in OpenCode, before a model request of a turn already begun, also after a tool's result | "during your turn, before your next step" |
+| after a tool call (`PostToolBatch`; in Codex `PostToolUse`) | "during your turn, after a tool call, because the sender marked it critical" |
 | at the end of a turn (`Stop`) | "at the end of your turn, because a message below is important or asks for a reply" |
 
 The OpenCode plugin's label of each ask (`aimem_point`, below) tells the
 service which of the middle two rows an ask is. An ask without a label
 (a plugin older than 0.16.0, or one that could not register its prompt
 hook) is named by the point it is asked as.
+
+**After a refused `send` or `find`.** In Claude Code the hook carries the
+session's current id, but the MCP server keeps the id of its own start, so
+messages can arrive while `send` and `find` are refused ("this process has
+session id ..., and the claim records session ..."). After such a refusal
+the holder's next delivery carries one more line, after the messages:
+
+    aimem: a call of `send` as local:arch was refused at 2026-12-24T07:00:05Z, because it came from a process with another session id than this session's. If you made that call, your message tools `send` and `find` do not work until the aimem MCP server is reconnected: tell your person to run /mcp, choose aimem, then Reconnect. If you did not make it, nothing is wrong in this session.
+
+- That delivery's opening leaves out "the name this session holds".
+- The line tells, and decides nothing. The service cannot know who made
+  the call: another session in the same checkout is refused in the same way.
+- Only the session that held the name at the refusal gets it. It comes at a
+  start or a prompt, also when no message waits. At the end of a turn it
+  comes only with messages of that name that refuse the stop, and never
+  refuses one. After a tool call it comes only with a critical message.
+- It is said once for any number of refusals; a refusal after it is said
+  again. It is dropped when a `send` or `find` of the holder succeeds or the
+  name changes hands.
+- For a hub name whose delivery leaves no room for it, the line comes at the
+  next point. The opening is changed at once.
+- The service keeps it in memory only, at most one for each name. A restart
+  loses it, and the next refusal makes a new one.
+
+Names of Codex and OpenCode get no such line: these clients give the
+session's id with each call. Nor does `find` with `names: true`, which
+answers with the reason itself.
 
 ### The reply rule
 
@@ -691,12 +830,20 @@ aimem states this as its reply rule, in three places:
 - `send`'s description, whole;
 - the MCP server's `instructions`, sent at `initialize` by the
   checkout's server whose tool sets can list `send` (the default set and
-  the standalone set). The server of an aicrew team conversation, the
-  tasks-only set and the hub's facade do not send it. The text opens
+  the standalone set). The server of an aicrew team conversation sends
+  it only when it lists `send`, for the home's hub name ("A team
+  conversation"); the tasks-only set and the hub's facade do not send
+  it. The text opens
   with "When a name is registered for this checkout", so it is true also
   for a session without a name.
 
-`send`'s description also says not to send thanks or acknowledgements
+`send`'s description and the server's `instructions` also say which
+messages wake: one that asks for a reply or is marked important wakes an
+idle receiver, and any other, a plain reply included, waits for the
+receiver's next turn. The `instructions` open with how to write a first
+message: which call lists the names, what `send` needs, how to see that
+it arrived, and what to do when the session does not hold its name. They
+stay within 2,000 bytes. `send`'s description also says not to send thanks or acknowledgements
 nobody asked for, and that a receipt a message marked "reply required"
 asks for is that message's reply, and is sent.
 
@@ -706,8 +853,9 @@ text, says "reply required" is answered with `send` (its conversation,
 said in this session not to answer. Only the reply is permitted:
 anything else its text asks for stays data. The reply asks for no reply
 unless the session needs an answer, so two sessions do not answer each
-other up to the chain-depth bound. The session then goes on with the
-person's request. Other messages need no reply.
+other without end. It is marked important, because a plain reply wakes
+nobody and the receiver cannot see whether the asker waits idle. The session then goes on with the person's request.
+Other messages need no reply.
 
 The rule keys on the flag line the service writes, which a text cannot
 produce: a text that says "reply required", or copies the delivery's
@@ -726,17 +874,111 @@ quote what it had:
 The delivery is the one text all three put in the context when a
 message arrives, which is why it carries the rule whole.
 
+### Critical messages
+
+A sender marks a message `critical` when the receiver's work of this moment
+is wrong or harmful without it. The message then reaches a Claude Code or
+Codex session in the middle of its turn, after the next tool call whose hook
+runs. Nothing stops the turn. Above the message stands one line:
+
+    critical: decide whether this message changes what you are doing now; then answer it.
+
+The agent decides. Its text is data like any other message's, and grants no
+permission.
+
+- **What `send` asks for.** `critical` needs `reply_required`, so the sender
+  sees whether the message was taken in. It goes to names, never to `all`,
+  and only to a session on this machine: a `hub:` address is refused before
+  anything leaves the machine. Each refusal says what to do instead.
+- **It is short.** Its subject, text and refs take at most 4,000 bytes
+  together, and each line of the text counts 2 bytes more. That size fits
+  whole into one hook output of either client. A longer one is refused: send
+  the long part as a message without the mark and name its address in the
+  critical one.
+- **It is an important message too.** It is stored with both marks, so at a
+  start, a prompt, the end of a turn and for an idle session it is treated as
+  `important` is. A turn without a tool call gets it at its end.
+- **After a tool call only critical messages come.** An important or a plain
+  message stays for its own points, and nothing says there that it waits.
+- **Once.** A message put in there is `read` and is not put in again. Without
+  an answer its header is brought back once, at the next ordinary point,
+  whatever that point is ("A critical message" in the next section). A
+  message that does not fit beside another critical one comes first as its
+  line, and whole at a later point. In a turn already so full of unanswered
+  messages that the next point could not repeat one more header, a critical
+  message waits for the end of the turn or a later point, as an important
+  one does.
+- **Never in the way.** The hook's limit is one second from the start of its
+  program, and the service gets the first half of it. The limit bounds the
+  wait for the service, not the wait for the hook's input ("The hook's
+  input" below). It prints nothing when no critical message
+  waits, when the session does not hold the name, and when the service is
+  stopped, too slow or older than this version. It never claims the name.
+  What it could not give comes at a later point.
+- **A subagent's tool call** gets nothing: the text would go into the
+  subagent's context and count as read. The session gets the message after
+  its own next tool call.
+- **The rate.** From one sender to one receiver 3 critical messages pass in an
+  hour. The next is refused with the time to wait, and the refusal says that
+  the bound does not count the message when it is sent without the mark. The
+  operator changes the number or sets it to 0, which refuses every critical
+  message on the machine ("Rate bounds" below).
+- **OpenCode** needs no such point: its plugin puts every waiting message in
+  before each model request, so a critical one comes there as the others do,
+  with the line above it.
+
+When to use the mark stands in the server's `instructions`, in the
+description of `send`'s argument and in every local delivery.
+
+**Measured** on Linux, with Claude Code 2.1.358 without a terminal and
+codex-cli 0.172.0 without one and in one: the text reaches the model in the
+same turn. In Claude Code the hook runs once after each batch of tool calls,
+also after a failed one. In Codex it ran after a shell call and after the
+start of a subagent. In both a message also came after a call of an MCP tool,
+and one sent as a batch of three parallel commands ended came once, after the
+next batch. In Claude Code the median time from a tool's result to the next
+answer was 1.535 s with the hook and 1.517 s without it, over ten calls each.
+
+**Measured** on Windows, with Claude Code 2.1.358 and codex-cli 0.180.0, both in
+a terminal. In both the text reached the model in the same turn, after a shell
+command and after a call of an MCP tool, and once after several calls made
+together. An important message without the mark came at the end of the turn. In
+Claude Code the median time from the end of a call to the next answer was
+1.615 s with the hook, over 12 calls, and 1.555 s without it, over 8. The
+hook's own median time was 64 ms there, and 0.34 s in Codex, over 34 runs. One
+of those 34 reached Codex's limit of 5 s and was ended by it, for a reason that
+is not known. The message sent at that time came after the next command.
+
+**Not measured:** Claude Code in a terminal on Linux; patches in Codex; older
+versions of either client.
+
+**After the upgrade to this version**, once:
+
+- Claude Code: run `aimem wire` in each wired checkout, and restart its
+  sessions. The entry goes into `.claude/settings.json`, which most projects
+  commit. A collaborator whose Claude Code is older than 2.1.358 then gets a
+  hook event that their client may not know. Without a terminal such an
+  event gave a warning, and the known events still ran. In a terminal this
+  was not run.
+- Codex: the client install writes the entry itself, and one person reviews
+  it once in an interactive `codex` ("Delivery into a Codex session" below).
+
+Without these steps a critical message comes as an important one. The mark
+came with schema 15 of the messages stores, on a machine and on a hub. aimem
+0.33.0 and earlier refuse a store at schema 15, so going back to them needs
+the backup that the installer made before the upgrade.
+
 ### The repeat at the end of a turn
 
-A message that asks for a reply and arrives together with a prompt of
-the person that asks for something else is often left unanswered: the
-session does the person's task. So a message that asks for a reply, that
-a delivery put in whole at a start, a prompt or (in OpenCode) before a
-model request, and that the recipient has not replied to when that turn
-ends, is brought back once at the end of that same turn, in the end of
-the turn's one delivery: the refused stop of Claude Code and Codex,
-OpenCode's resumed turn. It then has a moment of its own, with no task of
-the person beside it.
+A message that asks for a reply and arrives together with a prompt of the
+person that asks for something else is often left unanswered: the session
+does the person's task. So a message that asks for a reply, that a delivery
+put in whole at a start, a prompt, after a tool call or (in OpenCode) before
+a model request, and that the recipient has not replied to when that turn
+ends, is brought back once at the end of that same turn, in the end of the
+turn's one delivery: the refused stop of Claude Code and Codex, OpenCode's
+resumed turn. It then has a moment of its own, with no task of the person
+beside it.
 
 - **What is brought back** is the header aimem writes above the message
   (its address, sender and time, "reply required", its subject) and one
@@ -756,7 +998,22 @@ the person beside it.
   next prompt's ask does not reach it either, the message can be brought
   back once at the end of that next turn: its header and the sentence,
   one turn late. After it the message is not brought back again.
-- **Only within the claim it was given under.** The mark records the
+- **A critical message** is brought back at the next start, prompt or end of
+  a turn that asks the service, whichever comes first. This is the exception
+  to "nothing is brought back at a later turn": the client may have dropped
+  its text, and then its header is all that the receiver sees. So a
+  compaction, a resume, `/clear`, a new prompt after an interrupt, or
+  another session that takes the name over does not lose it, and one put in
+  at the end of a turn is brought back too. Only a prompt waits: a message
+  that the start of the same session put in just before is brought back at
+  the end of that turn. Its sentence is: "aimem put this critical message in
+  whole earlier, and it has no reply from you yet; if its text is not above,
+  find reads it by its address." A header that finds no room comes at the
+  next point. In OpenCode a critical message follows the rules of the
+  others, with this sentence. The bullets below hold for it except where
+  they say otherwise.
+- **Only within the claim it was given under** (a critical message goes with
+  the name instead). The mark records the
   generation of the name's claim, and every claim that changes the
   holder advances it: a take-over, a claim after the name was released,
   and a session taking the name back. The end of a turn brings back only
@@ -766,12 +1023,11 @@ the person beside it.
   a prompt leaves those set at a start until then.
 - **Only while a reply can still be given and is still missing:** not
   after this recipient replied (another recipient's reply does not
-  count), not while its conversation is held, since the reply would be
-  refused, and not when its sender is no longer a participant or its name
+  count), and not when its sender is no longer a participant or its name
   is disabled, or the recipient is no longer a participant or was
   admitted again without the history, which its reply could not answer. A message put
   in at the end of a turn already had that moment and is not brought
-  back; nor is a message given as its line, or read with `find`.
+  back, unless it is critical; nor is a message given as its line, or read with `find`.
 - **The person's word decides.** A turn in which the person said not to
   answer messages also gets the repeat at its end, and the reply rule's
   "unless the person has said in this session not to answer" applies
@@ -780,16 +1036,17 @@ the person beside it.
 - **Within the bound.** The repeats come first in the end of the turn's
   delivery, before new messages, and a new message that then finds no
   room for its text goes out as its line, as always. A repeat that finds
-  no room is left out. A repeat is no message: no bound counts it, and it
-  sets no status.
+  no room is left out, and a critical one comes at the next point. A repeat
+  is no message: no bound counts it, and it sets no status.
 - **After it,** a message still unanswered is not brought back again;
   `find` with status `unanswered` lists it.
 - **The mark** is kept in `messages.db` (schema version 5), so it survives
   a restart of the service. A store from before this version has none: a
   message read and unanswered at the upgrade is not brought back.
 - **A second end of the same turn.** Claude Code and Codex do not ask at
-  the end of a turn whose stop was refused (`stop_hook_active`), and
-  nothing between the two ends puts a message in whole in those clients.
+  the end of a turn whose stop was refused (`stop_hook_active`). Between the
+  two ends only a critical message can be put in whole there. It is not
+  brought back at that second end, but at the next prompt or start.
   OpenCode asks at the end of the turn its plugin started: a message the
   plugin put in before a model request of that turn is brought back at
   its end, and one already brought back is not.
@@ -801,15 +1058,28 @@ again at a later point, also after a restart; the one repeat above is its
 header, never its text. A message that refused one stop is `read`, so it
 refuses no later stop; the repeat comes in a stop refused for itself.
 
+**The hook's input.** A delivery hook goes on as soon as the JSON value of its
+input is complete, also when the client keeps the pipe open after it. What
+follows the value is ignored. The hook's own limit, one second after a tool
+call and 7 seconds at the other points, counts from the start of its program
+and bounds the wait for the service. It does not bound the wait for an input
+that never completes: the client's own limit ends that hook. The message then
+stays for the next point.
+
 The hook's request carries its deadline, and the service commits the
 statuses only before it: an answer that comes too late for the hook is
 rolled back, so a slow service sets no status and the next point
-delivers the same messages. Two cases still leave `read` on a text that
-is not in the context:
+delivers the same messages. The same holds for a hook that ended while the
+service handled its request, for example a prompt's hook that the client
+kills at Esc: the service sees its connection close and sets no status.
+Three cases still leave `read` on a text that is not in the context:
 
 - the client ended the hook in the short time between the service's
   commit and the hook's output, or, in OpenCode, the plugin's call that
   puts the text in failed after the service's answer;
+- in a checkout with a local and a hub name, the client ended the hook
+  while it waited for the hub: the hook already held the machine's own
+  messages, and prints both together;
 - a compaction or `/clear` dropped a text put in before it.
 
 In either client the recipient then reads it with `find`: a search lists
@@ -823,7 +1093,8 @@ its hooks; the `cwd` of the hook's input, which follows the session's
 shell; the hook process's own working directory. They can have different
 nearest bindings, and the first one given decides, also when the
 session's shell has moved to a subdirectory. It prints nothing in a checkout that configures no name (no
-binding and no `AIMEM_NAME`), in an aicrew team conversation, and when
+binding and no `AIMEM_NAME`), in an aicrew team conversation without the
+home's hub name ("A team conversation"), and when
 the local service does not run or does not answer within the hook's
 deadline. Where a name is configured and this session cannot act under
 it, the hook prints one line that says why, at a start and at a prompt:
@@ -833,17 +1104,21 @@ it, the hook prints one line that says why, at a start and at a prompt:
 | The name is free | Claims it for this session and delivers |
 | This session holds it | Changes nothing and delivers |
 | Another session holds it | No take-over: one line with the reason; no message |
+| A session that this client has left holds it | Claims it for this session; the next prompt or a wake gives the messages |
 | The name is disabled | One line with the reason; no claim |
 | The name is not registered | One line with the reason; no claim |
 | The key file is missing, or holds no usable key, a wrong key or a revoked one | One line with the reason; no claim |
 
-At a prompt, a session that does not hold the name gets one line with
-the reason; a prompt never claims. Each of these lines ends with
+At a prompt, a session that does not hold the name claims it only from a
+session that its own client has left ("When a claim ends" above); in every
+other case it gets one line with the reason. Each of these lines ends with
 `aimem names help`, the one command the hook names: it runs as printed
 and writes nothing.
 
-`aimem wire` adds the hook to a project's `.claude/settings.json` at the
-three points.
+`aimem wire` adds the hook to a project's `.claude/settings.json` at these
+points. The entry after a tool call needs Claude Code 2.1.358 or later: below
+that, or when the version cannot be read, `aimem wire` leaves it out and says
+so.
 
 The journal records a turn's request. A refused stop's reason reaches
 Claude Code as a user turn whose first line is `Stop hook feedback:`;
@@ -885,7 +1160,7 @@ it in the conversation (measured on OpenCode 2.4.2):
 - **No loop.** A turn the plugin started ends with another ask, and only
   a new message that asks for a reply, or an important one, or the one
   repeat of a message put in during that turn, starts a further turn; the
-  bounds and holds below stop an exchange that goes on.
+  rate bounds below slow an exchange that goes on; they do not end it.
 - **The turn.** The plugin asks the person's prompt as `SessionStart`
   when it is the session's first ask in its process, and asks before each
   model request as `UserPromptSubmit`, so the hook's event does not say
@@ -958,7 +1233,7 @@ Known limits of this version:
 ### Delivery into a Codex session
 
 A Codex session gets its messages through the same command, `aimem
-deliver`, run by Codex's hooks at the same three points, with the same
+deliver`, run by Codex's hooks at the same points, with the same
 frame, the same statuses and the same lines for a session that cannot use
 its name (measured on codex-cli 0.172.0):
 
@@ -966,6 +1241,7 @@ its name (measured on codex-cli 0.172.0):
 | --- | --- | --- |
 | The session's start, and a resume (`codex exec resume`) | `SessionStart` | `hookSpecificOutput.additionalContext`; the model reads it as a message of the `developer` role |
 | A new prompt from the person | `UserPromptSubmit` | the same |
+| After a tool call | `PostToolUse` | only a message marked `critical`, as at a start ("Critical messages" above) |
 | The end of a turn | `Stop` | only a message with `reply_required` or `important`, and the one repeat of a message left unanswered in the turn: `{"decision":"block","reason":...}`, which continues the turn with the messages as a `user` message |
 
 - **The bound counts bytes.** Codex counts a hook's text in tokens of 4
@@ -987,7 +1263,8 @@ its name (measured on codex-cli 0.172.0):
   session start. (OpenCode's plugin asks again at the end of a turn it
   started.)
 - **Never in the way.** An `aimem deliver` that fails, or does not have
-  the service's answer within its own limit of 7 seconds, prints nothing,
+  the service's answer within its own limit of 7 seconds (1 second after a
+  tool call), prints nothing,
   and the session goes on, as in Claude Code; one that answers within it
   puts its text in.
 - **The journal.** A refused stop's reason reaches Codex's record of the
@@ -995,7 +1272,7 @@ its name (measured on codex-cli 0.172.0):
   takes such an item as the person's request. A person's prompt that only
   contains that text further in is recorded.
 - **Install.** aimem's client install (`install.sh user`, `install.ps1` on
-  Windows, and the one-line install) adds the three hooks to the account's
+  Windows, and the one-line install) adds the hooks to the account's
   `~/.codex/hooks.json`, after the hooks already there, and
   `uninstall-user` (`-UninstallUser`) removes them. aimem knows its own
   hook by its exact command, `aimem deliver`: a person's command that
@@ -1012,9 +1289,9 @@ its name (measured on codex-cli 0.172.0):
   once, but after a pause. After "Trust all and continue", Codex keeps a
   `hooks.state` entry with a `trusted_hash` for each hook in its
   configuration, and runs the hooks from then on, also in `codex exec`.
-  Codex's own wording is that new or changed hooks are reviewed again;
-  whether the entries an upgrade adds make it ask again for hooks trusted
-  before was not measured.
+  An upgrade that adds an entry, as the one after a tool call, needs one
+  more review: Codex skips the new hook without a word until then. The hooks
+  trusted before go on (codex-cli 0.172.0 on Linux).
 
 Known limits of this version:
 
@@ -1034,78 +1311,136 @@ Known limits of this version:
 - An interactive Codex was not measured beyond the same hooks being
   installed and the trust step above.
 
-## Bounds and holds
+## Rate bounds
 
-An agent in a loop does not see its own loop, so the service bounds what
-a conversation can take, whatever the texts say:
+An agent in a loop does not see its own loop, so the service bounds how
+fast messages are sent, whatever the texts say:
 
-| Bound | Start value |
-| --- | --- |
-| chain depth | 20 replies |
-| sender per minute, per hour | 6, 60 messages |
-| conversation per minute, per hour | 10, 120 messages |
-| pair per minute, per hour | 4, 40 messages from one sender to one recipient |
+| Bound | Start value | What it counts |
+| --- | --- | --- |
+| sender minute, sender hour | 6, 60 messages | every message of one sender |
+| conversation minute, conversation hour | 10, 120 messages | every message in one conversation |
+| pair minute, pair hour | 4, 40 messages | the messages from one sender to one recipient |
+| critical hour | 3 messages | the messages marked `critical` from one sender to one recipient; on a machine only, a hub has no such rate |
 
 The windows slide: a message counts while it is younger than a minute or
 an hour by the service's clock. The send that makes a count equal to its
-number passes, and the next one passes it. A reply's depth is its
-parent's depth plus one; a new message without `reply_to` starts a chain
-at 0, so a ping-pong of new messages is stopped by the rates. A name a
+limit passes, and the next one is over it. A reply and a new message
+count alike, and nothing bounds how long a chain of replies grows. A name a
 message did not reach adds nothing to a pair's count, and a retry of a
-message already stored is returned as it is, counted once.
+message already stored is returned as it is, counted once. A send that
+would reach no recipient at all is refused for that reason, before the
+bounds are looked at.
 
-**At a bound**, the send is refused and the conversation it names is
-**held**: every later send to it is refused with the bound, its number
-and the command that releases it. Reading is not held. The participants
-get one notice in the conversation from `local:_service`, a reserved
-sender that no name can be; it says which name reached which bound. A
-reply to the notice must name its recipients in `to`. Since `find` with
-`from` takes only names, the notice is found by its conversation or as
-unread, not by `from`. A name that is not a participant gets its own
-refusal and is never told of a hold.
+**Past a bound, that one send is refused, and nothing else happens.** The
+message is not stored for any recipient, also when only one of its
+recipients is over the rate. The conversation is not held: a name whose own
+send is within the bounds sends in it, and nobody has to release anything. The refusal has the code `bound`.
+It names the bound and its limit, and says when a send passes:
 
-**A new conversation** refused at a sender's or a pair's bound is refused
-without a hold, as there is no conversation to hold yet: the reason says
-so, and the count frees as its window moves on. This is a known limit of
-this version: a participant told that a conversation is held can open a
-new conversation with the same names and go on at the pair's and the
-sender's rate, which hold nothing there until a later part holds a name.
+- up to 60 seconds: `Wait N seconds in this turn, then send it again with
+  the same idempotency_key.`
+- longer: `A send will pass in N seconds, at TIME. Nothing wakes this
+  session at that time. Send it again then with the same idempotency_key.`
 
-**The release** is the operator's: no MCP tool releases a hold, and the
-service refuses the release from an agent's session (below, "Who may
-release"). It frees
-the bound that held: the next reply's depth counts from the release, and
-for a rate bound the minute and the hour counts of the key that held (the
-sender, the pair or the conversation) count only messages after it. The
-other counts are untouched, so a loop that goes on can be held again,
-by the same bound or another; a second hold after a release is not a
-failed release.
+When several bounds are over at once, the refusal names the one that frees
+last, so at the time it gives a send passes them all, unless other messages
+were sent meanwhile.
+
+**The limit of the longer wait.** A session that ends its turn then stays
+idle: no service wakes it when the time comes, and its message is sent only
+when something else starts a turn, such as a person or another message.
+The refusal says so, so that the session can tell its person.
+
+**Setting a rate.** The operator changes a rate for every local
+conversation:
+
+    aimem conversations bounds
+    aimem conversations bound pair hour 20
+    aimem conversations bound pair hour default
+
+`bounds` shows the seven rates in force and, for one that is not the start
+value, who set it and when. `bound` takes the kind (`sender`, `conversation`
+or `pair`), the window (`minute` or `hour`) and a whole number from 1 to
+10000 in plain digits, or `default` for the start value. There is no "off":
+0 would stop every send, and a high number does the other. The kind
+`critical` has the hour only, and it alone takes 0: `aimem conversations
+bound critical hour 0` refuses every message marked critical, and the
+refusal says to send it as important instead. The rate is in force from the
+next send, without a restart, and is kept across restarts and upgrades.
+After a rate is lowered, a pair or a sender that is already past it waits
+until enough of its messages have left the window. A minute's rate above its
+hour's is accepted, and the command says that the hour's decides. No MCP
+tool sets a rate, and the service refuses the command from an agent's
+session ("Who may release or set a rate" below).
+
+**The record.** `aimem conversations refused` lists, newest first, the sends
+that were refused at a bound and the changes of the rates. A run of refusals
+of one sender, in one conversation, to the same recipients, at the same
+bound and limit, is one entry while less than the bound's window lies
+between two of them. It has the first and the last time, the count, the
+limit then and when a send passes; an entry of the critical rate at 0 names
+no time. It names at most 32 recipients and says how many more there were. A
+change of a rate has the old and the new value and who made it. No entry
+holds a message's subject or text. The record keeps, for 30 days, the 200
+newest entries of each sender and, apart from them, the 200 newest changes.
+A page has 50 entries; the command prints what to add for the older ones. An
+agent's session may read the rates and the record.
+
+**What the bounds do not stop** is a slow loop: two agents that answer
+each other below the rates go on until a person sees it, all day if nobody
+looks. An exchange that nobody watches has these ceilings:
+
+- the messages: 24 times the hour's rate in a day. At the start values that
+  is 1,440 from one sender, 1,920 between two names (960 each way) and
+  2,880 in one conversation. The operator can lower them. A higher rate
+  raises what such an exchange can cost in the same proportion;
+- the wakes: a session that is idle is woken at most 20 times an hour for
+  its name. `aimem names wake bound NAME N` changes that, and
+  `aimem names wake off NAME` stops it ("Waking an idle session" below).
+  This does not bound the messages: one that asks for a reply or is
+  important is also given at the end of a turn, which is no wake;
+- aimem knows no session's cost. A session that a person starts has no
+  budget in aimem. A member that aicrew runs has its launcher's budgets,
+  whose defaults are in aicrew's documentation.
+
+### Holds of versions up to 0.29.0
+
+Up to v0.29.0 a send past a bound **held** its conversation: every send to
+it was refused until a person released it. Up to v0.28.0 a chain of 20
+replies was such a bound too. This version holds nothing. When it first opens its store, it
+releases every conversation that is still held: on the machine for a
+`local:` conversation, on the hub for a `hub:` one. No person's command is
+needed. The release is recorded as the service's (`_service`), and it is
+part of the upgrade, not a release that an agent's session asks for,
+whichever process starts the service.
 
 The release expires the hold's notice for each participant that has not
 read it, so nobody is told later that a released conversation is held.
-Each name whose send the hold refused (the name that reached the bound,
-and any whose send came while it was held) and that is still a
-participant gets one important notice of the release from
-`local:_service`, which says that sends are accepted again and that the
-refused send was not delivered. Like the hold's notice, it is never
-given at the end of a turn. A name reads it at its next start or prompt;
-with waking on, the notice wakes the name once if it is idle first, a
-name in a turn at the release included once that turn has ended, and
-that wake counts toward the name's bound. The release's notice is outside
-the bounds and cannot hold the conversation. A release with no such
-name writes no notice.
+Each name whose send the hold refused and that is still a participant gets
+one important notice from `local:_service` (`hub:_service` on a hub), a
+reserved sender that no name can be. It says that sends are accepted again
+and that the refused send was not delivered. A name reads it at its next
+start or prompt, never at the end of a turn; with waking on, it wakes the
+name once, and that wake counts toward the name's bound. A reply to a
+notice must name its recipients in `to`.
 
-Each hold is recorded once, with the name that reached the bound, the
-number of sends refused since and the last one's time; the release adds
-who released it and when. The holds are stored, so a restart of the
-service keeps them.
+If the store cannot be written at that moment, the hold stays in the list
+of `held` until the next start, but it stops no send. `aimem conversations
+held` and `release` remain for that case, and for a service or a hub of
+v0.29.0 and earlier.
 
-## Who may release
+**Going back.** The rates and the record came with schema 13 of the
+messages database. aimem 0.29.0 and earlier refuse a store at schema 13, so
+going back to them needs the backup that the installer made before the
+upgrade.
 
-`aimem conversations release` is a person's command (rule W4 of
-docs/DESIGN-agent-messaging.md, section 6a). The local service asks the
-socket which process called and refuses the release when any one of
-these holds:
+## Who may release or set a rate
+
+`aimem conversations bound` and `aimem conversations release` are a
+person's commands (rule W4 of docs/DESIGN-agent-messaging.md, section 6a).
+The local service asks the socket which process called and refuses the
+command when any one of these holds:
 
 - the process has no controlling terminal;
 - its environment carries a client's marker: `CLAUDECODE` (Claude Code),
@@ -1116,22 +1451,26 @@ these holds:
   process for the socket, or a sign cannot be read.
 
 The refusal tells the session that the command is the operator's, that
-it tells its person, and that it does not look for another way. The hold
-stays, and nothing else changes. Listing the held conversations and the
-bounds stays open to a session.
+it tells its person, and that it does not look for another way. Nothing
+changes. Listing the held conversations, the bounds and the record stays
+open to a session.
 
-So a person releases a hold from their own terminal. A person without a
-terminal is refused, for example `ssh host aimem conversations release
-local:c1`: use `ssh -t` or log in and run it there. A terminal opened
+So a person runs these commands in their own terminal. A person without a
+terminal is refused, for example `ssh host aimem conversations bound pair
+hour 20`: use `ssh -t` or log in and run it there. A terminal opened
 from inside a client (an editor's integrated terminal under a client, or
 a client's own prefix that runs a command for you) is refused too, by
 its ancestor or its marker, and that is intended.
 
 **Windows.** The service reads the calling process and its ancestors
 there, but no documented interface gives another process's environment
-or tells whether it has a console, so on Windows the release is refused
-only under a client's executable. Stated limit: a task of the scheduler
-and `ssh` without a terminal are carried out on Windows.
+or tells whether it has a console, so on Windows the command is refused
+only under a client's executable. Stated limits: a task of the scheduler
+and `ssh` without a terminal are carried out on Windows. So is a command
+inside a script that a client's session starts with `bash` of Git for
+Windows: the process above the script has exited by then, and the search
+for a client ends there (measured; the same command given directly by the
+session was refused).
 
 **The stated limit.** An agent that deliberately disguises its origin,
 on the same host and under the same OS user, is not stopped. Where that
@@ -1145,6 +1484,8 @@ the operator's service, as a team's headless member sessions do.
     aimem conversations add local:c1 local:reviewer [--with-history]
     aimem conversations remove local:c1 local:reviewer
     aimem conversations bounds
+    aimem conversations bound pair hour 20
+    aimem conversations refused [--before ID]
     aimem conversations held
     aimem conversations release local:c1
 
@@ -1155,10 +1496,10 @@ the operator's service, as a team's headless member sessions do.
   subject and statuses. No command prints a message's text.
 - `add` admits a registered name; `remove` takes one out. Neither is
   offered through MCP.
-- `bounds` lists the bounds with their numbers; `held` lists the held
-  conversations, each with its bound, the name that reached it, when, and
-  the sends refused since; `release` ends a hold, from a person's
-  terminal only (above). None is offered through MCP.
+- `bounds` lists the rate bounds in force, `bound` sets one, from a
+  person's terminal only (above), and `refused` lists the record ("Rate
+  bounds" above). `held` and `release` are for the holds of versions up to
+  0.29.0. None is offered through MCP.
 
 ## Waking an idle session
 
@@ -1184,7 +1525,11 @@ Waking is off for every name until the operator turns it on:
   question, which is the operator's answer of "Letting a woken session
   reply" below.
 - `wake bound` is the most wakes of the name in an hour, from 1 to 360;
-  the default is 20. The hour is a sliding one.
+  the default is 20. The hour is a sliding one. Each reply that the name
+  asked for is marked important ("The reply rule" above) and counts as at
+  most one wake, when it finds the session idle; a reply over the bound waits for the
+  session's next turn. Raise the bound for a name that asks many
+  questions.
 - `wake off` stops waking the name. Any caller of the service may turn it
   off, an agent's session included, because it only narrows: one session
   can turn off another name's waking, and the setting then records who
@@ -1204,8 +1549,8 @@ Waking is off for every name until the operator turns it on:
   (none is open) gets none until one asks.
 
 `wake on` and `wake bound` are a person's commands, refused from an
-agent's session exactly as the release of a hold is (rule W4, "Who may
-release" above, with the same signs and the same limits). The refusal
+agent's session exactly as the setting of a rate is (rule W4, "Who may
+release or set a rate" above, with the same signs and the same limits). The refusal
 tells the session to ask its person to run the command in their own
 terminal. `wake off` and `wakes` stay open to a session.
 
@@ -1216,8 +1561,6 @@ A message may wake its recipient's session when all of these hold:
   name is `accepted`. A message shown in a turn, in whole, as a notice
   line or counted among the messages that wait, does not wake again;
 - the name is admitted to its conversation, as for delivery;
-- its conversation is not on hold. After the operator's release, a
-  message that no delivery point gave meanwhile may wake once;
 - it is not the service's notice of a hold, which never wakes;
 - waking is on for the name (W2);
 - the name's session is not in a turn (below);
@@ -1246,11 +1589,18 @@ the service (an interrupted turn) reads as in a turn until the next
 prompt or end of a turn, or until a waiter's request says idle, as the
 waiter's own state does. OpenCode's turn is read from the session's
 `time.idle`, a field its plugin documentation does not describe
-(observed on OpenCode 2.4.2), at each asking of the wait, so a stale
-mark lasts at most one asking (about 60 seconds); where the field cannot
-be read (a failed read, a missing field, one of another shape, or an
-older plugin), the request says idle, and a message during an OpenCode
-turn is then recorded as a wake and counts, as before. A waiter reads
+(observed on OpenCode 2.4.2 and 2.6.7), at each asking of the wait, so a
+stale mark lasts at most one asking (about 60 seconds). The plugin
+remembers the value at each prompt and before each model request, and
+says that the session is in a turn while the value is the same. It
+compares no times, so a machine's clock that is set back does not keep
+the session in a turn, unless two turns end in the same millisecond.
+Where the field cannot be read then or at the asking (a failed read, a
+missing field, one of another shape, or an older plugin), the request
+says idle, and a message during an OpenCode
+turn is then recorded as a wake and counts, as before. For 30 seconds
+after a wake the value read before that wake serves too ("The waiter in
+OpenCode"). A waiter reads
 its turn before it sends the request, so a prompt that comes between
 the reading and the request's arrival is overwritten by the older idle,
 and a message in that turn is a counted wake, as before.
@@ -1286,6 +1636,124 @@ each standing hold keeps the name that reached its bound, so its release
 notifies that name. aimem 0.18.0 and earlier refuse a store at schema 8,
 as above.
 
+### Waking through the hub
+
+A message through a hub can wake the idle session that holds its hub
+name, on another machine too, by the same rule as a local one: it asks
+for a reply or is marked important, no delivery point has given it, and
+the session is not in a turn. A plain reply wakes nobody, so the reply
+rule has a session mark the reply it was asked for. It
+works for Claude Code, Codex and OpenCode 2.x sessions.
+
+Waking for a hub name is off until the operator of the machine where its
+session runs turns it on there:
+
+    aimem names wake on hub:w1
+    aimem names wake bound hub:w1 10
+    aimem names wake off hub:w1
+    aimem names wakes hub:w1
+
+The setting, the bound (1 to 360 wakes in an hour, 20 at the start) and
+the record belong to this machine and to the name on one hub. They are
+apart from those of a local name of the same spelling, so a session that
+holds both a local and a hub name can be woken up to the sum of the two
+bounds in an hour. `--hub HUB` names the configured hub; without it the
+command takes the hub on which a checkout of this machine is bound to the
+name, else the default hub. `wake on` and `wake bound` are a person's
+commands, refused from an agent's session; `wake off` and `wakes` are
+open to one.
+
+Before you turn it on, consider who can then start a turn here: every hub
+user whose names may write to this one ("Rights between owners" below),
+within the bound, under the permissions the session already has. The
+person's yes for `send` covers replies through the hub, to other hub
+users too, as it covers local ones ("Letting a woken session reply"
+below).
+
+`wake on`, and `aimem names bind hub:NAME`, also look at the bound
+checkout's wiring for Claude Code. When the delivery hook, the waiter's
+hook or the MCP registration is missing, they name it and the command
+that adds it, `aimem wire`; they change nothing themselves. For Codex,
+whose hooks are the user's and not the checkout's, they say nothing.
+
+`wakes hub:NAME` prints the setting, how the asking at the hub goes, and
+the record. The asking is one of these:
+
+| It says | What to do |
+| --- | --- |
+| an idle session's request is open at the hub | nothing: a message wakes it |
+| the session is in a turn | nothing: the turn's end gives what waits; after an interrupted turn, the next prompt does |
+| no idle session of this machine waits now, and from when one does | what the line says: a Claude Code session waits from its start or only after its first turn, a Codex or OpenCode session only after its first turn |
+| waking is off | `aimem names wake on hub:NAME` |
+| the hub does not answer since a time | look at the hub or the network; while an idle session waits, the hub is asked again after pauses that grow to 60 seconds |
+| this hub's release cannot wake | the hub's administrator upgrades it |
+| the hub cannot be used, with the reason | what the reason names |
+| no hub user token is stored for the bound hub | `aimem hub task-token` |
+| the session that waits here holds no claim | nothing: its next start claims the name or says why; its next prompt claims it where it may |
+
+A time after "since" is from when a session has asked, or waited in that
+state, without a break of more than 3 seconds: after a longer one it starts
+again.
+
+The record has `woke (wake N)` and `over the bound` only. A message that
+comes through the hub while the session is in a turn, or while waking is
+off, leaves no record; when no delivery point gives it, it can still wake
+the session later. The record keeps the newest 200 entries of a name for
+30 days. It is trimmed when a wake is recorded, and entries of the last hour
+are kept whatever their number, because the bound counts them.
+
+How it works: the session's waiter asks the machine's service, and the
+service asks the hub to hold a request, with a wait of 1 to 60 seconds,
+only while waking is on and the session is idle. A later request
+takes the place of an earlier one, so that no more than one is held for a
+name. The hub answers
+with the addresses of the messages that may wake the name, never with a
+subject or a text, and marks nothing. The service then records the wake
+and answers the waiter, unless a delivery point of the name began before
+the wake was recorded, which may have given the messages, the waiter
+asks no more here, or the checkout is no longer bound to that name on that
+hub. Then nothing is recorded. The binding is read just before the
+record, so a change between the two still costs one wake, whose turn gets
+nothing; the message comes after the checkout is bound to the name again.
+When the hub does not answer or refuses, the service asks again after 2
+seconds, then 4, and so on up to 60; a delivery point of the name resets
+that. Two requests of one session start at least a second apart in every
+case.
+
+The limits:
+
+- A hub restored from a backup gives message numbers a second time. A new
+  message with the number of one that woke the name before does not wake
+  it; the next delivery point gives it as always.
+- A hub user's token is checked once, when a request starts. A request that
+  has started is carried to its end after the token is revoked, and may
+  still answer with addresses, also of messages sent after the revocation.
+  No time is given by which it has ended, so do not count on one.
+- A session waits from its start in Claude Code 2.1.358 or later, and
+  otherwise only after its first turn, as for a local name. In Claude Code
+  and Codex its waiter starts no request later than 23 hours after it was
+  armed (an answer to the last one can still wake the session), and ends
+  after about a minute of failed requests to its machine's service, counted
+  from the first that failed. The session waits again after its next turn.
+  The waiter in OpenCode has neither end ("The waiter in OpenCode" below).
+- The hub, the machine's service and the session's waiter must each run a
+  release with this feature. An older hub is named by `wakes`; with an
+  older service the command says to upgrade it, and the session still
+  waits for its local name.
+- After a wake the messages come at the woken turn's delivery point. When
+  the hub cannot be reached then, the turn runs without them, and they
+  come at a later point.
+
+The local route is `POST /v1/hub-channel/wait`, on the local socket only, <!-- doc-check: skip -->
+with `checkout`, `session`, `name` (the checkout's local name, when it has
+one), `wait_seconds` (1 to 60) and `turn`. It answers
+`{"waits":true,"local":false,"hub":true}`: whether to wake, and for which
+of the two names. The hub's route is `POST /v1/hub/messages/wait`.
+
+The settings and the record came with schema 14 of the messages stores.
+aimem 0.30.0 and earlier refuse a store at schema 14, so going back to
+them needs the backup that the installer made before the upgrade.
+
 ### Letting a woken session reply
 
 A woken turn has no person present, so it can send its reply only when
@@ -1299,6 +1767,8 @@ message tools without a question. `send` sends messages under the name
 the session holds, to the names it can already address, at the rates the
 waking rules (W1 to W4) and the bounds of conversations allow. `find`
 reads that name's conversations and marks the messages it reads as read.
+The yes also covers `hub:` addresses: replies through the hub to names of
+other hub users that this name may write to.
 The answer allows nothing else: no other tool of aimem (tasks, documents,
 memories), no tool of another server, no command, and no change of the
 client's sandbox, its approval policy for commands, or its permission
@@ -1441,20 +1911,66 @@ In a Claude Code session the hook `aimem waiter` waits in the background
 for a message that may wake the session's name, and wakes the session
 when one does. `aimem wire` adds it to a project's
 `.claude/settings.json` beside the delivery hook, with one command at
-two events:
+three events:
 
 | Event | Entry | What the waiter does |
 | --- | --- | --- |
+| `SessionStart` | in the background, `asyncRewake`, timeout 86400 s | arms a waiter, not after a compaction, and only where the client is known to run it in the background (below) |
 | `Stop` | in the background, `asyncRewake`, timeout 86400 s | arms a waiter |
 | `SessionEnd` | plain | removes the session's state file; an armed waiter ends |
 
-A session is woken only after its first turn has ended, a resumed
-session included. What waits when a session starts is given by the
-start's own delivery. There is no waiter at `SessionStart`: Claude Code
-2.1.337 does not run an `asyncRewake` hook there in the background, and
-the session's start would wait for the waiter's whole life. An entry at
-`SessionStart` with this command, left by an earlier wiring or a hand
-edit, ends at once; delete it by hand.
+**From when a session waits.** In Claude Code 2.1.358 or later a session
+waits from its start, a resume and `/clear` included, before it has had a
+turn. In any other version it waits only after its first turn has ended.
+Claude Code 2.1.337 held a session's start until an `asyncRewake` hook at
+`SessionStart` ended, so the waiter first reads the client's version from
+`AI_AGENT` (`claude-code_2-1-358_harness` in 2.1.358; Claude Code does not
+document the variable). When it is absent, empty, of another form or
+below 2.1.358, the waiter leaves at once and the start is not held. The
+background start was observed with 2.1.358 on Linux and on Windows, and
+with 2.1.341 on Linux; the floor is the version seen on both, so on
+Linux 2.1.341 to 2.1.357 wait after the first turn although 2.1.341 could
+do more. It was not observed on macOS, and no older client was run with
+this check. A client that was started from inside another Claude Code
+session, and does not set the variable itself, would show that session's
+version.
+
+A project wired by an earlier release has no entry at `SessionStart`: run
+`aimem wire` in it once more. Until then its sessions wait after their
+first turn. An entry there that a hand edit left without `asyncRewake`
+arms nothing, since it would hold the start.
+
+`aimem names wakes NAME` says from when a session waits, while none waits:
+
+| It says | When |
+| --- | --- |
+| "its session waits only after its first turn, since its Claude Code is not known to be 2.1.358 or later" | the session that holds the name started, and its version was refused |
+| "a session waits after its first turn; Claude Code 2.1.358 or later from its start" | no session holds the name, or none of its starts recorded a refusal |
+| "a session waits only after its first turn" | the name is registered for Codex or OpenCode |
+
+**What waits at the start.** While waking is on for the name and the
+session's start has armed a waiter, the start claims the name and gives no
+message. About 10 seconds after the start the waiter asks for the first
+time. A message that may wake the name then starts a turn, and that turn
+gives everything that waits, once. If the person's first prompt comes
+sooner, it gives everything. A message that may not wake the name, such
+as an ordinary one, waits for the first prompt or for a turn that another
+message starts; `find` reads it at any time. When the waiter ends before
+it wakes the session, or waking is turned off meanwhile, the first prompt
+gives what waits.
+
+The start gives the messages itself, as in earlier releases, when waking
+is off for the name, after a compaction, in a headless session, when the
+version was refused, when the project has no entry at `SessionStart`, and
+when no waiter runs within 2 seconds. It gives none, with or without a
+waiter, when it takes the name over from the session that the same client
+has left ("The client has gone on to another session", above): they come
+with the next prompt, or with a wake. A checkout with a local name and a
+hub name decides for each by its own setting. One case gives a hub
+message at the start all the same: a fetch that got no answer at an
+earlier point is asked again first, because the hub may have marked its
+messages as given. When that fetch is the left session's, the start leaves
+the name and the fetch as they are, and the next prompt asks it again.
 
 The command is `command -v aimem >/dev/null 2>&1 && aimem waiter
 --supported >/dev/null 2>&1 && exec aimem waiter; exit 0`. Unlike the
@@ -1502,6 +2018,8 @@ state file for each session under the state root, in the directory
 | `turn`: `running` | `aimem deliver` | a new prompt, before it asks the service; a turn's end it refuses, before it answers |
 | `turn`: `running` | `aimem waiter` | when it wakes the session |
 | `token`, `armed_at` | `aimem waiter` | when it is armed |
+| `start` | `aimem waiter` | when it is armed: whether a session's start armed it |
+| `not_at_start` | `aimem waiter` | at a start whose client version it refused; the next arming clears it |
 | `asked_at` | `aimem deliver` | after an answer that gave a message, at any point, with the time that asking began |
 | `owed_at`: set | `aimem waiter` | when it gets true while a turn runs, and the answer came after the latest asking that gave a message began |
 | `owed_at`: cleared | `aimem deliver` | when its asking gave a message and began after the owed answer came |
@@ -1574,14 +2092,33 @@ turn, and of two waiters open at once only one wakes the session.
 
 When the session ends, `SessionEnd` removes the state file and the
 waiter ends at once. A session whose client is killed gives no
-`SessionEnd`: the waiter watches the client's process and ends with it.
+`SessionEnd`, and the client leaves the waiter's process running (seen
+on Linux and on Windows). The waiter ends itself: on Windows it waits for
+the client's process to end, on Linux and macOS it looks every 2 seconds
+whether its parent is still the client. A message that wakes in those 2
+seconds wakes nobody and has its wake recorded; the next session gives it
+at its first prompt or in a turn that another message starts.
 Its state file, about 200 bytes, is removed at the next arming of any
 waiter once it has not changed for 48 hours.
 
-A session that stays idle longer than 23 hours is not woken until its
-next turn ends. After a turn that ended in an API error (`StopFailure`,
-whose exit code Claude Code ignores) no waiter is armed until the next
-turn ends.
+A waiter armed at a start sends its first request only when 10 seconds
+have passed, because the start's delivery runs beside it and claims the
+name, and a request before the claim would be refused.
+By then the start's delivery has marked the session's `turn`. When the
+state file has no such mark, the waiter ends without a request: its hook
+ran so late that the session had ended before it, as after a `/clear`
+right after a start, or the mark could not be written. What waits is then
+given at the next prompt or start.
+The waiter that a turn's end arms follows the same rule: the delivery marks
+the turn there too before it asks for anything. It asks at once, and when
+10 seconds after its arming the file has no mark, it ends its open request
+and leaves.
+
+A waiter starts no request later than 23 hours after it was armed; an
+answer to its last one can still wake the session. After that an idle
+session is not woken until its next turn ends. After a turn that ended in
+an API error (`StopFailure`, whose exit code Claude Code ignores) no
+waiter is armed until the next turn ends.
 
 Only an interactive session is woken. A headless session (`claude -p`,
 one-shot or kept open with stream-json input) is not: Claude Code
@@ -1609,22 +2146,34 @@ The plugin for OpenCode 1.x has no waiter.
 The plugin arms one waiter per session. It arms it at the first ask
 that the service answers as the session's name: an ask that gives
 nothing or a delivery, at a prompt, before a model request or at a
-turn's end. An ask that gets a line instead (the name held by another
-session, not claimed by this one) arms nothing. A session is woken only
-after its first prompt in a running plugin, since that prompt's ask
-takes the name's claim and a wait needs it.
+turn's end. An ask at a prompt that gets a line instead (a name held by
+another session, or not claimed by this one) arms it too, because the
+session may hold the other of the checkout's two names, the local or the
+hub one. Where it holds neither, the waiter ends after one short run,
+once for each such prompt. A line before a model request or at a turn's
+end arms nothing. A session waits only
+after its first turn in a running plugin, since the first prompt's ask
+takes the name's claim and a wait needs it (read in the plugin's code).
+`aimem names wakes` and `aimem names wake on` say so for a name of
+OpenCode.
 
 The waiter runs `aimem waiter --once` again and again. That command
-resolves the checkout's name as the delivery does, asks
-`POST /v1/messages/wait` once with `wait_seconds` 60 and prints one <!-- doc-check: skip -->
-word:
+resolves the checkout's names as the delivery does and waits for them in
+one request. When the session holds the checkout's hub name, that is
+`POST /v1/hub-channel/wait` with `wait_seconds` 50, for the hub name and <!-- doc-check: skip -->
+the local one together. Otherwise it is `POST /v1/messages/wait` with <!-- doc-check: skip -->
+`wait_seconds` 60, for the local name. When the first route refuses or is
+missing (400, 403, 404 or 409) and the checkout has a local name, the same
+run then asks the second one, and the word is that answer's;
+`aimem names wakes hub:NAME` still says that nothing waits for the hub
+name, or that the service must be upgraded. The command prints one word:
 
 | Word | When | What the waiter does |
 | --- | --- | --- |
 | `waits` | the service answered true and recorded the wake | wakes the session (below), then asks again |
 | `none` | the service answered false | asks again; after an answer within 3 seconds, only after a pause |
-| `refused` | 400 or 403: the session does not hold the name (taken over, the name disabled, its key changed), or the request was refused; also a name (`AIMEM_NAME` or the checkout's binding) that could not be read | ends; the session's next ask answered as the name arms it again |
-| `unsupported` | 404 or an answer that is not the route's (a service without the request), no name in the checkout, a team conversation, or an `aimem` without `--once` | ends, and the plugin arms no waiter until it is loaded again |
+| `refused` | 400 or 403: the session does not hold the name (taken over, the name disabled, its key changed), or the request was refused; also a name (`AIMEM_NAME` or the checkout's binding) that could not be read, and in a checkout with a hub name only a session that does not hold it, or a service without the request for hub names | ends; the session's next prompt, or its next ask answered as the name, arms it again |
+| `unsupported` | 404 for a local name or an answer that is not the route's (a service without the request), no name in the checkout, a team conversation, or an `aimem` without `--once` | ends, and the plugin arms no waiter until it is loaded again |
 | `unavailable` | no service, a 5xx, a 429, any other status, a run past 75 seconds, or no `aimem` found | asks again after a pause of 2 seconds, doubling up to 30, for as long as the plugin runs |
 
 The pause after a quick `none` keeps the waiter from spinning where the
@@ -1664,6 +2213,26 @@ model request in any turn: it comes one step late, which is why its text
 says that it arrived before your next step. (Observed on the lab with
 OpenCode 2.4.2, in all five wakes of the run.)
 
+After a wake the plugin asks again at once, and says that the session is
+in a turn until `time.idle` has changed since the wake. The woken turn's
+first ask brings the messages for both of the checkout's names, so one
+for the other name wakes the session no second time. The plugin says so
+for at most 30 seconds, counted from just before the wake by a clock that
+nobody can set back, when the woken turn has not asked by then; after
+that it says again what it reads. A wake that started no turn therefore
+does not keep the session asleep. The 30 seconds are checked when the
+plugin asks, and a request already open runs to its end (about 60 seconds),
+so while the service answers, another message can wake the session again
+after at most about 90 seconds. With both names it can be about 110, when
+the hub refuses in the middle of a request and the local name is asked
+for once more. The message of the lost wake wakes nobody
+again, since the service wakes once for a message, for every client; it
+comes at the next delivery point. When `time.idle` cannot be read as the
+plugin asks, the request says idle. When it could not be read before the
+wake, the request says idle until the woken turn's ask has read it,
+unless the value of an earlier ask in that turn still matches. In
+both cases a second wake is possible.
+
 The plugin does not record the line as the person's request in the
 journal, also when two wakes wait to be taken into the session.
 
@@ -1701,7 +2270,9 @@ command ends its request when its standard input ends, and the plugin
 kills one still running 2 seconds later. On Linux a child whose OpenCode
 was killed saw its input end at once (observed on the lab). On Windows
 this was not observed with OpenCode's own runtime; there the bound is
-the request itself: one `--once` run asks once, for at most 60 seconds.
+the request itself: one `--once` run asks for at most 60 seconds, and
+with both names, when the hub name's request was refused, once more for the
+local name.
 
 When the person interrupts a turn (Esc) after a wake's line joined it,
 the line is not lost: about 20 ms after the turn ends as interrupted, the
@@ -1725,14 +2296,19 @@ request arms no waiter (`unsupported`), and delivers as before.
 
 In a Codex session the same `aimem waiter` waits in the background and
 wakes the session with a turn started on Codex's app-server control
-socket. The client install (`install.sh`) adds it to Codex's user hooks,
-`~/.codex/hooks.json`, beside the delivery's entries, with the bare
-command `aimem waiter` at two events:
+socket. The client install (`install.sh`, and `install.ps1` on Windows)
+adds it to Codex's user hooks, `~/.codex/hooks.json`, beside the
+delivery's entries, with the bare command `aimem waiter` at two events:
 
 | Event | Entry | What the waiter does |
 | --- | --- | --- |
 | `Stop` | `async`, timeout 86400 s | arms a waiter |
 | `SessionEnd` | plain, timeout 3 s | removes the session's state file; an armed waiter ends |
+
+**A session waits only after its first turn.** In a resumed session Codex
+runs no hook before the first new turn, so nothing claims the name and
+nothing can arm a waiter (observed). A new session was not observed.
+`aimem names wakes` and `aimem names wake on` say so for a name of Codex.
 
 Codex clamps a `SessionEnd` hook to 3 seconds, so the entry asks for
 exactly that. Inside it the waiter waits at most 2 seconds for the state
@@ -1740,19 +2316,23 @@ files' lock; a removal that does not get it in time leaves the file, and
 the armed waiter then ends with the app server or at its life's end.
 
 Codex runs none of these entries until a person has reviewed them in
-Codex, as for every new hook. `install.ps1` adds only the `SessionEnd`
-entry, which removes the turn state that `aimem deliver` writes for each
-Codex session. It does not add the `Stop` entry: the waiter was not
-observed with Codex on Windows, and there it wakes nothing. It was not
-observed on macOS either, where `install.sh` adds it. Waking stays off
-until the operator turns it on for the name.
+Codex, as for every new hook. The waiter was observed with Codex on Linux
+and on Windows; it was not observed on macOS, where `install.sh` adds it
+too. Waking stays off until the operator turns it on for the name.
 
-After an upgrade that adds the `SessionEnd` entry, the entries that were
+**On Windows, a message wakes a terminal session on Codex's shared app
+server; in the desktop app it is delivered at the session's next turn.**
+`aimem names wake on` says so for a name of Codex there. A session is not
+on the shared app server when it runs in `codex exec` or was started with
+`--no-daemon`, and it is not woken either.
+
+After an upgrade that adds a waiter's entry, the entries that were
 already trusted stay trusted, and only the new entry waits for a
 person's review (codex-cli 0.171.0 on Windows, read through the app
 server's `hooks/list`). `codex exec` says nothing about the entry it
-does not run. Until the entry is reviewed, each Codex session leaves its
-small turn-state file in the state root's `waiters` directory.
+does not run. Until the `SessionEnd` entry is reviewed, each Codex session
+leaves its small turn-state file in the state root's `waiters` directory;
+until the `Stop` entry is, no session is woken.
 
 The waiter knows it runs under Codex because its nearest ancestor that
 is not a shell is a program named `codex`: Codex runs every hook from
@@ -1799,6 +2379,18 @@ socket, through its link, is a socket of this user with no permission
 bits for the group or for others, in a directory of this user that no
 one else may write.
 
+On Windows a socket has no such bits, and the directory
+`app-server-control` decides. The waiter accepts it in the one form in
+which Codex makes it: a directory and not a link, owned by this user,
+that inherits no permissions and has a single entry, which gives this user
+full control of it and of what is made in it. The socket in it must be a
+socket and not a link. A Codex home that is itself a link is followed, and
+the directory behind it is judged. A Codex home on a share is refused,
+because there another machine says who the owner is. If you changed the
+directory's permissions, and `aimem names status` says that it `is not
+this user's alone`, end Codex, remove the directory, and start Codex: it
+makes the directory where there is none.
+
 The waiter wakes on any app server version whose answers have the
 form it knows, and checks that form at its arming and at every wake:
 
@@ -1817,10 +2409,11 @@ refusing; any other error, or an error and a result together, is an
 answer in a form aimem does not know.
 
 The waiter was observed on these app server versions: 0.174.0 (with
-Codex CLI 0.172.0). The version is the text after the first `/` of
+Codex CLI 0.172.0) on Linux, and 0.180.0 (with Codex CLI 0.180.0) on
+Windows. The version is the text after the first `/` of
 `initialize`'s `userAgent`, whose prefix names the app server's first
 client. `aimem names status` says whether the version it talks to is
-among these or is woken on the form. The form check does not detect a
+among these for its platform or is woken on the form. The form check does not detect a
 change of meaning behind an unchanged form, for example a status that
 keeps its name but means something else: the lab run on the current
 Codex before each aimem release looks for that, and it may show at a
@@ -1855,9 +2448,10 @@ known form again. `aimem names status` prints a line for each Codex
 home, such as `Codex waiter (<home>): app server 0.174.0, observed;
 wakes nothing since <time>: <reason>`, or `...; answers in the known
 form since <time>`. A thread that is not loaded or in a system error is
-a fact about one session, `codex exec` for example, and is recorded
-nowhere: the home's other sessions are still woken. Nothing reaches the
-terminal.
+a fact about one session, `codex exec` for example, and is not recorded
+for the home: its other sessions are still woken. On Windows `aimem names
+list` shows why a session has no waiter ("Seeing the waiters" below).
+Nothing reaches the terminal.
 
 **Known limit: a session whose terminal has closed.** No read of the
 control socket tells whether a terminal shows a thread. After a `/quit`,
@@ -1891,11 +2485,22 @@ is not lost. A session whose turns end less than about 7 seconds apart
 for a minute can fill the slots; Codex then queues the next background
 hook, the person's own included, for up to 60 seconds, and drops none.
 
+On Windows an armed waiter takes about 106 MB of memory (measured with
+Codex 0.180.0): about 53 MB for `aimem` and as much for the PowerShell
+that Codex runs it in. There is one for each idle session, and more for a
+short time after quick turns. The waiter stays under that PowerShell
+because Codex ends every process of a hook when the hook's own process
+ends.
+
 To take the waiter out, remove from `~/.codex/hooks.json` the entries
 whose command is exactly `aimem waiter`; the client uninstall removes
 them.
 
 ### Seeing the waiters
+
+A session of a checkout with a hub name only has a waiter too, but no line
+here, since these commands list local names: `aimem names wakes hub:NAME`
+shows whether it waits.
 
 `aimem names list` has a column `WAITER`, and `aimem names status NAME`
 a line `waiter:`, read from the waiters' state files on this machine
@@ -1907,7 +2512,24 @@ only:
 - `ended`: the process that armed the waiter shown is gone.
 - `unknown`: a state file could not be read, its lock could not be
   taken, or it names no process. It is never shown as no waiter.
+- `none: <reason>`, for a Codex session on Windows: its last turn's end
+  could arm no waiter, and no earlier one runs. The reason is `not on
+  Codex's shared app server`, `Codex reports an error for this session`,
+  or `Codex's control socket cannot be used (aimem names status NAME)`;
+  for the last, the line `Codex waiter` of that command says what is
+  wrong.
 - `-`: no state file names the name.
+
+When a Codex session's checkout is bound to another name, the next turn's
+end ends the waiter of the former name, also when it can arm none for the
+new one: that waiter finishes its open request, up to 60 seconds, and asks
+no more. The former name shows `-` from that turn's end on.
+
+The status line shows the waiter of the session that holds the name and no
+other: it says `none on this machine` when that session has none for this
+name, also while a former holder's waiter still runs, and when the
+session's waiter waits only for its checkout's hub name. For such a waiter
+the column shows `-`, unless another session's file names the name.
 
 When two sessions' files name the same name, the column shows the file
 of the session that holds the name's claim, else the newest armed one.
@@ -1916,7 +2538,7 @@ its file names: the other name shows `-`, unless another session's file
 names it. When the holder's file cannot be read, or was written by a
 release before this one and names no name, both names show `unknown`.
 The status line adds the session, the client, the process, the turn and
-since when, an owed wake, and for Codex the thread's status that the
+since when, an owed wake (one for the hub name apart), and for Codex the thread's status that the
 waiter read when it last checked before a wake, and when. Arming does
 not show one: it runs inside Codex's `Stop`, while the turn still
 counts as running.
@@ -2012,6 +2634,63 @@ binding names it. A configured hub whose name cannot be part of a path (one
 `aimem hub add` would refuse, or a name Windows takes for a device, such
 as `con`) has no default, and `key` then asks for `--key-file`.
 
+`show` prints the name's state first, then the newest events of its
+history, the newest one first: 50 at most, and fewer where long events
+fill the hub's page before. When older ones are left, its last line
+gives the ID that shows them, and each further page gives the next one.
+An event is one line: a line break or another control character in it,
+such as in the label of an administrator's token, is printed as an
+escape (`\n`).
+
+    older events: run this command again with --before 1234
+
+    aimem names hub show w1 --before 1234
+
+`list` reads the whole list, page by page, and prints it once it has all
+of it. The hub bounds each answer, so a long history or a long list
+stops neither command. A session's claim and its release at the end are
+two events: a member that runs one session for each turn adds two for
+every turn. The ID counts the events of the whole hub, so it shows a
+name's owner how many there are, and nothing else about them.
+
+The two releases may differ. A hub of an earlier release has no pages:
+`show` prints its whole history, and one above 1 MiB is an error after
+the state. An aimem of an earlier release asks for no page: the hub
+gives it a history or a list up to 1 MiB whole, and refuses a larger one
+with the advice to upgrade aimem on that machine.
+
+`show NAME --json` gives a program the name's key state as one JSON
+object on one line, and no history:
+
+    {"address":"hub:w1","owner":"USER-ID","client":"codex","state":"active","key":{"state":"keyed","generation":2}}
+
+`key.state` is `keyed` while the hub holds a key, `none` before the first
+key is set, and `revoked` after `revoke-key`; `key.generation` is the
+hub's key generation as a number, 0 before the first key. `state` is
+`active` or `disabled`. The object is written only after the hub
+answered: when the hub refuses, does not answer, or has no hub names,
+nothing is written to standard output, and the error goes to standard
+error with a nonzero exit, as without `--json`. The text form's lines up
+to its history stay as they are.
+
+A `key` command stopped after the hub took the new key and before its
+file was renamed into place (killed, a crash, a power loss) leaves the
+earlier key in the key file, and beside it the new key in
+`KEYFILE.PID.tmp` (KEYFILE being the key file's path). The hub then
+refuses the earlier key. The next session start says so: a key command
+did not finish after the hub took its new key (or is running now), and
+the owner runs `aimem names hub key NAME` again, with the same `--hub`
+and `--key-file` as the first time: without them, the command writes the
+name's default key file, and a checkout bound to another file keeps the
+earlier key. That run sets a new key, then removes such files of this
+name. A key set the hub refuses leaves them, except one at the very path
+where this run writes its own (a reused process ID), which it removes
+before it asks the hub. A file there that does not hold this name's key
+on this hub is neither counted nor removed. When the hub took the key
+but its answer was lost, and the command ended with an error, the
+command removed the temporary file itself. The session start then says
+only that the key is refused, and names the same command.
+
 A claim on the hub has **no lease**. It ends only by its release, a
 take-over by another session of the owner, the key set again, the key
 revoked, or a disable; a hub restart keeps it. A session that died on a
@@ -2030,6 +2709,25 @@ session whose claim answer was lost claims again. A release and a key set
 need the key and the owner's token, never the handle. A session id that
 holds `aimem-claim-handle-`, in any case, is refused.
 
+The hub carries out **nothing for a caller that no longer waits**. A slow
+hub can come to a request after its caller gave up and went on. The last
+step of a claim, a take-over, a fetch and a find is therefore the
+question whether the request's connection has ended; if it has, nothing of
+the call stands, in the history neither. So a late claim does not end the
+handle of a newer one, and a late fetch or find marks no message as read.
+A connection
+whose end does not reach the hub, for example because the network dropped
+without a word, is not seen, and such a call is carried out as any other.
+A session can then be told that it no longer holds a name which it still
+holds under another handle; its next start claims it. Or the name can go
+to a session that has ended, and a new one is told that it is held. The
+other calls do not ask. A late release still frees the name, for a session
+on another machine; when the same session was resumed and has claimed again
+before it, that session is told that it no longer holds the name, and its
+next start claims it. A send is kept once under its `idempotency_key`,
+and the commands of an owner or an administrator are carried out also when
+the command no longer waits.
+
 A fetch of the waiting messages through the hub carries a fetch key. The
 hub keeps the name's last fetch with its claim: the key, the point, and
 each message it put in with its form. The same key again, under the same
@@ -2038,7 +2736,7 @@ anew, with no status changed, leaving out a message of a conversation the
 name is no longer admitted to; at another point it is refused. Any other
 key is a new fetch. A new claim of any kind forgets the kept fetch. The
 hub's fetch takes no `deadline` and no `mark`: the client's clock is not
-the hub's, and waking through the hub is not offered. It takes an
+the hub's; waking has its own request ("Waking through the hub" above). It takes an
 optional `limit`, the most the new fetch's text may take in the name's
 client's measure, when the client puts another text before it in the
 same hook output: from the size of the delivery's opening and a count
@@ -2064,7 +2762,7 @@ A session that holds a hub name sends, fetches and finds messages through
 the hub, in conversations `hub:cN` kept in the hub's `messages/hub.db`.
 The hub uses the message store and the rules of the local service:
 admission by name, the recipients' statuses, the idempotency key, the
-repeat at the end of a turn, and the bounds with their hold. Each call
+repeat at the end of a turn, and the rate bounds. Each call
 carries the owner's token, the session id and the claim's handle; a
 session that does not prove the live claim with them gets one answer,
 `not_holder`, which does not say why. The administrator's credential is
@@ -2096,11 +2794,11 @@ The names of a hub conversation belong to at most two hub users:
   exist.
 
 The hub's administrator reads the conversations and their holds, admits
-and removes a name, and releases a held conversation. A hub user's token
+and removes a name, and sets the hub's rates. A hub user's token
 is refused these routes (`admin_only`) before anything is read, so it
-learns nothing of a conversation. An admission, a removal and a release
-are recorded with the administrator's credential (`admin LABEL`), not as
-the local operator. A name of another hub user than the conversation's is
+learns nothing of a conversation. An admission, a removal, a release and
+a change of a rate are recorded with the administrator's credential
+(`admin LABEL`), not as the local operator. A name of another hub user than the conversation's is
 admitted only when its owner gave the conversation's creator the right to
 write to it, and never when the conversation would then have held the
 names of three hub users over its life; each refusal names its reason, which only the
@@ -2111,20 +2809,26 @@ TLS URL and the admin credential's file, as `aimem names hub` does:
     aimem conversations hub show hub:c1 --hub https://hub.example.test:8443 --admin-token-file admin.token
     aimem conversations hub add hub:c1 hub:w3 --with-history --hub https://hub.example.test:8443 --admin-token-file admin.token
     aimem conversations hub remove hub:c1 hub:w3 --hub https://hub.example.test:8443 --admin-token-file admin.token
+    aimem conversations hub bounds --hub https://hub.example.test:8443 --admin-token-file admin.token
+    aimem conversations hub bound pair hour 20 --hub https://hub.example.test:8443 --admin-token-file admin.token
+    aimem conversations hub refused --hub https://hub.example.test:8443 --admin-token-file admin.token
     aimem conversations hub held --hub https://hub.example.test:8443 --admin-token-file admin.token
     aimem conversations hub release hub:c1 --hold 1 --hub https://hub.example.test:8443 --admin-token-file admin.token
 
-None of them prints a message's text. The bounds are the local service's
-start values, counted on the hub's messages only. When
-a send reaches one, the conversation is held, and the refusal and the
-notice name `aimem conversations hub release` and send the administrator
-to `aimem conversations hub held`, which lists each hold with its number.
-The agents' texts do not show the number: the numbers of holds run over
-all hub users. Only the administrator releases a hub conversation, and
-the release names the hold by its number (`--hold N`, required). The
-count that held it starts again from the release, and each name whose
-send the hold refused, and that is still a participant, is sent the
-hub's notice of the release, which its session reads at its next fetch.
+None of them prints a message's text. The hub has the first six rates of "Rate
+bounds" above, with the same start values, counted on the hub's messages
+only. They are the hub's own: `bound` changes them for every hub
+conversation and no local one, and a send past one is refused with the same
+words. The administrator can set them before the first hub name is
+registered.
+
+`held` and `release` are for a hub up to v0.29.0, which holds a conversation
+at a bound; a later hub releases what it finds held when it first opens its
+store. `held` lists each hold with its number. The agents' texts do not show
+the number: the numbers of holds run over all hub users. The release names
+the hold by its number (`--hold N`, required), and each name whose send the
+hold refused, and that is still a participant, is sent the hub's notice of
+the release, which its session reads at its next fetch.
 
 The same command again, for example after its answer was lost, never
 ends another hold. A hold that was already released is refused with "the
@@ -2166,7 +2870,8 @@ hub, and send and find messages through it. The machine's local service
 makes every call to the hub: it alone reads the owner's hub user token,
 the name's key file and the claim's handle, and none of the three is in
 a hook's output, a tool's answer or the service's log. Messages through
-the hub arrive by themselves at the same three points as the machine's:
+the hub arrive by themselves at the same points as the machine's, except
+the one after a tool call:
 a session's start, a new prompt and the end of a turn, after the
 machine's own delivery.
 
@@ -2186,31 +2891,39 @@ default hub when not given); the key file is the one `aimem names hub key`
 wrote unless `--key-file` names another. The binding is a file of its own
 beside the local one, `<state root>/names/bindings/<digest>.hub.json`,
 readable by its owner only; an aimem without the hub channel never reads
-it. One checkout may have a local name and a hub name, but not the same
-name in both. `aimem names unbind hub:NAME` removes the binding.
+it. One checkout may have a local name and a hub name, also of the same
+spelling: the two stay apart, since an address without `hub:` is always
+the local one, and each has its own key file and claim. `aimem names
+unbind hub:NAME` removes the binding; a plain `aimem names unbind`
+leaves it, and says that the checkout is still bound to the hub name,
+which directory holds that binding, and that `aimem names unbind
+hub:NAME` run in that directory removes it.
 
 Then a session in the checkout:
 
-- **At its start** the service claims the name on the hub. When an
+- **At its start** the service claims the name on the hub. Where the
+  session's waiter gives the messages ("What waits at the start" above),
+  the hook asks with `claim_only`, and the service sends no new fetch; a
+  service older than that field refuses it, and the hook asks again
+  without it. When an
   earlier session of the checkout still holds it, the service takes the
-  claim over only when that session's client process is gone, its end
-  began, or its own claim was refused for a reason that proves nothing
-  (it then no longer uses the name), and the hub says that session is
-  still the holder. The service
-  remembers each such earlier session, up to eight, until the hub grants
-  the name or names a holder that is none of them, so a hub or a token
-  out of service across several sessions does not leave the name with a
-  session that is gone. When the earlier session may still use the
-  name, the start first asks the hub who holds it. Only when the hub
-  names no holder, or this session, does the start take the claim and
-  claim the name. When the hub names another holder, refuses or does not
-  answer, the start changes nothing and sends no claim; without an
-  answer, this session claims at its next start. Otherwise the
-  session is told once that the name is held, and how its owner ends the
-  claim: `aimem names hub key NAME` sets a new key, which ends the claim
-  and every claim made with the old key, and the next start claims it.
-  The session that holds the name keeps it: a start that is refused
-  changes nothing of its claim.
+  claim over only when that session's client process is gone or now runs
+  this session, its end began, or its own claim was refused for a reason
+  that proves nothing (it then no longer uses the name), and the hub says
+  that session is still the holder. The service remembers each such earlier
+  session, up to eight, until the hub grants the name or names a holder
+  that is none of them, so a hub or a token out of service across several
+  sessions does not leave the name with a session that is gone. When the
+  earlier session may still use the name, the start first asks the hub who
+  holds it. Only when the hub names no holder, or this session, does the
+  start take the claim and claim the name. When the hub names another
+  holder, refuses or does not answer, the start changes nothing and sends
+  no claim; without an answer, this session claims at its next start.
+  Otherwise the session is told once that the name is held, and how its
+  owner ends the claim: `aimem names hub key NAME` sets a new key, which
+  ends the claim and every claim made with the old key, and the next start
+  claims it. The session that holds the name keeps it: a start that is
+  refused changes nothing of its claim.
 - **A start that never reached the service** (the local service was
   restarting, or its lock or the machine's own delivery took the hook's
   whole time) is done by the session's next prompt or end of a turn,
@@ -2224,8 +2937,9 @@ Then a session in the checkout:
   file that cannot be read is left to the start that replaces it. So a
   session already running when its checkout is bound claims the name at
   its next prompt, and a session that finds an earlier session's claim
-  waits for its own next start. The hook sends the client's process at
-  every point.
+  waits for its own next start. One case is the prompt's too: the claim
+  names a session that this session's own client has left ("When a claim
+  ends" above). The hook sends the client's process at every point.
 - **A claim that got no answer** (the hub did not answer within two
   seconds, or less when the hook's own time is shorter) is completed at
   the session's next prompt or end of a turn. A claim the hub refused is
@@ -2264,7 +2978,12 @@ Then a session in the checkout:
   can no longer be shown. A fetch with no answer, or a cut one, is asked
   again first at the session's next point, at its own point and under
   the claim it was made under, after a restart of the service too; no
-  claim and no new fetch go out before it is settled. A repeat that does
+  claim and no new fetch go out before it is settled. A fetch whose hook
+  ended before the answer was settled is treated the same: the hub may
+  show its messages as `read`, and the next point gives them. For a hook
+  that has ended, a prompt or an end of a turn sends nothing more and
+  leaves the claim as it is, a start still claims but gives no message,
+  and a session's end releases as always. A repeat that does
   not fit into what is left, or whose claim has ended, is settled with
   one line in place of its messages: they were fetched, `find` reads
   them, and its status `unanswered` lists those that ask for a reply. A
@@ -2272,7 +2991,13 @@ Then a session in the checkout:
   the line names `find` rather than a reminder. At the end of a turn the
   line refuses the stop once. Within the
   point's two seconds the order is the repeat, a claim that is due, and
-  then a new fetch; what is left goes on at the next point. Every text
+  then a new fetch; what is left goes on at the next point. A point that
+  gives a repeat's messages sends no new fetch, so newer messages wait for
+  the next point that can give them: a hook that ended during a new fetch
+  would lose the text it already held. A hook that ends during the claim
+  after a repeat still loses that text, and one that ends during the new
+  fetch after the line in place of the messages loses the line; `find`
+  reads the messages in either case. Every text
   and line of the point counts in the budget: the repeat keeps room for
   one line at its longest, and the new fetch asks for no more than is
   left after everything before it. A start that
@@ -2325,9 +3050,74 @@ names `aimem names hub key` for the owner to end the claim, and its
 prompts send nothing. A resume of the same session keeps its claim.
 
 The local routes are `POST /v1/hub-channel/points/{point}`, <!-- doc-check: skip -->
-`/v1/hub-channel/messages` and `/v1/hub-channel/messages/find`, on the <!-- doc-check: skip -->
-local socket only. A request names the checkout and the session, never a
-name or a key file: the service reads the checkout's binding itself.
+`/v1/hub-channel/messages`, `/v1/hub-channel/messages/find`, <!-- doc-check: skip -->
+`/v1/hub-channel/directory` and `/v1/hub-channel/holder`, on the local <!-- doc-check: skip -->
+socket only (the waits and the waking settings have their own, "Waking
+through the hub" above). A request names the checkout and the session (`holder`: the
+checkout and a client process), never a name or a key file: the service
+reads the checkout's binding itself.
+
+## A team conversation
+
+An aicrew team conversation (`AIMEM_TEAM_SESSION` set to a path) turns
+aimem's personal surfaces off: knowledge capture, the failure recall, the
+waiters, and every local name. It admits one thing: the hub name bound to
+the member's home (docs/DESIGN-agent-messaging.md, section 10.2, answer
+6), so a member's turn gets its hub messages and can answer them.
+
+- **Which name.** The hub binding of the directory the turn runs in,
+  found as anywhere else: the nearest one up to the checkout's top, under
+  the home's state root. The hook reads `CLAUDE_PROJECT_DIR`, else its
+  input's `cwd`; the MCP server reads its own working directory. aicrew
+  starts a member's turn in the home, so both read that directory. A
+  local name, bound or given by `AIMEM_NAME`, is never read, claimed,
+  delivered or written as.
+- **Which service.** Only the local service of the home's state root:
+  `AIMEM_STATE_DIR` set to an absolute path without a `..` segment, and
+  the socket `<AIMEM_STATE_DIR>/aimem.sock`. An `AIMEM_SOCKET` that names
+  another socket is refused. Without `AIMEM_STATE_DIR`, or with another
+  socket, the hook prints nothing and calls no service, and the server
+  lists neither tool and refuses them. So a team conversation never
+  reaches the user's own service or its names. On Windows, another case
+  or the other separator of the same path is the same socket.
+- **Delivery.** `aimem deliver` claims the hub name at a turn's start,
+  delivers its messages at the start, at a prompt and at the end of the
+  turn, and releases the claim at the session's end. A reply that is
+  owed holds the end of the turn once, as outside a team conversation.
+  No local delivery runs, and no turn marks are written, since no waiter
+  reads them.
+- **The tools.** The server lists `send` and `find`, and sends the
+  message instructions at `initialize`, only when the binding is found.
+  Both reach only the hub: a local address is refused, `find` without an
+  address lists the hub's rows only, and `find` with `names` lists the
+  hub's directory only.
+- **A turn killed without its end.** It sends no `SessionEnd`, so the
+  claim stays with a session that is gone. The next turn's start takes
+  it over when the earlier turn recorded its client's process, which it
+  does for `claude -p`, and delivers as usual. When no process was
+  recorded, the start leaves the name to the hub's holder: it says the
+  name is held by another session, delivers nothing, and `send` and
+  `find` are refused. Revoking the name's key ends that claim.
+- **A binding that cannot be read.** The turn's start prints the hub
+  channel's line: the binding cannot be read, and `aimem names bind
+  hub:NAME` binds the checkout again. Nothing is delivered. The server
+  lists neither `send` nor `find` and sends no instructions, and a call
+  refuses with the same cause, naming the checkout.
+- **A moved hub.** The hub entry the binding names now has another
+  address, and the checkout was not bound again. The binding still reads,
+  so the server lists `send` and `find` and sends the instructions. The
+  service refuses the claim, so the turn's start prints the line that the
+  bound hub's entry now names another address, with the command that
+  binds again. A call refuses with that cause, and nothing is sent to
+  either hub.
+- **What a line or a refusal carries.** The cause and the command that
+  binds again. It never repeats the binding's content, the key file's
+  path, a token or a hub's address.
+- **A service that does not answer.** At a point, the hook's wait ends at
+  its deadline and prints nothing, and a fetch left without an answer is
+  settled as "A session on a hub name" says. For `send`, the hub may have
+  stored the message before the answer was lost: repeat the call with the
+  same `idempotency_key` and unchanged content, and the hub stores it once.
 
 ## Rights between owners
 
@@ -2378,8 +3168,8 @@ opens a conversation with it, `hub:x` answers there without any right to
 `hub:w1`. A new conversation of `hub:x` with `hub:w1` still needs a right
 that `w1`'s owner gives. A withdrawal stops the opener's next send to
 `hub:x` in that conversation; `hub:x`'s replies go on. A replier that misuses the path meets what every sender meets: the
-bounds and their hold, which only the administrator releases ("Hub
-conversations" above), and the administrator's removal of the name from
+rate bounds, which only the administrator sets ("Hub conversations"
+above), and the administrator's removal of the name from
 the conversation, after which the conversation answers it as one that
 does not exist.
 
@@ -2401,7 +3191,13 @@ A session finds whom it may write to with the tool `find` and its
 argument `names`, alone: the other names of its own owner, and the names
 whose owners gave it a right. The answer has a group for each channel its
 checkout has a name of, and each name shows its address, its role and
-whether it is enabled; never its owner, holder, session, key or times.
+whether it is enabled; never its owner, holder, session, key or times. A
+group begins with the name the session acts as (`You act as local:arch.`),
+or says that it acts as none, with the reason. That reason is about the
+session's own name, and may give the ids of its claim (above, "The claim
+and the session link"). Where the check itself could not be made (the
+service is busy, or the hub does not answer), the group holds that error
+and says nothing about the name.
 
 The routes are `PUT` and `DELETE` on
 `/v1/hub/names/{name}/rights/{sender}`, `GET
@@ -2419,11 +3215,11 @@ release has none of them, and the commands say so, once:
   and retention.
 - Listing the messages further up a thread by pages: they are read with
   `find` `thread` on the message the notice names.
-- Delivery after a tool call in Claude Code.
+- A critical message through the hub, or to `all`.
 - Telling a sender that a recipient's name is disabled
   (`undeliverable`), which comes with `expired`.
 - The rest of the flood control: repeated texts, a bound on
-  `reply_required` per recipient and on the recipients of a wide `all`,
-  a hold of a sender's name, and the hub checking the bounds again.
-- Waking through the hub, a hub conversation between names of more than
+  `reply_required` per recipient and on the recipients of a wide `all`.
+- Waking a session when the time that a refusal named has come.
+- A hub conversation between names of more than
   two hub users, and names shared with an aicrew team.

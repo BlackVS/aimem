@@ -271,3 +271,30 @@ func TestClientFromPowerShell(t *testing.T) {
 		}
 	}
 }
+
+// SameClaude: only the very process, alive, that runs `claude`.
+func TestSameClaude(t *testing.T) {
+	rec := Process{PID: 7, Start: "t1", Exe: "claude"}
+	for name, c := range map[string]struct {
+		rec, asked Process
+		look       State
+		want       bool
+	}{
+		"the same":                    {rec, Process{PID: 7, Start: "t1"}, Alive, true},
+		"claude.exe":                  {Process{7, "t1", "claude.exe"}, Process{PID: 7, Start: "t1"}, Alive, true},
+		"another number":              {rec, Process{PID: 8, Start: "t1"}, Alive, false},
+		"the number reused":           {rec, Process{PID: 7, Start: "t2"}, Alive, false},
+		"another spelling of a start": {rec, Process{PID: 7, Start: "t1 "}, Alive, false},
+		"gone":                        {rec, Process{PID: 7, Start: "t1"}, Gone, false},
+		"the look failed":             {rec, Process{PID: 7, Start: "t1"}, Unknown, false},
+		"none recorded, none asked":   {Process{Exe: "claude"}, Process{}, Alive, false},
+		"no start on either side":     {Process{PID: 7, Exe: "claude"}, Process{PID: 7}, Alive, false},
+		"a negative number":           {Process{-7, "t1", "claude"}, Process{PID: -7, Start: "t1"}, Alive, false},
+		"node":                        {Process{7, "t1", "node"}, Process{PID: 7, Start: "t1"}, Alive, false},
+		"no program":                  {Process{7, "t1", ""}, Process{PID: 7, Start: "t1"}, Alive, false},
+	} {
+		if got := SameClaude(c.rec, c.asked, func(Process) State { return c.look }); got != c.want {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+	}
+}

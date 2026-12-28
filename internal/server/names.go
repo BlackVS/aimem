@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/user"
+	"strconv"
 
 	"aimem/internal/msgstore"
 	"aimem/internal/procid"
@@ -82,21 +83,28 @@ func (s *Server) closeMessages() error {
 // nameError answers a refusal with its status and reason, and anything else
 // as an internal error whose detail stays in the log.
 func (s *Server) nameError(w http.ResponseWriter, err error) {
+	if errors.Is(err, msgstore.ErrCallerGone) {
+		s.log.Info("a hub call's caller gave up before it was carried out")
+		s.fail(w, http.StatusServiceUnavailable, err) // nobody reads it
+		return
+	}
 	var r *msgstore.Refusal
 	if !errors.As(err, &r) {
 		s.log.Error("names", "err", err)
 		s.fail(w, http.StatusInternalServerError, errors.New("the messages store failed"))
 		return
 	}
+	// on_hold comes only from a hub up to 0.29.0, passed on to the session.
 	code := map[string]int{
+		"on_hold": http.StatusConflict,
 		"invalid": http.StatusBadRequest, "not_found": http.StatusNotFound, "exists": http.StatusConflict,
 		"key": http.StatusForbidden, "disabled": http.StatusForbidden, "held": http.StatusConflict,
 		"not_holder": http.StatusForbidden, "not_admitted": http.StatusForbidden, "undeliverable": http.StatusUnprocessableEntity,
-		"on_hold": http.StatusConflict, "bound": http.StatusTooManyRequests,
+		"bound":     http.StatusTooManyRequests,
 		"other_key": http.StatusConflict,
 		"unbound":   http.StatusConflict, "busy": http.StatusConflict, "hub_unavailable": http.StatusServiceUnavailable,
-		"no_channel": http.StatusBadGateway, "credential_refused": http.StatusForbidden, "tls_required": http.StatusForbidden,
-		"hub_trust": http.StatusForbidden,
+		"no_channel": http.StatusBadGateway, "no_directory": http.StatusBadGateway, "credential_refused": http.StatusForbidden, "tls_required": http.StatusForbidden,
+		"hub_trust": http.StatusForbidden, "page_required": http.StatusBadRequest,
 	}[r.Kind]
 	if code == 0 {
 		code = http.StatusBadRequest
@@ -188,7 +196,7 @@ func (s *Server) setNameState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if n.State == "disabled" {
-		s.turns.drop(n.Name) // a disable ends the claim; an enable leaves the holder as it is
+		s.holderGone(n.Name) // a disable ends the claim; an enable leaves the holder as it is
 	}
 	s.log.Info("name state", "name", n.Name, "state", n.State)
 	s.waits.signal()
@@ -221,7 +229,7 @@ func (s *Server) reissueNameKey(w http.ResponseWriter, r *http.Request) {
 		s.nameError(w, err)
 		return
 	}
-	s.turns.drop(n.Name) // a reissue ends the claim
+	s.holderGone(n.Name) // a reissue ends the claim
 	s.log.Info("name key reissued", "name", n.Name, "key_generation", n.KeyGeneration)
 	s.waits.signal()
 	s.ok(w, n)
@@ -237,10 +245,17 @@ func (s *Server) revokeNameKey(w http.ResponseWriter, r *http.Request) {
 		s.nameError(w, err)
 		return
 	}
-	s.turns.drop(n.Name) // a revoke ends the claim
+	s.holderGone(n.Name) // a revoke ends the claim
 	s.log.Info("name key revoked", "name", n.Name)
 	s.waits.signal()
 	s.ok(w, n)
+}
+
+// holderGone forgets what the service keeps in memory of a name that nobody
+// holds now: its holder's turn, and the refused call it was not told yet.
+func (s *Server) holderGone(name string) {
+	s.turns.drop(name)
+	s.refused.Drop(name)
 }
 
 func (s *Server) claimName(w http.ResponseWriter, r *http.Request) {
@@ -255,9 +270,16 @@ func (s *Server) claimName(w http.ResponseWriter, r *http.Request) {
 		// PID is the claiming session's client process, as its start hook
 		// found it; 0 from a person's command.
 		PID int64 `json:"pid"`
+		// InClient is a prompt's claim: only in the place of a session of
+		// the same client process (msgstore.ClaimInClient).
+		InClient bool `json:"in_client"`
 	}
 	if err := decodeName(w, r, &req); err != nil {
 		s.nameError(w, err)
+		return
+	}
+	if req.InClient && req.TakeOver {
+		s.nameError(w, &msgstore.Refusal{Kind: "invalid", Reason: "in_client goes without take_over"})
 		return
 	}
 	// The service reads the process itself, its start time included; one
@@ -269,7 +291,13 @@ func (s *Server) claimName(w http.ResponseWriter, r *http.Request) {
 			proc = p
 		}
 	}
-	n, err := db.ClaimAs(r.PathValue("name"), req.Key, req.Session, req.TakeOver, proc)
+	var n msgstore.Name
+	var err error
+	if req.InClient {
+		n, err = db.ClaimInClient(r.PathValue("name"), req.Key, req.Session, proc)
+	} else {
+		n, err = db.ClaimAs(r.PathValue("name"), req.Key, req.Session, req.TakeOver, proc)
+	}
 	if err != nil {
 		s.nameError(w, err)
 		return
@@ -277,6 +305,7 @@ func (s *Server) claimName(w http.ResponseWriter, r *http.Request) {
 	s.log.Info("name claimed", "name", n.Name, "claim_generation", n.Claim)
 	if n.HolderChanged {
 		s.turns.drop(n.Name) // a new holder starts with no turn; a repeat claim keeps its own
+		s.refused.EndOthers(n.Name, req.Session)
 	}
 	s.waits.signal()
 	s.ok(w, n)
@@ -303,12 +332,16 @@ func (s *Server) releaseName(w http.ResponseWriter, r *http.Request) {
 	}
 	s.turns.drop(n.Name) // the session's end ends its claim and its turn
 	s.log.Info("name released", "name", n.Name, "claim_generation", n.Claim)
+	s.refused.EndOf(n.Name, req.Session)
 	s.waits.signal()
 	s.ok(w, n)
 }
 
-// nameHolder answers whether the session in the query holds the name: the
-// check a session's tools make before acting under it.
+// nameHolder answers whether the session in the query holds the name. With
+// pid and start, the client process an MCP server runs under, it also gives
+// the session that holds the name in exactly that process, if one does
+// (msgstore.HolderIn): Claude Code changes its session without telling its
+// MCP servers. A pid or start it cannot use is as none given.
 func (s *Server) nameHolder(w http.ResponseWriter, r *http.Request) {
 	db, ok := s.messages(w)
 	if !ok {
@@ -320,7 +353,16 @@ func (s *Server) nameHolder(w http.ResponseWriter, r *http.Request) {
 		s.nameError(w, err)
 		return
 	}
-	s.ok(w, map[string]any{"name": name, "address": msgstore.Address(name), "holds": holds, "reason": reason})
+	out := map[string]any{"name": name, "address": msgstore.Address(name), "holds": holds, "reason": reason}
+	if pid, err := strconv.ParseInt(r.URL.Query().Get("pid"), 10, 64); err == nil {
+		held, err := db.HolderIn(name, procid.Process{PID: pid, Start: r.URL.Query().Get("start")})
+		if err != nil {
+			s.nameError(w, err)
+			return
+		}
+		out["session"] = held
+	}
+	s.ok(w, out)
 }
 
 func (s *Server) nameEvents(w http.ResponseWriter, r *http.Request) {

@@ -140,6 +140,7 @@ func Check(dir string, o Options) Report {
 	r.Findings = append(r.Findings, checkHandoff(dir, o.Repair))
 	r.Findings = append(r.Findings, checkHooks(dir, filepath.Join(dir, ".claude", "settings.json"), "Claude Code", o)...)
 	r.Findings = append(r.Findings, checkDeliverHooks(dir, filepath.Join(dir, ".claude", "settings.json"), o.Repair))
+	r.Findings = append(r.Findings, checkStepHook(dir, filepath.Join(dir, ".claude", "settings.json"), o.Repair))
 	r.Findings = append(r.Findings, checkWaiterHooks(dir, filepath.Join(dir, ".claude", "settings.json"), o.Repair))
 	r.Findings = append(r.Findings, checkHooks(dir, filepath.Join(dir, ".codex", "hooks.json"), "Codex", o)...)
 	r.Findings = append(r.Findings, checkMCPJSON(dir, filepath.Join(dir, ".mcp.json"), o.Repair))
@@ -355,11 +356,46 @@ func isDeliverHook(h hookCommand) bool {
 	return h.Type == "command" && h.Command == guardedDeliverCommand
 }
 
+func deliverEntry(timeout int) map[string]any {
+	return map[string]any{"hooks": []map[string]any{{"type": "command", "command": guardedDeliverCommand, "timeout": timeout}}}
+}
+
 // checkDeliverHooks verifies the message delivery hook in Claude Code's
 // settings.json at its four points and adds what is missing. The hook
 // prints nothing in a checkout that configures no name.
 func checkDeliverHooks(root, path string, repair bool) Finding {
-	rel := relName(path)
+	return checkMessageHooks(root, path, repair, messageHooks{what: "delivery", events: deliverEvents, is: isDeliverEntry,
+		entry: func(string) map[string]any { return deliverEntry(10) }})
+}
+
+// StepFloor is the Claude Code version PostToolBatch was observed on. A
+// version that does not know the event warns of it at each start, so below
+// this the entry is not written: a critical message then comes at the end
+// of the turn.
+const StepFloor = "2.1.358"
+
+// checkStepHook is checkDeliverHooks for the delivery after a tool call. Its
+// timeout is above the hook's own limit of a second.
+func checkStepHook(root, path string, repair bool) Finding {
+	return checkMessageHooks(root, path, repair, messageHooks{what: "step", events: []string{"PostToolBatch"}, floor: StepFloor, is: isDeliverEntry,
+		entry: func(string) map[string]any { return deliverEntry(5) }})
+}
+
+// messageHooks is one kind of the messages' hooks in Claude Code's
+// settings.json: at which events, how aimem's own entry is known, what a new
+// one is, and the lowest client version it is written for ("" for any).
+type messageHooks struct {
+	what   string
+	events []string
+	floor  string
+	is     func(hookEntry) bool
+	entry  func(event string) map[string]any
+}
+
+// checkMessageHooks finds the events without the entry and, with repair,
+// adds it there after the entries already present.
+func checkMessageHooks(root, path string, repair bool, h messageHooks) Finding {
+	rel, what := relName(path), "Claude Code message "+h.what
 	obj, mode, _, err := readObject(root, path)
 	if err != nil {
 		return Finding{File: rel, Level: "fail", Detail: "unreadable: " + err.Error(), Fix: "repair the file by hand; nothing was written"}
@@ -371,27 +407,36 @@ func checkDeliverHooks(root, path string, repair bool) Finding {
 		}
 	}
 	var missing []string
-	for _, ev := range deliverEvents {
+	for _, ev := range h.events {
 		var entries []hookEntry
 		if raw, ok := hooks[ev]; ok && json.Unmarshal(raw, &entries) != nil {
 			return Finding{File: rel, Level: "fail", Detail: "hooks." + ev + " is not an array", Fix: "repair the file by hand; nothing was written"}
 		}
-		if !slices.ContainsFunc(entries, isDeliverEntry) {
+		if !slices.ContainsFunc(entries, h.is) {
 			missing = append(missing, ev)
 		}
 	}
 	if len(missing) == 0 {
-		return Finding{File: rel, Level: "ok", Detail: "Claude Code message delivery hooks present"}
+		return Finding{File: rel, Level: "ok", Detail: what + " hooks present"}
+	}
+	if h.floor != "" {
+		v := ClaudeVersion()
+		switch {
+		case v == "":
+			return Finding{File: rel, Level: "warn", Detail: what + " not added: `claude` is not on PATH or its version cannot be read; the " + h.what + " was observed on Claude Code " + h.floor, Fix: "install or upgrade Claude Code, then run `aimem wire` again"}
+		case !versionAtLeast(v, h.floor):
+			return Finding{File: rel, Level: "warn", Detail: what + " not added: Claude Code " + v + " is older than " + h.floor + ", the version the " + h.what + " was observed on", Fix: "upgrade Claude Code, then run `aimem wire` again"}
+		}
 	}
 	if !repair {
-		return Finding{File: rel, Level: "warn", Detail: "Claude Code message delivery hook missing at " + strings.Join(missing, ", "), Fix: "run without --no-repair to add it"}
+		return Finding{File: rel, Level: "warn", Detail: what + " hook missing at " + strings.Join(missing, ", "), Fix: "run without --no-repair to add it"}
 	}
 	for _, ev := range missing {
 		var list []json.RawMessage
 		if raw, ok := hooks[ev]; ok {
 			json.Unmarshal(raw, &list)
 		}
-		entry, _ := marshalPlain(map[string]any{"hooks": []map[string]any{{"type": "command", "command": guardedDeliverCommand, "timeout": 10}}}, "")
+		entry, _ := marshalPlain(h.entry(ev), "")
 		list = append(list, entry)
 		hooks[ev] = rawPlain(list)
 	}
@@ -399,7 +444,7 @@ func checkDeliverHooks(root, path string, repair bool) Finding {
 	if err := writeObject(root, path, obj, mode); err != nil {
 		return Finding{File: rel, Level: "fail", Detail: "cannot write: " + err.Error()}
 	}
-	return Finding{File: rel, Level: "ok", Detail: "Claude Code message delivery hook added at " + strings.Join(missing, ", "), Repaired: true}
+	return Finding{File: rel, Level: "ok", Detail: what + " hook added at " + strings.Join(missing, ", "), Repaired: true}
 }
 
 // checkMCPJSON verifies mcpServers.aimem in Claude Code's .mcp.json.

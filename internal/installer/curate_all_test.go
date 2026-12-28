@@ -83,3 +83,61 @@ func TestCurateAllFailsAfterARefusal(t *testing.T) {
 		})
 	}
 }
+
+// The script states how often it runs to every step, once: 3600 seconds
+// unless the environment sets another number. What is no number is passed on
+// as it is, for aimem to refuse, and never run or split.
+func TestCurateAllStatesItsInterval(t *testing.T) {
+	shellOnly(t)
+	bash, _ := exec.LookPath("bash")
+	body := curateAllScript(t)
+	if n := strings.Count(body, "3600"); n != 1 {
+		t.Fatalf("the interval's number stands %d times in the script", n)
+	}
+	script := filepath.Join(t.TempDir(), "curate-all.sh")
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ name, set, want string }{
+		{"unset", "", "3600"},
+		{"empty", "AIMEM_CURATE_INTERVAL=", "3600"},
+		{"another", "AIMEM_CURATE_INTERVAL=86400", "86400"},
+		{"zero", "AIMEM_CURATE_INTERVAL=0", "0"},
+		{"no number", "AIMEM_CURATE_INTERVAL=1 h $(touch ran) *", "1 h $(touch ran) *"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			home := t.TempDir()
+			bin := filepath.Join(home, ".local", "bin")
+			if err := os.MkdirAll(bin, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			log := filepath.Join(home, "seen")
+			stub := "#!/bin/sh\nprintf '%s\\n' \"$1=$AIMEM_CURATE_INTERVAL\" >> \"" + log + "\"\n"
+			if err := os.WriteFile(filepath.Join(bin, "aimem"), []byte(stub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(bin, "date"), []byte("#!/bin/sh\necho 05\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(bash, script)
+			cmd.Dir = home
+			for _, kv := range os.Environ() {
+				if !strings.HasPrefix(kv, "AIMEM_CURATE_INTERVAL=") {
+					cmd.Env = append(cmd.Env, kv)
+				}
+			}
+			cmd.Env = append(cmd.Env, "HOME="+home, "AIMEM_EMBED_MODEL=m")
+			if c.set != "" {
+				cmd.Env = append(cmd.Env, c.set)
+			}
+			out, err := cmd.CombinedOutput()
+			seen, _ := os.ReadFile(log)
+			if want := "curate=" + c.want + "\nembed=" + c.want + "\n"; err != nil || string(seen) != want {
+				t.Fatalf("saw %q, want %q (%v)\n%s", seen, want, err, out)
+			}
+			if _, err := os.Stat(filepath.Join(home, "ran")); err == nil {
+				t.Fatal("the value was run")
+			}
+		})
+	}
+}

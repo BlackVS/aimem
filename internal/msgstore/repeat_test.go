@@ -1,7 +1,6 @@
 package msgstore
 
 import (
-	"database/sql"
 	"fmt"
 	"strings"
 	"testing"
@@ -51,8 +50,15 @@ func repeated(t *testing.T, d Delivery, ms ...Message) {
 		if d.Repeated[i] != m.Address {
 			t.Fatalf("repeated %v, want %s at %d", d.Repeated, m.Address, i)
 		}
-		want := m.Address + " from " + Address(m.From) + " at " + m.At + "\nreply required\nsubject: " + m.Subject +
-			"\naimem put this message in whole earlier in this turn, and it has no reply from you yet; its text is above."
+		flags := "\n"
+		if m.Critical {
+			flags = "\ncritical, "
+		}
+		sentence := "aimem put this message in whole earlier in this turn, and it has no reply from you yet; its text is above."
+		if m.Critical {
+			sentence = "aimem put this critical message in whole earlier, and it has no reply from you yet; if its text is not above, find reads it by its address."
+		}
+		want := m.Address + " from " + Address(m.From) + " at " + m.At + flags + "reply required\nsubject: " + m.Subject + "\n" + sentence
 		if !strings.Contains(d.Text, want) {
 			t.Fatalf("missing the repeat of %s:\n%s", m.Address, d.Text)
 		}
@@ -183,27 +189,16 @@ func TestRepeatRow6LineSaysReplyRequired(t *testing.T) {
 	}
 }
 
-// Row 7: while its conversation is held a message is not brought back,
-// since its reply would be refused; its mark goes with the turn, so it
-// does not come back after the release either.
-func TestRepeatRow7HeldIsNotBroughtBack(t *testing.T) {
+// Row 7: a hold that an earlier version left stops nothing: the message is
+// brought back at the end of the turn, since its reply is accepted.
+func TestRepeatRow7AnOldHoldStopsNothing(t *testing.T) {
 	s := world(t, "a", "b")
 	m := ask(t, s, "a", "b", "q")
 	deliver(t, s, "b", PointPrompt)
-	if err := s.write(func(tx *sql.Tx) error {
-		return s.hold(tx, s.now(), convNum(m), boundNamed("chain depth"), m.Conversation, "a")
-	}); err != nil {
-		t.Fatal(err)
+	oldHold(t, s, convNum(m), boundNamed("pair per hour"), "a>b", "a")
+	if d := deliver(t, s, "b", PointStop); len(d.Repeated) != 1 || !d.Refuse {
+		t.Fatalf("beside an old hold: %+v", d)
 	}
-	d := deliver(t, s, "b", PointStop) // only the hold's notice, which refuses no stop
-	if len(d.Repeated) != 0 || d.Refuse {
-		t.Fatalf("held: %+v", d)
-	}
-	if _, err := s.Release(m.Conversation, "operator"); err != nil {
-		t.Fatal(err)
-	}
-	deliver(t, s, "b", PointPrompt)
-	nothingAtEnd(t, s, "b")
 }
 
 // Row 8: a message whose sender is no longer a participant, or no longer

@@ -50,6 +50,35 @@ func TestRefusedTellsTheAccountFromARateBlock(t *testing.T) {
 
 // The claude CLI's usage limit resets with the subscription window, so
 // it stays a rate block; a spent credit balance or a refused key do not.
+// The text a person reads: the error's message, else the error as it is,
+// else the body, each cut.
+func TestErrorAnswerText(t *testing.T) {
+	long := strings.Repeat("x", 300)
+	for _, c := range []struct {
+		status int
+		body   string
+		want   string // empty for no error
+	}{
+		{200, `{"error":{"message":"no such model"}}`, "completions error (HTTP 200): no such model"},
+		{200, `{"error":{"code":7}}`, `completions error (HTTP 200): {"code":7}`},
+		{200, `{"error":"no such model"}`, `completions error (HTTP 200): "no such model"`},
+		{404, `{"detail":"Not Found"}`, `completions error (HTTP 404): {"detail":"Not Found"}`},
+		{404, "", "completions error (HTTP 404): "},
+		{404, long, "completions error (HTTP 404): " + Clip(long, 200)},
+		{200, `{"error":{"message":"` + long + `"}}`, "completions error (HTTP 200): " + Clip(long, 200)},
+		{200, `{"error":null}`, ""},
+		{299, "no JSON", ""},
+	} {
+		got := ""
+		if err := ErrorAnswer("completions", c.status, []byte(c.body)); err != nil {
+			got = err.Error()
+		}
+		if got != c.want {
+			t.Errorf("HTTP %d %.60s: %q, want %q", c.status, c.body, got, c.want)
+		}
+	}
+}
+
 func TestRefusedCLI(t *testing.T) {
 	for msg, want := range map[string]bool{
 		"completion turn errored: Credit balance is too low": true,

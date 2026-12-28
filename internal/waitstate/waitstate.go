@@ -13,12 +13,16 @@
 //     client, and its own process id and start time;
 //   - codex_status and codex_status_at: Codex's waiter, the status of the
 //     session's thread as Codex last answered it, and when;
+//   - no_waiter and no_waiter_at: Codex's waiter on Windows, why the turn's
+//     end armed none, with the session id, the name and the client; an
+//     arming clears both;
 //   - asked_at: `aimem deliver`, after the service answered its asking,
 //     with the time that asking began; it also clears owed_at when the
 //     wake owed is older than that asking;
 //   - owed_at: the waiter, when it got true while a turn ran and no
 //     delivery has asked since (the wake is owed), and cleared when a
-//     waiter wakes the session.
+//     waiter wakes the session;
+//   - hub_asked_at and hub_owed_at: the same for the checkout's hub name.
 //
 // The files live under the state root in a directory only the current
 // user can read, one file per session, each only the user's. Every write is
@@ -57,6 +61,10 @@ type State struct {
 	ArmedAt time.Time `json:"armed_at,omitzero"`
 	AskedAt time.Time `json:"asked_at,omitzero"`
 	OwedAt  time.Time `json:"owed_at,omitzero"`
+	// The same two times of the session's hub name: a delivery of one
+	// channel gives nothing of the other's messages.
+	HubAskedAt time.Time `json:"hub_asked_at,omitzero"`
+	HubOwedAt  time.Time `json:"hub_owed_at,omitzero"`
 	// The operator's view (`aimem names list`): which session, name and
 	// client the armed waiter serves, and which process it is. A process
 	// is the waiter only while one with this id and this start time runs.
@@ -65,9 +73,17 @@ type State struct {
 	Client   string `json:"client,omitempty"`
 	PID      int64  `json:"pid,omitempty"`
 	PIDStart string `json:"pid_start,omitempty"`
+	// Start says that the session's start armed this waiter, and NotAtStart
+	// why its last start armed none; the next arming clears NotAtStart.
+	Start      bool   `json:"start,omitempty"`
+	NotAtStart string `json:"not_at_start,omitempty"`
 	// Codex's waiter: the thread's status as Codex last gave it.
 	CodexStatus   string    `json:"codex_status,omitempty"`
 	CodexStatusAt time.Time `json:"codex_status_at,omitzero"`
+	// Why the session's last turn's end armed no waiter, and when; an
+	// arming clears both.
+	NoWaiter   string    `json:"no_waiter,omitempty"`
+	NoWaiterAt time.Time `json:"no_waiter_at,omitzero"`
 }
 
 // Entry is one file as All found it: its state, or why it could not be

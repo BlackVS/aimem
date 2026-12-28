@@ -2,7 +2,7 @@
 # aimem hub installer: stand up a complete hub on a fresh Debian/Ubuntu
 # host (LXC or VM). Run AS ROOT on the hub host:
 #
-#   curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.27.0/install-hub.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.35.0/install-hub.sh | bash
 #
 # In a closed network, from an aiforge export (a local directory or an
 # internal https server holding the release files):
@@ -78,7 +78,7 @@ set -euo pipefail
 
 # The release this script installs. Bumped together with the CHANGELOG
 # when a release is cut (internal/installer checks they agree).
-RELEASE=v0.27.0
+RELEASE=v0.35.0
 
 # Everything below runs from main, called on the last line: piped to a
 # root shell, a download cut short at any line defines functions and
@@ -578,6 +578,9 @@ cat > "$HOME_DIR/.local/sbin/curate-all.sh" <<'EOS'
 set -uo pipefail
 export PATH="$HOME/.local/bin:$PATH"
 BACKEND=${AIMEM_CURATE_BACKEND:-openai}
+# How often this script runs, in seconds. The runs record it, and the Health
+# view calls a run overdue by it.
+export AIMEM_CURATE_INTERVAL=${AIMEM_CURATE_INTERVAL:-3600}
 # A step that exits 6 met a provider that refuses the account (no
 # credit, or a refused key): the command stopped at its first refusal.
 # The later steps still run, since another kind of call (embeddings, say)

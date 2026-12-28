@@ -22,13 +22,21 @@ func namesWake(args []string, env namesEnv) error {
 	}
 	cmd, rest := args[0], args[1:]
 	fs := flag.NewFlagSet("wake "+cmd, flag.ContinueOnError)
+	hub := fs.String("hub", "", "the configured hub of a hub name")
 	pos, err := parseNames(fs, rest)
 	if err != nil {
 		return err
 	}
+	if *hub != "" && !isHubName(pos) {
+		return errors.New("--hub goes with a hub name: hub:NAME")
+	}
 	var ws msgstore.WakeSetting
+	var note string
 	switch cmd {
 	case "on", "off":
+		if isHubName(pos) && len(pos) == 1 {
+			return hubNamesWake(env, cmd, pos[0], *hub, 0)
+		}
 		name, err := oneName(pos, false)
 		if err != nil {
 			return err
@@ -36,16 +44,24 @@ func namesWake(args []string, env namesEnv) error {
 		if err := namesDo(env, http.MethodPost, namePath(name, "/wake/"+cmd), nil, &ws); err != nil {
 			return err
 		}
+		if cmd == "on" {
+			note = wakeNote(env, name)
+		}
 	case "bound":
 		if len(pos) != 2 {
 			return errors.New("give NAME and N, the wakes allowed in an hour")
 		}
-		name, err := oneName(pos[:1], false)
-		if err != nil {
-			return err
+		n, nerr := strconv.Atoi(pos[1])
+		if isHubName(pos) && nerr == nil {
+			return hubNamesWake(env, cmd, pos[0], *hub, n)
 		}
-		n, err := strconv.Atoi(pos[1])
-		if err != nil {
+		name := ""
+		if !isHubName(pos) {
+			if name, err = oneName(pos[:1], false); err != nil {
+				return err
+			}
+		}
+		if nerr != nil {
 			return fmt.Errorf("N is a whole number from 1 to %d, not %q", msgstore.WakeBoundMax, pos[1])
 		}
 		if err := namesDo(env, http.MethodPut, namePath(name, "/wake/bound"), map[string]int{"per_hour": n}, &ws); err != nil {
@@ -55,7 +71,27 @@ func namesWake(args []string, env namesEnv) error {
 		return fmt.Errorf("unknown names wake command %q (aimem names help)", cmd)
 	}
 	fmt.Fprintf(env.out, "%s: waking %s, at most %d wakes in an hour\n", ws.Address, onOff(ws.On), ws.PerHour)
+	if note != "" {
+		fmt.Fprintln(env.out, note)
+	}
 	return nil
+}
+
+// codexNote is codexWakeNote, replaced by tests.
+var codexNote = codexWakeNote
+
+// wakeNote is the lines that say which session of a name a message wakes,
+// where the name's client has some it does not; "" for none. The setting is
+// made already, so a name that cannot be read adds no line and no error.
+func wakeNote(env namesEnv, name string) string {
+	var n msgstore.Name
+	if namesDo(env, http.MethodGet, namePath(name, ""), nil, &n) != nil || !waitsAfterFirstTurn(n.Client) {
+		return ""
+	}
+	if n.Client == "codex" && codexNote != "" {
+		return firstTurnOnly + "\n" + codexNote
+	}
+	return firstTurnOnly
 }
 
 func onOff(on bool) string {
@@ -67,9 +103,16 @@ func onOff(on bool) string {
 
 func namesWakes(args []string, env namesEnv) error {
 	fs := flag.NewFlagSet("wakes", flag.ContinueOnError)
+	hub := fs.String("hub", "", "the configured hub of a hub name")
 	pos, err := parseNames(fs, args)
 	if err != nil {
 		return err
+	}
+	if isHubName(pos) && len(pos) == 1 {
+		return hubNamesWakes(env, pos[0], *hub)
+	}
+	if *hub != "" {
+		return errors.New("--hub goes with a hub name: hub:NAME")
 	}
 	name, err := oneName(pos, true)
 	if err != nil {
@@ -100,6 +143,11 @@ func namesWakes(args []string, env namesEnv) error {
 		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\n", s.Address, onOff(s.On), s.PerHour, at, by)
 	}
 	tw.Flush()
+	if name != "" {
+		if line := waitingLine(env, name); line != "" {
+			fmt.Fprintln(env.out, line)
+		}
+	}
 	fmt.Fprintln(env.out)
 	if len(out.Wakes) == 0 {
 		fmt.Fprintln(env.out, "no wakes are recorded")
@@ -111,6 +159,27 @@ func namesWakes(args []string, env namesEnv) error {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.At, msgstore.Address(r.Name), r.Conversation, r.Message, wakeResult(r))
 	}
 	return tw.Flush()
+}
+
+// waitingLine says from when a session of a local name waits. For Claude
+// Code it is "" where one waits now or that is not known; OpenCode's waiter
+// keeps no state file, so for it and for Codex the line is always there.
+func waitingLine(env namesEnv, name string) string {
+	var n msgstore.Name
+	if namesDo(env, http.MethodGet, namePath(name, ""), nil, &n) != nil {
+		return ""
+	}
+	if waitsAfterFirstTurn(n.Client) {
+		return firstTurnOnly
+	}
+	if n.Client != msgstore.ClaudeCode {
+		return ""
+	}
+	switch holderWaiter(env.root, n.Holder, name).word {
+	case "armed", "unknown":
+		return ""
+	}
+	return "no idle session of this machine waits for " + n.Address + " now; " + waitsFrom(env.root, n.Holder, n.Client)
 }
 
 // wakeResult is a record's RESULT: what the message did to the name, by

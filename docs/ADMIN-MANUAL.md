@@ -10,7 +10,7 @@ One-liner in any project directory (installs the binary if missing, then
 wires the project):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.27.0/boot.sh | bash
+curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.35.0/boot.sh | bash
 ```
 
 Windows (supported, tested less than Linux), in a PowerShell window.
@@ -18,7 +18,7 @@ From cmd, or from the Run dialog (Win+R) for an upgrade, type
 `powershell` first:
 
 ```powershell
-irm https://github.com/BlackVS/aimem/releases/download/v0.27.0/boot.ps1 | iex
+irm https://github.com/BlackVS/aimem/releases/download/v0.35.0/boot.ps1 | iex
 ```
 
 `boot.ps1` checks the aimem binary against the release's `SHA256SUMS`
@@ -86,7 +86,7 @@ never wires the home directory.
 `AIMEM_USER_ONLY=1` upgrades the user level and wires nothing:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.27.0/boot.sh | AIMEM_USER_ONLY=1 bash
+curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.35.0/boot.sh | AIMEM_USER_ONLY=1 bash
 ```
 
 The `VAR=value bash` form sets the knob for that `bash` only; your shell
@@ -97,7 +97,7 @@ On Windows, set the knob just before the run and take it out again in a
 `AIMEM_*` variable:
 
 ```powershell
-$env:AIMEM_USER_ONLY = 1; try { irm https://github.com/BlackVS/aimem/releases/download/v0.27.0/boot.ps1 | iex } finally { Remove-Item Env:AIMEM_USER_ONLY }
+$env:AIMEM_USER_ONLY = 1; try { irm https://github.com/BlackVS/aimem/releases/download/v0.35.0/boot.ps1 | iex } finally { Remove-Item Env:AIMEM_USER_ONLY }
 ```
 
 `$env:` is the whole process's environment: a knob set in your window
@@ -127,7 +127,26 @@ On an existing installation the installer:
    can be torn. The copy is taken again from scratch, up to three
    times; after the third, the upgrade stops with tar's message and a
    hint (`lsof +D <state root>` lists the writers), starts the service
-   again and changes nothing;
+   again and changes nothing. On Windows the installer lists the
+   state root before and after the copy, and compares the copy with both
+   lists. A backup that it keeps holds every file that stood still during
+   the copy (the same size and time of the last write in both lists), at
+   its size, and every database as it was. A database is a file whose name
+   ends in `.db`, and its log one that ends in `.db-wal` or `.db-journal`
+   and is not empty; a database under another name counts as any other
+   file. Any other file that changed during the copy, such as a log or the
+   queue of an open session, is in the backup but may lack its newest
+   lines or end in a cut one; one that appeared or disappeared may be
+   missing. `.db-shm` files do not count, because SQLite makes them again.
+   A copy that does not hold this is also taken again, up to three times.
+   Then the upgrade stops in the same way, and its message names up to
+   five of the files that are missing, differ or changed. If a database
+   changed, end the program that writes it and upgrade again. One cause of
+   missing files is a state root in a directory where
+   your account may modify files but has no full control: Windows then
+   refuses to copy the files' permissions. The message names the right
+   and, unless that directory is the root of a drive or a share, the
+   `icacls` command that gives it;
 4. swaps the binary, starts the service, and waits for health at the new
    version (`AIMEM_UPGRADE_WAIT`, 30 seconds);
 5. if the new release does not answer at its version in time, stops it,
@@ -137,6 +156,23 @@ On an existing installation the installer:
    upgrade` ends such a run with one line, `the upgrade to <release>
    failed and was rolled back: ...`, which repeats the installer's
    report, or says that the installer reported no rollback.
+
+On Windows the rollback checks the copy in the same way before it puts it
+in place. If the copy is not whole, or a program keeps a file of the
+state root open, the installer leaves the state root whole where it is
+and does not start the service. Its message says where both states are,
+gives the command that restores the earlier one by hand with its
+permissions, and says how to enable the scheduled sync again if it is
+disabled. A rollback that was interrupted after it began its copy and
+before that copy took the state root's place, or that moved the state root
+away and could not put the copy there, leaves
+`<state root>.restored-<UTC time>`, and the next upgrade stops until you
+have moved that directory away. It also stops if it cannot list the
+directory that holds the state root, because it then cannot tell whether
+such a copy is there. A rollback that was interrupted before it began its
+copy leaves the failed release's state in the state root and the state
+from before the upgrade in the backup. The next upgrade does not notice
+this: put the backup back first.
 
 A schema move is one-way (a binary refuses a database newer than it
 understands), which is why the copy is taken before the new release
@@ -156,6 +192,51 @@ or `AIMEM_NO_SYSTEMD=1`, or no login session on a Mac) the installer
 still takes the backup and swaps, but it refuses to run while an
 unmanaged `aimem serve` answers, and leaves starting the service to you.
 
+### Going back on a hub
+
+An earlier release's hub one-liner, run as root, puts that release back.
+When no store has moved to a new schema since (the upgrade notes in
+CHANGELOG.md say so for each release), that is all. From an export
+(`AIMEM_BASE`), also set `AIMEM_VERSION` to the release you go back to:
+without it, the earlier script installs the release that the export's
+`MANIFEST` names.
+
+When a store has moved, the earlier release refuses it, and the state copy
+from before the move has to go back first. What the hub wrote after that
+copy is then lost in every store. The commands below are for a hub with
+systemd and the default state root, `~sessiond/.local/state/aimem`. With
+`hubdo` from the second block, `hubdo ~sessiond/.local/bin/aimem state-root`
+prints your hub's; if it is another, write it instead. Stop and start a hub
+without systemd as in "Installing without systemd" below. As root, list the
+copies:
+
+```sh
+ls -d ~sessiond/.local/state/aimem.backup-*
+```
+
+The right copy is the one that the upgrade over the move made, which is not
+always the newest. Put its path into the first line. Until it names a
+directory, the rest does nothing:
+
+```sh
+copy=PATH-OF-THE-COPY
+hubdo() { runuser -u sessiond -- env "XDG_RUNTIME_DIR=/run/user/$(id -u sessiond)" "$@"; }
+[ -d "$copy" ] && {
+  hubdo systemctl --user stop aimem-curate.timer aimem-curate.service &&
+    hubdo systemctl --user stop aimem.service &&
+    hubdo mv -T ~sessiond/.local/state/aimem ~sessiond/.local/state/aimem.set-aside &&
+    hubdo mv -T "$copy" ~sessiond/.local/state/aimem &&
+    echo "the copy is in place; now run the earlier release's one-liner"
+}
+```
+
+Run the one-liner only after that last line: it starts the service and the
+timer. Do not use `aimem upgrade --release` here: it is for a machine, and a
+hub refuses it. If the one-liner fails, it can start the newer release
+again, which moves the restored store once more; `aimem.set-aside` holds the
+state from before you went back. With another `AIMEM_HUB_USER`, write that
+name for `sessiond` everywhere.
+
 ## 2. Hub setup
 
 The hub is the same binary run as a server. Throughout this manual
@@ -167,7 +248,7 @@ Fresh host (Debian/Ubuntu LXC or VM), as root — one command does user,
 binary, env, units, timers:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.27.0/install-hub.sh | bash
+curl -fsSL https://raw.githubusercontent.com/BlackVS/aimem/v0.35.0/install-hub.sh | bash
 ```
 
 Knobs (env): `AIMEM_HUB_USER` (default sessiond), `AIMEM_HTTP_LISTEN`
@@ -201,7 +282,7 @@ directory, a share, or an internal https server. Its layout (format 1):
 
 ```text
 <base>/MANIFEST                 aiforge-export 1
-                                aimem v0.27.0
+                                aimem v0.35.0
                                 <product> <tag> ...
 <base>/aimem/<tag>/             the release's assets as published,
                                 with its SHA256SUMS
@@ -223,13 +304,13 @@ that does not match. Several releases can sit side by side;
 
 ```sh
 # a workstation, the export mounted at /media/aiforge-export
-AIMEM_BASE=/media/aiforge-export bash /media/aiforge-export/aimem/v0.27.0/boot.sh
+AIMEM_BASE=/media/aiforge-export bash /media/aiforge-export/aimem/v0.35.0/boot.sh
 
 # the same from an internal https server
-curl -fsSL https://dist.example.internal/aiforge/aimem/v0.27.0/boot.sh | AIMEM_BASE=https://dist.example.internal/aiforge bash
+curl -fsSL https://dist.example.internal/aiforge/aimem/v0.35.0/boot.sh | AIMEM_BASE=https://dist.example.internal/aiforge bash
 
 # a hub, as root
-AIMEM_BASE=/media/aiforge-export bash /media/aiforge-export/aimem/v0.27.0/install-hub.sh
+AIMEM_BASE=/media/aiforge-export bash /media/aiforge-export/aimem/v0.35.0/install-hub.sh
 ```
 
 On Windows, set `AIMEM_BASE` to the export (a drive path such as
@@ -246,7 +327,7 @@ never run:
 $env:AIMEM_BASE = '\\fileserver.example.internal\aiforge-export'
 $boot = Join-Path $env:TEMP 'aimem-boot.ps1'
 try {
-  Copy-Item -LiteralPath "$env:AIMEM_BASE\aimem\v0.27.0\boot.ps1" -Destination $boot -ErrorAction Stop
+  Copy-Item -LiteralPath "$env:AIMEM_BASE\aimem\v0.35.0\boot.ps1" -Destination $boot -ErrorAction Stop
   powershell -NoProfile -ExecutionPolicy RemoteSigned -File $boot
 } finally { Remove-Item Env:AIMEM_BASE; Remove-Item -LiteralPath $boot -ErrorAction SilentlyContinue }
 ```
@@ -450,13 +531,27 @@ client to its own writer token:
    trust; an `--insecure` flag that is not restated is dropped.
 3. When no client holds the env token any more, replace
    `AIMEM_HTTP_TOKEN` in `~/.config/aimem/env` on the hub with a new
-   random value, restart the service (`systemctl --user -M sessiond@
-   restart aimem`), and paste the new value into the console.
+   random value, restart the service (`hubdo systemctl --user restart
+   aimem`, with `hubdo` as in "Hub timers" below), and paste the new value
+   into the console.
 
 Step 3 ends the old token everywhere at once, so finish steps 1 and 2 on
 every client first.
 
 ### Hub timers
+
+The `systemctl --user` commands for the hub's units run as the service user
+and need that user's runtime directory, which a plain `su` does not set. As
+root on the hub's host, define this once in the shell, with your
+`AIMEM_HUB_USER` for `sessiond` if you set one, and put `hubdo` before each
+of them:
+
+```sh
+hubdo() { runuser -u sessiond -- env "XDG_RUNTIME_DIR=/run/user/$(id -u sessiond)" "$@"; }
+```
+
+For example, `hubdo systemctl --user status aimem-curate.service`. The
+shorter `systemctl --user -M sessiond@` does not work on every host.
 
 - `aimem-curate.timer` — hourly at :15 (+ <=5min jitter; drop-in
   `aimem-curate.timer.d/override.conf`) + `OnStartupSec=5min` +
@@ -482,6 +577,43 @@ every client first.
   CLI's own login under the service user's home. `ANTHROPIC_BASE_URL`,
   `CLAUDE_CONFIG_DIR` and `CLAUDE_CODE_GIT_BASH_PATH` pass too. No `AIMEM_*` variable reaches the
   CLI, so the admin token and the provider keys stay with the hub.
+- The console's Health tab says how the last run ended, and so does
+  `aimem health` on the hub, under `curation`: when it ended, when one last
+  succeeded, and for a failing one the class of the failure (the provider
+  refused the key, is unreachable, has no credit, answers with an error, or
+  is not configured; or the hub's budget is spent). The mark in the page's
+  header then reads "curation failing" instead of a plain "ok"; `status` in
+  the health answer stays `ok`, since the service itself answers. A page
+  that stays open and visible reads this again every five minutes. The runs
+  write it to `curation.json` in the state root when they end: `aimem curate
+  --all` and `aimem embed --all`, from the timer or by hand. A run of one
+  project, a dry run, `aimem dedup` and `aimem doc` write nothing there. The
+  file holds the class, the HTTP status, times and counts, and nothing of a
+  provider's answer; the journal has that. After an upgrade from a release
+  without this record, the page says "no run recorded yet" until the first
+  run ends.
+- A run that is killed before its end writes nothing, so the page then shows
+  the run before it, with its age. When no run has ended for more than three
+  intervals, counted from the last end or from the service's start if that
+  is later, the page calls curation failing. Embeddings follow the same rule
+  by their own last end, so when the whole schedule stops, both are called
+  failing. `curate-all.sh` states the
+  interval, 3600 seconds. If you change the timer, set
+  `AIMEM_CURATE_INTERVAL` in the env file to the new number of seconds (60
+  to 2678400), or to 0 for runs without a fixed interval, which are never
+  called overdue.
+- To switch curation off for good, stop the timer (`hubdo systemctl --user
+  disable --now aimem-curate.timer`), then a run that is still active
+  (`hubdo systemctl --user stop aimem-curate.service`), which would write its
+  record at its end, and remove `curation.json` from the state root.
+  Otherwise the page goes on to report the runs that no longer come. Every
+  hub upgrade enables and starts the timer again, so do all three once more
+  after each upgrade.
+- To run curation by hand, start the unit: `hubdo systemctl --user start
+  aimem-curate.service`. `aimem curate --all` in a shell reads the env file
+  too, but without `AIMEM_CURATE_BACKEND` there it takes the `claude`
+  backend, where `curate-all.sh` takes `openai`; give `--backend` then. The
+  page shows how that run ended as it shows a run of the timer.
 - Check runs: `journalctl --user -u aimem-curate.service`; per-project
   reports include token usage. A run that ends as **failed**, with status
   6 in `systemctl --user status aimem-curate.service`, met a provider that
@@ -660,6 +792,24 @@ LiteLLM's `x-litellm-response-cost` header when present. NOTE: budget
 config is machine-local (meta does not sync) — set it on the hub too,
 where the hourly curation actually runs. The TUI AI tab shows global
 budget windows with a warning at 80%.
+
+The console's Health tab shows the hub's global caps with their use, and
+says so when there is no monthly cap. From 80% of the monthly cap, and
+whenever the next run no longer fits under it, the tab also gives the
+command that changes the cap, to be run on the hub host as the service's
+user. `--monthly` replaces the whole monthly cap, so the command names each
+number the cap has now, for example `aimem budget --monthly in:N,out:N`.
+Under a cap in USD without prices no run can start, and another cap in USD
+does not help: set both prices in the env file, or a cap in tokens. The
+service reads the prices when it starts, so restart it after you set them;
+until then the tab goes on to say that no price is set.
+The next run must fit whole (see above), so curation stops before 100%, and
+under a small cap even before 80%. The hub computes the numbers at most once
+a minute. When the stores do not answer in time, the tab shows the numbers
+before them with their age, or says "not computed" when there are none, as
+can happen right after a start. It says "not computed" also when a recorded
+cost or a price is not a finite number. `aimem health` has the numbers under
+`curation.budget`.
 
 ## 3e. Readability check on task writes
 
@@ -1448,7 +1598,7 @@ request.
 | No checkpoints appearing | `systemctl --user status aimem`; hooks in `~/.claude/settings.json`; `aimem health` |
 | Hub push failing | token file perms; `curl -H "Authorization: Bearer $T" https://hub.example.com:8440/v1/health`; spool flushes automatically |
 | Duplicate journal events | hooks registered at both user and project level — remove project-level ones |
-| Curation produces nothing | hub → LiteLLM route (HTTP 200 from the hub?); key valid; cursor already past events |
+| Curation produces nothing | **the console's Health tab first** (or `aimem health` on the hub, under `curation`): it says when the last run ended and why it fails; then hub → LiteLLM route (HTTP 200 from the hub?); key valid; cursor already past events |
 | `... command not found` sourcing env | unquoted value with spaces in `~/.config/aimem/env` |
 | Recall misses obvious semantic matches | embeddings backfilled under the current key (console setup tab, `aimem embed --all`)? the env file changed by hand without a restart or a save in the console? |
 | A dropped project keeps reappearing on a hub | Some machine still holds a LOCAL database for that id. Memory sync is filtered by hub binding, so every sync re-pushes it and re-creates the project. Fix it at the source, in this order: drop it on BOTH hubs first, then `aimem drop-project -p <id> --yes` on the machine, then sync. Dropping locally while a hub still has it just lets the next pull restore it. |
@@ -1456,7 +1606,9 @@ request.
 | Binary update doesn't take effect | service restart required; copy over a running binary via `cp new .new && mv` (text-busy) |
 | Context toast shows absurd % (e.g. "296% of 200000") | OpenCode reports limit 0 for custom-provider models (it ignores `/v1/models` `max_input_tokens`) — declare `limit:{context,output}` per model in opencode.jsonc (section 3b); plugins from v0.1.4 stay silent when the limit is unknown |
 | No 80% context warning at all | model limit unknown (see above) and `AIMEM_CTX_LIMIT` unset — declaring the limit re-enables the warning |
-| `aimem conversations release` answers "refused: releasing a held conversation is the operator's command" | The local service refuses the release from an agent's session: a process without a terminal, with a client's marker variable, or under a client's executable (docs/MESSAGES.md, "Who may release"). Run it in your own terminal, not through `ssh host command` (use `ssh -t`) and not from a terminal opened inside a client. On Windows only the client's executable counts |
+| `aimem conversations bound` answers "refused: setting a rate bound is the operator's command" | The same rule as for `release` in the next row: run it in your own terminal |
+| An agent reports that a send was refused at a bound | The refusal says when a send passes, and nothing has to be released. `aimem conversations refused` lists such refusals, `aimem conversations bounds` the rates, and `aimem conversations bound KIND WINDOW N` changes one (docs/MESSAGES.md, "Rate bounds"). For a `hub:` conversation use the same commands under `aimem conversations hub`, as the hub's administrator |
+| `aimem conversations release` answers "refused: releasing a held conversation is the operator's command" | The local service refuses the release from an agent's session: a process without a terminal, with a client's marker variable, or under a client's executable (docs/MESSAGES.md, "Who may release or set a rate"). Run it in your own terminal, not through `ssh host command` (use `ssh -t`) and not from a terminal opened inside a client. On Windows only the client's executable counts |
 
 ## 7. Data locations
 

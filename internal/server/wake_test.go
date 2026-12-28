@@ -261,32 +261,6 @@ func TestWaitWhileOpen(t *testing.T) {
 			t.Fatalf("%d true answers, records %v", trues, rs)
 		}
 	})
-	t.Run("a release lets a held message wake", func(t *testing.T) {
-		s, db := wakeWorld(t)
-		db.SetWake("b", true, "op")
-		var held bool
-		for i := 0; i < 20 && !held; i++ {
-			body := `{"name":"a","session":"s-a","to":["b"],"subject":"q","text":"t","reply_required":true,"idempotency_key":"h` + strconv.Itoa(i) + `"}`
-			if i > 0 {
-				body = strings.Replace(body, `"to"`, `"conversation":"local:c1","to"`, 1)
-			}
-			held = local(s, "POST", "/v1/messages", body).Code == http.StatusConflict
-		}
-		if !held {
-			t.Fatal("the conversation was not held")
-		}
-		done := waitAsync(s, "s-b", 60)
-		parked(t, s, 1)
-		if rs, _ := db.Wakes("b"); len(rs) != 0 {
-			t.Fatalf("recorded while held: %v", rs)
-		}
-		if w := asPerson(s, "POST", "/v1/conversations/c1/release", ""); w.Code != 200 {
-			t.Fatalf("release: %d %s", w.Code, w.Body)
-		}
-		if w := answered(done, 5*time.Second); w == nil || w.Body.String() != "{\"waits\":true}\n" {
-			t.Fatalf("after the release: %v", w)
-		}
-	})
 }
 
 // asPerson runs one request as a person on a terminal, through the guard.

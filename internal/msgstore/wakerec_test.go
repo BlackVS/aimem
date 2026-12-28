@@ -17,16 +17,6 @@ func recipStatus(t *testing.T, s *Store, m Message, name string) string {
 	return st
 }
 
-// msgDepth is a message's depth in its chain, read from the store.
-func msgDepth(t *testing.T, s *Store, m Message) int {
-	t.Helper()
-	var d int
-	if err := s.db.QueryRow(`SELECT depth FROM messages WHERE conv = ? AND seq = ?`, convNum(m), m.Seq).Scan(&d); err != nil {
-		t.Fatal(err)
-	}
-	return d
-}
-
 // wakeCount is the name's wakes that count toward W3 in the last hour.
 func wakeCount(t *testing.T, s *Store, name string) int {
 	t.Helper()
@@ -108,16 +98,12 @@ func TestWakeInATurnAtTheBound(t *testing.T) {
 	}
 }
 
-// heldPair holds local:c1 at "pair per minute": a sends 4 to b, and the
-// fifth is refused. It returns the hold's notice.
+// heldPair holds local:c1 at "pair per minute" as an earlier version did,
+// for a's send to b. It returns the hold's notice.
 func heldPair(t *testing.T, s *Store, now *time.Time) Message {
 	t.Helper()
 	send(t, s, "a", SendRequest{To: []string{"b"}, Subject: "open", Text: "t"})
-	for i := range 3 {
-		send(t, s, "a", SendRequest{Conversation: "local:c1", To: []string{"b"}, Subject: "m" + string(rune('a'+i)), Text: "t"})
-	}
-	_, err := trySend(s, "a", SendRequest{Conversation: "local:c1", To: []string{"b"}, Subject: "fifth", Text: "t"})
-	mustRefuse(t, err, "on_hold")
+	oldHold(t, s, 1, boundNamed("pair per minute"), "a>b", "a")
 	*now = now.Add(time.Second)
 	n := serviceNotices(t, s, "conversation held")
 	if len(n) != 1 {
@@ -220,7 +206,7 @@ func TestReleaseNoticeToTheRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	rel := serviceNotices(t, s, "conversation released")
-	if len(rel) != 1 || !strings.Contains(rel[0].Text, "Your send to it was refused while it was held") || !rel[0].Important || msgDepth(t, s, rel[0]) != 0 {
+	if len(rel) != 1 || !strings.Contains(rel[0].Text, "Your send to it was refused while it was held") || !rel[0].Important {
 		t.Fatalf("release notices: %+v", rel)
 	}
 	var to []string
@@ -248,10 +234,9 @@ func TestReleaseNoticeToTheRefused(t *testing.T) {
 // A name whose send came while the conversation was held gets the
 // release's notice too, beside the name that reached the bound.
 func TestReleaseNoticeToEachRefusedName(t *testing.T) {
-	s, now := bounded(t, "a", "b")
-	heldPair(t, s, now)
-	_, err := trySend(s, "b", SendRequest{Conversation: "local:c1", To: []string{"a"}, Subject: "while held", Text: "t"})
-	mustRefuse(t, err, "on_hold")
+	s, _ := bounded(t, "a", "b")
+	send(t, s, "a", SendRequest{To: []string{"b"}, Subject: "open", Text: "t"})
+	oldHold(t, s, 1, boundNamed("pair per minute"), "a>b", "a", "b")
 	if _, err := s.Release("local:c1", "operator"); err != nil {
 		t.Fatal(err)
 	}
@@ -287,11 +272,7 @@ func TestReleaseNoticeWithinTheBound(t *testing.T) {
 	*now = now.Add(time.Second)
 	send(t, s, "a", SendRequest{To: []string{"b"}, Subject: "open", Text: "t"})
 	conv := "local:c2"
-	for i := range 3 {
-		send(t, s, "a", SendRequest{Conversation: conv, To: []string{"b"}, Subject: "m" + string(rune('a'+i)), Text: "t"})
-	}
-	_, err := trySend(s, "a", SendRequest{Conversation: conv, To: []string{"b"}, Subject: "fifth", Text: "t"})
-	mustRefuse(t, err, "on_hold")
+	oldHold(t, s, 2, boundNamed("pair per minute"), "a>b", "a")
 	*now = now.Add(time.Second)
 	if _, err := s.Release(conv, "operator"); err != nil {
 		t.Fatal(err)
@@ -344,10 +325,7 @@ func TestMigrationToVersion8(t *testing.T) {
 	woken(t, s, "b")
 	ask(t, s, "a", "b", "two")
 	woken(t, s, "b") // over the bound
-	send(t, s, "a", SendRequest{Conversation: "local:c1", To: []string{"b"}, Subject: "m1", Text: "t"})
-	send(t, s, "a", SendRequest{Conversation: "local:c1", To: []string{"b"}, Subject: "m2", Text: "t"})
-	_, err := trySend(s, "a", SendRequest{Conversation: "local:c1", To: []string{"b"}, Subject: "m3", Text: "t"})
-	mustRefuse(t, err, "on_hold")
+	oldHold(t, s, 1, boundNamed("pair per minute"), "a>b", "a")
 	*now = now.Add(time.Second)
 	if _, err := s.db.Exec(rollBack8 + `PRAGMA user_version = 7`); err != nil {
 		t.Fatal(err)

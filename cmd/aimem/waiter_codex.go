@@ -38,13 +38,9 @@ import (
 	"aimem/internal/waitstate"
 )
 
-// observedCodex are the app server versions the waiter was observed on,
-// the one list in the code; docs/MESSAGES.md, "The waiter in Codex", is the
-// one list in the documents. Another version is woken on the form of its
-// answers, and `aimem names status` says which.
-var observedCodex = []string{"0.174.0"}
-
-// codexWord says whether a version was observed or is woken on the form.
+// codexWord says whether a version was observed on this platform
+// (observedCodex, one list per platform; docs/MESSAGES.md, "The waiter in
+// Codex", names the same versions) or is woken on the form of its answers.
 func codexWord(v string) string {
 	if slices.Contains(observedCodex, v) {
 		return "observed"
@@ -67,7 +63,8 @@ type codexTarget struct {
 	home    string // the Codex home the app server uses
 	socket  string
 	thread  string
-	version string // the app server's, once connected
+	version string   // the app server's, once connected
+	gave    channels // the names the wake is for
 }
 
 // codexDial connects and checks the version; tests replace it.
@@ -111,28 +108,78 @@ func codexSocket(home string) string {
 // the home: the socket, the form of the answers and the version. A thread
 // that is not loaded or in a system error is a fact about one session (a
 // `codex exec` run, a terminal outside the shared app server), recorded
-// nowhere, while the home's other sessions are woken.
-func codexArm(env waiterEnv, in hookInput) (*codexTarget, string, bool) {
+// in no home's file, while the home's other sessions are woken.
+//
+// Without a target it answers why: one of the noWaiter words.
+func codexArm(env waiterEnv, in hookInput) (*codexTarget, string) {
 	home := codexHome(in.TranscriptPath, env.getenv)
 	if home == "" {
-		return nil, "", false
+		return nil, noWaiterSocket
 	}
 	t := &codexTarget{home: home, socket: codexSocket(home), thread: in.Session}
 	c, ok := codexConnect(env, t)
 	if !ok {
-		return nil, "", false
+		return nil, noWaiterSocket
 	}
 	defer c.Close()
 	st, err := c.ThreadStatus(t.thread)
 	switch {
 	case err != nil:
 		recordCodex(env.root, t.home, "the thread's status could not be read: "+codexReason(err), t.version)
-		return nil, "", false
+		return nil, noWaiterSocket
+	case st == codexapp.SystemError:
+		return nil, noWaiterError
 	case st != codexapp.Idle && st != codexapp.Active:
-		return nil, "", false
+		return nil, noWaiterNotShared
 	}
 	recordCodex(env.root, t.home, "", t.version)
-	return t, st, true
+	return t, ""
+}
+
+// Why a Codex session has no waiter, as its state file keeps it.
+const (
+	noWaiterNotShared = "not-shared"
+	noWaiterError     = "error"
+	noWaiterSocket    = "socket"
+)
+
+// noWaiterReason is a kept word's text in `aimem names list`; "" for a
+// word this aimem does not know.
+func noWaiterReason(word string) string {
+	switch word {
+	case noWaiterNotShared:
+		return "not on Codex's shared app server"
+	case noWaiterError:
+		return "Codex reports an error for this session"
+	case noWaiterSocket:
+		return "Codex's control socket cannot be used (aimem names status NAME)"
+	}
+	return ""
+}
+
+// noteNoWaiter keeps in the session's state file why no waiter was armed at
+// this turn's end. An earlier waiter of the same name may still run, so its
+// fields stay. One that waits for another name than the checkout's present
+// one ends as at an arming that works: its token is gone, so it finishes
+// its open request and asks no more, and a wake it still decides waits for
+// this turn's end (settled).
+func noteNoWaiter(env waiterEnv, session, name, why string) {
+	now := time.Now().UTC()
+	waitstate.Update(env.root, session, waiterLockWait, func(s *waitstate.State, _ bool) bool {
+		polls, known := waiterName(*s)
+		ends := s.Token != "" && known && polls != name
+		if ends {
+			s.Token, s.ArmedAt = "", now
+			s.Name, s.Client, s.PID, s.PIDStart = "", "", 0, ""
+			s.CodexStatus, s.CodexStatusAt = "", time.Time{}
+		}
+		if !showNoWaiter || name == "" { // the list shows local names only
+			return ends
+		}
+		s.Session, s.Name, s.Client = session, name, "codex"
+		s.NoWaiter, s.NoWaiterAt = why, now
+		return true
+	})
 }
 
 // codexConnect checks the socket, connects, and keeps the server's
@@ -184,11 +231,7 @@ func codexWake(env waiterEnv, t *codexTarget) {
 	case st == codexapp.Active:
 		now := time.Now().UTC()
 		waitstate.Update(env.root, t.thread, waiterLockWait, func(s *waitstate.State, ok bool) bool {
-			if !ok || !now.After(s.OwedAt) {
-				return false
-			}
-			s.OwedAt = now
-			return true
+			return ok && owe(s, t.gave, now)
 		})
 	case st != codexapp.Idle:
 		// The thread unloaded since the arming, or failed: a fact about
@@ -203,7 +246,7 @@ func codexWake(env waiterEnv, t *codexTarget) {
 				// again and the turn is idle for the next waiter. An answer
 				// in an unknown form may have started a turn, so that one
 				// stays given.
-				unGive(env.root, t.thread)
+				unGive(env.root, t.thread, t.gave)
 			}
 			return
 		}
@@ -212,13 +255,14 @@ func codexWake(env waiterEnv, t *codexTarget) {
 }
 
 // unGive undoes the waiter's mark of a wake that was not given.
-func unGive(root, session string) {
+func unGive(root, session string, gave channels) {
 	now := time.Now().UTC()
 	waitstate.Update(root, session, waiterLockWait, func(s *waitstate.State, ok bool) bool {
 		if !ok {
 			return false
 		}
-		s.Turn, s.TurnAt, s.OwedAt = waitstate.Idle, now, now
+		s.Turn, s.TurnAt = waitstate.Idle, now
+		owe(s, gave, now)
 		return true
 	})
 }

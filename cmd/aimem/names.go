@@ -79,6 +79,15 @@ read the key file (docs/MESSAGES.md).
                           (default 20; an operator's command)
   wakes [NAME]            the waking settings and the record of wakes,
                           newest first, without any message text
+  wake on|off hub:NAME [--hub HUB]
+  wake bound hub:NAME N [--hub HUB]
+  wakes hub:NAME [--hub HUB]
+                          the same for a hub name whose session runs on this
+                          machine, kept here and apart from a local name of
+                          the same spelling; wakes also says how the service's
+                          asking at the hub goes. HUB defaults to the hub on
+                          which a checkout of this machine is bound to the
+                          name, else to the default hub
   hub <command>           a hub's registry of hub names over TLS: the
                           administrator registers, the owner sets the key
                           (aimem names hub help)
@@ -367,7 +376,26 @@ func namesList(args []string, env namesEnv) error {
 	for _, n := range out.Names {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", n.Address, n.State, n.Client, keyState(n), claimState(n), looks[n.Name].column(), n.Role)
 	}
-	return tw.Flush()
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	if free := unheld(out.Names); len(free) > 0 {
+		_, err := fmt.Fprintf(env.out, "\nNo session holds %s. A session takes its name at its start: start it in the name's checkout. When it is open, give it a prompt, and restart it if that changes nothing.\n", strings.Join(free, ", "))
+		return err
+	}
+	return nil
+}
+
+// unheld are the addresses a session could take now and none holds: a
+// disabled name or one without a key needs another command first.
+func unheld(names []msgstore.Name) []string {
+	var out []string
+	for _, n := range names {
+		if n.State == "active" && n.HasKey && n.Holder == "" {
+			out = append(out, n.Address)
+		}
+	}
+	return out
 }
 
 func keyState(n msgstore.Name) string {
@@ -690,9 +718,6 @@ func namesBind(args []string, env namesEnv) error {
 	if err != nil {
 		return err
 	}
-	if hb, err := msgstore.FindHubBinding(env.root, d); err == nil && hb != nil && hb.Name == name {
-		return fmt.Errorf("this checkout is bound to the hub name %s; one checkout does not hold one name in both registries: give the local name another name, or `aimem names unbind hub:%s` first", msgstore.HubReg.Name(name), name)
-	}
 	kf := *keyFile
 	if kf != "" {
 		if kf, err = keyFilePath(namesEnv{root: env.root, dir: env.dir}, kf, name); err != nil {
@@ -749,6 +774,13 @@ func namesUnbind(args []string, env namesEnv) error {
 		} else {
 			fmt.Fprintf(env.out, "This directory had no binding of its own, so nothing was changed: its name %s comes from the binding of %s.\n", msgstore.Address(b.Name), b.Checkout)
 		}
+	}
+	// A hub binding is not touched by this form. The advice names the
+	// directory that holds it and a command without a path, so it is right
+	// from any directory the caller is in.
+	if hb, err := msgstore.FindHubBinding(env.root, d); err == nil && hb != nil {
+		addr := msgstore.HubReg.Name(hb.Name)
+		fmt.Fprintf(env.out, "It is still bound to the hub name %s (the binding of %s); run in that directory, `aimem names unbind %s` removes that binding.\n", addr, hb.Checkout, addr)
 	}
 	return nil
 }
@@ -832,16 +864,27 @@ func namesStatus(args []string, env namesEnv) error {
 		return err
 	}
 	if !h.Holds {
+		// A person who reads the list in a plain terminal is sent here for
+		// the reason, so the holder's view comes before the refusal.
+		var n msgstore.Name
+		if namesDo(env, http.MethodGet, namePath(id.Name, ""), nil, &n) == nil && n.Holder != "" {
+			printWaiterView(env, id.Name, n.Holder)
+		}
 		return withBoundAbove(env, id.BoundAt, fmt.Errorf("this session does not hold %s: %s", h.Address, h.Reason))
 	}
 	fmt.Fprintf(env.out, "this session (%s) holds %s\n", sid, h.Address)
-	// The local view needs only the name and its holder, both known here.
-	printWaiter(env.out, waiterLooks(env.root, []msgstore.Name{{Name: id.Name, Holder: sid}})[id.Name])
-	printCodexStatus(env.out, env.root)
+	printWaiterView(env, id.Name, sid)
 	if line := boundAbove(env, id.BoundAt); line != "" {
 		fmt.Fprintln(env.out, line)
 	}
 	return nil
+}
+
+// printWaiterView writes the local view of a held name: its holder's waiter
+// and the Codex homes.
+func printWaiterView(env namesEnv, name, holder string) {
+	printWaiter(env.out, holderWaiter(env.root, holder, name))
+	printCodexStatus(env.out, env.root)
 }
 
 // boundAbove is the line that names the directory a binding was found in,

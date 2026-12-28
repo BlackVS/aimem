@@ -122,6 +122,25 @@ into memories.
   (`aimem project-id` prints the result); a nested checkout stops the
   search, and outside any
   checkout only the directory's own file counts.
+- **a project id made from the path** — without a `project` in
+  `.aimem.json`, a directory outside git, or in a repository that has no
+  commit and no remote yet, takes its id from its path. On Windows every
+  spelling of the path gives the same id: either letter case, a short name
+  such as `LONGPR~1`, forward slashes, the `\\?\` prefix. A path through a
+  junction, a substituted drive or a share has an id of its own, as a path
+  through a symbolic link has on Linux. aimem 0.32.0 and earlier took
+  the path as it was typed, so `cd E:\ai\proj` and `cd E:\AI\proj` were
+  two projects. What was saved under the other id stays there: aimem
+  moves, merges and deletes nothing, on this machine or on a hub. Where
+  this machine's store holds such a project, `aimem project-id` and the
+  start of a Claude Code or Codex session name it; in OpenCode only
+  `aimem project-id` does. `aimem recall -p ID -q TEXT` searches it. To
+  choose, pin one of the ids: `aimem wire . -p ID`, run in the directory
+  that the line names, writes it into `.aimem.json`. It also wires the
+  directory: it adds what is missing of the hooks and the handoff file.
+  Pinning the id you keep ends the notice. aimem does not recognise
+  every earlier spelling: a short name or a name in upper case is found
+  only when the path is typed that way again.
 
 ## The handoff file (`docs/SESSION-STATE.md`)
 
@@ -153,7 +172,7 @@ to take no task and change no file before it has read the process:
   server's `process_context` tool, called with no arguments, or
   `aimem process show --full`. The handoff stays in, whole up to its own
   bound of 8 KiB, or cut to the room that remains with a note naming the
-  file.
+  file. It is left out when not even that note fits.
 
 In a checkout that holds an accepted team attempt, the attempt keeps the
 process version it was accepted under until it ends, and the MCP tool
@@ -163,9 +182,15 @@ even a client whose limit is lower than expected shows it in its preview.
 When the notices alone pass the limit (dozens of unresolved merge
 previews), the client saves the text and shows its first 2,000 characters,
 which open with the head. Without a selected process there is no head: the
-handoff comes first, followed by a line on the process's state where tasks
-are on. A team conversation receives the handoff and one line about the
+handoff comes first, cut in the same way when the text does not fit,
+followed by the notices and a line on the process's state where tasks are
+on. A team conversation receives the handoff and one line about the
 team.
+
+Among the notices is one line when a newer aimem release is out. It is
+news for the person: the agent is asked to pass it on once and not to run
+the upgrade. INSTALL-CLIENT, "The notice of a newer release", says where the
+version comes from and how to turn the line off.
 
 OpenCode does not run this hook: its plugin injects only the handoff, so an
 OpenCode session reads the process through the same MCP tool.

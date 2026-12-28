@@ -7294,7 +7294,8 @@
     },
     "/v1/health": {
       "get": {
-        "summary": "Service health: project count, state root, version, resources, LLM pacing, skills store, text check (filter switch and model stage)",
+        "summary": "Service health: project count, state root, version, resources, LLM pacing, skills store, text check (filter switch and model stage), curation (how the last runs ended, and the hub's budget)",
+        "description": "`status` says that the service answers and stays ok while curation fails. `curation.mark` is ok, partly or failed. `curation.runs` (`aimem curate --all`) and `curation.embeddings` (`aimem embed --all`) say how the last run ended: state (no_run, unreadable, off, ok, idle, partly, failed), overdue, and for a failure its class, the kind of call, the HTTP status and the budget window, with times and counts; nothing of a provider's answer. `curation.budget` has the hub's global caps and their use, computed at most once a minute; its state is not_computed when the stores did not answer in time or when a cost or a price is not a finite number.",
         "x-role": "writer",
         "responses": {
           "200": {
@@ -12042,11 +12043,37 @@
     "/v1/hub/names": {
       "get": {
         "summary": "The hub names the caller may read",
-        "description": "The hub's administrator reads every hub name; a hub user's token reads the names that user owns. A hub that never registered a hub name answers an empty list and creates nothing. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "description": "The hub's administrator reads every hub name; a hub user's token reads the names that user owns, in name order. With limit the answer is a page: at most limit names and about 512 KiB, with next_cursor, which is the after of the next page and empty on the last one. Without limit it is the whole list, and is refused with 400 page_required when that is larger than 1 MiB. Each parameter is given once, in plain decimal digits for a number; an unknown one is refused. A hub that never registered a hub name answers an empty list and creates nothing. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
         "x-role": "writer",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "the most rows of a page; without it the answer is whole",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "description": "the name the page starts after: the next_cursor of an earlier page; only with limit",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "{names:[{name, address (hub:NAME), registry: hub, owner (hub user ID), client, role, state, has_key, key_generation, holder, claim_generation, claimed_at?, released_by?, released_at?, created_at, updated_at}]}"
+            "description": "{names:[{name, address (hub:NAME), registry: hub, owner (hub user ID), client, role, state, has_key, key_generation, holder, claim_generation, claimed_at?, released_by?, released_at?, created_at, updated_at}], next_cursor (only with limit)}"
+          },
+          "400": {
+            "description": "a parameter that is not valid (invalid), or a whole list above 1 MiB (page_required)"
           },
           "403": {
             "description": "tls_required, or a credential that is refused"
@@ -12094,11 +12121,37 @@
     "/v1/hub/names/{name}/events": {
       "get": {
         "summary": "A hub name's history",
-        "description": "Every change of the name, oldest first: when, the actor (the administrator's credential name, or the user's and token's IDs), the action and a detail that never holds a key. Read as the name itself is read. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "description": "Every change of the name: when, the actor (the administrator's credential name, or the user's and token's IDs), the action and a detail that never holds a key. Read as the name itself is read. With limit the answer is a page, newest first: at most limit events and about 512 KiB, with next_cursor, which is the before of the next page and 0 on the last one; it counts the events of the whole hub. Without limit it is the whole history, oldest first, and is refused with 400 page_required when that is larger than 1 MiB. Each parameter is given once, in plain decimal digits for a number; an unknown one is refused. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
         "x-role": "writer",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "the most rows of a page; without it the answer is whole",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "description": "the page ends before this event: the next_cursor of an earlier page; only with limit",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "{name, events:[{at, actor, action, detail}]}"
+            "description": "{name, events:[{at, actor, action, detail}], next_cursor (only with limit)}"
+          },
+          "400": {
+            "description": "a parameter that is not valid (invalid), or a whole history above 1 MiB (page_required)"
           },
           "403": {
             "description": "tls_required, or a refused credential"
@@ -12170,7 +12223,7 @@
     "/v1/hub/names/{name}/claim": {
       "post": {
         "summary": "Claim a hub name for a session",
-        "description": "The name's owner's token only. Body {key, session, take_over?}: the key travels only in this body over TLS; the hub compares its digest and never stores it. Every successful claim answers a new handle, once, in the field handle, the holding session's repeated claim included; it ends the handle and the kept fetch of the claim before it, so a session whose claim answer was lost claims again. The hub keeps only the handle's digest. The session that released the claim takes it back with its generation; a claim while another session holds the name is refused (409) unless take_over, which moves it with a new generation. There is no lease: a claim ends only by its release, a take-over, a key set or revoke, or a disable. A wrong, old or missing key gets one answer. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "description": "The name's owner's token only. Body {key, session, take_over?}: the key travels only in this body over TLS; the hub compares its digest and never stores it. Every successful claim answers a new handle, once, in the field handle, the holding session's repeated claim included; it ends the handle and the kept fetch of the claim before it, so a session whose claim answer was lost claims again. The hub keeps only the handle's digest. The session that released the claim takes it back with its generation; a claim while another session holds the name is refused (409) unless take_over, which moves it with a new generation. There is no lease: a claim ends only by its release, a take-over, a key set or revoke, or a disable. A wrong, old or missing key gets one answer. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused. A request whose connection has ended before the hub commits it changes nothing.",
         "x-role": "writer",
         "responses": {
           "200": {
@@ -12215,7 +12268,7 @@
     "/v1/hub/messages": {
       "post": {
         "summary": "Send a message as a hub name",
-        "description": "A session that holds the hub name, with its owner's token: the body names the hub name (hub:NAME or NAME), the session and the claim's handle (handle), which the claim answered once. The administrator is refused with owner_only before the body is read. A session that does not prove the live claim with its handle gets one not_holder answer, whatever the reason. A name of another hub user answers as one that is not registered, unless its owner gave the sending name the right to write to it, or it takes part in a conversation of its owner's that the sending name is admitted to (the reply path). A conversation of another hub user answers as one that does not exist, unless the name is admitted to it now. A hub conversation holds the names of at most two hub users over its life. The rest of the body is the send of the local service: conversation or to, subject, text, reply_to, important, reply_required, reply_by, refs and the idempotency_key; the fields the service sets are refused. A recipient that is not registered, is another hub user's without a right or the reply path, or is disabled is undeliverable with its reason, and the send is refused only when no recipient is reached. The bounds and their hold are those of the local service, counted on the hub's store. The log names the message and its sender, never its text. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "description": "A session that holds the hub name, with its owner's token: the body names the hub name (hub:NAME or NAME), the session and the claim's handle (handle), which the claim answered once. The administrator is refused with owner_only before the body is read. A session that does not prove the live claim with its handle gets one not_holder answer, whatever the reason. A name of another hub user answers as one that is not registered, unless its owner gave the sending name the right to write to it, or it takes part in a conversation of its owner's that the sending name is admitted to (the reply path). A conversation of another hub user answers as one that does not exist, unless the name is admitted to it now. A hub conversation holds the names of at most two hub users over its life. The rest of the body is the send of the local service: conversation or to, subject, text, reply_to, important, reply_required, reply_by, refs and the idempotency_key; the fields the service sets are refused, and so is critical set to true, which only a machine's own service takes. A recipient that is not registered, is another hub user's without a right or the reply path, or is disabled is undeliverable with its reason, and the send is refused only when no recipient is reached. The rate bounds have the start values of the local service, are counted on the hub's store and are set by its administrator (PUT /v1/hub/bounds/{kind}/{window}); no bound holds a conversation. The log names the message and its sender, never its text. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
         "x-role": "writer",
         "responses": {
           "200": {
@@ -12231,13 +12284,13 @@
             "description": "no such name, conversation or message for this caller"
           },
           "409": {
-            "description": "on_hold, or the key was used for another message"
+            "description": "the key was used for another message"
           },
           "422": {
             "description": "undeliverable: no recipient can be reached, and nothing was stored"
           },
           "429": {
-            "description": "bound: a new conversation at a sender's or a pair's bound"
+            "description": "bound: the send is past a rate bound of its sender, conversation or pair; nothing was stored, and the reason says when a send passes"
           }
         }
       }
@@ -12245,7 +12298,7 @@
     "/v1/hub/messages/deliver": {
       "post": {
         "summary": "Fetch a hub name's messages at a point",
-        "description": "A session that holds the hub name, with its owner's token: the body names the hub name (hub:NAME or NAME), the session and the claim's handle (handle), which the claim answered once. The administrator is refused with owner_only before the body is read. A session that does not prove the live claim with its handle gets one not_holder answer, whatever the reason. A name of another hub user answers as one that is not registered, unless its owner gave the sending name the right to write to it, or it takes part in a conversation of its owner's that the sending name is admitted to (the reply path). A conversation of another hub user answers as one that does not exist, unless the name is admitted to it now. A hub conversation holds the names of at most two hub users over its life. The rest of the body is {fetch_key, point, turn, limit}: fetch_key is 1 to 128 characters of the idempotency key's alphabet. The same fetch_key as the name's last fetch, under the same claim and at the same point, answers that fetch's messages again, rendered anew from the store, and changes no status; it ignores limit. Any other key is a new fetch. limit, optional, is the most the new fetch's text may take in the client's measure (characters, or bytes for a codex name), from the size of the delivery's opening and a count line up to the hub's own limit of 9500; a value outside that, 0 included, is refused with invalid before anything is marked, and null is no limit. A client sends it when another text comes before the fetch's in the same hook output. A deadline or a mark is refused: the hub's fetch has no deadline, and waking through the hub is not offered. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "description": "A session that holds the hub name, with its owner's token: the body names the hub name (hub:NAME or NAME), the session and the claim's handle (handle), which the claim answered once. The administrator is refused with owner_only before the body is read. A session that does not prove the live claim with its handle gets one not_holder answer, whatever the reason. A name of another hub user answers as one that is not registered, unless its owner gave the sending name the right to write to it, or it takes part in a conversation of its owner's that the sending name is admitted to (the reply path). A conversation of another hub user answers as one that does not exist, unless the name is admitted to it now. A hub conversation holds the names of at most two hub users over its life. The rest of the body is {fetch_key, point, turn, limit}: fetch_key is 1 to 128 characters of the idempotency key's alphabet. The same fetch_key as the name's last fetch, under the same claim and at the same point, answers that fetch's messages again, rendered anew from the store, and changes no status; it ignores limit. Any other key is a new fetch. limit, optional, is the most the new fetch's text may take in the client's measure (characters, or bytes for a codex name), from the size of the delivery's opening and a count line up to the hub's own limit of 9500; a value outside that, 0 included, is refused with invalid before anything is marked, and null is no limit. A client sends it when another text comes before the fetch's in the same hook output. A deadline or a mark is refused: the hub's fetch has no deadline, and waking through the hub is not offered. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused. A request whose connection has ended before the hub commits it changes nothing.",
         "x-role": "writer",
         "responses": {
           "200": {
@@ -12266,7 +12319,7 @@
     "/v1/hub/messages/find": {
       "post": {
         "summary": "Find messages as a hub name",
-        "description": "A session that holds the hub name, with its owner's token: the body names the hub name (hub:NAME or NAME), the session and the claim's handle (handle), which the claim answered once. The administrator is refused with owner_only before the body is read. A session that does not prove the live claim with its handle gets one not_holder answer, whatever the reason. A name of another hub user answers as one that is not registered, unless its owner gave the sending name the right to write to it, or it takes part in a conversation of its owner's that the sending name is admitted to (the reply path). A conversation of another hub user answers as one that does not exist, unless the name is admitted to it now. A hub conversation holds the names of at most two hub users over its life. The rest of the body is the find of the local service: message (hub:cN#SEQ), or conversation with seq, with thread and after; or a search with its filters. Only a conversation the name is admitted to is read, from the seq its admission gives. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "description": "A session that holds the hub name, with its owner's token: the body names the hub name (hub:NAME or NAME), the session and the claim's handle (handle), which the claim answered once. The administrator is refused with owner_only before the body is read. A session that does not prove the live claim with its handle gets one not_holder answer, whatever the reason. A name of another hub user answers as one that is not registered, unless its owner gave the sending name the right to write to it, or it takes part in a conversation of its owner's that the sending name is admitted to (the reply path). A conversation of another hub user answers as one that does not exist, unless the name is admitted to it now. A hub conversation holds the names of at most two hub users over its life. The rest of the body is the find of the local service: message (hub:cN#SEQ), or conversation with seq, with thread and after; or a search with its filters. Only a conversation the name is admitted to is read, from the seq its admission gives. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused. A request whose connection has ended before the hub commits it changes nothing.",
         "x-role": "writer",
         "responses": {
           "200": {
@@ -12280,6 +12333,27 @@
           },
           "404": {
             "description": "no such name, conversation or message for this caller"
+          }
+        }
+      }
+    },
+    "/v1/hub/messages/wait": {
+      "post": {
+        "summary": "Wait for a message that may wake a hub name",
+        "description": "The service of the machine where the session that holds the hub name runs, with its owner's token: the body names the hub name (hub:NAME or NAME), the session and the claim's handle (handle), wait_seconds from 1 to 60, and known, the mark of the answer it had last (left out in the first request). The administrator is refused with owner_only before the body is read. A session that does not prove the live claim with its handle gets one not_holder answer, whatever the reason. A claim that moves while the request is held ends it with that answer, or with an empty one when a wait of the new claim came first. The request is held until messages that may wake the name (accepted, not yet delivered to it, and marked important or asking for a reply) wait and their mark is not known, or until wait_seconds have passed. The hub then looks once more, and that look may still find a message, also one stored after that time; when it finds none, the answer has no message and an empty mark. The answer names the newest 100 of them by address, with the mark of them all. It holds no sender, no subject and no text. The hub delivers nothing by this request, changes no message's status, counts it to no rate and records nothing: the asking machine decides whether the session is woken. A later wait takes the place of an earlier one of the same claim. The earlier one, when it is held between two looks at the messages, is answered with an empty answer; when it is looking, it answers empty if it finds itself replaced after that look, and else what that look read. So an earlier wait never answers a message that was stored after the later one took its place, and at most one wait of a name is held between looks. The hub's stop ends a held wait with an empty answer. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused. The credential is checked once, when the request starts. A request that has started is carried to its end after the token is revoked, and may still answer with addresses, also of messages sent after the revocation. No time is given by which it has ended, and none is to be counted on.",
+        "x-role": "writer",
+        "responses": {
+          "200": {
+            "description": "{messages:[hub:cN#SEQ, ...], mark}; messages is empty and mark is \"\" when nothing new waits"
+          },
+          "400": {
+            "description": "an invalid field or body"
+          },
+          "403": {
+            "description": "tls_required, a refused credential, owner_only or not_holder"
+          },
+          "404": {
+            "description": "no such name for this caller"
           }
         }
       }
@@ -12368,7 +12442,7 @@
     "/v1/hub/holds": {
       "get": {
         "summary": "The hub's held conversations",
-        "description": "The hub's administrator only: a hub user's token is refused with admin_only before any lookup. A hub that never registered a hub name has no store, creates none and answers as for a conversation that does not exist. Every conversation on hold now, the oldest hold first, each with its hold's number (hold), which a release names. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "description": "The hub's administrator only: a hub user's token is refused with admin_only before any lookup. A hub that never registered a hub name has no store, creates none and answers as for a conversation that does not exist. Only a hub up to 0.29.0 holds a conversation, so the list is empty on a later one unless its store could not be written when it was opened. Every conversation on hold now, the oldest hold first, each with its hold's number (hold), which a release names. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
         "x-role": "writer",
         "responses": {
           "200": {
@@ -12380,10 +12454,61 @@
         }
       }
     },
+    "/v1/hub/bounds": {
+      "get": {
+        "summary": "The hub's rate bounds in force",
+        "description": "The hub's administrator only: a hub user's token is refused with admin_only before any lookup. The six rates that a send to a hub name is checked against: the messages per minute and per hour of a sender, a conversation and a pair. start is the value the version comes with; set_at and set_by are there only for a rate that an administrator set. A hub that never registered a hub name answers the start values and creates no store. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "x-role": "writer",
+        "responses": {
+          "200": {
+            "description": "[{name, kind, limit, per, start, set_at?, set_by?}]"
+          },
+          "403": {
+            "description": "tls_required, a refused credential, or admin_only"
+          }
+        }
+      }
+    },
+    "/v1/hub/bounds/{kind}/{window}": {
+      "put": {
+        "summary": "Set one of the hub's rate bounds",
+        "description": "The hub's administrator only: a hub user's token is refused with admin_only before any lookup. kind is sender, conversation or pair; window is minute or hour. Body {limit}, required: a whole number from 1 to 10000 in plain digits, or the string default for the start value. The rate is in force from the next send, for every hub conversation. The change is recorded with the administrator's credential (admin LABEL); setting the value already in force changes and records nothing. decides names the other rate of the same kind when the minute's rate is above the hour's, so that the hour's decides. A refusal does not repeat the value given. A hub that never registered a hub name gets its store. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "x-role": "writer",
+        "responses": {
+          "200": {
+            "description": "{name, kind, limit, per, start, set_at?, set_by?, was, decides?}"
+          },
+          "400": {
+            "description": "an unknown kind or window, a limit out of range or in another spelling, or an invalid body"
+          },
+          "403": {
+            "description": "tls_required, a refused credential, or admin_only"
+          }
+        }
+      }
+    },
+    "/v1/hub/bounds/record": {
+      "get": {
+        "summary": "The record of refused sends and changed rates",
+        "description": "The hub's administrator only: a hub user's token is refused with admin_only before any lookup. The newest entry first. A refused entry is a burst of sends refused at one bound: the sender (by), the conversation (absent for a send that would have started one), at most 32 of the recipients it would have reached and their number, the bound and its limit then, the first and the last refusal, their count and when a send passes. A rate entry is a change of a rate: who set it, the new and the former value. No entry holds a message's subject or text. Kept: the 200 newest refused entries of each sender and the 200 newest changes, for 30 days. Query limit (1 to 200; 50 when absent) and before (an entry's id, for the entries older than it); next_cursor is the next page's before, 0 at the end. A hub that never registered a hub name answers an empty record and creates no store. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "x-role": "writer",
+        "responses": {
+          "200": {
+            "description": "{entries:[{id, kind (refused or rate), by, bound, limit, first, last, count?, free_at?, conversation?, to?, reached?, was?, limit_is_start?, was_start?}], next_cursor}"
+          },
+          "400": {
+            "description": "an invalid limit or before"
+          },
+          "403": {
+            "description": "tls_required, a refused credential, or admin_only"
+          }
+        }
+      }
+    },
     "/v1/hub/conversations/{conv}/release": {
       "post": {
         "summary": "Release a held hub conversation",
-        "description": "The hub's administrator only: a hub user's token is refused with admin_only before any lookup. A hub that never registered a hub name has no store, creates none and answers as for a conversation that does not exist. The count that held it starts again from now; each name whose send the hold refused, and that is still a participant, is sent the service's notice of the release. Recorded with the administrator's credential (admin LABEL). Body {hold}, required: the number of the hold to end, as GET /v1/hub/holds lists it. Only that hold is ended, compared inside the release's transaction, so the same request again never ends a newer hold: a hold already released is refused with 404 saying when it was released, and the first release's record stands; a hold of another conversation and a number that does not exist are refused with 404 as no open hold; a body without a number above 0 is refused with 400. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
+        "description": "The hub's administrator only: a hub user's token is refused with admin_only before any lookup. A hub that never registered a hub name has no store, creates none and answers as for a conversation that does not exist. Only a hub up to 0.29.0 holds a conversation; a later one ends the holds it finds when it opens the store, and refuses a send past a bound instead. Each name whose send the hold refused, and that is still a participant, is sent the service's notice of the release. Recorded with the administrator's credential (admin LABEL). Body {hold}, required: the number of the hold to end, as GET /v1/hub/holds lists it. Only that hold is ended, compared inside the release's transaction, so the same request again never ends a newer hold: a hold already released is refused with 404 saying when it was released, and the first release's record stands; a hold of another conversation and a number that does not exist are refused with 404 as no open hold; a body without a number above 0 is refused with 400. Served only over TLS terminated by the hub: a request over a plain listener or the unix socket is refused with 403 tls_required before its body is read. Accepted credentials: the hub's administrator credential and a hub user's own token (scope user, no project); every other credential (a legacy writer token, a read-only or project-scoped token, a peer credential) is refused with 403 credential_refused.",
         "x-role": "writer",
         "responses": {
           "200": {

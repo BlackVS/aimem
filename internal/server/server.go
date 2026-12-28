@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"aimem/internal/access"
+	"aimem/internal/curate"
 	"aimem/internal/embed"
 	"aimem/internal/introspect"
 	"aimem/internal/isolation"
@@ -78,7 +79,11 @@ type Server struct {
 	// waits tells the open wake requests that something changed or that
 	// the service stops (wake.go).
 	waits        waitBoard
+	hubWaits     hubWaits    // as the hub: the open wait of each hub name
+	hubHeld      hubWaits    // as a session's machine: the open wait of each session for its hub name
+	hubAsks      hubAskBoard // the same machine's asking at the hub
 	turns        turnBoard
+	refused      msgstore.RefusedCalls // send and find of a local name, refused since its holder was last told
 	muxOnce      sync.Once
 	mux          http.Handler // route-table handler for in-process task dispatch
 	ordOnce      sync.Once
@@ -86,6 +91,7 @@ type Server struct {
 	pubOnce      sync.Once
 	pub          map[string]http.HandlerFunc // publicGETs, built once
 	introspect   *introspect.Client          // aicrew introspection (teamcontext.go)
+	budget       budgetView                  // the hub's curation budget, for health (curationhealth.go)
 	readOnce     sync.Once
 	readLimit    *readScopeLimiter // aicrew's read scope, per credential (reservation_readscope.go)
 	actionOnce   sync.Once
@@ -110,6 +116,10 @@ func (s *Server) setEmbedModel(model string) {
 
 func New(reg *store.Registry, log *slog.Logger) *Server {
 	s := &Server{reg: reg, log: log, introspect: newIntrospectionClient()}
+	s.budget.ctx, s.budget.stop = context.WithCancel(context.Background())
+	s.budget.now = time.Now
+	s.budget.wait = func() <-chan time.Time { return time.After(budgetWait) }
+	s.budget.compute = func(ctx context.Context) curate.Use { return curate.GlobalUse(ctx, reg, time.Now()) }
 	s.setEmbedModel(os.Getenv("AIMEM_EMBED_MODEL"))
 	// Semantic recall degrading to BM25 must never be silent: an
 	// embedding model that is configured but cannot resolve is a
@@ -887,6 +897,7 @@ func (s *Server) ListenTCP(addr, token, certFile, keyFile string, extra map[stri
 		ReadHeaderTimeout: 30 * time.Second,
 		ReadTimeout:       15 * time.Minute, WriteTimeout: 15 * time.Minute,
 	}
+	srv.RegisterOnShutdown(s.waits.stop) // an open wait of a hub name would hold the shutdown
 	go func() {
 		var err error
 		if certFile != "" && keyFile != "" {
@@ -999,6 +1010,8 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	// the first thing to look at when curation output goes quiet
 	// (2026-09-04: upstream Cloudflare blocked curation bursts).
 	body["llm_pace"] = llmrate.Status()
+	// How curation goes: the last runs, and the hub's budget.
+	body["curation"] = s.curationHealth()
 	// The skills store: which sets are imported, or that its index exists
 	// and cannot be read, which is a fault of the state root, never "no
 	// skills".

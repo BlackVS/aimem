@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -100,6 +101,43 @@ func FindHubBinding(root, dir string) (*HubBinding, error) {
 		}
 		d = parent
 	}
+}
+
+// HubBindings is the bindings of this machine's checkouts to the hub name
+// name, on any hub, by checkout, and how many hub binding files could not be
+// read, whatever name they hold.
+func HubBindings(root, name string) (out []HubBinding, unread int) {
+	dir := filepath.Join(KeysDir(root), "bindings")
+	files, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, 1
+	}
+	for _, f := range files {
+		if !strings.HasSuffix(f.Name(), ".hub.json") {
+			continue
+		}
+		p := filepath.Join(dir, f.Name())
+		var at struct {
+			Checkout string `json:"checkout"`
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil || json.Unmarshal(raw, &at) != nil || HubBindingPath(root, at.Checkout) != p {
+			unread++
+			continue
+		}
+		if _, err := os.Stat(at.Checkout); errors.Is(err, os.ErrNotExist) {
+			continue // the checkout was removed: no session runs there
+		}
+		b, err := LoadHubBinding(root, at.Checkout)
+		switch {
+		case err != nil || b == nil:
+			unread++
+		case b.Name == name:
+			out = append(out, *b)
+		}
+	}
+	slices.SortFunc(out, func(a, b HubBinding) int { return strings.Compare(a.Checkout, b.Checkout) })
+	return out, unread
 }
 
 // SaveHubBinding binds the checkout at dir to the hub name, atomically,
@@ -230,6 +268,49 @@ func ReadHubKey(path, name, base string) (string, error) {
 	return lines[1], nil
 }
 
+// PendingHubKeys are the temporary files that a key command left beside a
+// hub name's key file at path (WriteKeyTemp names them <path>.<pid>.tmp),
+// counting only those that hold this name's key on this hub. Such a file
+// is left when a command stopped after writing it and before its rename;
+// once the hub took its key, the key file holds an earlier one. A file of
+// another shape there, or one that cannot be read, is none of them, and so
+// is everything when the directory cannot be read.
+func PendingHubKeys(path, name, base string) []string {
+	dir, file := filepath.Dir(path), filepath.Base(path)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		rest, ok := strings.CutPrefix(e.Name(), file+".")
+		if !ok {
+			continue
+		}
+		pid, ok := strings.CutSuffix(rest, ".tmp")
+		if !ok || !allDigits(pid) || !e.Type().IsRegular() {
+			continue
+		}
+		p := filepath.Join(dir, e.Name())
+		if _, err := ReadHubKey(p, name, base); err == nil {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // NameIn is how a message's text names a participant of its conversation:
 // with the registry of the message's address.
 func (m Message) NameIn(name string) string { return regOf(m.Address).Name(name) }
@@ -250,6 +331,10 @@ type HubPointAsk struct {
 	// before the hub's in the same output, in both measures: the service
 	// counts it in the measure of the hub name's client.
 	BeforeRunes, BeforeBytes int
+	// ClaimOnly, at a start, leaves the messages for a later point: no new
+	// fetch goes out. One left pending is still repeated, since its messages
+	// may be marked already.
+	ClaimOnly bool
 	// Deadline is when the service stops: nothing is settled past it.
 	Deadline time.Time
 }

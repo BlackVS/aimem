@@ -342,11 +342,10 @@ func TestWaiterOrdinaryMessage(t *testing.T) {
 
 // Row: a message arrives while a turn runs. The waiter armed at the last
 // turn's end leaves without a line; the running turn's end delivers it.
+// The waiter ends with the session, not by a time of the test's.
 func TestWaiterLeavesARunningTurn(t *testing.T) {
 	w := waiterWorld(t, true)
-	env := w.waiter("Stop", "S1", nil)
-	env.life = 4 * time.Second
-	ch := armed(env)
+	ch := armed(w.waiter("Stop", "S1", nil))
 	w.armedAt("S1", "")
 	time.Sleep(testSettle)
 	w.prompt("S1") // a turn starts: the delivery marks it running, here and in the service
@@ -367,6 +366,10 @@ func TestWaiterLeavesARunningTurn(t *testing.T) {
 	if !strings.Contains(out, `"decision":"block"`) || !strings.Contains(out, "mid-turn text") {
 		t.Fatalf("the turn's end did not deliver the message: %q", out)
 	}
+	if out := w.hook("Stop", "S1", map[string]any{"stop_hook_active": true}); out != "" {
+		t.Fatalf("the end of the continued turn: %q", out)
+	}
+	runWaiter(w.waiter("SessionEnd", "S1", nil))
 	if answer(t, ch) {
 		t.Fatal("the waiter put a line into a running turn")
 	}
@@ -546,7 +549,7 @@ func TestWaiterNotOwedWhenDelivered(t *testing.T) {
 		t.Fatalf("the end did not deliver B: %q", out)
 	}
 	env := w.waiter("Stop", "S1", nil)
-	if fire(env, "S1", answered) { // the waiter's late read, after its settle
+	if fire(env, "S1", answered, channels{local: true}).any() { // the waiter's late read, after its settle
 		t.Fatal("woke the turn a refused end continued")
 	}
 	if s, _, _ := waitstate.Read(w.root, "S1"); !s.OwedAt.IsZero() {
@@ -590,7 +593,7 @@ func TestWaiterNotWokenAfterDelivered(t *testing.T) {
 	if s, _, _ := waitstate.Read(w.root, "S1"); s.Turn != waitstate.Idle {
 		t.Fatalf("the continuation's end did not mark the session idle: %+v", s)
 	}
-	if fire(w.waiter("Stop", "S1", nil), "S1", answered) {
+	if fire(w.waiter("Stop", "S1", nil), "S1", answered, channels{local: true}).any() {
 		t.Fatal("woke an idle session for a message a later delivery gave")
 	}
 	if s, _, _ := waitstate.Read(w.root, "S1"); !s.OwedAt.IsZero() {
@@ -709,7 +712,7 @@ func TestWaiterEqualTimesWake(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if !fire(w.waiter("Stop", "S1", nil), "S1", at) {
+	if !fire(w.waiter("Stop", "S1", nil), "S1", at, channels{local: true}).any() {
 		t.Fatal("an answer at the asking's own time did not wake an idle session")
 	}
 }
@@ -812,10 +815,17 @@ func TestWaiterExitCodes(t *testing.T) {
 	w := waiterWorld(t, true)
 	var out bytes.Buffer
 	env := w.waiter("Stop", "S1", nil)
-	env.wait = func(context.Context, any) (int, []byte, error) { panic("a bug") }
+	// The request's watch reads no file in this case (a tick it never
+	// reaches), and its request is cancelled when the panic leaves the
+	// waiter: the wait below ends on that, and a watch left running would
+	// hold the test until the package's limit names it.
+	env.tick = time.Hour
+	var asked context.Context
+	env.wait = func(ctx context.Context, _ any) (int, []byte, error) { asked = ctx; panic("a bug") }
 	if code := waiterExit(env, &out); code != 0 || out.Len() != 0 {
 		t.Fatalf("a panic: exit %d, stderr %q", code, out.String())
 	}
+	<-asked.Done()
 	env = w.waiter("Stop", "S1", nil)
 	release := make(chan struct{})
 	close(release)
@@ -1172,9 +1182,9 @@ func TestWaiterPrunesKilledSessions(t *testing.T) {
 	}
 }
 
-// A start arms nothing, from any source: the waiter leaves at once, so an
-// entry at SessionStart (an earlier wiring, a hand edit) never holds a
-// session's start (B1). A compaction's start also leaves the turn.
+// A start whose client version is not known arms nothing, from any source:
+// the waiter leaves at once, so its entry never holds a session's start
+// (B1). waiter_start_test.go has the starts that arm.
 func TestWaiterStartArmsNothing(t *testing.T) {
 	w := waiterWorld(t, true)
 	w.mail(true, "waits at the start")

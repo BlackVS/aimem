@@ -100,9 +100,10 @@ refused, or takes the name over explicitly. Two sessions never share a name sile
 message would be read twice or by nobody.
 
 There are two registries, one per channel type (section 4.2): the machine's local service, and the
-hub. A name is unique in its registry. An agent registered on the hub is known to its own machine's
-local service under the same name, so it needs one name and one key for both; a name registered only
-locally exists on that machine alone. The project is not part of the name: one agent may serve
+hub. A name is unique in its registry. An agent registered on the hub may be known to its own
+machine's local service under the same name; the two stay two names, each with its own key and
+claim, and an address without `hub:` is always the local one. A name registered only locally exists
+on that machine alone. The project is not part of the name: one agent may serve
 several projects.
 
 What this protects. Agents that run on one host under one OS user can read each other's files, the
@@ -296,8 +297,8 @@ No model call is spent on asking whether something arrived.
 
 1. **To the recipient's machine.** The local service fetches the agent's unread messages from the
    registry (the hub, or itself). For the first version it fetches when a hook asks, with a short
-   timeout. Waking an idle session is section 6a; a held connection to the hub would be needed only to
-   wake through the hub, which section 6a leaves out.
+   timeout. Waking an idle session is section 6a; the wake through the hub holds one request open at the
+   hub while the session is idle (correction of 2026-12-23 there).
 2. **Into the session.** The client's hook asks the local service for the claimed name. Nothing
    waiting: the hook prints nothing, zero tokens. Something waiting: it puts it into the context.
 
@@ -306,7 +307,7 @@ No model call is spent on asking whether something arrived.
 | Session start | All unread: full text for messages addressed by name, one line each for the rest | `SessionStart`, wired per project | To probe |
 | A new prompt from the person | What arrived between turns | `UserPromptSubmit`, to add | To probe |
 | End of a turn | A message with `reply_required` or `important`: the stop is refused with the message as the reason | `Stop`, installed, measured | To probe |
-| After a tool call | `important` only | `PostToolUse`, later | Later |
+| After a tool call | `critical` only (correction of 2026-12-26 below) | `PostToolBatch` | Codex: `PostToolUse`; OpenCode: before each model request, every message |
 
 What is put in, by kind:
 
@@ -341,6 +342,13 @@ client, as the session source does, and the request is unchanged. A refused stop
 Codex's rollout as a user item that opens with `<hook_prompt `, which the journal's adapter skips; the
 continuation keeps the turn's id, so the journal holds the turn as it stood at the first stop.
 
+Correction (2026-12-26, the owner's decision): **after a tool call only a message marked `critical` is put
+in**, not every important one. The mark is new. It asks for a reply, goes to names on the same machine only,
+and has a rate of its own, 3 an hour from one sender to one receiver, which the operator can set to 0. At
+every other point, and for a wake, a critical message is an important one. An important message in the
+middle of a turn would take the session's attention for work that can wait until the turn ends.
+docs/MESSAGES.md, "Critical messages", has the rules and what was measured.
+
 **As built (the repeat at the end of a turn).** A message that asks for a reply and was put in whole
 with the person's prompt was often left unanswered: Codex and OpenCode did the person's task, and the
 message, now `read`, was never offered again (measured on v0.15.1). The owner decided on 2026-12-06 that
@@ -349,7 +357,8 @@ through the point each client already has there. The repeat is the message's hea
 never its text. Its mark is a row in `messages.db` (schema 5) that a delivery writes when it raises
 the message to `read`, and the next end of a turn, start or person's prompt deletes; so a message comes
 back at most once, and at a later turn only in the states docs/MESSAGES.md names. The mark records the generation of the name's claim, so a session that did not have the
-turn, or took the name back since, is not given it. docs/MESSAGES.md, "The repeat at the end of a turn",
+turn, or took the name back since, is not given it. A critical message goes with the name instead, and
+each of these points brings it back. docs/MESSAGES.md, "The repeat at the end of a turn",
 has the rules.
 
 **An idle session** gets its messages at its next turn. Where the operator has turned waking on for
@@ -402,6 +411,30 @@ from it, and so do the minute and hour counts of the key that held, while other 
 so a loop that goes on can be held again by another bound. Schema version 4 stores each message's
 depth; the upgrade gives the existing messages depth 0, as if just released.
 
+Correction (2026-12-22, the owner's decision, task 01a29e72): the bound on the depth of a chain of
+replies (item 2) is removed, on the local service and on the hub. It held the real work of two agents
+for two hours of ordinary exchange, and it never saw a loop of new messages, which start at depth 0.
+The rates and the bound of wakes stay. A slow loop below them goes on until a person sees it; its
+ceiling between two names is the pair's rate, 40 messages an hour each way, since the end of a turn
+gives a message without a wake. A hold at the removed bound ends when the newer version opens the
+store, with no new schema version, so the older version still opens it. Section 4's reset of the
+depth by a person's message has nothing left to reset.
+
+Correction (2026-12-22, the owner's decision, task 01a29e7e): **no bound holds a conversation**, on the
+local service or on the hub. A hold stopped every participant, and work waited for a person, where a rate
+frees itself within the hour. A send past a rate is refused alone, with the bound, its limit and the time
+to wait; nothing is stored, no notice is written and nobody releases anything. This replaces the
+paragraph "At a bound" above, the holds in items 3 and 4 where they are built later, the start of rule
+W4's list, and the sentences of sections 5 and 6a on a held conversation. The rule that an exhausted
+quota has an owner-side release is met by the setting: the operator changes the six rates, on the local
+service from a person's terminal only (W4 covers it), on the hub as its administrator only, with no MCP
+tool for either. The record of a hold is replaced by a record of refused sends, one entry for a burst,
+and of the changes of a rate. An unattended exchange below the rates has a ceiling of 24 times the hour's
+rate in a day; the operator can lower it, and a higher rate raises it in proportion. Stated limit: a
+session that was told to wait longer than a minute and ends its turn is not woken when the time comes.
+Holds that an earlier version left end when this one opens the store. Schema version 13 stores the rates
+and the record, so an earlier version no longer opens the store.
+
 ## 6a. Waking an idle session
 
 Added on 2026-12-06 for the goal "A message wakes an idle session". The section is numbered 6a so
@@ -443,7 +476,7 @@ tasks call them R1 to R4.
   - On Windows the signs are probed first, by the task of W4.
 
 As built (2026-12-06, for the release of a held conversation; the operator's guide is
-docs/MESSAGES.md, "Who may release"):
+docs/MESSAGES.md, "Who may release or set a rate"):
 
 - The service reads the calling process from the socket and its signs from outside any sandbox. A
   marker is one exact variable per client, never a prefix: `CLAUDECODE`, `OPENCODE`,
@@ -461,7 +494,7 @@ docs/MESSAGES.md, "Who may release"):
 - macOS is unverified until a run on a Mac is shown.
 
 A conversation on hold wakes nobody (section 6). Section 6's bounds are counted before the bound of
-wakes.
+wakes. (No version after 0.29.0 holds one: section 6, the correction of task 01a29e7e.)
 
 **The threat model.** A woken turn runs with no person present; that is the one new fact. The threats
 and their answers:
@@ -544,6 +577,19 @@ Code"):
 - One waiter per session: arming a new one makes the old one finish its open request and ask no more.
   `SessionEnd`, or the end of the client's process, ends a waiter at once.
 
+As built (2026-12-25, a session woken before its first turn; this corrects "at `Stop` only" above):
+
+- Claude Code 2.1.358 runs an `asyncRewake` hook at `SessionStart` in the background, and its exit code 2
+  starts a turn in a session that has had none (observed on Linux and Windows, new, resumed and after
+  `/clear`; 2.1.341 on Linux did the same).
+  `aimem waiter` is now armed there too, except after a compaction, and leaves at once unless `AI_AGENT`
+  names 2.1.358 or later. No older client was run with this check.
+- While waking is on for the name and that waiter runs, the start claims the name and gives no message:
+  the woken turn or the first prompt gives everything once. W1 to W3 and the hourly bound are unchanged.
+  Without a waiter the start delivers as before.
+- Codex and OpenCode sessions still wait only after their first turn; `aimem names wakes` and `aimem names
+  wake on` say so.
+
 As built (2026-12-07, OpenCode's waiter; the guide is docs/MESSAGES.md, "The waiter in OpenCode"):
 
 - The OpenCode 2.x plugin holds one waiter per session in its own memory. It is armed at an ask the
@@ -586,8 +632,8 @@ As built (2026-12-08, Codex's waiter; the guide is docs/MESSAGES.md, "The waiter
 - Versions by form (the owner, 2026-12-08, criterion 5 as it now reads): any app server version is
   woken whose answers have the known form, checked at every wake: `initialize` answers a result;
   `thread/read` a thread with the id asked for and a status type among `idle`, `active`, `notLoaded`,
-  `systemError`; only `idle` wakes. The observed versions (0.174.0) are one list in the code and one
-  in docs/MESSAGES.md; `aimem names status` says whether the server's version is among them. A change
+  `systemError`; only `idle` wakes. The observed versions are one list for each platform in the code
+  (Linux 0.174.0, Windows 0.180.0) and one in docs/MESSAGES.md; `aimem names status` says whether the server's version is among them. A change
   of meaning behind an unchanged form is not detected by the waiter; the lab run on the current Codex
   before each release finds it.
 - Two sources must say idle: the state file, as for Claude Code, and `thread/read` just before the
@@ -608,6 +654,13 @@ As built (2026-12-08, Codex's waiter; the guide is docs/MESSAGES.md, "The waiter
 - The fault model (the owner, 2026-12-08). Codex's app server is the person's own process, behind a socket that only that user can reach (the checks at arming and at every wake: a socket with no permission bits for the group or for others, of the same user, in a directory that others cannot write). It is not an adversary of the waiter. An answer in a form the waiter does not know is a fault of that process or a change of its interface, and the waiter owes one thing there: to fail safe. Failing safe means that it starts no turn on such an answer to a status read, and that after `turn/start` it gives at most one wake more than the messages ask for, inside the hourly bound of wakes for the name. The closed table of members against kinds of JSON value is the form the waiter knows. A malformed answer that no Codex
   version is known to send is a defect of the waiter only where it does not fail safe so; elsewhere it
   belongs to the surface "the form of Codex's answers".
+- On Windows (2026-12-24, Codex CLI and app server 0.180.0), the terminal client only. A socket has no
+  permission bits there, so the check is Codex's own rule for the socket's directory, stated in the guide:
+  owned by this account, protected, one entry with full control for this account. It guards against another
+  account that answers on the socket; another program of the same account, and an administrator, are outside
+  the fault model. It is stricter than Codex in one point: a home on a share is refused. A waiter that could
+  not be armed leaves its reason in the session's own state file, and `aimem names list` shows it; this is on
+  Windows only. The desktop app's sessions are not on the shared app server and are not woken.
 
 **What the probes showed.** The architect ran them on the lab container on 2026-12-06, on aimem
 v0.16.0 and builds of its main branch after it.
@@ -636,7 +689,12 @@ Not shown yet, and said so:
 - what happens to a long unsent prompt in Codex when a wake arrives (in OpenCode 2.4.2 it stays, as
   in Claude Code).
 
-**Outside this section:** waking through the hub, a session whose client is not running, and the signs
+**Correction (2026-12-23): waking through the hub.** This section left it out. The recipient's machine
+now asks the hub while its session is idle and waking is on for the hub name there, and it decides,
+bounds and records the wake itself, by W1 to W4. The hub answers which messages may wake a name and
+writes nothing. docs/MESSAGES.md, "Waking through the hub", has the contract.
+
+**Outside this section:** a session whose client is not running, and the signs
 of W4 on Windows.
 
 ## 7. Search and retention

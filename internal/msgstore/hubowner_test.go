@@ -264,7 +264,7 @@ func TestHubAdmitByOwner(t *testing.T) {
 // removal and a release on the hub record the administrator's credential,
 // never the local operator.
 func TestHubActorRecorded(t *testing.T) {
-	s, h := hubOwners(t)
+	s, _ := hubOwners(t)
 	keyedHub(t, s, "c")
 	if _, err := s.HubAdmit("hub:c1", "c", false, hubAdmin); err != nil {
 		t.Fatal(err)
@@ -272,7 +272,7 @@ func TestHubActorRecorded(t *testing.T) {
 	if _, err := s.HubRemove("hub:c1", "c", hubAdmin); err != nil {
 		t.Fatal(err)
 	}
-	hd, err := s.HubReleaseHold("hub:c1", holdC1(t, s, h), hubAdmin)
+	hd, err := s.HubReleaseHold("hub:c1", holdC1(t, s), hubAdmin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,20 +298,11 @@ func TestHubActorRecorded(t *testing.T) {
 	}
 }
 
-// holdC1 holds hub:c1 at the pair's bound (4 a minute): seven sends of a
-// to b in one minute of the store's clock, the fifth held. It answers the
-// hold's number.
-func holdC1(t *testing.T, s *Store, h map[string]string) int64 {
+// holdC1 holds hub:c1 at the pair's bound as an earlier version did, for
+// a's send to b. It answers the hold's number.
+func holdC1(t *testing.T, s *Store) int64 {
 	t.Helper()
-	s.unbounded = false
-	defer func() { s.unbounded = true }()
-	var last error
-	for i := 0; i < 7; i++ {
-		_, last = s.HubSend("a", "hs-a", h["a"], hubOwner, SendRequest{Conversation: "hub:c1", To: []string{"b"}, Subject: fmt.Sprintf("burst %d", i), Text: "t", IdempotencyKey: fmt.Sprintf("burst-%d", i)})
-	}
-	if refusalKind(last) != "on_hold" {
-		t.Fatalf("the seventh send: %v", last)
-	}
+	oldHold(t, s, 1, boundNamed("pair per minute"), "a>b", "a")
 	held, err := s.Held()
 	if err != nil || len(held) != 1 || held[0].Conversation != "hub:c1" || held[0].By != "hub:a" || held[0].Number == 0 {
 		t.Fatalf("held: %+v, %v", held, err)
@@ -319,26 +310,12 @@ func holdC1(t *testing.T, s *Store, h map[string]string) int64 {
 	return held[0].Number
 }
 
-// TestHubHoldAndRelease holds section 5 of comment 909 with the row added
-// in comment 910: the hold's refusal and notice in the hub's texts, the
-// release once, its notice to the names the hold refused, and a send after
-// it counted from the release.
+// TestHubHoldAndRelease: a hold that an earlier version left is released
+// once by its number, and the release's notice goes to the names it refused,
+// in the hub's texts.
 func TestHubHoldAndRelease(t *testing.T) {
-	s, h, now := hubOwnersAt(t)
-	n := holdC1(t, s, h)
-	_, err := s.HubSend("a", "hs-a", h["a"], hubOwner, SendRequest{Conversation: "hub:c1", To: []string{"b"}, Subject: "while held", Text: "t", IdempotencyKey: "held-1"})
-	if refusalKind(err) != "on_hold" || !strings.Contains(err.Error(), "the hub's administrator releases it with `aimem conversations hub release hub:c1 --hold N`, N from `aimem conversations hub held`") || strings.Contains(err.Error(), "local") || strings.Contains(err.Error(), fmt.Sprintf("--hold %d", n)) {
-		t.Fatalf("while held: %v", err)
-	}
-	d, err := s.HubDeliver("b", "hs-b", h["b"], hubOwner, DeliverRequest{Point: PointPrompt}, "f-held")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Count(d.Text, "aimem conversations hub release hub:c1 --hold N") != 1 || strings.Contains(d.Text, fmt.Sprintf("--hold %d", n)) || strings.Contains(d.Text, "local:") || strings.Contains(d.Text, "this machine") {
-		t.Fatalf("the hold's notice: %q", d.Text)
-	}
-	// A second on: a message stored in the release's own microsecond counts.
-	*now = now.Add(time.Second)
+	s, h, _ := hubOwnersAt(t)
+	n := holdC1(t, s)
 	if _, err := s.HubReleaseHold("hub:c1", n, hubAdmin); err != nil {
 		t.Fatal(err)
 	}
@@ -354,84 +331,40 @@ func TestHubHoldAndRelease(t *testing.T) {
 	}
 	// a's sends were refused while held: the release's notice reaches it,
 	// in the hub's texts.
-	d, err = s.HubDeliver("a", "hs-a", h["a"], hubOwner, DeliverRequest{Point: PointPrompt}, "f-released")
+	d, err := s.HubDeliver("a", "hs-a", h["a"], hubOwner, DeliverRequest{Point: PointPrompt}, "f-released")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(d.Text, "This conversation is released") || !strings.Contains(d.Text, "hub:c1") || strings.Contains(d.Text, "local:") || strings.Contains(d.Text, "this machine") {
 		t.Fatalf("the release's notice: %q", d.Text)
 	}
-	// The pair's count starts from the release: a second later, in the same
-	// minute as the four sends that reached it, a send passes.
-	*now = now.Add(time.Second)
-	s.unbounded = false
-	if _, err := s.HubSend("a", "hs-a", h["a"], hubOwner, SendRequest{Conversation: "hub:c1", To: []string{"b"}, Subject: "after", Text: "t", IdempotencyKey: "after"}); err != nil {
-		t.Fatalf("a send after the release: %v", err)
-	}
-	t.Run("a new conversation at the pair's bound is refused without a hold", func(t *testing.T) {
-		*now = now.Add(2 * time.Hour)
-		for i := 0; i < 4; i++ {
-			if _, err := s.HubSend("a", "hs-a", h["a"], hubOwner, SendRequest{To: []string{"b"}, Subject: fmt.Sprintf("new %d", i), Text: "t", IdempotencyKey: fmt.Sprintf("new-%d", i)}); err != nil {
-				t.Fatalf("new %d: %v", i, err)
-			}
-		}
-		_, err := s.HubSend("a", "hs-a", h["a"], hubOwner, SendRequest{To: []string{"b"}, Subject: "new 4", Text: "t", IdempotencyKey: "new-4"})
-		if refusalKind(err) != "bound" || !strings.HasPrefix(err.Error(), "hub:a reached the bound pair per minute (4)") {
-			t.Fatalf("a new conversation at the bound: %v", err)
-		}
-		if held, _ := s.Held(); len(held) != 0 {
-			t.Fatalf("a hold for a new conversation: %+v", held)
-		}
-	})
 }
 
 // TestHubReleaseBoundToItsHold is the external review's return 1 on #500:
 // the same release again, after a lost answer, with a new hold at another
-// bound in between. The new hold stays open, its count is not started
-// again, and there is one notice of a release. A hold of another
+// bound in between. The new hold stays open, and there is one notice of a release. A hold of another
 // conversation, a number that does not exist and no number are refused,
 // and no hold is touched.
 func TestHubReleaseBoundToItsHold(t *testing.T) {
 	s, h, now := hubOwnersAt(t)
-	first := holdC1(t, s, h)
+	first := holdC1(t, s)
 	*now = now.Add(time.Second)
 	if _, err := s.HubReleaseHold("hub:c1", first, hubAdmin); err != nil {
 		t.Fatal(err)
 	}
-	// In the same minute a sends on: the pair's count started again at the
-	// release, the sender's did not, so a's sends reach the sender's bound.
-	s.unbounded = false
-	var last error
-	for i := 0; i < 6 && refusalKind(last) != "on_hold"; i++ {
-		_, last = s.HubSend("a", "hs-a", h["a"], hubOwner, SendRequest{Conversation: "hub:c1", To: []string{"b"}, Subject: fmt.Sprintf("more %d", i), Text: "t", IdempotencyKey: fmt.Sprintf("more-%d", i)})
-	}
-	s.unbounded = true
+	oldHold(t, s, 1, boundNamed("sender per minute"), "a", "a")
 	held, err := s.Held()
 	if err != nil || len(held) != 1 || held[0].Number == first || held[0].Bound != "sender per minute" {
-		t.Fatalf("the new hold: %+v, %v (last send: %v)", held, err, last)
+		t.Fatalf("the new hold: %+v, %v", held, err)
 	}
 	second := held[0].Number
-	starts := func() int {
-		var n int
-		if err := s.db.QueryRow(`SELECT COUNT(*) FROM count_starts WHERE kind = (SELECT kind FROM holds WHERE id = ?)`, second).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	before := starts()
 	// The first release again: refused, saying the first release stands.
 	_, err = s.HubReleaseHold("hub:c1", first, hubAdmin)
 	if refusalKind(err) != "not_found" || !strings.HasPrefix(err.Error(), fmt.Sprintf("the hold %d of hub:c1 is not held: it was released at ", first)) {
 		t.Fatalf("the first release again: %v", err)
 	}
-	if _, err := s.HubSend("b", "hs-b", h["b"], hubOwner, SendRequest{Conversation: "hub:c1", To: []string{"a"}, Subject: "while held", Text: "t", IdempotencyKey: "b-held"}); refusalKind(err) != "on_hold" {
-		t.Fatalf("a send while the new hold is open: %v", err)
-	}
 	if held, _ := s.Held(); len(held) != 1 || held[0].Number != second || held[0].ReleasedAt != "" {
 		t.Fatalf("the new hold after the repeated release: %+v", held)
-	}
-	if after := starts(); after != before {
-		t.Fatalf("the new hold's count started again: %d to %d", before, after)
 	}
 	var notices int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE conv = 1 AND sender = ? AND retry_key LIKE 'release-%'`, ServiceSender).Scan(&notices); err != nil || notices != 1 {
@@ -467,11 +400,7 @@ func TestHubReleaseBoundToItsHold(t *testing.T) {
 func TestLocalHoldHasNoNumber(t *testing.T) {
 	s, now := bounded(t, "a", "b")
 	send(t, s, "a", SendRequest{To: []string{"b"}, Subject: "open", Text: "t"})
-	for i := range 3 {
-		send(t, s, "a", SendRequest{Conversation: "local:c1", To: []string{"b"}, Subject: fmt.Sprint(i), Text: "t"})
-	}
-	_, err := trySend(s, "a", SendRequest{Conversation: "local:c1", To: []string{"b"}, Subject: "fifth", Text: "t"})
-	mustRefuse(t, err, "on_hold")
+	oldHold(t, s, 1, boundNamed("pair per minute"), "a>b", "a")
 	h := held(t, s)
 	*now = now.Add(time.Second)
 	r, err := s.Release("local:c1", "operator")

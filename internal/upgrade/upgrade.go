@@ -491,6 +491,30 @@ func (s Source) latest(ctx context.Context) (string, error) {
 	return r.Tag, nil
 }
 
+// Newest is the tag Run installs without --release, for a caller that only
+// wants to know it.
+func (s Source) Newest(ctx context.Context) (string, error) {
+	c := http.Client{}
+	if s.Client != nil {
+		c = *s.Client
+	}
+	c.CheckRedirect = httpsOnly
+	s.Client = &c
+	if s.Base == "" {
+		return s.latest(ctx)
+	}
+	if strings.HasPrefix(s.Base, "https://") {
+		s.Base = strings.TrimRight(s.Base, "/")
+	}
+	return s.manifest(ctx)
+}
+
+// Upgradable reports whether Run would take self for the client it
+// upgrades: the binary the installers put in place, not a hub's.
+func Upgradable(self string) bool {
+	return sameFile(self, InstalledPath(runtime.GOOS)) && (runtime.GOOS == "windows" || hubMarker() == "")
+}
+
 // get reads one file: over https, or from a local directory given by an
 // absolute path. Any other scheme, plain http included, is refused.
 func (s Source) get(ctx context.Context, loc string, max int64) ([]byte, error) {

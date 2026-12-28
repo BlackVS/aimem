@@ -49,7 +49,10 @@ func messageHeader(m Message) string {
 	}
 	b.WriteString("\n")
 	var flags []string
-	if m.Important {
+	switch {
+	case m.Critical:
+		flags = append(flags, "critical")
+	case m.Important:
 		flags = append(flags, "important")
 	}
 	if m.ReplyRequired {

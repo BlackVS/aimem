@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,13 +26,50 @@ const guardedWaiterCommand = "command -v aimem >/dev/null 2>&1 && aimem waiter -
 const waiterTimeout = 86400
 
 // waiterArming are the events that arm a waiter, in the background with
-// asyncRewake: a turn's end only. Claude Code 2.1.337 holds a session's
-// start until an asyncRewake hook at SessionStart ends. waiterEvents adds
-// SessionEnd, which only removes the session's state file.
+// asyncRewake: a session's start and a turn's end. Claude Code 2.1.337
+// holds the start until an asyncRewake hook there ends, so the waiter
+// itself leaves at once on a version it does not know to run it in the
+// background. waiterEvents adds SessionEnd, which only removes the
+// session's state file.
 var (
-	waiterArming = []string{"Stop"}
-	waiterEvents = []string{"Stop", "SessionEnd"}
+	waiterArming = []string{"SessionStart", "Stop"}
+	waiterEvents = []string{"SessionStart", "Stop", "SessionEnd"}
 )
+
+// WaiterAtStart reports whether the project at dir runs the waiter at a
+// session's start in the background: its settings.json has the entry, and
+// every one there has asyncRewake. One without it, a hand edit, would hold
+// the start for as long as a waiter waits.
+func WaiterAtStart(dir string) bool {
+	obj, _, _, err := readObject(dir, filepath.Join(dir, ".claude", "settings.json"))
+	if err != nil {
+		return false
+	}
+	var hooks struct {
+		SessionStart []struct {
+			Hooks []struct {
+				hookCommand
+				AsyncRewake bool `json:"asyncRewake"`
+			} `json:"hooks"`
+		}
+	}
+	if json.Unmarshal(obj["hooks"], &hooks) != nil {
+		return false
+	}
+	found := false
+	for _, e := range hooks.SessionStart {
+		for _, h := range e.Hooks {
+			if h.Type != "command" || h.Command != guardedWaiterCommand {
+				continue
+			}
+			if !h.AsyncRewake {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
+}
 
 // WaiterFloor is the Claude Code version the waiter was observed on. The
 // client documents no first version of asyncRewake, so this is an observed
@@ -90,58 +128,26 @@ func versionAtLeast(v, floor string) bool {
 	return true
 }
 
+// MessageWiring is what the checkout at dir lacks for a Claude Code session
+// there to get messages by itself, to be woken and to answer: the delivery
+// hook, the waiter's hook and the MCP registration, as `aimem wire --check`
+// reads them. It changes nothing.
+func MessageWiring(dir string) []Finding {
+	settings := filepath.Join(dir, ".claude", "settings.json")
+	var out []Finding
+	for _, f := range []Finding{checkDeliverHooks(dir, settings, false), checkWaiterHooks(dir, settings, false), checkMCPJSON(dir, filepath.Join(dir, ".mcp.json"), false)} {
+		if f.Level != "ok" {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 // checkWaiterHooks verifies the message waiter's hooks in Claude Code's
 // settings.json and adds what is missing, when the Claude Code on PATH is
 // at least WaiterFloor. The hook does nothing in a checkout that
 // configures no name, or for a name whose waking is off beyond one open
 // request.
 func checkWaiterHooks(root, path string, repair bool) Finding {
-	rel := relName(path)
-	obj, mode, _, err := readObject(root, path)
-	if err != nil {
-		return Finding{File: rel, Level: "fail", Detail: "unreadable: " + err.Error(), Fix: "repair the file by hand; nothing was written"}
-	}
-	hooks := object{}
-	if raw, ok := obj["hooks"]; ok {
-		if json.Unmarshal(raw, &hooks) != nil || hooks == nil {
-			return Finding{File: rel, Level: "fail", Detail: "hooks is not a JSON object", Fix: "repair the file by hand; nothing was written"}
-		}
-	}
-	var missing []string
-	for _, ev := range waiterEvents {
-		var entries []hookEntry
-		if raw, ok := hooks[ev]; ok && json.Unmarshal(raw, &entries) != nil {
-			return Finding{File: rel, Level: "fail", Detail: "hooks." + ev + " is not an array", Fix: "repair the file by hand; nothing was written"}
-		}
-		if !slices.ContainsFunc(entries, isWaiterEntry) {
-			missing = append(missing, ev)
-		}
-	}
-	if len(missing) == 0 {
-		return Finding{File: rel, Level: "ok", Detail: "Claude Code message waiter hooks present"}
-	}
-	v := ClaudeVersion()
-	switch {
-	case v == "":
-		return Finding{File: rel, Level: "warn", Detail: "Claude Code message waiter not added: `claude` is not on PATH or its version cannot be read; the waiter was observed on Claude Code " + WaiterFloor, Fix: "install or upgrade Claude Code, then run `aimem wire` again"}
-	case !versionAtLeast(v, WaiterFloor):
-		return Finding{File: rel, Level: "warn", Detail: "Claude Code message waiter not added: Claude Code " + v + " is older than " + WaiterFloor + ", the version the waiter was observed on", Fix: "upgrade Claude Code, then run `aimem wire` again"}
-	}
-	if !repair {
-		return Finding{File: rel, Level: "warn", Detail: "Claude Code message waiter hook missing at " + strings.Join(missing, ", "), Fix: "run without --no-repair to add it"}
-	}
-	for _, ev := range missing {
-		var list []json.RawMessage
-		if raw, ok := hooks[ev]; ok {
-			json.Unmarshal(raw, &list)
-		}
-		entry, _ := marshalPlain(waiterEntry(ev), "")
-		list = append(list, entry)
-		hooks[ev] = rawPlain(list)
-	}
-	obj["hooks"] = rawPlain(hooks)
-	if err := writeObject(root, path, obj, mode); err != nil {
-		return Finding{File: rel, Level: "fail", Detail: "cannot write: " + err.Error()}
-	}
-	return Finding{File: rel, Level: "ok", Detail: "Claude Code message waiter hook added at " + strings.Join(missing, ", "), Repaired: true}
+	return checkMessageHooks(root, path, repair, messageHooks{what: "waiter", events: waiterEvents, floor: WaiterFloor, is: isWaiterEntry, entry: waiterEntry})
 }

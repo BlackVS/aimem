@@ -69,6 +69,10 @@ type Channel struct {
 
 	mu    sync.Mutex
 	locks map[string]chan struct{}
+
+	// refused is the calls of send and find refused since their name's
+	// holder was last told, by the name's lockID.
+	refused msgstore.RefusedCalls
 }
 
 // New is the hub channel of the state root root.
@@ -194,6 +198,12 @@ type answer struct {
 
 // call sends one request to the hub with the owner's token, within ctx.
 func (c *Channel) call(ctx context.Context, t *target, method, path string, body any) answer {
+	return c.callWithin(ctx, t, method, path, body, 0)
+}
+
+// callWithin is call with the client's own bound replaced by within; 0
+// keeps it (ToolBound).
+func (c *Channel) callWithin(ctx context.Context, t *target, method, path string, body any, within time.Duration) answer {
 	hc, err := c.client(t.hub)
 	if err != nil {
 		// The entry's CA file or pin did not load (the error carries that
@@ -219,6 +229,10 @@ func (c *Channel) call(ctx context.Context, t *target, method, path string, body
 	req.Header.Set("Authorization", "Bearer "+t.hub.TaskToken)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if within > 0 {
+		own := *hc
+		own.Timeout, hc = within, &own
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
@@ -275,8 +289,9 @@ func boundFor(deadline time.Time, bound time.Duration) (context.Context, context
 // claim again at a later point where the start's got no answer, the
 // release at its end. It returns the delivery's text, whether it refuses
 // the end of a turn, and the claim's lines, which never refuse one and are
-// held at the end of a turn. Nothing is settled past ask.Deadline.
-func (c *Channel) Point(ask msgstore.HubPointAsk) msgstore.HubPointAnswer {
+// held at the end of a turn. Nothing is settled past ask.Deadline, nor once
+// asker, the context of the hook's request, has ended: the hook is gone.
+func (c *Channel) Point(asker context.Context, ask msgstore.HubPointAsk) msgstore.HubPointAnswer {
 	if msgstore.ValidSession(ask.Session) != nil {
 		return msgstore.HubPointAnswer{}
 	}
@@ -304,7 +319,10 @@ func (c *Channel) Point(ask msgstore.HubPointAsk) msgstore.HubPointAnswer {
 		return msgstore.HubPointAnswer{}
 	}
 	defer unlock()
-	r := newRun(t, ask)
+	r := newRun(t, asker, ask)
+	if r.stopped() {
+		return msgstore.HubPointAnswer{} // the claim file stays as it is
+	}
 	switch ask.Point {
 	case PointStart:
 		c.start(ctx, t, r)
@@ -313,13 +331,15 @@ func (c *Channel) Point(ask msgstore.HubPointAsk) msgstore.HubPointAnswer {
 	case PointEnd:
 		c.end(ctx, t, ask.Session)
 	}
+	c.tellRefused(t, r)
 	return msgstore.HubPointAnswer{Text: strings.Join(r.texts, "\n\n"), Refuse: r.refuse, Line: strings.Join(r.lines, "\n")}
 }
 
 // start claims the name for a session at its start (C1, R2, R3). The
 // take-over list of an earlier session of this checkout is carried on,
 // with that session added when its claim may still stand on the hub and
-// nobody uses it (its end began, or its client process is gone).
+// nobody uses it (its end began, its client process is gone, or that
+// process runs this session now).
 func (c *Channel) start(ctx context.Context, t *target, r *pointRun) {
 	session, pid := r.ask.Session, r.ask.PID
 	removeTemps(t.claim)
@@ -356,6 +376,18 @@ func (c *Channel) start(ctx context.Context, t *target, r *pointRun) {
 			add = ""
 		}
 		f.TakeOverFrom = takeOverList(old.TakeOverFrom, add, session)
+	case c.sameClient(t, old, f.Process.proc()):
+		if r.ask.Point == PointStart {
+			// It may be the late start of a session the client has left,
+			// whose output nobody reads (msgstore.Name.InClient): it gives
+			// nothing. A pending fetch would be repeated here, and a claim
+			// makes the hub forget it, so that file waits for a prompt.
+			if old.Fetch.pending() {
+				return
+			}
+			r.ask.ClaimOnly = true
+		}
+		f.TakeOverFrom = takeOverList(old.TakeOverFrom, old.Session, session)
 	default:
 		// Another session of this machine holds or wants the name and may
 		// still use it. Only the hub's holder decides: when it names
@@ -383,6 +415,24 @@ func (c *Channel) start(ctx context.Context, t *target, r *pointRun) {
 		return
 	}
 	c.advance(ctx, t, f, r)
+}
+
+// sameClient reports that f records another session of exactly the live
+// Claude Code process proc, which that process has left: it runs one
+// session at a time (msgstore's rule for a local name).
+func (c *Channel) sameClient(t *target, f *claimFile, proc procid.Process) bool {
+	return t.b.Client == msgstore.ClaudeCode && procid.SameClaude(f.Process.proc(), proc, c.check)
+}
+
+// leftInClient reports that a prompt finds the claim file of a session its
+// own client has left: that session's end, or a start of it that came after
+// this session's, was lost or late.
+func (c *Channel) leftInClient(t *target, f *claimFile, ask msgstore.HubPointAsk) bool {
+	if ask.Point != PointPrompt || ask.PID <= 0 || f == nil || f.Session == ask.Session {
+		return false
+	}
+	p, st := c.lookup(ask.PID)
+	return st == procid.Alive && c.sameClient(t, f, p)
 }
 
 // holderFree reads the name's holder on the hub for a start beside a
@@ -437,9 +487,10 @@ func takeOverList(list []string, add, self string) []string {
 // output nobody reads (the end of a turn) gives no line and marks none said.
 func (c *Channel) later(ctx context.Context, t *target, r *pointRun) {
 	f, err := readClaim(t.claim)
-	if startsLater(f, err) {
-		// This session's start did not arrive, and nobody else uses the
-		// name: the point does what the start does (return 3 of #504).
+	if startsLater(f, err) || err == nil && c.leftInClient(t, f, r.ask) {
+		// This session's start did not arrive or was undone, and nobody
+		// else uses the name: the point does what the start does (return 3
+		// of #504).
 		c.start(ctx, t, r)
 		return
 	}
@@ -515,6 +566,9 @@ func (c *Channel) claim(ctx context.Context, t *target, f *claimFile, r *pointRu
 		return
 	case a.old:
 		c.noChannel(t, f, r)
+		return
+	case a.code == "key" && len(msgstore.PendingHubKeys(t.b.KeyFile, t.b.Name, t.b.Base)) > 0:
+		c.lose(t, f, keyPendingCode, r)
 		return
 	case a.code != "":
 		c.lose(t, f, a.code, r)
@@ -641,6 +695,12 @@ func (c *Channel) end(ctx context.Context, t *target, session string) {
 	}
 }
 
+// keyPendingCode is the hub's key refusal of a claim while a key command's
+// temporary file beside the key file holds this name's key: the command
+// stopped after the hub took that key and before its rename (or it runs
+// now), so the key file holds an earlier key. A tool reports it as key.
+const keyPendingCode = "key_pending"
+
 // safeCode is a refusal's code as a log line or a text carries it: one of
 // the hub's identifiers, never its text.
 func safeCode(code string) string {
@@ -672,6 +732,8 @@ func lineFor(code, addr string) string {
 		why = fmt.Sprintf("this session no longer holds %s; the next session start claims it", addr)
 	case "disabled":
 		why = fmt.Sprintf("%s is disabled on the hub; the hub's administrator enables it", addr)
+	case keyPendingCode:
+		why = fmt.Sprintf("a key command for %s did not finish after the hub took its new key (or is running now), so the key file holds the earlier key: its owner runs `aimem names hub key %s` again", addr, strings.TrimPrefix(addr, "hub:"))
 	case "key", "key_file":
 		why = fmt.Sprintf("the key of %s is refused or its key file cannot be used: its owner sets a new one with `aimem names hub key %s`", addr, strings.TrimPrefix(addr, "hub:"))
 	case "not_found":

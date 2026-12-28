@@ -61,6 +61,10 @@ func ValidKey(key string) bool {
 	return err == nil && len(b) == 32
 }
 
+// KeyTempPath is where this process writes a new key for the key file at
+// path before it is renamed into place.
+func KeyTempPath(path string) string { return fmt.Sprintf("%s.%d.tmp", path, os.Getpid()) }
+
 // WriteKeyTemp writes key into a new owner-only file beside path and
 // returns that file's path: the caller renames it onto path once the
 // service has accepted the key's digest, or removes it. The key file is
@@ -70,7 +74,7 @@ func WriteKeyTemp(path, key string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return "", err
 	}
-	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
+	tmp := KeyTempPath(path)
 	f, err := privatefile.Create(tmp)
 	if errors.Is(err, os.ErrExist) {
 		return "", fmt.Errorf("a file is in the way at %s, where the new key is written first; nothing was changed: look at what it holds, then remove it", tmp)

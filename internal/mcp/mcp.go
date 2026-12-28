@@ -23,6 +23,7 @@ import (
 	"aimem/internal/adapter"
 	"aimem/internal/confine"
 	"aimem/internal/ident"
+	"aimem/internal/procid"
 	"aimem/internal/redact"
 	"aimem/internal/store"
 	"aimem/internal/teamsession"
@@ -38,11 +39,13 @@ func Serve(api *http.Client, projectID string, groups []string) error {
 	if path := os.Getenv(teamsession.EnvVar); path != "" {
 		// A team conversation: nothing personal is probed or served.
 		s = newTeamSrv(path, mcpStateRoot(), projectID)
+		s.setTeamHub(os.Getenv)
 	} else {
 		state, facts := probeStart(".", mcpStateRoot(), projectID)
 		s = &srv{api: api, project: projectID, groups: groups, taskSetup: localTaskCaller,
 			taskState: state, mayTake: &facts.may, holdsRoles: &facts.holds, local: &localCheckout{dir: ".", root: mcpStateRoot()}}
 	}
+	s.client, _ = procid.Client()
 	return s.serve(os.Stdin, os.Stdout)
 }
 
@@ -96,8 +99,13 @@ type srv struct {
 	// the hub facade, which has no checkout.
 	local *localCheckout
 	// team is set only in a team conversation (teammode.go); it replaces
-	// every other tool source.
+	// every other tool source but the hub name's send and find.
 	team *teamMode
+	// teamHub is a team conversation's hub channel: this server's working
+	// directory under the home's state root, through the home's local
+	// service (api). nil, with teamHubErr, when there is none.
+	teamHub    *localCheckout
+	teamHubErr error
 	// teamsByURL is the hub facade's teams setting, from its URL
 	// (toolsets.go); the stdio facade reads the checkout's team record.
 	teamsByURL bool
@@ -106,6 +114,9 @@ type srv struct {
 	// getenv reads this process's environment for the session's name and
 	// session id (messages.go); nil is os.Getenv.
 	getenv func(string) string
+	// client is the client process this server was started under, read once
+	// at its start, while its parent certainly runs; zero: not known.
+	client procid.Process
 	// mayTake caches the hub's may_take_roles for this facade (roles.go).
 	mayTake *bool
 	// holdsRoles caches the hub's holds_roles: a personal session lists
@@ -166,7 +177,7 @@ func (s *srv) handle(ctx context.Context, raw []byte) []byte {
 		}
 		// A team member and the tasks-only set are not told about a tool
 		// they do not have.
-		if s.offersMessages() {
+		if s.offersMessages() || s.team != nil && s.messageTools() != nil {
 			res["instructions"] = serverInstructions
 		}
 		return reply(req.ID, res, nil)
@@ -177,7 +188,7 @@ func (s *srv) handle(ctx context.Context, raw []byte) []byte {
 	case "tools/list":
 		// The sets per mode (toolsets.go, docs/DESIGN-tool-sets.md §4).
 		if s.team != nil {
-			return reply(req.ID, map[string]any{"tools": memberToolList()}, nil)
+			return reply(req.ID, map[string]any{"tools": append(memberToolList(), s.messageTools()...)}, nil)
 		}
 		roles := s.roleDefs(ctx)
 		// The public team guidance is listed for every caller a facade
@@ -421,6 +432,8 @@ func (s *srv) toolCall(ctx context.Context, req rpcRequest) []byte {
 	var extra []string // further text blocks after text (delivered content)
 	var err error
 	switch {
+	case s.team != nil && isMessageTool(head.Name):
+		text, err = s.messageTool(head.Name, head.Arguments, head.Meta)
 	case s.team != nil:
 		text, err = s.teamToolCall(ctx, head.Name, head.Arguments)
 	case isGuidanceTool(head.Name):

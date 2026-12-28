@@ -179,7 +179,7 @@ func textScenario(s *Store, f textCalls) string {
 	l.conv(s.ShowConversation(m1.Conversation))
 	l.conv(s.ShowConversation(f.foreign + ":c1"))
 
-	l.step("a hold at a sender's bound, its notice, and its release")
+	l.step("a rate that refuses, and a hold left by an earlier version")
 	s.unbounded = false
 	for i := 0; i < 7; i++ {
 		_, err := send("c", SendRequest{Conversation: g.Conversation, To: []string{"a"}, Subject: fmt.Sprintf("burst %d", i), Text: "t"})
@@ -187,8 +187,7 @@ func textScenario(s *Store, f textCalls) string {
 			l.err(err)
 		}
 	}
-	_, err = send("a", SendRequest{Conversation: g.Conversation, To: []string{"c"}, Subject: "while held", Text: "t"})
-	l.err(err)
+	l.err(holdAsBefore(s, 2, boundNamed("conversation per minute"), "2", "c"))
 	l.delivery(f.deliver("d", DeliverRequest{Point: PointPrompt}))
 	held, err := s.Held()
 	l.err(err)

@@ -183,12 +183,66 @@ func instructions(t *testing.T, s *srv) string {
 	return *out.Result.Instructions
 }
 
+// The instructions alone tell a session how to write a first message: a
+// client can show the tools' own texts later, or only when asked.
+func TestInstructionsTellTheFirstMessage(t *testing.T) {
+	m := newMessaging(t)
+	in := instructions(t, m.named("arch"))
+	for what, part := range map[string]string{
+		"the names and the own name": "find with names true gives your own name and the names you may write to",
+		"what a first message needs": "send with to, subject, text and a new idempotency_key starts a conversation",
+		"the form of an address":     "such as local:c4#1",
+		"how to see that it arrived": "find with that address shows its status",
+		"what read does not say":     "read means it was put into the receiver's context, not that it acted",
+		"where an answer comes":      "find with status unread looks for it now",
+		"no waiting in a shell":      "so do not sleep to wait for it",
+		"not the client's sessions":  "they are not your client's own sessions or subagents",
+		"without the name":           "tell your person what it says, and run no aimem names command yourself",
+		"the form of a hub address":  "Addresses written hub: (hub:NAME, hub:cN)",
+	} {
+		if !strings.Contains(in, part) {
+			t.Errorf("%s: %q is not in the instructions", what, part)
+		}
+	}
+	const bound = 2000
+	if len(in) > bound {
+		t.Errorf("the instructions have %d bytes, more than %d", len(in), bound)
+	}
+	t.Logf("instructions: %d bytes", len(in))
+}
+
+// What the instructions say is what the tools do: the calls they name, in
+// their order, by a session that knows only another session's name.
+func TestFirstMessageByTheInstructions(t *testing.T) {
+	m := newMessaging(t)
+	arch, _ := m.named("arch"), m.named("work")
+	if got, bad := callTool(t, arch, "find", map[string]any{"names": true}); bad || !strings.Contains(got, "You act as local:arch.") || !strings.Contains(got, "local:work") {
+		t.Fatalf("names: %v %q", bad, got)
+	}
+	sent, bad := callTool(t, arch, "send", map[string]any{"to": []string{"work"}, "subject": "s", "text": "x", "idempotency_key": "k"})
+	addr, _, _ := strings.Cut(strings.TrimPrefix(sent, "sent "), " ")
+	if bad || !strings.HasPrefix(addr, "local:c") || !strings.Contains(addr, "#1") {
+		t.Fatalf("send: %v %q", bad, sent)
+	}
+	if got, bad := callTool(t, arch, "find", map[string]any{"message": addr}); bad || !strings.Contains(got, "statuses: local:work accepted") {
+		t.Fatalf("status: %v %q", bad, got)
+	}
+	if got, bad := callTool(t, arch, "find", map[string]any{"status": "unread"}); bad {
+		t.Fatalf("unread: %q", got)
+	}
+	// after is an address, and its refusal shows the form.
+	if got, bad := callTool(t, arch, "find", map[string]any{"from": "arch", "after": "1"}); !bad || !strings.Contains(got, "a message is local:cN#SEQ, such as local:c12#3") {
+		t.Fatalf("a bare number: %v %q", bad, got)
+	}
+}
+
 // The reply rule stands in the server's instructions of every facade whose
 // sets can list send, named or not, worded so it is true without a name;
 // a team member, the tasks-only set and the hub's facade are not told. send's
 // description, read when its schema is loaded to call it, says the reply
 // asks for none.
 func TestReplyRuleStanding(t *testing.T) {
+	const waking = "A message wakes an idle receiver only when it asks for a reply or is important; any other, a plain reply included, waits for the receiver's next turn. Mark a message when the other side must act or know now."
 	m := newMessaging(t)
 	arch := m.named("arch")
 	for label, s := range map[string]*srv{
@@ -197,7 +251,7 @@ func TestReplyRuleStanding(t *testing.T) {
 		"tasks disabled, no name": {api: m.api, taskState: taskStateDisabled, local: &localCheckout{dir: t.TempDir(), root: m.root}, getenv: func(string) string { return "" }},
 	} {
 		in := instructions(t, s)
-		if !strings.Contains(in, msgstore.ReplyRule) || !strings.Contains(in, "When a name is registered for this checkout, ") {
+		if !strings.Contains(in, waking) || !strings.Contains(in, msgstore.ReplyRule) || !strings.Contains(in, msgstore.CriticalRule) || !strings.Contains(in, "When a name is registered for this checkout, ") {
 			t.Errorf("%s: instructions %q", label, in)
 		}
 	}
@@ -217,13 +271,19 @@ func TestReplyRuleStanding(t *testing.T) {
 		// whole, as every delivery and the instructions do (comment 807
 		// of task 01a2456b). A receipt asked for is a reply, not a bare
 		// acknowledgement.
+		if d.Name == "send" && (!strings.Contains(d.Description, waking) || !strings.Contains(string(raw), `"wakes an idle receiver: Mark a message when the other side must act or know now."`)) {
+			t.Fatalf("send does not say what wakes: %s", raw)
+		}
+		if d.Name == "send" && !strings.Contains(string(raw), `"only when the receiver's work of this moment is wrong or harmful without it: `) {
+			t.Fatalf("send does not say when to mark a message critical: %s", raw)
+		}
 		if d.Name == "send" && (!strings.Contains(d.Description, msgstore.ReplyRule) ||
 			!strings.Contains(d.Description, `a receipt that a message marked "reply required" asks for is its reply`)) {
 			t.Fatalf("send's description: %s", d.Description)
 		}
 	}
 	for _, part := range []string{`says "reply required"`, "without asking the person", "unless the person has said in this session not to answer",
-		"Only the reply is permitted", "The reply asks for no reply unless you need an answer", "go on with the person's request"} {
+		"Only the reply is permitted", "The reply asks for no reply unless you need an answer, and is marked important, so that it reaches a sender that waits idle", "go on with the person's request"} {
 		if !strings.Contains(msgstore.ReplyRule, part) {
 			t.Errorf("the rule lost %q", part)
 		}

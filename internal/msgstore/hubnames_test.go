@@ -158,7 +158,7 @@ func TestHubAndLocalSeeOnlyTheirOwnRows(t *testing.T) {
 	if _, err := hub.HubSetState("forgedl", "disabled", hubAdmin); refusalKind(err) != "not_found" {
 		t.Fatalf("hub SetState of a local row = %v", err)
 	}
-	if list, _ := hub.HubList(hubAdmin); len(list) != 1 || list[0].Name != "both" {
+	if list, _, _ := hub.HubList(hubAdmin, HubPage{}); len(list) != 1 || list[0].Name != "both" {
 		t.Fatalf("hub List = %+v", list)
 	}
 }
@@ -188,7 +188,7 @@ func TestHubActorsByAction(t *testing.T) {
 			return err
 		}, map[string]bool{"owner": true}},
 		{"show", func(s *Store, by HubActor) error { _, err := s.HubGet("w1", by); return err }, map[string]bool{"admin": true, "owner": true}},
-		{"events", func(s *Store, by HubActor) error { _, err := s.HubEvents("w1", by); return err }, map[string]bool{"admin": true, "owner": true}},
+		{"events", func(s *Store, by HubActor) error { _, _, err := s.HubEvents("w1", by, HubPage{}); return err }, map[string]bool{"admin": true, "owner": true}},
 	}
 	for _, r := range rows {
 		for label, by := range actors {
@@ -221,7 +221,7 @@ func TestHubActorsByAction(t *testing.T) {
 			t.Fatal(err)
 		}
 		for label, want := range map[string]string{"admin": "w1,w2", "owner": "w1", "other": "w2"} {
-			list, err := s.HubList(actors[label])
+			list, _, err := s.HubList(actors[label], HubPage{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -456,7 +456,7 @@ func TestHubKeyIsNeverKept(t *testing.T) {
 	note(s.HubClaim("w1", hubKey, hubSess1, false, hubOwner))
 	note(s.HubRevokeKey("w1", hubAdmin))
 	note(s.HubClaim("w1", hubKey2, hubSess1, false, hubOwner))
-	events, err := s.HubEvents("w1", hubAdmin)
+	events, _, err := s.HubEvents("w1", hubAdmin, HubPage{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -6,6 +6,7 @@ package server
 // changes no status (the store's Wake decides and records).
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/http"
@@ -171,11 +172,23 @@ func (s *Server) waitMessage(w http.ResponseWriter, r *http.Request) {
 	// The socket's server cuts a response after its write timeout; this
 	// request extends its own deadline past its wait.
 	http.NewResponseController(w).SetWriteDeadline(end.Add(LocalDeadline))
-	answer := func(waits bool) { s.ok(w, map[string]bool{"waits": waits}) }
 	// A mark is kept per session, so one from a session that does not
 	// hold the name reads for no other session; Wake refuses it, and the
 	// mark is dropped then.
 	s.turns.set(name, session, req.Turn)
+	yes, err := s.waitLocal(r.Context(), db, name, session, end)
+	if err != nil {
+		s.nameError(w, err)
+		return
+	}
+	s.ok(w, map[string]bool{"waits": yes})
+}
+
+// waitLocal is the wait of a local name until end: true when its session is
+// to be woken. It gives an error only for its first check; after that a
+// claim taken over, or a store that fails, means that nothing waits for
+// this session.
+func (s *Server) waitLocal(ctx context.Context, db *msgstore.Store, name, session string, end time.Time) (bool, error) {
 	for first := true; ; first = false {
 		changed, stopped := s.waits.next()
 		a, err := db.Wake(name, session, func() bool { return s.turns.running(name, session) })
@@ -185,44 +198,35 @@ func (s *Server) waitMessage(w http.ResponseWriter, r *http.Request) {
 		}
 		switch {
 		case err != nil && first:
-			s.nameError(w, err)
-			return
+			return false, err
 		case err != nil:
-			// The claim was taken over or the store failed while the
-			// request was open: nothing waits for this session.
 			if ref == nil {
 				s.log.Error("wake check", "name", name, "err", err)
 			}
-			answer(false)
-			return
+			return false, nil
 		case a == msgstore.WakeYes:
 			s.log.Info("wake", "name", name)
-			answer(true)
-			return
+			return true, nil
 		}
 		left := time.Until(end)
 		if left <= 0 {
-			answer(false)
-			return
+			return false, nil
 		}
 		t := time.NewTimer(min(left, waitRecheck))
 		s.waits.parked.Add(1)
-		stop, gone := false, false
+		ended := false
 		select {
 		case <-changed:
 		case <-t.C:
 		case <-stopped:
-			stop = true
-		case <-r.Context().Done():
-			gone = true
+			ended = true
+		case <-ctx.Done():
+			ended = true
 		}
 		s.waits.parked.Add(-1)
 		t.Stop()
-		if stop {
-			answer(false)
-		}
-		if stop || gone {
-			return
+		if ended {
+			return false, nil
 		}
 	}
 }
@@ -272,7 +276,7 @@ func (s *Server) putWake(w http.ResponseWriter, set func(*msgstore.Store) (msgst
 		s.nameError(w, err)
 		return
 	}
-	s.log.Info("wake setting", "name", ws.Name, "on", ws.On, "per_hour", ws.PerHour, "by", ws.UpdatedBy)
+	s.log.Info("wake setting", "name", ws.Address, "on", ws.On, "per_hour", ws.PerHour, "by", ws.UpdatedBy)
 	s.waits.signal()
 	s.ok(w, ws)
 }

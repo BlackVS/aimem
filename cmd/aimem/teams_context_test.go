@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -28,6 +29,18 @@ func TestHelperMain(t *testing.T) {
 	// The fake store answers on a local socket; on a loaded machine it can
 	// answer later than the hook's bound, which no test here measures.
 	failureRecallTimeout = time.Minute
+	if os.Getenv("AIMEM_TEST_INSTALLED") == "1" { // newrelease_test.go
+		releaseCheckApplies = func(string, string) bool { return true }
+		woken := false
+		releaseCheckWait = func(ctx context.Context, _ time.Duration) bool {
+			if woken {
+				<-ctx.Done()
+				return false
+			}
+			woken = true
+			return true
+		}
+	}
 	main()
 	os.Exit(0)
 }

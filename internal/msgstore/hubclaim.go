@@ -37,8 +37,12 @@ ALTER TABLE claims ADD COLUMN fetch_items TEXT NOT NULL DEFAULT '';`)
 
 // claimCleared ends what a claim proves: its holder process, its handle
 // and its kept fetch. Every statement that ends or replaces a claim sets
-// it.
-const claimCleared = noProcess + `, handle_digest = '', ` + fetchCleared
+// it, except the end of a local name's session (EndClaim), which sets
+// handleCleared and keeps the process on record.
+const claimCleared = noProcess + `, ` + handleCleared
+
+// handleCleared is claimCleared without the holder process.
+const handleCleared = `handle_digest = '', ` + fetchCleared
 
 // fetchCleared forgets the kept fetch.
 const fetchCleared = `fetch_key = '', fetch_generation = 0, fetch_point = '', fetch_items = ''`
@@ -204,7 +208,7 @@ func keepFetch(tx *sql.Tx, name, key, point string, items []fetchItem) error {
 // hubRepeat answers a kept fetch again: each item the name may still read,
 // by the admission rule at this time, in its form and its place, rendered
 // anew from the store. A message brought back at the end of a turn is left
-// out once a reply is no longer due (replyDue, dueAtEnd's condition): it
+// out once a reply is no longer due (replyDue, canReply's condition): it
 // was answered, its conversation was held, or its sender was disabled or
 // removed since. No status, cursor or mark changes. A fetch that put
 // nothing in, or whose items are all left out, answers nothing.
@@ -262,7 +266,7 @@ func (s *Store) hubRepeat(tx *sql.Tx, name string, req DeliverRequest, items []f
 }
 
 // answerDue reports whether the message conv#seq still waits for name's
-// reply, by dueAtEnd's own condition (replyDue).
+// reply, by canReply's own condition (replyDue).
 func answerDue(tx *sql.Tx, reg Reg, conv, seq int64, name string) (bool, error) {
 	var one int
 	err := tx.QueryRow(`SELECT 1 FROM recipients r

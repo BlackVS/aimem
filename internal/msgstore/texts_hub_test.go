@@ -59,6 +59,7 @@ var hubSpelling = spelling{strings.NewReplacer(
 	"the operator adds a name with `aimem conversations add`", "the hub's administrator adds a name with `aimem conversations hub add`",
 	DeliveryOpening, HubDeliveryOpening,
 	"delivered by aimem's local service.", "delivered by the hub.",
+	" "+CriticalRule, "", // the hub takes no critical message
 )}
 
 // spelling is the replacer, then the hub's release command, which names

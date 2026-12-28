@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"aimem/internal/schema"
@@ -245,7 +246,14 @@ func TestPreCompactAnchorsAfterTrailingPrompt(t *testing.T) {
 	}
 }
 
+// The late write comes 300 ms after the hook starts on synctest's clock,
+// which stands while the hook reads: between two of its reads, on any
+// machine.
 func TestStopWaitsForLateReplyFlush(t *testing.T) {
+	synctest.Test(t, testStopWaitsForLateReplyFlush)
+}
+
+func testStopWaitsForLateReplyFlush(t *testing.T) {
 	// Tool-using turns provide turnID from tool_use entries before the
 	// final text block is flushed; the Stop path must keep retrying until
 	// the reply appears (observed live: empty assistant_response).

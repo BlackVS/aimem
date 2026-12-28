@@ -144,12 +144,12 @@ func TestDeliverHookCodex(t *testing.T) {
 		t.Fatalf("next prompt:\n%s", ctx)
 	}
 
-	// Rows 3 and 4: Cyrillic near the bound. 4,200 characters fit whole in
+	// Rows 3 and 4: Cyrillic near the bound. 4,000 characters fit whole in
 	// 9,500 bytes at a prompt and at a stop beside the delivery's head,
-	// which carries the reply rule; 4,700 (9,400 bytes) do not,
+	// which carries the two rules; 4,700 (9,400 bytes) do not,
 	// and go out as their line, within the bound.
 	for i, ev := range []string{"UserPromptSubmit", "Stop"} {
-		near := strings.Repeat("ж", 4200)
+		near := strings.Repeat("ж", 4000)
 		send(map[string]any{"conversation": "local:c1", "to": []string{"b"}, "subject": "near", "text": near, "reply_required": true, "idempotency_key": fmt.Sprintf("n%d", i)})
 		var got string
 		if ev == "Stop" {
@@ -158,7 +158,7 @@ func TestDeliverHookCodex(t *testing.T) {
 			got = wantContext(t, w.codexHook(ev, "T1", nil), ev)
 		}
 		if !strings.Contains(got, near) {
-			t.Fatalf("%s: 4,200 Cyrillic characters not whole (%d bytes)", ev, len(got))
+			t.Fatalf("%s: 4,000 Cyrillic characters not whole (%d bytes)", ev, len(got))
 		}
 		over := strings.Repeat("ж", 4700)
 		send(map[string]any{"conversation": "local:c1", "to": []string{"b"}, "subject": "over", "text": over, "reply_required": true, "idempotency_key": fmt.Sprintf("o%d", i)})
@@ -172,15 +172,16 @@ func TestDeliverHookCodex(t *testing.T) {
 		}
 	}
 
-	// Row 5: a held conversation. Five sends in a minute hold it; the
-	// service's notice is put in whole at a prompt and never refuses a stop.
-	for i := range 5 {
+	// Row 5: a hold that a service up to 0.29.0 left; its notice is put in
+	// whole at a prompt and never refuses a stop.
+	for i := range 4 {
 		conv := "local:c2"
 		if i == 0 {
 			conv = ""
 		}
 		w.send("a", map[string]any{"conversation": conv, "to": []string{"b"}, "subject": fmt.Sprintf("burst %d", i), "text": "t", "idempotency_key": fmt.Sprintf("b%d", i)})
 	}
+	oldLocalHold(t, w.root, 2, "a", "b")
 	if out := w.codexHook("Stop", "T1", map[string]any{"stop_hook_active": false}); out != "" {
 		t.Fatalf("stop with only the hold notice and ordinary messages: %q", out)
 	}
