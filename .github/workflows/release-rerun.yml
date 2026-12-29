@@ -1,0 +1,95 @@
+name: Release re-run
+
+# A release run whose job got no runner is run again by itself. GitHub's
+# macOS runners can go unassigned: the job is then cancelled after about 15
+# minutes without having started a step, `publish` is skipped, and the
+# release waited for a person to re-run it. This workflow waits and re-runs
+# the failed jobs of such a run, never of a run in which a job started and
+# failed (docs/DEVELOPMENT.md, "Which checks run where").
+#
+# GitHub starts it from the default branch at the end of every attempt of a
+# workflow named Release. It cannot start itself: it listens to no other
+# workflow, and each re-run raises the attempt number, which the limit reads.
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+# The one permission: it lets the token read a run and re-run it. Nothing is
+# checked out, so no code of the ended run or of this repository runs here.
+permissions:
+  actions: write
+
+env:
+  WAIT_MINUTES: 15   # between the end of an attempt and its re-run
+  MAX_RERUNS: 3      # for one run: attempt 4 is the last, whoever started the others
+
+jobs:
+  rerun:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # The event gives two numbers and nothing else. The rest is read from
+      # the API, before the wait and again after it, because a person may
+      # have acted in between. A workflow of a fork's pull request can be
+      # named Release too, so the file, the repository and the event count,
+      # not the name.
+      #
+      # A job without a runner is cancelled with no step and runner 0, and
+      # its run ends as failure. A run that was cancelled as a whole ends as
+      # cancelled, and somebody wanted it stopped.
+      - name: Re-run the failed jobs of a run that got no runner
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          decide() {
+            local api="repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" run jobs
+            run=$(gh api "$api") || return 1
+            jobs=$(gh api "$api/attempts/$ATTEMPT/jobs?per_page=100") || return 1
+            printf '%s\n%s\n' "$run" "$jobs" | jq -rs \
+              --arg repo "$GITHUB_REPOSITORY" --argjson attempt "$ATTEMPT" --argjson max "$MAX_RERUNS" '
+              def without_runner: .conclusion == "cancelled" and .steps == [] and .runner_id == 0;
+              .[0] as $run | .[1] as $list
+              | if $run.path != ".github/workflows/release.yml" then "no: its workflow file is \($run.path | @json)"
+                elif $run.head_repository.full_name != $repo then "no: it is a run of another repository"
+                elif ["push", "workflow_dispatch"] | index($run.event) | not then "no: its event is \($run.event | @json)"
+                elif $run.run_attempt != $attempt then "no: attempt \($attempt) is not the last one any more"
+                elif $run.status != "completed" then "no: it is not completed"
+                elif $run.conclusion != "failure" then "no: it ended as \($run.conclusion | @json)"
+                elif ($list.jobs | length) == 0 or $list.total_count != ($list.jobs | length) then
+                  "error: the list of its jobs is not complete"
+                else
+                  [$list.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")] as $bad
+                  | [$bad[] | select(without_runner | not)] as $ran
+                  | if ($bad | length) == 0 then "no: no job of it failed"
+                    elif ($ran | length) > 0 then
+                      "no: job \($ran[0].name | @json) ended as \($ran[0].conclusion | @json), and not for want of a runner"
+                    elif $attempt > $max then "no: the limit of \($max) re-runs is reached, a person decides"
+                    else "yes: no runner for \([$bad[].name] | @json)"
+                    end
+                end'
+          }
+
+          number='^[1-9][0-9]*$'
+          if ! [[ $RUN_ID =~ $number && $ATTEMPT =~ $number ]]; then
+            echo "::error::not re-run: the event does not name a run and its attempt"
+            exit 1
+          fi
+          for reading in before after; do
+            answer=$(decide) || answer="error: the run or its jobs cannot be read"
+            echo "run $RUN_ID, attempt $ATTEMPT: $answer"
+            case $answer in
+              yes:*) ;;
+              no:*) exit 0 ;;
+              *) echo "::error::not re-run: ${answer#error: }"; exit 1 ;;
+            esac
+            if [ "$reading" = before ]; then
+              echo "waiting $WAIT_MINUTES minutes; cancel this run to stop the re-run"
+              sleep "$((WAIT_MINUTES * 60))"
+            fi
+          done
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/rerun-failed-jobs"
+          echo "re-run: attempt $((ATTEMPT + 1)) of run $RUN_ID"
