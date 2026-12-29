@@ -801,7 +801,10 @@ func TestWireMemberAPathThatIsNoLine(t *testing.T) {
 		bad["ESC"], bad["a line break"], bad["no UTF-8"] = "x\x1b[31mRED\x1b[0m", "x\ny", "x\xffy"
 	}
 	if runtime.GOOS == "darwin" {
-		delete(bad, "no UTF-8") // the file system refuses it
+		// The system makes no such folder: names are UTF-8 there, and a path
+		// ends at 1024 bytes.
+		delete(bad, "no UTF-8")
+		delete(bad, "more than 1024 bytes")
 	}
 	refused := func(t *testing.T, want string, values ...string) {
 		t.Helper()
