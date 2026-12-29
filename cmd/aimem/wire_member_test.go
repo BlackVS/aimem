@@ -857,7 +857,7 @@ type roleHub struct {
 	mu      sync.Mutex
 	bearers map[string]int
 	about   map[string]bool  // the projects it was asked for
-	fail    string           // the request that is answered by answer: identity, process or set
+	fail    string           // the request that is answered by answer, once: identity, process or set
 	skip    int              // how many of them are answered as usual before
 	answer  http.HandlerFunc // nil: every request is answered as usual
 	size    int              // bytes added to the handbook
@@ -895,10 +895,10 @@ func (h *roleHub) serve(t *testing.T, selected func() *process.Bundle) {
 			project, _, _ = strings.Cut(rest, "/")
 		}
 		h.about[project] = true
-		fails := h.answer != nil && strings.HasSuffix(r.URL.Path, "/"+h.fail)
-		if fails && h.skip > 0 {
+		fails := false
+		if h.answer != nil && strings.HasSuffix(r.URL.Path, "/"+h.fail) {
+			fails = h.skip == 0
 			h.skip--
-			fails = false
 		}
 		h.mu.Unlock()
 		if fails {
@@ -919,6 +919,7 @@ func (h *roleHub) serve(t *testing.T, selected func() *process.Bundle) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
+	h.Config.SetKeepAlivesEnabled(false) // or Go's client sends a dropped request again
 	t.Cleanup(h.Close)
 }
 

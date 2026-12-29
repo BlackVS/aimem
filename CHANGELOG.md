@@ -57,6 +57,13 @@ currently 29); a binary refuses a database newer than it understands.
   active member has its folder, or holds its role and others report to that
   role. It names that member. Other names are enabled as before.
 
+### Fixed
+
+- **A hub's answer about a task credential is read whole.** aimem accepted
+  one that began with a valid grant and was then cut short, went over its
+  size bound or had other text after it. It counts as not readable now,
+  wherever aimem checks such a credential.
+
 ### Upgrade notes
 
 - **The messages stores move from schema 15 to 16, one way, on the hub and

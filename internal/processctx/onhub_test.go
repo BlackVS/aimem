@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -27,7 +29,8 @@ const (
 )
 
 // failingHub answers one request of the lookup with answer and the others
-// as the fake hub does; asked keeps what came, in order.
+// as the fake hub does; asked is every request that came, in order. Its
+// server keeps no connection open, so Go's client never sends one twice.
 type failingHub struct {
 	*fakeHub
 	own    bool
@@ -39,17 +42,14 @@ type failingHub struct {
 func (h *failingHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ask := askSelection
 	switch {
-	case r.URL.Path == "/v1/access/identity" && h.own && (len(h.asked) == 0 || h.fail == askCredential):
+	case r.URL.Path == "/v1/access/identity" && h.own && len(h.asked) == 0:
 		ask = askCredential
 	case r.URL.Path == "/v1/access/identity":
 		ask = askIdentity
 	case strings.HasSuffix(r.URL.Path, "/process/set"):
 		ask = askSet
 	}
-	// Go's client sends a request again when a kept connection drops.
-	if n := len(h.asked); n == 0 || h.asked[n-1] != ask {
-		h.asked = append(h.asked, ask)
-	}
+	h.asked = append(h.asked, ask)
 	if ask == h.fail {
 		h.answer(w, r)
 		return
@@ -124,6 +124,9 @@ func newOnHub(t *testing.T, own, copied bool, handbook string) *onHub {
 		}
 	}
 	w.servers["hub"].Config.Handler = w.hub
+	for _, ts := range w.servers {
+		ts.Config.SetKeepAlivesEnabled(false)
+	}
 	for _, h := range []*failingHub{w.hub, w.second} {
 		h.change(func(h *fakeHub) { h.bearers = nil })
 	}
@@ -159,7 +162,20 @@ func (w *onHub) asks(t *testing.T, name string) (*process.Set, error) {
 func TestSetOnHubRefusesEveryOtherAnswer(t *testing.T) {
 	const retry = "retry when the hub is reachable"
 	unread := map[string]string{askSet: "cannot read project alpha's process set: "}
-	large := strings.Repeat(" ", setBodyMax+1)
+	// The hub's own answer to the request and then a fault.
+	var w *onHub
+	bounds := map[string]int{askCredential: 16384, askIdentity: maxAnswer, askSelection: maxAnswer, askSet: setBodyMax}
+	valid := func(after func(rw http.ResponseWriter, body string)) http.HandlerFunc {
+		return func(rw http.ResponseWriter, r *http.Request) {
+			rec := httptest.NewRecorder()
+			w.hub.fakeHub.ServeHTTP(rec, r)
+			body := strings.TrimSpace(rec.Body.String())
+			if rec.Code != http.StatusOK || !json.Valid([]byte(body)) {
+				t.Errorf("no valid answer to put the fault after: %d %s", rec.Code, body)
+			}
+			after(rw, body)
+		}
+	}
 	type cell struct {
 		answer http.HandlerFunc
 		want   string // in the refusal, for each request but those of only
@@ -175,16 +191,19 @@ func TestSetOnHubRefusesEveryOtherAnswer(t *testing.T) {
 		"204, no content":    {answer: status(204), want: retry, only: unread},
 		"no answer":          {answer: func(w http.ResponseWriter, _ *http.Request) { dropConn(w) }, want: retry, only: unread},
 		"no JSON":            {answer: answer("<html>"), want: retry, only: unread},
-		"a cut answer": {answer: func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Length", "100")
-			w.Write([]byte(`{}`))
-		}, want: retry, only: unread},
-		"over the size bound":  {answer: answer(large), want: retry, only: unread},
-		"an empty JSON object": {answer: answer("{}"), want: retry, only: map[string]string{askCredential: "", askIdentity: "tasks are not enabled", askSelection: "no process is selected", askSet: unread[askSet]}},
+		"its answer, cut one byte short": {answer: valid(func(w http.ResponseWriter, body string) {
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)+1))
+			w.Write([]byte(body))
+		}), want: retry, only: unread},
+		"its answer, blanks over the bound": {answer: valid(func(rw http.ResponseWriter, body string) {
+			rw.Write([]byte(body + strings.Repeat(" ", bounds[w.hub.fail]+1-len(body))))
+		}), want: retry, only: unread},
+		"its answer, other text after it": {answer: valid(func(w http.ResponseWriter, body string) { w.Write([]byte(body + "<html>")) }), want: retry, only: map[string]string{askSet: unread[askSet], askIdentity: "the hub did not say", askSelection: "process selection"}},
+		"an empty JSON object":            {answer: answer("{}"), want: retry, only: map[string]string{askCredential: "", askIdentity: "tasks are not enabled", askSelection: "no process is selected", askSet: unread[askSet]}},
 	}
 	for _, own := range []bool{false, true} {
 		for _, copied := range []bool{false, true} {
-			w := newOnHub(t, own, copied, "# Handbook\n\nx\n")
+			w = newOnHub(t, own, copied, "# Handbook\n\nx\n")
 			order := []string{askIdentity, askSelection, askSet}
 			if own {
 				order = append([]string{askCredential}, order...)
@@ -209,7 +228,7 @@ func TestSetOnHubRefusesEveryOtherAnswer(t *testing.T) {
 						if !strings.Contains(err.Error(), want) {
 							t.Fatalf("no %q in: %v", want, err)
 						}
-						if got := w.hub.asked; len(got) != i+1 || got[i] != ask {
+						if got := w.hub.asked; !slices.Equal(got, order[:i+1]) {
 							t.Fatalf("asked %v", got)
 						}
 					})
