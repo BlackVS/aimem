@@ -67,12 +67,17 @@ func TestReleaseRerunDecides(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the step runs on the ubuntu runner")
 	}
+	// On the CI runner a skip would leave the job green with no case run.
+	missing := t.Skipf
+	if os.Getenv("GITHUB_ACTIONS") == "true" {
+		missing = t.Fatalf
+	}
 	bash, err := exec.LookPath("bash")
 	if err != nil {
-		t.Skip("no bash")
+		missing("no bash: %v", err)
 	}
 	if _, err := exec.LookPath("jq"); err != nil {
-		t.Skip("no jq")
+		missing("no jq: %v", err)
 	}
 	script := stepRun(t, workflowJobs(t, rerunWorkflow(t))["rerun"], rerunStep)
 
@@ -100,7 +105,8 @@ func TestReleaseRerunDecides(t *testing.T) {
 		second  any    // and after the wait; default as first
 		jobs    any    // default noRunner
 		waits   bool
-		reruns  bool
+		reruns  bool // the request for the re-run is made
+		refused bool // and GitHub refuses it
 		exit    int
 		says    string
 	}{
@@ -154,6 +160,7 @@ func TestReleaseRerunDecides(t *testing.T) {
 		{name: "row 13 attempt 0", attempt: "0", first: run(nil), exit: 1, says: "the event does not name a run"},
 		{name: "row 14 more jobs than one page", first: run(nil), exit: 1, says: "the list of its jobs is not complete",
 			jobs: obj{"total_count": 101, "jobs": noRunner["jobs"]}},
+		{name: "row 15 GitHub refuses the re-run", first: run(nil), waits: true, reruns: true, refused: true, exit: 1, says: "HTTP 403"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -187,13 +194,16 @@ func TestReleaseRerunDecides(t *testing.T) {
 			write("gh", `#!/bin/sh
 echo "gh $*" >> "$STUB/calls"
 case "$*" in
-*rerun-failed-jobs) exit 0 ;;
+*rerun-failed-jobs) [ ! -e "$STUB/refused" ] || { echo "HTTP 403" >&2; exit 1; }; exit 0 ;;
 */jobs*) f=jobs ;;
 *) if [ -e "$STUB/slept" ]; then f=run2; else f=run1; fi ;;
 esac
 [ -s "$STUB/$f" ] || { echo "HTTP 502" >&2; exit 1; }
 cat "$STUB/$f"
 `, 0o755)
+			if c.refused {
+				write("refused", "", 0o644)
+			}
 			write("sleep", "#!/bin/sh\necho \"sleep $*\" >> \"$STUB/calls\"\n: > \"$STUB/slept\"\n", 0o755)
 			value := func(given, def string) string {
 				switch given {
@@ -217,6 +227,9 @@ cat "$STUB/$f"
 			}
 			if c.reruns && strings.Count(string(calls), "gh api -X POST repos/owner/repo/actions/runs/42/rerun-failed-jobs\n") != 1 {
 				t.Errorf("not one re-run of the failed jobs of run 42:\n%s", calls)
+			}
+			if got, want := strings.Contains(string(out), rerun), c.reruns && !c.refused; got != want {
+				t.Errorf("it says that it re-ran the jobs: %v, want %v\n%s", got, want, out)
 			}
 			if got := strings.Contains(string(calls), "sleep 900\n"); got != c.waits {
 				t.Errorf("waited 15 minutes: %v, want %v\n%s%s", got, c.waits, out, calls)
