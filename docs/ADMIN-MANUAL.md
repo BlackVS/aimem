@@ -1372,7 +1372,29 @@ requires: plain names in version 1; in version 2 each one pinned as
 `budget_bytes` for the injected unit (24 KiB by default). An aimem from
 before version 2 refuses a version 2 manifest outright (a decoding error
 on the skill objects, not a message naming the version), so move to
-version 2 once every member runs a release that reads it. A selection is
+version 2 once every member runs a release that reads it.
+
+A template whose kind begins with `role-` is a **role file**: the rule text
+of one role of a team and the role it reports to.
+
+```json
+{"version": 1, "role": "worker", "reports_to": "architect", "text": ["one line", "the next line"]}
+```
+
+`role` is the kind after `role-`: at most 32 lowercase letters, digits, `.`,
+`_` and `-`, beginning with a letter or a digit. `reports_to` is always
+written: another role of the same set, or `""` for one that answers to the
+person, and following it must reach such a role. `text` holds one entry for
+each line, without control characters, at most 1,400 bytes together with one
+byte for each line's break.
+The hub refuses a set that breaks one of these, and says which, when the set
+is selected (also one it kept from an earlier release) or made the hub's
+default. An older hub does not check, so upgrade the hub before you select a
+set with roles. A template of yours that begins with `role-` and is not a
+role file needs another kind in the manifest. `aimem process show --template
+role-worker` prints one. No session is told its role from these files yet.
+
+A selection is
 pinned to a full commit id, so what a session sees is exactly what was
 reviewed, even if the tag it was selected by later moved (release tags of
 a process repository are best protected as immutable); the session's

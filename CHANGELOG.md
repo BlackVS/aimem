@@ -13,6 +13,20 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Added
+
+- **A process set can hold the roles of a team, and the hub checks them.** A
+  template whose kind begins with `role-` holds the rule text of one role and
+  the role it reports to. aimem's own set has two, `role-architect` and
+  `role-worker`; read one with `aimem process show --template role-worker`. No
+  session is told its role from them yet. `aimem process select` and `aimem
+  process default set` refuse a set whose role file is wrong and say what is
+  wrong with it (docs/ADMIN-MANUAL.md, "Selecting a project's process
+  documents"). **If your own process set has a template whose kind begins with
+  `role-` for another purpose,** give it another kind in the manifest before you
+  select that set again; the current selection keeps working. The check is the
+  hub's, so upgrade the hub before you select a set with roles.
+
 ### Changed
 
 - **A release whose macOS job got no runner is tried again by itself.**

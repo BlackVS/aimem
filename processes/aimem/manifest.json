@@ -7,7 +7,9 @@
   },
   "templates": {
     "task": "processes/aimem/task.json",
-    "investigation": "processes/aimem/investigation.json"
+    "investigation": "processes/aimem/investigation.json",
+    "role-architect": "processes/aimem/role-architect.json",
+    "role-worker": "processes/aimem/role-worker.json"
   },
   "skills": ["oh-code-review", "forge-gates", "verify-delivery"],
   "budget_bytes": 20480

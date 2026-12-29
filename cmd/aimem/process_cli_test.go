@@ -107,3 +107,64 @@ func TestProcessSelectImportsTheSetAndReusesAKeptOne(t *testing.T) {
 		t.Fatalf("export without a manifest: %v", err)
 	}
 }
+
+// On a machine with no hub configured the command reaches the same check
+// through the local service: a set with a bad role file is refused by name,
+// from an archive and by a kept digest alike, and the selection stays.
+func TestProcessSelectRefusesABadRoleFile(t *testing.T) {
+	reg := projectService(t)
+	db, err := reg.Open("example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const repo, manifest = "https://example.com/team/process.git", "process/manifest.json"
+	bundle := func(role string) *process.Bundle {
+		return &process.Bundle{Version: 1, Manifest: manifest, Files: map[string][]byte{
+			manifest:              []byte(`{"version":1,"handbook":"process/h.md","templates":{"role-worker":"process/worker.json"}}`),
+			"process/h.md":        []byte("rules\n"),
+			"process/worker.json": []byte(role),
+		}}
+	}
+	sel := func(b *process.Bundle, commit string, args ...string) (string, error) {
+		archive, _, err := writeExport(b, process.Ref{Repo: repo, Commit: commit, Manifest: manifest}, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stdoutOf(t, func() error {
+			return processCmd(append([]string{"select", "--commit", repo, commit, manifest, "--from-archive", archive, "-p", "example"}, args...))
+		})
+	}
+	c1, c2 := strings.Repeat("ab", 20), strings.Repeat("cd", 20)
+	good := bundle(`{"version":1,"role":"worker","reports_to":"","text":["x"]}`)
+	bad := bundle(`{"version":1,"role":"worker","reports_to":"architect","text":["x"]}`)
+	if _, err := sel(good, c1); err != nil {
+		t.Fatal(err)
+	}
+	const want = `role file role-worker: reports_to \"architect\" is not a role of this set (roles: worker)`
+	if _, err := sel(bad, c2, "--expect", c1); err == nil || !strings.Contains(err.Error(), "nothing stored: "+want) {
+		t.Fatalf("from an archive: %v", err)
+	}
+	// The bad set as an aimem from before the check left it: kept, and in the
+	// history, so select sends its digest alone.
+	digest := bad.Digest()
+	kept, _ := json.Marshal(bad)
+	hist, _ := json.Marshal([]process.Ref{
+		{Repo: repo, Commit: c1, Manifest: manifest, Digest: good.Digest()},
+		{Repo: repo, Commit: c2, Manifest: manifest, Digest: digest},
+	})
+	for k, v := range map[string]string{
+		"process_set:" + digest: string(kept),
+		"process_sets":          `["` + good.Digest() + `","` + digest + `"]`,
+		"process_history":       string(hist),
+	} {
+		if err := db.SetMeta(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := sel(bad, c2, "--expect", c1); err == nil || !strings.Contains(err.Error(), "which this hub keeps, is not selected: "+want) {
+		t.Fatalf("a kept set: %v", err)
+	}
+	if cur, err := currentSelection("example"); err != nil || cur == nil || cur.Commit != c1 {
+		t.Fatalf("the selection after the refusals: %+v %v", cur, err)
+	}
+}
