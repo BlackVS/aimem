@@ -218,6 +218,168 @@ the one the nearest binding names writes that name's default key file,
 also when a binding further up gives that name a file of its own: run it
 in the directory bound to that name, or give `--key-file`.
 
+## The members of a project
+
+`aimem wire --member` gives the sessions of one project on one machine
+their names, roles and folders in one command: an architect and its
+workers, for example. It does what `names register`, `names bind`,
+`names wake on`, `aimem wire` and `permissions allow` do by hand, checks
+everything before its first write, and changes nothing when it runs a
+second time.
+
+```sh
+aimem wire -p orders --hub team \
+  --member architect:arch:claude-code:/work/orders-arch \
+  --member worker:work:codex:/work/orders-work
+```
+
+A member is `ROLE:NAME:CLIENT:DIR`, split at its first three colons, so
+the colon of a Windows drive stays in `DIR`:
+
+| Field | Values |
+| --- | --- |
+| `ROLE` | a role of the project's selected process: one with a `role-ROLE` template (docs/ADMIN-MANUAL.md, "Selecting a project's process documents") |
+| `NAME` | a local name, by the rules of `names register` |
+| `CLIENT` | `claude-code` or `codex` |
+| `DIR` | an existing directory, one for each member. Best a checkout or a worktree of its own; a folder inside a checkout that is not wired, or a folder outside Git, is taken too. A folder inside a wired checkout is refused unless it has an `.aimem.json` of its own. The path is one line of text of at most 1024 bytes |
+
+Two members of one command may not have one folder inside the other in one
+checkout, nor a main checkout and a folder below the top of a linked worktree
+of it. Set such members up in separate runs, the lower folder first: its run
+gives it an `.aimem.json` of its own. The other order is refused.
+
+`-p` is required. Without `--hub` the hub is the one that the folder's
+`.aimem.json` names, else the machine's default. The record holds the hub:
+when the default changes later, the next run is refused and names the
+`--hub` that goes on. A machine with no hub configured is refused, a hub's
+own host included. `--check` reports every step and writes nothing.
+
+**The hub has to answer.** The roles are read from it at every run, a check
+and a second run included, and never from this machine's copy of the
+process, since no command corrects the role in a record. When the hub does
+not answer or refuses, the command is refused and nothing is written: run it
+again when the hub gives the process. A hub that keeps no set for its
+selection is refused too. Its admin selects the process again on the hub
+host (`aimem process select`), which stores the set; for a selection older
+than stored sets, `aimem process refresh` does it as well.
+
+The process is read in the folder of the first member given: with that
+folder's own task credential (`aimem task-token set`) when it requires one,
+else with the hub's. When that credential is missing or the hub refuses it,
+the command is refused.
+
+A credential of a folder's own is for one project on one hub. The command
+never changes these two for a folder that requires such a credential: any
+member's folder that names no project or no hub in its `.aimem.json`, and
+would get another one than it has now, is refused. Bind it first, with
+`aimem wire -p PROJECT --hub HUB` and then `aimem task-token set` in that
+folder.
+
+For each member, a lead before those who report to it, the command writes:
+
+| Step | What it writes |
+| --- | --- |
+| key | a new key in the name's default key file. A key file that is there is kept |
+| record | the name's registration, and its member record: project, hub, folder, role and lead |
+| waking | on, for a name whose waking nobody has set yet |
+| wiring | the files of `aimem wire` in `DIR` |
+| binding | `DIR` acts under the name |
+| permission | the client calls `send` and `find` without asking. It is the account's: it holds for every session of that client, in every project |
+
+It ends with what only a person can do, such as starting the client in
+`DIR`.
+
+**The lead** is the member that holds the role which the process names in
+`reports_to`. Without such a member the command is refused. A role that
+others report to has one holder for each project on a machine; any other
+role has as many as you want. No session is told its role or its lead yet,
+and the record gives no right by itself: every registered local name can
+write to every other, with or without it.
+
+**A name that is registered already** is adopted: it keeps its own
+description, key, conversations and waking setting. The command refuses,
+with nothing written, a name that is registered for another client,
+disabled, bound to another folder that exists, or whose key is missing,
+wrong or revoked, and it names the command that repairs it.
+
+**It is the operator's command.** The local service refuses it to an
+agent's session, by the check described in "Who may release or set a rate"
+below. `--check` and `--members` are open to a session: the one writes
+nothing, and the other writes what `aimem wire` writes.
+
+**After an interruption** the same command finishes the rest. A file of
+the wiring that cannot be read is left as it is and named; the other steps
+are done, and the command ends with an error.
+
+**In a shell.** Put the whole value in quotation marks when `DIR` has a
+space. In Windows PowerShell 5.1 leave out a last backslash before the
+closing quotation mark: the shell takes the two for one mark, and the
+command refuses the value. A `~` after a colon is not replaced by any
+shell, so a `DIR` that begins with `~/` is refused (`./~/demo` names a
+directory that is really called `~`). Git Bash does not convert `/c/work`
+there. Write the path out in both cases.
+
+### Wiring the members again
+
+An upgrade that adds a hook asks for `aimem wire` in each wired folder.
+`aimem wire --members` does it for the folder of every recorded member,
+with the project and hub that each folder's `.aimem.json` names. It goes on
+after a folder that fails and then ends with an error. A folder that is
+gone is reported, and is an error only while an active member has it.
+Where the wired files are committed, commit the change in one clone and
+drop it in the others before they pull. An aimem hook that you took out is
+written again.
+
+### Changing and removing a member
+
+A record is made once. **No command removes it, or corrects a wrong role
+or project**: such a member needs another name. To take a member
+out, run what applies:
+
+```sh
+aimem names disable work
+aimem names unbind --dir /work/orders-work
+aimem names wake off work
+aimem names revoke-key work
+aimem permissions revoke codex
+```
+
+`disable` ends its claim, and `enable` brings all of it back. A disabled
+name does not hold its role: another member can take it. When that role is
+one that others report to, `aimem names enable` of the first one is refused
+while the new holder is active, and it names that holder. A worker keeps
+the lead that its record has until you run `aimem wire --member` for it
+again; its record then gets the new holder. While nobody holds the role,
+such a run changes nothing and says that the lead is disabled, and a new
+worker is refused.
+
+You can give a disabled member's folder to another member. `aimem names
+enable` of the first one is then refused while the other one is active and
+has that folder, and it names that member. While both the folder and that
+member stay in use, the first name does not come back: take another name.
+
+`wake off` is for an adopted name that you go on using: its earlier setting
+is not kept.
+`revoke-key` is optional. `permissions revoke` takes the permission from
+every session of that client on this account, other members included. The
+wiring in the folder is removed by hand, or with Git where it is
+committed.
+
+A member whose folder was moved gets the new one by the same command with
+the new `DIR`, once the old one is gone. On Linux an unmounted folder looks
+the same as one that is gone.
+
+`aimem names bind` still binds any folder to any name. When that gives a
+member a second folder, or a member's folder to another name, it says so,
+and `aimem wire --member` then refuses that member until the binding is
+undone.
+
+The records came with schema 16 of the messages stores, on a machine and
+on a hub. aimem 0.35.0 and earlier refuse a store at schema 16: names and
+messages stop there with "the messages store is unavailable", the file
+stays unchanged, and the journal goes on. So going back needs the backup
+that the installer made before the upgrade.
+
 ## The claim and the session link
 
     aimem names claim --session SESSION_ID [--take-over]

@@ -1,10 +1,12 @@
 # A simple team on one host: an architect and its workers
 
 Status: **accepted**: the owner merged it on 2026-12-26 (pull request 547). Task A
-of section 9 is implemented: the two role files and their check. The rest is not.
+of section 9 is implemented: the two role files and their check. Task B is
+implemented too: `aimem wire --member` and `--members`, with the decisions at the
+end of section 4. The rest is not.
 aimem is cited at master `95d7302`, after release v0.33.0; aicrew at tag
-v0.13.0. The new options and start texts below do not exist yet, so no command
-line with them was run.
+v0.13.0. The start texts and the options of `aimem project onboard` below do not
+exist yet, so no command line with them was run.
 
 **The request.** On 2026-12-22 an architect session and a worker session were
 set up for a new project by hand. It took 23 steps and one cleanup; several
@@ -193,10 +195,11 @@ texts.
   earlier one. Without such a member the command is refused.
 - **A role that others report to has one holder** for each project on a host.
   Otherwise a worker would have two leads. Any other role has as many as wanted.
-- **The process has to be readable** when the command runs, from the hub or the
-  local cache. When it cannot be read, or has no such role, the command is
-  refused and nothing is written; in the second case the refusal lists the roles
-  the process has.
+- **The process has to be readable** from the hub when the command runs. (The
+  local cache was allowed here too; decided by the scope owner at the second
+  external return, see the table below.) When it cannot be read, or has no such
+  role, the command is refused and nothing is written; in the second case the
+  refusal lists the roles the process has.
 - **A role that changes later.** The record keeps the role and the lead it was
   made with. When a newer process names another `reports_to`, or drops the role,
   `--check` says so; a session's lead never changes by itself.
@@ -208,8 +211,8 @@ What it does, per member, after checking all of them:
 | Step | Writes | A second run | What differs for Codex | Windows against Linux |
 | --- | --- | --- | --- | --- |
 | 1. Key | the name's key file, `names/NAME.key` under the state root | kept when its digest is the registered one; otherwise the command stops and names `aimem names reissue-key` | none | the file is readable by its owner only on both |
-| 2. Member record | the local service's message store, in one transaction: the name's registration, its project, folder, role and lead, and waking on | equal: "present", and nothing is written: waking that a person turned off stays off, and a bound they set stays. A different client, project, role or lead: refused. Another folder: refused while the recorded one exists; when that is gone, the new one is recorded | a Codex session is woken only after its first turn; Claude Code from 2.1.358 also from its start | Codex on Windows is woken in a terminal session on its shared app server only; not in the desktop app |
-| 3. Wiring | the files `aimem wire` writes in `DIR` | as today: present, or refreshed | only `.codex/hooks.json`, with the start hook, is written here, and Codex runs it once the project is trusted. The delivery and waiter hooks and the MCP server stand in the account's `~/.codex`, where the client install puts them: the command checks for them and names the install when they are missing | Codex runs a hook through PowerShell on Windows; the entries are the same |
+| 2. Member record | the local service's message store, in one transaction: the name's registration, its project, folder, role and lead, and waking on | equal: "present", and nothing is written: waking that a person turned off stays off, and a bound they set stays. A different client, project, role or lead: refused, with one exception: a recorded lead that is disabled gives way to the active holder of its role (decided on 2026-12-29). Another folder: refused while the recorded one exists; when that is gone, the new one is recorded | a Codex session is woken only after its first turn; Claude Code from 2.1.358 also from its start | Codex on Windows is woken in a terminal session on its shared app server only; not in the desktop app |
+| 3. Wiring | the files `aimem wire` writes in `DIR` | as today: present, or refreshed | only `.codex/hooks.json`, with the start hook, is written here, and Codex runs it once the project is trusted. The delivery and waiter hooks and the MCP server stand in the account's `~/.codex`, where the client install puts them. Nothing in the binary checked for them before task B. Without the MCP server, step 5 cannot be done, so the command is refused before its first write; missing hooks are named at the end, with the install | Codex runs a hook through PowerShell on Windows; the entries are the same |
 | 4. Binding | `names/bindings/HASH.json` under the state root: `DIR` acts under the name | the same binding: "present". Bound to another name: refused | the binding is Codex's only way to its name: it does not pass `AIMEM_NAME` to its MCP server | none |
 | 5. Permission | the client's rule for `send` and `find`, as `aimem permissions allow` writes it | present | `approval_mode` in `~/.codex/config.toml`, for the whole account; for Claude Code `permissions.allow` in `~/.claude/settings.json` | none |
 
@@ -231,14 +234,14 @@ the request:
 | Disabled | refused; the refusal names `aimem names enable NAME` |
 | Its key is missing, wrong or revoked | refused; the refusal names `aimem names reissue-key NAME` |
 | Not registered, but its default key file is there with a usable key: a run was interrupted between steps 1 and 2 | the name is registered with that key |
-| A session holds the name now | adopted. That session gets its role at its next start, and the command says to restart it |
+| A session holds the name now | adopted. That session gets its role at its next start, once task C is there. The command says to restart it when it wrote wiring into the folder, since a running session keeps its old hooks |
 
 **It is the operator's command.** It gives a session a lead, turns waking on
 and widens a client's permissions, so step 2 goes through the check that
 `names wake on` has: the local service refuses a call from an agent's session.
-The key file of step 1, which the service needs the digest of, is then removed,
-as `names register` does today, so a refused call leaves nothing behind. (`permissions allow` on
-its own has no such check today.)
+The check comes before the first write, also in a run that would only repair the
+wiring or the binding. `--check` and `--members` are open to any caller.
+(`permissions allow` on its own has no such check today.)
 
 **An interruption** leaves the completed steps in place, and the same command
 finishes the rest.
@@ -277,7 +280,8 @@ installer runs `aimem wire --members` by itself is question Q6.
 **Changing and removing.** `aimem names disable NAME` ends a membership. A
 disabled name's session gets no role at its start, a disabled lead's messages are
 read as anyone's, and a disabled worker leaves its lead's start text. The record
-stays, so `enable` brings all of it back. `aimem names unbind` has one effect
+stays, so `enable` brings all of it back, unless another name holds its role, or has
+its folder, by then (the table of decisions below). `aimem names unbind` has one effect
 here: a session that starts in that folder has the role of the binding that is
 then effective, or none. A folder inside a checkout falls back to the nearest
 binding above it, up to the checkout's top, as in every names command. Unbinding
@@ -287,6 +291,39 @@ as the lead's. Changing a role in place is not offered.
 **A limit.** A name has one member record, so it has a role in one project. An
 architect session that leads workers of several projects from one folder is not
 covered (question Q5).
+
+**Decided while task B was built (2026-12-29).** The tables above left these
+open:
+
+| Case | What the command does |
+| --- | --- |
+| Two hubs have a project of one name | the record holds the hub too. Another hub is refused as another project is, and a lead is looked for on the same hub |
+| `-p` or `--hub` is left out | `-p` is required. Without `--hub`: the folder's own hub, then the default one. `.aimem.json` gets a `hub` only when `--hub` is given |
+| `DIR` is pinned to another project or hub | refused; `aimem wire` alone replaces it |
+| `DIR` is a linked worktree | accepted when the `.aimem.json` that governs it names the same project and hub. A folder inside a wired checkout stays refused |
+| `DIR` is another member's folder and not bound | refused while that member is active, allowed when it is disabled |
+| The process changed since: another `reports_to`, or the role is gone | refused, with both values |
+| The name's key file is elsewhere and no binding says where | refused; the refusal names `aimem names bind NAME --key-file PATH --dir DIR`, then `reissue-key` |
+| The name is not registered, and its default key file holds no key or another name's | refused. After a refusal only a key file that this run made is removed |
+| A binding file cannot be read | refused, with the file. A binding to a folder that is gone is reported and left; a folder that cannot be looked at for another reason counts as there |
+| Only the bound of waking was set, or an agent turned waking off | it counts as set before, and stays |
+| A client's settings file cannot be changed | refused before the first write. The person's own rule stays in force; an earlier "no" becomes "yes" |
+| `names bind` contradicts a record | it binds as before and says so |
+| The holder of a role is disabled (the owner's decision) | it does not hold the role and is no valid lead: a new holder can be set up. A new worker without an active lead is refused, and the refusal names `aimem names enable NAME` |
+| A worker's recorded lead is disabled (the owner's decision) | its next run records the role's active holder as its lead. While there is none, that run writes nothing and says that the lead is disabled |
+| `aimem names enable` of a former holder (the owner's decision) | refused while another active name holds that role and others report to it; the refusal names the holder. The record keeps whether others report to its role, as the process said when it was made, since `enable` reads no process; one of the two records is enough |
+| `aimem names enable` of a member whose folder is another active member's now | refused, naming that member and `aimem names disable` for it. While that member stays there and the folder exists, the first name does not come back: another name takes its place |
+| The path of `DIR`, or of the checkout that governs a linked worktree, holds a control character, a line break or bytes that are no text, or is longer than 1024 bytes | refused, with the path quoted. Paths that a binding or a hub list has already are repeated as they are |
+| One name twice; `--groups` with `--member`; `--members` with another option than `--check` | refused |
+| `~` after a colon | refused, with the hint to write the path out: no shell replaces it there. Also where a directory of that name exists; `./~/demo` names it |
+| The process is read for this command | from the member's hub alone, in the same run: the selection, and the whole set against its digest. This machine's copy never stands in for it, and nothing of the process is read or written under the state root. Any other answer refuses the command, and so does a hub that keeps no set for its selection (selecting the process again on the hub host stores it). This narrows "from the hub or the local cache", decided by the scope owner at the second external return: a role in a record cannot be corrected, setting members up is rare, and a retry costs one command. `aimem wire --members` reads no process and works without the hub |
+| A folder that requires a task credential of its own | the command never changes what that credential is bound to. A member's folder, first or not, that would get another project or another hub than it has now is refused before the process is read. The first member's folder reads the process, with its own credential when it requires one |
+| One member has a main checkout, another a folder below the top of a linked worktree of it | refused in either order, as two nested folders of one checkout are: wired, the main checkout governs the worktree, and only its top can be wired then. In two runs with the lower folder first both are taken, since the first run gives it an `.aimem.json` of its own |
+| `names show` | has no entry for the record; `--check` shows project, role and lead until task C |
+
+**No right is needed between two local names:** `send` reaches every registered
+name of the machine that is not disabled. The record therefore gives none, and
+the hub's rights table has no part in it.
 
 ## 5. What a session is told at its start
 
@@ -678,12 +715,14 @@ installers, which is a task of its own.
 - **Run, on an earlier build:** `names wake on` is refused from an agent's
   session.
 - **Run without aimem:** the spellings of section 4, in Windows PowerShell 5.1
-  and Git Bash. PowerShell 7 and a Linux shell were not tried.
+  and Git Bash. PowerShell 7 and a Linux shell were not tried then; task B's
+  tests have a row for each, and CI runs them.
 - **Read in the code or documentation:** everything cited by file, and the
   Codex rows of sections 4 and 6, which are from [MESSAGES.md](MESSAGES.md) and
   [INSTALL-CLIENT.md](INSTALL-CLIENT.md).
 - **Read in aicrew's public release v0.13.0:** its clients, roles, bring-up
   guide and changelog. None of its commands was run for this document.
-- **Not run:** every command line with a new option, since the options do not
-  exist, and the upgrade path as a whole.
+- **Not run for this document:** every command line with a new option, since the
+  options did not exist, and the upgrade path as a whole. Those of section 4 are
+  run by task B's tests.
 - **Not known:** the two Codex points at the end of section 6.

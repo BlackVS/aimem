@@ -34,6 +34,7 @@ func (s *Server) localRoutes() []Route {
 		{"GET", "/v1/names/{name}/holder", s.nameHolder, false},
 		{"GET", "/v1/names/{name}/events", s.nameEvents, false},
 	}
+	routes = append(routes, s.memberRoutes()...)
 	routes = append(routes, s.wakeRoutes()...)
 	routes = append(routes, s.hubChannelRoutes()...)
 	return append(routes, s.conversationRoutes()...)

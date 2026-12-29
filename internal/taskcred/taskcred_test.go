@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -372,5 +373,50 @@ func TestIdentityNotFoundIsProjectHidden(t *testing.T) {
 		if _, statErr := os.Stat(path); pathErr != nil || !os.IsNotExist(statErr) {
 			t.Fatalf("a credential the hub answered 404 for may be on disk: %v %v", pathErr, statErr)
 		}
+	}
+}
+
+// The identity answer is read whole: what follows a complete grant decides
+// too, and one that is not the hub's whole answer is not readable.
+func TestIdentityReadsTheWholeAnswer(t *testing.T) {
+	const bound = 16384
+	const grant = `{"name":"u","user_id":"u1","token_id":"t1","scope":"project","task_write":true}`
+	padded := func(size int) string { return grant + strings.Repeat(" ", size-len(grant)) }
+	for name, c := range map[string]struct {
+		body    string
+		missing int // bytes that the declared length promises and the body lacks
+		ok      bool
+	}{
+		"as the hub sends it":       {body: grant + "\n", ok: true},
+		"no line break":             {body: grant, ok: true},
+		"exactly the bound":         {body: padded(bound), ok: true},
+		"one byte over the bound":   {body: padded(bound + 1)},
+		"far over the bound":        {body: padded(4 * bound)},
+		"one byte short":            {body: grant, missing: 1},
+		"cut in the grant":          {body: grant[:len(grant)-1], missing: 1},
+		"other text after it":       {body: grant + "<html>"},
+		"a second grant":            {body: grant + "\n" + grant + "\n"},
+		"no content":                {body: ""},
+		"other text over the bound": {body: padded(bound) + "<html>"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ts := hubtest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Length", strconv.Itoa(len(c.body)+c.missing))
+				w.Write([]byte(c.body))
+			}))
+			defer ts.Close()
+			s := &Selection{Source: "project-local", Project: "demo", HubName: "team", Hub: &adapter.HubConfig{URL: ts.URL, Pin: hubtest.Pin(ts)}, Token: token("a")}
+			id, err := s.Identity(context.Background())
+			if c.ok {
+				if err != nil || id.UserID != "u1" || !id.TaskWrite {
+					t.Fatalf("%+v, %v", id, err)
+				}
+			} else if err == nil || err.Error() != "the hub's identity answer is not readable" || id != (Identity{}) {
+				t.Fatalf("%+v, %v", id, err)
+			}
+			if err := s.Validate(context.Background()); (err == nil) != c.ok {
+				t.Fatalf("Validate: %v", err)
+			}
+		})
 	}
 }

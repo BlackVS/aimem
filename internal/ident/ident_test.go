@@ -204,3 +204,20 @@ func TestMalformedConfigTreatedAsAbsent(t *testing.T) {
 		t.Fatal("reserved pin in a valid config must error")
 	}
 }
+
+// ProjectPinStrict is for a caller that decides on the pin: what it cannot
+// read is an error, not "no pin".
+func TestProjectPinStrict(t *testing.T) {
+	for text, want := range map[string]string{`{"project":"demo"}`: "demo", `{}`: "", `{"hub":"team"}`: "", "-": "", "{": "error", "": "error", `{"project":7}`: "error", `{"project":"user"}`: "error"} {
+		dir := t.TempDir()
+		if text != "-" { // no file
+			if err := os.WriteFile(filepath.Join(dir, ".aimem.json"), []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := ProjectPinStrict(dir)
+		if (err != nil) != (want == "error") || err == nil && got != want {
+			t.Errorf("%q: %q %v, want %q", text, got, err, want)
+		}
+	}
+}

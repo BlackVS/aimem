@@ -301,6 +301,13 @@ const mainUsage = `usage: aimem <command> [flags]
                              client hooks and MCP, commands, AGENTS.md,
                              CLAUDE.md and .aimem.json, setting only the
                              keys given; --check reports without writing
+  wire -p ID [--hub NAME] --member ROLE:NAME:CLIENT:DIR [--member ...] [--check]
+                             set up members of a project on this machine:
+                             name, role, lead, waking, wiring, binding and
+                             the client's permission; a second run changes
+                             nothing. CLIENT is claude-code or codex
+  wire --members [--check]   wire the folder of every recorded member again,
+                             as after an upgrade
   task-token set|show-source|clear  manage this checkout's task credential;
                              set reads a project-scoped token from stdin,
                              or with --token-file FILE from an owner-only

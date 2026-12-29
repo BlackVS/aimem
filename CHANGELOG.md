@@ -26,6 +26,21 @@ currently 29); a binary refuses a database newer than it understands.
   `role-` for another purpose,** give it another kind in the manifest before you
   select that set again; the current selection keeps working. The check is the
   hub's, so upgrade the hub before you select a set with roles.
+- **One command sets up the agent sessions of a project on a machine.**
+  `aimem wire -p PROJECT --member ROLE:NAME:CLIENT:DIR`, with one
+  `--member` for each session, gives each one its name and key, its role
+  and lead, waking, the project's wiring, its folder's binding and its
+  client's permission for `send` and `find`. It takes names that exist
+  already as well. It checks everything before its first write, a second run
+  changes nothing, and `--check` only reports. The roles are those of the
+  project's selected process, read from its hub at every run: while the hub
+  does not answer, the command is refused. It is a person's command: the
+  local service refuses it to an agent's session. The permission holds for
+  every session of that client on the account (docs/MESSAGES.md, "The
+  members of a project").
+- **`aimem wire --members` wires the folder of every recorded member
+  again,** for an upgrade that adds a hook. Folders without a member record
+  still need `aimem wire` in each.
 
 ### Changed
 
@@ -35,6 +50,31 @@ currently 29); a binary refuses a database newer than it understands.
   `release-rerun.yml` now does that 15 minutes after the attempt ends, at
   most three times for one run. It leaves a job that failed, and a run that
   somebody cancelled, to a person (docs/DEVELOPMENT.md).
+- **`aimem names bind` says when it contradicts a member's record:** it
+  gives a member a second folder, or a member's folder to another name. It
+  still binds.
+- **`aimem names enable` refuses a member whose place is taken:** another
+  active member has its folder, or holds its role and others report to that
+  role. It names that member. Other names are enabled as before.
+
+### Fixed
+
+- **A hub's answer about a task credential is read whole.** aimem accepted
+  one that began with a valid grant and was then cut short, went over its
+  size bound or had other text after it. It counts as not readable now,
+  wherever aimem checks such a credential.
+
+### Upgrade notes
+
+- **The messages stores move from schema 15 to 16, one way, on the hub and
+  on every machine.** The move adds one empty table; no name and no message
+  changes, and no command is needed. An earlier aimem leaves a moved store
+  unchanged and answers "the messages store is unavailable": names and
+  messages stop there while the journal goes on. Going back takes the copy
+  of the state root from before the upgrade.
+- **Restart `aimem serve` with the new release before `aimem wire
+  --member`.** With an older service the command refuses before its first
+  write and says so.
 
 ## [0.35.0] — 2026-12-28
 

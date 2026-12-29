@@ -138,6 +138,7 @@ type Result struct {
 	// The hub and credential connect selected, for the content step.
 	hub       *adapter.HubConfig
 	hubClient *http.Client
+	onHub     string // the hub SetOnHub was given, in place of the directory's
 	// ungranted: the hub's identity answer said this credential has no
 	// current grant on the project (task_write false).
 	ungranted bool
@@ -362,6 +363,9 @@ func (r *Result) connect(dir, root string) (*adapter.HubConfig, *http.Client, bo
 	if err != nil {
 		return fail(Unavailable, err.Error(), "fix the checkout's .aimem.json hub binding", "process context unavailable: "+err.Error())
 	}
+	if r.onHub != "" {
+		hubName = r.onHub
+	}
 	_, hub := adapter.ResolveHub(root, hubName)
 	if hub == nil {
 		// No hub: no tasks anywhere; the hook says nothing.
@@ -376,6 +380,9 @@ func (r *Result) connect(dir, root string) (*adapter.HubConfig, *http.Client, bo
 		selected, err := taskcred.Resolve(dir, root)
 		if err != nil {
 			return fail(Unavailable, err.Error(), "install this checkout's project credential with `aimem task-token set`, as the account that runs aimem; no other credential is used", "process context unavailable: "+err.Error())
+		}
+		if r.onHub != "" && selected.HubName != r.onHub {
+			return fail(Unavailable, fmt.Sprintf("%s has a task credential of its own for the hub %s, and such a credential is never sent to another hub, here %s", dir, selected.HubName, r.onHub), "name the hub "+selected.HubName, "")
 		}
 		// An entry that may not carry the credential is refused before
 		// anything is sent; it is not an outage, so no retry is offered.

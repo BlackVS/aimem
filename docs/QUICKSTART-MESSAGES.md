@@ -12,6 +12,10 @@ this way. For two machines see
 The commands are for you, the person. An agent gets two tools instead,
 `send` and `find`, and runs none of these.
 
+When the project's process on a hub has roles, one command does steps 1, 2
+and 5 for all its sessions, except that you still trust Codex's hooks:
+[The members of a project](MESSAGES.md#the-members-of-a-project).
+
 ## 1. Give each session a name
 
 A name belongs to one session at a time. Here `arch` runs in Claude Code

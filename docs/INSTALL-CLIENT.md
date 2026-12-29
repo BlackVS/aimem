@@ -165,6 +165,12 @@ there, and names the main checkout's `.aimem.json`, which still governs
 the worktree. The worktree gets no `.aimem.json` of its own. `--project`,
 `--hub` and `--groups` are refused there: set them in the main checkout.
 
+For a project with several agent sessions on this machine,
+`aimem wire --member` wires each one's folder and gives it its name, role
+and permission in the same run (MESSAGES.md, "The members of a project").
+After an upgrade that adds a hook, `aimem wire --members` wires all their
+folders again.
+
 ### Upgrading
 
 ```sh

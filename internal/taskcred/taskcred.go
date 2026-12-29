@@ -375,6 +375,9 @@ func (id Identity) projectWrite() error {
 // project, or this credential may not read it, which a hub answers alike.
 var ErrProjectHidden = errors.New("project unknown or not granted")
 
+// maxIdentity bounds the hub's identity answer.
+const maxIdentity = 16384
+
 // Identity asks the hub who the selected credential is, for this project:
 // a *Rejected when the hub refuses it, another error when it cannot ask.
 func (s *Selection) Identity(ctx context.Context) (Identity, error) {
@@ -403,8 +406,11 @@ func (s *Selection) Identity(ctx context.Context) (Identity, error) {
 	default:
 		return Identity{}, fmt.Errorf("the hub answered HTTP %d to the task credential check", resp.StatusCode)
 	}
+	// The whole answer counts: one cut short, over the bound or followed by
+	// something else is not the hub's, though it may begin with a grant.
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxIdentity+1))
 	var id Identity
-	if json.NewDecoder(io.LimitReader(resp.Body, 16384)).Decode(&id) != nil {
+	if err != nil || len(raw) > maxIdentity || json.Unmarshal(raw, &id) != nil {
 		return Identity{}, errors.New("the hub's identity answer is not readable")
 	}
 	return id, nil

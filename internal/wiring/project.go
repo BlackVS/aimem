@@ -96,6 +96,17 @@ func Wire(dir string, o ProjectOptions) ([]Finding, error) {
 	return out, nil
 }
 
+// ProjectDir reports whether Wire takes dir, and writes nothing: linked is
+// true for a linked worktree of the wired checkout gov, which is wired
+// without a project, hub or groups of its own.
+func ProjectDir(dir, home, stateRoot string) (gov string, linked bool, err error) {
+	dir, err = canonical(dir)
+	if err != nil {
+		return "", false, err
+	}
+	return refuseDir(dir, ProjectOptions{Home: home, StateRoot: stateRoot})
+}
+
 func canonical(dir string) (string, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {

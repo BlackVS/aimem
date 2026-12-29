@@ -486,7 +486,7 @@ VALUES(1,1,'m','a',0,'kept','body',0,1,1,'','[]','k','d','t');
 		var v int
 		var subject string
 		var important, critical bool
-		if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil || v != 15 {
+		if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil || v != schemaVersion {
 			t.Fatalf("%s: %d %v", file, v, err)
 		}
 		if err := s.db.QueryRow(`SELECT subject, important, critical FROM messages`).Scan(&subject, &important, &critical); err != nil || subject != "kept" || !important || critical {
