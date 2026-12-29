@@ -100,7 +100,28 @@ runners can go unassigned for long stretches, and a starved job held
 merges until someone re-ran it, so a Mac-only break now stops a
 release, never a merge. When the job fails on a real Mac problem, the
 fix goes through a pull request and the release takes the next
-version; when the runner never started, re-run the job.
+version.
+
+A release run whose job got no runner is run again by itself. GitHub
+cancels such a job before its first step after about 15 minutes, and
+`publish` is then skipped. The workflow `release-rerun.yml` sees the end
+of each attempt, waits 15 minutes and re-runs the failed jobs, `publish`
+with them, at most three times for one run. A release run may therefore
+show up to four attempts, and the release may appear only after the last.
+To stop a re-run, cancel the waiting run of `Release re-run`.
+
+A person still acts in these cases, because the workflow leaves them
+alone; the log of its run says why:
+
+- **A job failed or timed out, or was cancelled after a step or with a
+  runner.** Read that job first. This holds also when another job of the
+  same attempt got no runner.
+- **Somebody cancelled the release run.** It stays cancelled.
+- **The fourth attempt got no runner either.** Re-run the failed jobs when
+  runners are free. An attempt a person starts counts as one of the four.
+- **The run of `Release re-run` is red, or there is none.** It could not
+  read the release run, or got no runner itself. Re-run the failed jobs of
+  the release run.
 
 Before a merge the owner may approve one macOS run of the tests: a manual
 run of the CI workflow on the branch with the `macos-tests` input set runs
@@ -211,7 +232,10 @@ the owner's; until it is set, the person who marks the pull request ready
 checks the head's runs.
 
 At the release, the worker reads the result of the release run's
-`macos-client-upgrade` job and records it on the release task.
+`macos-client-upgrade` job in the run's last attempt and records it on the
+release task. `publish` does not wait for that job, so when it alone got no
+runner, the release is already out while the job is run again; `publish` is
+not repeated.
 `ROLLBACK_LINE_SINCE` in `scripts/client-upgrade.env` names the first
 release whose `aimem upgrade` ends a failed run with the rollback line;
 the release that first carries the line sets it to its own version if it
