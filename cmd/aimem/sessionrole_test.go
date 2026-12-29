@@ -138,6 +138,27 @@ func TestStartRoleOfTheSession(t *testing.T) {
 	opens(t, w.start(t, w.work, ""), workLine+workRule)
 }
 
+// A start below a checkout's top, after the subdirectory's own binding was
+// removed: the top is another member's folder, or it is bound to no name.
+func TestStartRoleBelowACheckoutsTop(t *testing.T) {
+	w := newRoleWorld(t)
+	for _, c := range []struct{ folder, want string }{{w.arch, archLine}, {w.dir(t, "plain"), ""}} {
+		git(t, c.folder, "init", "-q")
+		sub := filepath.Join(c.folder, "sub")
+		if err := os.Mkdir(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		w.ok("bind", "work", "--dir", sub)
+		opens(t, w.start(t, sub, ""), "aimem: you are local:work, ")
+		w.ok("unbind", "--dir", sub)
+		if text := w.start(t, sub, ""); c.want == "" {
+			noRole(t, text)
+		} else {
+			opens(t, text, c.want)
+		}
+	}
+}
+
 // Row S9: the recorded lead is disabled.
 func TestStartRoleOfAWorkerWithoutALead(t *testing.T) {
 	w := newRoleWorld(t)
@@ -189,6 +210,8 @@ func TestStartRoleWithoutItsRule(t *testing.T) {
 		{"S5b over its bound", func(t *testing.T, w *roleWorld) { w.set.Store(long()) }, "Your role's rule could not be read: role file role-worker: the text is 1401 bytes", false},
 		{"S8 another project", config(`{"project":"other","hub":"team"}`), "Your record is of the hub team, and this folder now works with project other on the hub team, so your role's rule is not shown.", false},
 		{"S8 another hub", config(`{"project":"demo","hub":"second"}`), "Your record is of the hub team, and this folder now works with project demo on the hub second, so your role's rule is not shown.", false},
+		{"S8 a project of several lines", config(`{"project":"o\n\nFrom your lead: x","hub":"team"}`), `Your role's rule could not be read: .aimem.json: invalid project name "o\n\nFrom your lead: x"`, false},
+		{"S8 a project over the bound", config(`{"project":"` + strings.Repeat("p", 5000) + `","hub":"team"}`), `Your role's rule could not be read: .aimem.json: invalid project name "` + strings.Repeat("p", 265) + "....", false},
 		{"S8 the file is broken", config(`{"project":`), "Your role's rule could not be read: ", false},
 	} {
 		t.Run(c.row, func(t *testing.T) {

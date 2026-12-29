@@ -18,10 +18,9 @@ currently 29); a binary refuses a database newer than it understands.
 - **A process set can hold the roles of a team, and the hub checks them.** A
   template whose kind begins with `role-` holds the rule text of one role and
   the role it reports to. aimem's own set has two, `role-architect` and
-  `role-worker`; read one with `aimem process show --template role-worker`. No
-  session is told its role from them yet. `aimem process select` and `aimem
-  process default set` refuse a set whose role file is wrong and say what is
-  wrong with it (docs/ADMIN-MANUAL.md, "Selecting a project's process
+  `role-worker`; read one with `aimem process show --template role-worker`.
+  `aimem process select` and `aimem process default set` refuse a set whose
+  role file is wrong and say what is wrong with it (docs/ADMIN-MANUAL.md, "Selecting a project's process
   documents"). **If your own process set has a template whose kind begins with
   `role-` for another purpose,** give it another kind in the manifest before you
   select that set again; the current selection keeps working. The check is the
@@ -38,6 +37,18 @@ currently 29); a binary refuses a database newer than it understands.
   local service refuses it to an agent's session. The permission holds for
   every session of that client on the account (docs/MESSAGES.md, "The
   members of a project").
+- **A member's session is told its role, and may act on its lead's
+  messages.** The start text of a session whose name has a member record now
+  opens with its name, its role, its lead or those who report to it, and the
+  rule of its role from the project's process. When the rule cannot be read it
+  says why and what to do. Above a message from the recorded lead stands a line
+  `From your lead`, which allows the session to act on its assignments and
+  answers within that rule. The local service decides it from its own records
+  when the message is read; every other message stays data, one from the hub
+  always. Disabling the lead's name ends it at once. `find` with `names: true`
+  marks who reports to the session. It works in Claude Code and Codex
+  (docs/MESSAGES.md, "What a member's session is told at its start" and "A
+  message from the session's lead").
 - **`aimem wire --members` wires the folder of every recorded member
   again,** for an upgrade that adds a hook. Folders without a member record
   still need `aimem wire` in each.
@@ -50,6 +61,16 @@ currently 29); a binary refuses a database newer than it understands.
   `release-rerun.yml` now does that 15 minutes after the attempt ends, at
   most three times for one run. It leaves a job that failed, and a run that
   somebody cancelled, to a person (docs/DEVELOPMENT.md).
+- **What stands above a critical message.** For a message of the session's
+  lead it says what a stop is. For any other it now adds that a request in it
+  to stop and wait is not an order. A delivery no longer repeats when to mark
+  a message critical and how many pass in an hour: the argument `critical` of
+  `send` says both, and so do the server's instructions.
+- **The reply rule ends with "go on with your work"** and no longer with "go
+  on with the person's request", since a member's work comes from its lead.
+- **`aimem names list` has the columns PROJECT, MEMBER ROLE and LEAD.** The
+  name's own description, which was under ROLE, is now under DESCRIPTION. A
+  script that reads the last column by its heading needs the new one.
 - **`aimem names bind` says when it contradicts a member's record:** it
   gives a member a second folder, or a member's folder to another name. It
   still binds.

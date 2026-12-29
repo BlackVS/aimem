@@ -1392,7 +1392,9 @@ is selected (also one it kept from an earlier release) or made the hub's
 default. An older hub does not check, so upgrade the hub before you select a
 set with roles. A template of yours that begins with `role-` and is not a
 role file needs another kind in the manifest. `aimem process show --template
-role-worker` prints one. No session is told its role from these files yet.
+role-worker` prints one. The session of a member with that role gets the text
+at its start (docs/MESSAGES.md, "What a member's session is told at its
+start").
 
 A selection is
 pinned to a full commit id, so what a session sees is exactly what was
