@@ -946,51 +946,117 @@ func TestWireMemberReadsTheProcessOfItsHub(t *testing.T) {
 			t.Fatalf("the hub second was sent %v", got)
 		}
 	})
-	t.Run("a folder's own credential", func(t *testing.T) {
-		w, team, second := start(t)
-		arch, _ := w.both(t)
-		d := w.dir(t, "arch")
-		of := func(c string) string { return "aimem_user_" + strings.Repeat(c, 64) }
-		set := func(token string) {
+	// The folder with a credential of its own is the first member, whose
+	// folder the process is read in, or the second.
+	for _, first := range []bool{true, false} {
+		own := func(t *testing.T) (w *memberWorld, team, second *roleHub, d string, members []string, set func(string) string) {
+			w, team, second = start(t)
+			arch, work := w.both(t)
+			d, members = w.dir(t, "arch"), []string{arch, work}
+			if !first {
+				d = w.dir(t, "work")
+			}
+			w.write(t, filepath.Join(d, ".aimem.json"), `{"project":"demo"}`)
+			set = func(c string) string {
+				t.Helper()
+				token := "aimem_user_" + strings.Repeat(c, 64)
+				if err := taskcred.Set(context.Background(), d, w.root, token); err != nil {
+					t.Fatal(err)
+				}
+				team.sent()
+				second.sent()
+				return token
+			}
+			return
+		}
+		usable := func(t *testing.T, w *memberWorld, d, token string) {
 			t.Helper()
-			if err := taskcred.Set(context.Background(), d, w.root, token); err != nil {
-				t.Fatal(err)
+			if s, err := taskcred.Resolve(d, w.root); err != nil || s.Token != token {
+				t.Fatalf("the folder's credential is not usable: %v", err)
 			}
 		}
-		w.write(t, filepath.Join(d, ".aimem.json"), `{"project":"demo"}`)
-		set(of("a"))
-		team.sent()
-		w.refusedWire(t, memberOptions{hub: "second"}, []string{"a task credential of its own for the hub team", "never sent to another hub, here second", "`aimem wire --hub second` and then `aimem task-token set` there"}, arch)
-		if a, b := team.sent(), second.sent(); len(a)+len(b) != 0 {
-			t.Fatalf("sent: %v and %v", a, b)
+		t.Run(fmt.Sprintf("a folder's own credential, first %v", first), func(t *testing.T) {
+			w, team, second, d, members, set := own(t)
+			token := set("a")
+			w.refusedWire(t, memberOptions{hub: "second"}, []string{d + " requires a task credential of its own, for this machine's default hub, now team", "never sent to another hub, here second", "`aimem wire --hub second` and then `aimem task-token set` there"}, members...)
+			if a, b := team.sent(), second.sent(); len(a)+len(b) != 0 {
+				t.Fatalf("sent: %v and %v", a, b)
+			}
+			sender := "of-team"
+			if first {
+				sender = token
+			}
+			for _, o := range []memberOptions{{}, {hub: "team"}} { // its own hub
+				w.mustWire(t, o, members...)
+				if a, b := team.sent(), second.sent(); len(a) != 1 || a[sender] == 0 || len(b) != 0 {
+					t.Fatalf("sent: %v and %v", a, b)
+				}
+				usable(t, w, d, token)
+			}
+		})
+		t.Run(fmt.Sprintf("the way out of that refusal, first %v", first), func(t *testing.T) {
+			w, team, second, d, members, set := own(t)
+			set("a")
+			if _, err := wiring.Wire(d, wiring.ProjectOptions{Hub: "second", Home: w.home, StateRoot: w.root}); err != nil {
+				t.Fatal(err)
+			}
+			token := set("b")
+			sender := "of-second"
+			if first {
+				sender = token
+			}
+			w.mustWire(t, memberOptions{hub: "second"}, members...)
+			if a, b := team.sent(), second.sent(); len(a) != 0 || len(b) != 1 || b[sender] == 0 {
+				t.Fatalf("sent: %v and %v", a, b)
+			}
+			usable(t, w, d, token)
+		})
+	}
+	// A folder that requires a credential of its own and has none: the marker
+	// alone, or a worktree of a checkout that has the marker. The first
+	// member's folder reads the process, so there it is refused; no folder is
+	// moved to another hub, and no other credential is used for it.
+	for _, worktree := range []bool{false, true} {
+		for _, first := range []bool{true, false} {
+			for _, hub := range []string{"", "team", "second"} {
+				t.Run(fmt.Sprintf("a required credential that is missing, worktree %v, first %v, hub %q", worktree, first, hub), func(t *testing.T) {
+					w, team, second := start(t)
+					marked := w.dir(t, "own")
+					w.write(t, filepath.Join(marked, ".aimem.json"), `{"project":"demo","task_credential":"local"}`)
+					d, missing, moved := marked, "local task credential required", "requires a task credential of its own"
+					if worktree {
+						if _, err := exec.LookPath("git"); err != nil {
+							t.Skip("no git")
+						}
+						git(t, marked, "init", "-q")
+						git(t, marked, "commit", "-q", "--allow-empty", "-m", "x")
+						d = filepath.Join(w.base, "tree")
+						git(t, marked, "worktree", "add", "-q", d)
+						missing, moved = "each worktree is configured separately", "belongs to the hub team"
+					}
+					arch, work := d, w.dir(t, "plain")
+					if !first {
+						arch, work = work, arch
+					}
+					members := []string{"architect:arch:codex:" + arch, "worker:work:codex:" + work}
+					switch {
+					case hub == "second":
+						w.refusedWire(t, memberOptions{hub: hub}, []string{moved}, members...)
+					case first:
+						w.refusedWire(t, memberOptions{hub: hub}, []string{missing}, members...)
+					default:
+						w.mustWire(t, memberOptions{hub: hub}, members...)
+						if got := team.sent(); len(got) != 1 || got["of-team"] == 0 {
+							t.Fatalf("the hub team was sent %v", got)
+						}
+					}
+					if a, b := team.sent(), second.sent(); len(a)+len(b) != 0 {
+						t.Fatalf("sent: %v and %v", a, b)
+					}
+				})
+			}
 		}
-		w.mustWire(t, memberOptions{check: false}, arch) // its own hub
-		if a, b := team.sent(), second.sent(); len(a) != 1 || a[of("a")] == 0 || len(b) != 0 {
-			t.Fatalf("sent: %v and %v", a, b)
-		}
-	})
-	t.Run("the way out of that refusal", func(t *testing.T) {
-		w, team, second := start(t)
-		arch, _ := w.both(t)
-		d := w.dir(t, "arch")
-		w.write(t, filepath.Join(d, ".aimem.json"), `{"project":"demo"}`)
-		if err := taskcred.Set(context.Background(), d, w.root, "aimem_user_"+strings.Repeat("a", 64)); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := wiring.Wire(d, wiring.ProjectOptions{Hub: "second", Home: w.home, StateRoot: w.root}); err != nil {
-			t.Fatal(err)
-		}
-		own := "aimem_user_" + strings.Repeat("b", 64)
-		if err := taskcred.Set(context.Background(), d, w.root, own); err != nil {
-			t.Fatal(err)
-		}
-		team.sent()
-		second.sent()
-		w.mustWire(t, memberOptions{hub: "second"}, arch)
-		if a, b := team.sent(), second.sent(); len(a) != 0 || len(b) != 1 || b[own] == 0 {
-			t.Fatalf("sent: %v and %v", a, b)
-		}
-	})
+	}
 	t.Run("a hub that does not answer", func(t *testing.T) {
 		w, team, second := start(t)
 		d := w.dir(t, "session")

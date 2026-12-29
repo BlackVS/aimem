@@ -27,6 +27,7 @@ import (
 	"aimem/internal/msgstore"
 	"aimem/internal/process"
 	"aimem/internal/processctx"
+	"aimem/internal/taskcred"
 	"aimem/internal/wiring"
 )
 
@@ -341,7 +342,16 @@ func memberFolder(dir string, o memberOptions, env memberEnv) (string, wiring.Pr
 		return "", w, fmt.Errorf("%s belongs to the project %s, by %s, not to %s", dir, pin, where, o.project)
 	}
 	name := bound
-	if name == "" && !linked {
+	if name == "" && !linked && o.hub != "" {
+		// Wired for --hub, the folder would lose a credential of its own. Every
+		// member's folder is asked; the lookup reads in the first one alone.
+		if own, err := taskcred.LocalRequired(dir); err != nil {
+			return "", w, fmt.Errorf("the .aimem.json that governs %s: %w", dir, err)
+		} else if own {
+			if def, _ := adapter.ResolveHub(env.root, ""); def != o.hub {
+				return "", w, fmt.Errorf("%s requires a task credential of its own, for this machine's default hub, now %s, and such a credential is never sent to another hub, here %s: leave out --hub, or bind the folder to the other hub first, with `aimem wire --hub %s` and then `aimem task-token set` there", dir, shown(def), o.hub, o.hub)
+			}
+		}
 		name = o.hub
 	}
 	if name, err = memberHub(env.root, name); err != nil {

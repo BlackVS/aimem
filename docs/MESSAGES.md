@@ -252,12 +252,18 @@ gives it an `.aimem.json` of its own. The other order is refused.
 `.aimem.json` names, else the machine's default. The process is read from
 that hub. When it does not answer, the command uses this machine's copy and
 says so, if a session here has read it from the same hub at the same address
-with an aimem that has this command. A folder with a task credential of its
-own (`aimem task-token set`) is refused for another hub than the
-credential's. The record holds the hub: when the default changes
-later, the next run is refused and names the `--hub` that goes on. A
-machine with no hub configured is refused, a hub's own host included.
-`--check` reports every step and writes nothing.
+with an aimem that has this command. The record holds the hub: when the
+default changes later, the next run is refused and names the `--hub` that
+goes on. A machine with no hub configured is refused, a hub's own host
+included. `--check` reports every step and writes nothing.
+
+The process is read in the folder of the first member given: with that
+folder's own task credential (`aimem task-token set`) when it requires one,
+else with the hub's. When that credential is missing or the hub refuses it,
+the command is refused. A folder's own credential is checked with the hub
+each time, so with it this machine's copy is not used. No member's folder
+that requires a credential of its own is moved to another hub: such a
+`--hub` is refused.
 
 For each member, a lead before those who report to it, the command writes:
 
