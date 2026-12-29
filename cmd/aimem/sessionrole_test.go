@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -141,6 +142,26 @@ func TestStartRoleOfTheSession(t *testing.T) {
 	opens(t, w.start(t, w.arch, ""), "aimem: you are local:arch, the architect of project demo. No active name reports to you.\n- the rule of architect")
 	w.ok("enable", "work")
 	opens(t, w.start(t, w.work, ""), workLine+workRule)
+}
+
+// A client that keeps the hook's input open does not hold the start back.
+func TestStartFolderDoesNotWaitForItsInput(t *testing.T) {
+	open, end := io.Pipe()
+	defer end.Close()
+	none := func(string) string { return "" }
+	if d := startFolder(strings.NewReader(`{"cwd":"/x"}`), none, time.Minute); d != "/x" {
+		t.Fatal(d)
+	}
+	got := make(chan string, 1)
+	go func() { got <- startFolder(open, none, 10*time.Millisecond) }()
+	select {
+	case d := <-got:
+		if d != "." {
+			t.Fatal(d)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the start waits for its input")
+	}
 }
 
 // A start below a checkout's top, after the subdirectory's own binding was
