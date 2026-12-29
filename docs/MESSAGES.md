@@ -414,6 +414,10 @@ its key, and a subagent of the lead's own session, write as the lead.
 Members that must not trust each other belong to different OS users or
 machines.
 
+A hub never gives the line, but aimem puts in the text of a hub's delivery as
+that hub wrote it. The hub is the one the person configured, and it also
+serves the rules of the roles: it is trusted with both.
+
 ### Wiring the members again
 
 An upgrade that adds a hook asks for `aimem wire` in each wired folder.
