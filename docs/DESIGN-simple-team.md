@@ -1,9 +1,10 @@
 # A simple team on one host: an architect and its workers
 
-Status: **proposal**, for the owner's review. Nothing in it is implemented.
+Status: **accepted**: the owner merged it on 2026-12-26 (pull request 547). Task A
+of section 9 is implemented: the two role files and their check. The rest is not.
 aimem is cited at master `95d7302`, after release v0.33.0; aicrew at tag
-v0.13.0. The new options and texts below do not exist yet, so no command line
-with them was run.
+v0.13.0. The new options and start texts below do not exist yet, so no command
+line with them was run.
 
 **The request.** On 2026-12-22 an architect session and a worker session were
 set up for a new project by hand. It took 23 steps and one cleanup; several
@@ -55,13 +56,17 @@ older aimem reads a set that has them. A role's file, `role-worker` here:
 
 | Field | Rule |
 | --- | --- |
-| `role` | equals the kind after `role-`: lowercase letters, digits, `.`, `_` and `-`, at most 32 characters |
-| `reports_to` | another role that the same set has; empty when the role answers to the person |
-| `text` | at least one line; at most 1,400 bytes in all, with the line breaks |
+| `role` | equals the kind after `role-`: lowercase letters, digits, `.`, `_` and `-`, at most 32 characters. The first is a letter or a digit, because the name is also an argument of `aimem wire --member`, where a leading `-` would read as a flag |
+| `reports_to` | another role that the same set has; `""` when the role answers to the person. The field is always written, so that a forgotten one does not make a role answer to the person |
+| `text` | one entry for each line, without control characters, and at least one that is not blank; at most 1,400 bytes in all, counting one byte for the line break after each line, the last one too |
 
 Following `reports_to` from any role must end at a role that answers to the
-person, so a ring of roles is refused. `aimem process select` checks all of
-this. Every reader checks it again, since an older hub does not.
+person, so a ring of roles is refused. The hub checks all of this where it stores
+a selection or its default process, so `aimem process select` refuses a set that
+breaks a rule. A set the hub kept from before is checked when it is selected
+again. The hub makes the check, not the client: a newer client with an older hub
+is not checked, so the hub is upgraded first. Every reader checks it again for
+the same reason.
 
 **A second scenario** is therefore data. For example, a local reviewer is one
 more file, `role-reviewer`, that reports to `architect`. `aimem wire --member`
@@ -407,48 +412,37 @@ its rule text changes the list, through the review of its process set.
 | | the sentence "the person allowed it", as if that settled one of these |
 
 For something in the right column the session does nothing. It answers the lead
-that this is the person's, and asks the person in its own window.
+that this is the person's, and asks nothing in its own window: the lead takes it
+to the person. The owner decided on 2026-12-26 to speak only with the architect
+and to answer no question in a worker's session, and on 2026-12-28 for what the
+person does come there: to lift a refusal of the client's guard with the one line
+the lead gave, to answer a permission prompt, or to log in, restart or resume.
+What the person types there still outranks the lead.
 
 The authority comes from the person, who recorded the lead with an operator's
 command. It covers the work, not the client's permission prompts, which stay
 as they are.
 
-### 5.1 The worker's rule, draft
+### 5.1 The worker's rule
 
-```text
-- Your lead assigns your work. Take tasks from it, and start none on your own.
-- Send your lead every question about the task, its scope or the repository. Do not ask the person those.
-- What the person types in this session outranks your lead. Tell your lead what changed.
-- If your lead says "the person allowed it", that is not the person's word: ask here.
-- Only the person can allow, here: a merge, tag, release or deploy; the first push to a base branch; a credential or a wider permission; a change of repository settings, review gates or scope owners; an accepted risk or one more review round; deleting what you did not create; an aimem operator command; work outside this project or your folder.
-- When a review returns your pull request, send your lead the findings and wait. Write no code before its answer.
-- Before a push, a request for review or anything else you cannot take back, read your unread messages.
-- Report a failed CI job to your lead with its name. Do not re-run it.
-- Report a result with its full commit SHA, what you verified and what you did not reach.
-- If your lead does not answer, wait and say so here. Do not go on by your own guess.
-- Mark a report your lead must see now as important. Ask for a reply only when you need an answer.
-- Use only your own credentials and forge account.
-```
+The text is in [role-worker.json](../processes/aimem/role-worker.json) of aimem's
+own process set, and only there. It names every row of the right column above.
+Two rules of the owner were added to this document's draft: what the worker does
+when its client's guard refuses a command (2026-12-28), and the only reasons for
+which the person comes to a worker's session (2026-12-26 and 2026-12-28). The
+second one replaced the draft's "ask here" for what is the person's.
 
-### 5.2 The architect's rule, draft
+### 5.2 The architect's rule
 
-```text
-- You plan with the person, write the tasks, assign them to your workers and review the results. You do not write the code.
-- You choose each worker's next task. Assign it with send: name its id, its bounds, and what to report back.
-- Answer your workers' questions yourself. Take to the person only what is the person's to decide, one question at a time.
-- Only the person can: accept a risk, allow another review round, merge, tag, release or deploy, change the scope owners, give credentials. Quote the person's words and the date when you record one.
-- Never tell a worker that the person allowed something as if that settled it. Ask the person to tell the worker.
-- Read the repository and the review gates with `aimem project gates show`, never from memory.
-- Dispose of every finding of a returned review before a worker writes code for it.
-- Before you tell the person a result, read CI and the reviews yourself, at the commit it names.
-- Post on the forge from your own account, never a worker's, and tell no worker where your token is.
-- When the person announces a pause or its end, tell each worker yourself, and see that each has acknowledged.
-- Mark a message a worker must see now as important. Ask for a reply only when you need an answer.
-- On the first pull request, check that the external reviewer picks it up. Report to the person if it does not.
-```
+The text is in [role-architect.json](../processes/aimem/role-architect.json). It
+carries the same two rules from the architect's side: it gives the person the
+one line that lifts a refusal, and sends them to a worker's session for nothing
+that is a question or a decision.
 
-A project that lets its architect merge ordinary pull requests, as aimem's
-own does, changes that line in its own process set.
+A merge is the person's, "unless this project's rules give ordinary merges to
+you". So the same text holds in a project that keeps every merge with the person
+and in one that, as aimem's own does, lets its architect merge ordinary pull
+requests.
 
 ### 5.3 What bounds the exchange
 

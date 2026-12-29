@@ -161,6 +161,10 @@ func (s *Server) putProcessDefault(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, http.StatusBadRequest, err)
 			return
 		}
+		if err := bundle.CheckRoles(); err != nil {
+			s.fail(w, http.StatusBadRequest, fmt.Errorf("nothing stored: %w", err))
+			return
+		}
 		if d := bundle.Digest(); d != ref.Digest {
 			s.fail(w, http.StatusBadRequest, fmt.Errorf("the files' digest is %s, not the stated %s", d[:12], ref.Digest[:12]))
 			return

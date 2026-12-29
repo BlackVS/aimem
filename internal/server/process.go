@@ -213,6 +213,10 @@ func (s *Server) putProcessRef(w http.ResponseWriter, r *http.Request) {
 				s.fail(w, http.StatusBadRequest, fmt.Errorf("the set does not validate, nothing stored: %w", err))
 				return
 			}
+			if err := bundle.CheckRoles(); err != nil {
+				s.fail(w, http.StatusBadRequest, fmt.Errorf("nothing stored: %w", err))
+				return
+			}
 			if d := bundle.Digest(); ref.Digest != "" && ref.Digest != d {
 				s.fail(w, http.StatusBadRequest, fmt.Errorf("the files' digest is %s, not the stated %s", d[:12], ref.Digest[:12]))
 				return
@@ -282,6 +286,10 @@ func (s *Server) putProcessRef(w http.ResponseWriter, r *http.Request) {
 			}
 			if st.Manifest != ref.Manifest {
 				return processRefused{fmt.Sprintf("set %s was stored for manifest %s, not %s", ref.Digest[:12], st.Manifest, ref.Manifest)}
+			}
+			// An aimem from before role files may have stored it.
+			if err := st.CheckRoles(); err != nil {
+				return processRefused{fmt.Sprintf("set %s, which this hub keeps, is not selected: %v", ref.Digest[:12], err)}
 			}
 		}
 		// The kept list: this digest first, then the others, the oldest

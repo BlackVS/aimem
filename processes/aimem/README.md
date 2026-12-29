@@ -2,9 +2,14 @@
 
 The manifest at `processes/aimem/manifest.json` is an aimem v0.6.0-compatible
 process set. Its handbook and READY/DONE checklists form one bootstrap bounded
-at 20 KiB. The two JSON templates are examples: replace their placeholders and
+at 20 KiB. The templates `task` and `investigation` are examples: replace their placeholders and
 supply the project and a unique idempotency key when creating a task. Do not
 submit placeholder text or treat a template as a ready-to-run request.
+
+The templates `role-architect` and `role-worker` are not examples: each is the
+rule text of one role of a simple team, served as it stands. Their form is in
+docs/ADMIN-MANUAL.md, "Selecting a project's process documents". A set can
+hold other roles.
 
 This set follows aimem's project policy. Other projects must review their own
 rules before selecting it; a shared process does not override project rules or
@@ -32,6 +37,8 @@ aimem task-token show-source
 aimem process show
 aimem process show --template task
 aimem process show --template investigation
+aimem process show --template role-architect
+aimem process show --template role-worker
 ```
 
 Confirm the intended project, repository, commit and manifest; the complete

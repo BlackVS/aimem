@@ -243,6 +243,45 @@ func TestTasksOnAppliesADigestOnlyDefaultFromGit(t *testing.T) {
 	}
 }
 
+// A default the hub did not check, stored without its files by an older
+// command or with them by an older hub, is checked when tasks on applies it:
+// a bad role file is refused by name before the project has a selection.
+func TestTasksOnRefusesADefaultWithABadRoleFile(t *testing.T) {
+	bad := &process.Bundle{Version: 1, Manifest: "p/m.json", Files: map[string][]byte{
+		"p/m.json": []byte(`{"version":1,"handbook":"p/h.md","templates":{"role-worker":"p/w.json"}}`),
+		"p/h.md":   []byte("rules\n"),
+		"p/w.json": []byte(`{"version":1,"role":"worker","reports_to":"","text":[]}`),
+	}}
+	def := process.Ref{Repo: "https://example.com/p.git", Ref: "v1", Commit: strings.Repeat("a", 40), Manifest: "p/m.json", Digest: bad.Digest()}
+	for _, kept := range []bool{false, true} {
+		reg := projectService(t)
+		if _, err := reg.Open("one"); err != nil {
+			t.Fatal(err)
+		}
+		noNetwork(t)
+		fetchGit = func(process.Ref) (*process.Bundle, error) { return bad, nil }
+		raw, _ := json.Marshal(def)
+		if err := localJSON(http.MethodPut, "/v1/process-default", raw, &map[string]any{}); err != nil {
+			t.Fatalf("a default without files is not checked here: %v", err)
+		}
+		if kept {
+			set, _ := json.Marshal(bad)
+			if err := os.WriteFile(filepath.Join(reg.Root(), "process-default-set.json"), set, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, err := stdoutOf(t, func() error { return tasksCmd([]string{"on", "-p", "one"}) })
+		if err == nil || !strings.Contains(err.Error(), "tasks are on, but the hub's default process was not applied") ||
+			!strings.Contains(err.Error(), "nothing stored: role file role-worker: the text is empty") || !strings.Contains(out, notReady) {
+			t.Fatalf("kept %v: %v\n%s", kept, err, out)
+		}
+		t.Logf("kept %v:\n%s\n%v", kept, out, err)
+		if got, _ := currentSelection("one"); got != nil {
+			t.Fatalf("kept %v: selected %+v", kept, got)
+		}
+	}
+}
+
 // default set --from-archive reads nothing over the network: the set is
 // the verified archive's and the commit the one it records. An archive
 // its sums do not vouch for, or one that records no commit, is refused;
