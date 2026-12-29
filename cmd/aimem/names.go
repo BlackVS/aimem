@@ -43,7 +43,8 @@ read the key file (docs/MESSAGES.md).
   show NAME               one name and its history
   disable NAME            refuse the name; its claim ends, its history stays
   enable NAME             accept the name again; a session claims it anew.
-                          Refused while another name holds its role as lead
+                          Refused while another member has its folder, or
+                          holds its role as lead
   reissue-key NAME [--key-file PATH]
                           replace the key; the old key stops working and the
                           claim ends. Without --key-file: the binding's own

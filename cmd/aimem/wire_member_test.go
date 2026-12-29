@@ -411,9 +411,23 @@ func TestWireMemberAdoptsAnExistingName(t *testing.T) {
 		w.ok("bind", "arch", "--dir", d)
 		w.checkout = d
 		w.ok("claim", "--session", "s1")
-		contains(t, w.mustWire(t, memberOptions{}, v), "restart the session that holds local:arch, in "+d+": it gets its role at its next start")
+		contains(t, w.mustWire(t, memberOptions{}, v), "restart the session that holds local:arch: this run wrote wiring into "+d+", and a running session keeps its old hooks")
 		if out := w.mustWire(t, memberOptions{}, v); !strings.Contains(out, "Nothing is left for you.") {
 			t.Fatalf("a second run:\n%s", out)
+		}
+	})
+	t.Run("a session holds it in a wired folder", func(t *testing.T) {
+		w, d, v := start(t)
+		if _, err := wiring.Wire(d, wiring.ProjectOptions{Project: "demo", Home: w.home, StateRoot: w.root}); err != nil {
+			t.Fatal(err)
+		}
+		w.ok("bind", "arch", "--dir", d)
+		w.checkout = d
+		w.ok("claim", "--session", "s1")
+		out := w.mustWire(t, memberOptions{}, v)
+		contains(t, out, "the name is adopted: ", "wiring     present")
+		if strings.Contains(out, "restart") {
+			t.Fatalf("a restart that nothing needs:\n%s", out)
 		}
 	})
 	t.Run("an unreadable binding file", func(t *testing.T) {
@@ -746,7 +760,7 @@ func TestWireMemberADisabledLead(t *testing.T) {
 	contains(t, w.mustWire(t, memberOptions{}, next), "role architect, answers to the person")
 	w.checkout = w.dir(t, "work")
 	w.ok("claim", "--session", "s1")
-	contains(t, w.mustWire(t, memberOptions{}, work), "the lead is new: ", "reports to local:arch2, since local:arch is disabled", "restart the session that holds local:work")
+	contains(t, w.mustWire(t, memberOptions{}, work), "the lead is new: ", "reports to local:arch2, since local:arch is disabled", "Nothing is left for you.")
 	contains(t, w.mustWire(t, memberOptions{}, work), "record     present: ", "reports to local:arch2\n")
 	if out, err := w.run("enable", "arch"); err == nil || !strings.Contains(err.Error(), "local:arch2 is the architect of project demo") {
 		t.Fatalf("enable: %v\n%s", err, out)
@@ -755,6 +769,74 @@ func TestWireMemberADisabledLead(t *testing.T) {
 	w.ok("disable", "arch2")
 	w.ok("enable", "arch")
 	contains(t, w.mustWire(t, memberOptions{}, work), "reports to local:arch, since local:arch2 is disabled")
+}
+
+// A disabled member's folder given to another one, by the commands a person
+// types.
+func TestWireMemberTheFolderOfADisabledOne(t *testing.T) {
+	w := newMemberWorld(t)
+	arch, work := w.both(t)
+	w.mustWire(t, memberOptions{}, arch, work)
+	w.ok("disable", "work")
+	w.ok("unbind", "--dir", w.dir(t, "work"))
+	next := "worker:next:codex:" + w.dir(t, "work")
+	w.mustWire(t, memberOptions{}, next)
+	if out, err := w.run("enable", "work"); err == nil || !strings.Contains(err.Error(), "is the folder of the member local:next") || !strings.Contains(err.Error(), "`aimem names disable next` ends that first, or take another name") {
+		t.Fatalf("enable: %v\n%s", err, out)
+	}
+	before := w.files(t)
+	w.mustWire(t, memberOptions{}, next)
+	sameRootSnapshot(t, "the new member's second run", before, w.files(t))
+	w.ok("disable", "next")
+	w.ok("enable", "work")
+	w.refusedWire(t, memberOptions{}, []string{"local:next is disabled"}, next)
+}
+
+// A path that is not one line is refused, and no refusal repeats it raw.
+func TestWireMemberAPathThatIsNoLine(t *testing.T) {
+	w := newMemberWorld(t)
+	bad := map[string]string{"a line separator": "x\u2028y", "a control character of Windows too": "x\u0085y",
+		"more than 1024 bytes": strings.Repeat(strings.Repeat("d", 200)+"/", 6)}
+	if runtime.GOOS != "windows" {
+		bad["ESC"], bad["a line break"], bad["no UTF-8"] = "x\x1b[31mRED\x1b[0m", "x\ny", "x\xffy"
+	}
+	if runtime.GOOS == "darwin" {
+		delete(bad, "no UTF-8") // the file system refuses it
+	}
+	refused := func(t *testing.T, want string, values ...string) {
+		t.Helper()
+		w.refusedWire(t, memberOptions{}, []string{want}, values...)
+		_, err := w.wire(memberOptions{}, values...)
+		if msg := strings.TrimSuffix(err.Error(), "\nnothing was written"); len(msg) > 2000 || strings.ContainsFunc(msg, func(r rune) bool { return msgstore.IsLineBreak(r) || r == '\ufffd' }) {
+			t.Fatalf("the refusal repeats it raw: %q", msg)
+		}
+	}
+	const want = "is not one line of text of at most 1024 bytes"
+	for name, part := range bad {
+		t.Run(name, func(t *testing.T) {
+			d := w.dir(t, part)
+			refused(t, want, "architect:arch:claude-code:"+d)
+			refused(t, want, "architect:arch:claude-code:"+d, "worker:work:codex:"+d)
+			// The same path behind a plain spelling of it.
+			link := filepath.Join(t.TempDir(), "link")
+			if os.Symlink(d, link) == nil {
+				refused(t, want, "architect:arch:claude-code:"+link)
+			}
+		})
+	}
+	// A path that the system refuses to look at, which its error repeats.
+	refused(t, "cannot be looked at", "architect:arch:claude-code:"+filepath.Join(w.base, "\x1b[31m"+strings.Repeat("a", 300)))
+
+	// A linked worktree whose main checkout has such a path.
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	main, tree := w.dir(t, "main\u2028checkout"), filepath.Join(w.base, "tree")
+	git(t, main, "init", "-q")
+	git(t, main, "commit", "-q", "--allow-empty", "-m", "x")
+	git(t, main, "worktree", "add", "-q", tree)
+	w.write(t, filepath.Join(main, ".aimem.json"), `{"project":"other"}`)
+	refused(t, want, "architect:arch:claude-code:"+tree)
 }
 
 // One folder in two spellings is one folder.

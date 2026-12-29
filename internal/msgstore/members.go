@@ -191,6 +191,15 @@ func (s *Store) CheckMembers(rs []MemberRequest, owner, host string) ([]MemberRe
 	return out, nil
 }
 
+// ValidFolder refuses a path that no line of a report or of a refusal can
+// repeat as it is.
+func ValidFolder(dir string) error {
+	if validLine("folder", dir, 1024, true) != nil {
+		return refuse("invalid", "the path of the folder %s is not one line of text of at most 1024 bytes, so it cannot be used", Quote(dir))
+	}
+	return nil
+}
+
 func (s *Store) checkRequest(r MemberRequest) error {
 	if err := s.reg.ValidName(r.Name); err != nil {
 		return err
@@ -204,11 +213,14 @@ func (s *Store) checkRequest(r MemberRequest) error {
 		required bool
 	}{
 		{"project", r.Project, 64, true}, {"hub", r.Hub, 64, true}, {"role", r.Role, 32, true},
-		{"role it reports to", r.ReportsTo, 32, false}, {"folder", r.Dir, 1024, true}, {"former folder", r.WasDir, 1024, false},
+		{"role it reports to", r.ReportsTo, 32, false}, {"former folder", r.WasDir, 1024, false},
 	} {
 		if err := validLine(f.field, f.v, f.max, f.required); err != nil {
 			return err
 		}
+	}
+	if err := ValidFolder(r.Dir); err != nil {
+		return err
 	}
 	if !filepath.IsAbs(r.Dir) {
 		return refuse("invalid", "the folder is an absolute path")
@@ -428,9 +440,10 @@ func (s *Store) sameLead(rec Member, leads []Member, leadOff bool, r MemberReque
 	return nil
 }
 
-// mayEnable refuses to enable a member while another active name holds its
-// role and others report to that role: they would have two leads. Whether
-// others do is what the process said when either record was made.
+// mayEnable refuses to enable a member while another active one has its
+// folder, or holds its role and others report to that role: they would have
+// two leads. Whether others do is what the process said when either record
+// was made.
 func (s *Store) mayEnable(tx *sql.Tx, name string) error {
 	all, err := s.members(tx)
 	if err != nil {
@@ -442,6 +455,9 @@ func (s *Store) mayEnable(tx *sql.Tx, name string) error {
 	}
 	rec := all[i] // disabled, so it holds nothing itself
 	for _, m := range all {
+		if m.State == "active" && m.Dir == rec.Dir {
+			return refuse("exists", "%s stays disabled: its folder %s is the folder of the member %s (%s of project %s) now, and each member has a folder of its own: `aimem names disable %s` ends that first, or take another name", rec.Address, rec.Dir, m.Address, m.Role, m.Project, m.Name)
+		}
 		if m.holds(rec.Role, MemberRequest{Project: rec.Project, Hub: rec.Hub}) && (m.Sole || rec.Sole) {
 			return refuse("exists", "%s stays disabled: %s is the %s of project %s on this machine now, in %s, and a role that others report to has one holder: `aimem names disable %s` ends that first", rec.Address, m.Address, m.Role, m.Project, m.Dir, m.Name)
 		}

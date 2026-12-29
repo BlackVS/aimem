@@ -319,6 +319,12 @@ func TestMemberRequestFields(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) { refusedMember(t, s, memberReq(t, "architect", "arch", edit), "invalid") })
 	}
+	// The registration checks a new name's folder too; a name that is there
+	// has only the member's own check.
+	putMember(t, s, memberReq(t, "architect", "arch"))
+	for _, tail := range []string{"\nx", "\x1b[31m", "\u2028", "\xff", strings.Repeat("x", 1024)} {
+		refusedMember(t, s, memberReq(t, "architect", "arch", func(r *MemberRequest) { r.Dir += tail }), "invalid", "is not one line of text of at most 1024 bytes")
+	}
 }
 
 // Registration, record and waking are one write: a stop at any of its steps
@@ -566,6 +572,47 @@ func TestEnableAMember(t *testing.T) {
 			state(t, s, "old", "active")
 		})
 	}
+	t.Run("the folder of another one", func(t *testing.T) {
+		s := memberStore(t)
+		a := memberReq(t, "worker", "a", func(r *MemberRequest) { r.ReportsTo = "" })
+		b := memberReq(t, "helper", "b", func(r *MemberRequest) { r.ReportsTo, r.Project, r.Dir = "", "other", a.Dir })
+		enable := func(name string, wants ...string) {
+			t.Helper()
+			before := memberRows(t, s)
+			_, err := s.SetState(name, "active")
+			for _, w := range append(wants, "or take another name") {
+				if err == nil || !strings.Contains(err.Error(), w) {
+					t.Fatalf("enable %s: %v, not %q", name, err, w)
+				}
+			}
+			if after := memberRows(t, s); after != before {
+				t.Fatalf("the refusal changed the store:\n%s", after)
+			}
+		}
+		putMember(t, s, a)
+		state(t, s, "a", "disabled")
+		putMember(t, s, b)
+		enable("a", "local:a stays disabled", a.Dir, "local:b (helper of project other)", "`aimem names disable b`")
+		if out := putMember(t, s, b); out.Moved || out.Recorded {
+			t.Fatalf("the other one's next run: %+v", out)
+		}
+		// Both disabled: the first one enabled has the folder.
+		state(t, s, "b", "disabled")
+		state(t, s, "a", "active")
+		enable("b", "local:a (worker of project demo)")
+		state(t, s, "a", "disabled")
+		state(t, s, "b", "active")
+		// The folder is gone and the other one has moved.
+		moved := b
+		moved.Dir, moved.WasDir = b.Dir+"-new", b.Dir
+		putMember(t, s, moved)
+		state(t, s, "a", "active")
+		again := a
+		again.Dir, again.WasDir = a.Dir+"-own", a.Dir
+		if out := putMember(t, s, again); !out.Moved {
+			t.Fatalf("the first one's new folder: %+v", out)
+		}
+	})
 	// A name without a record is enabled as before.
 	s := memberStore(t)
 	putMember(t, s, memberReq(t, "architect", "arch"))

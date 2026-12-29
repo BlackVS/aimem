@@ -241,7 +241,7 @@ the colon of a Windows drive stays in `DIR`:
 | `ROLE` | a role of the project's selected process: one with a `role-ROLE` template (docs/ADMIN-MANUAL.md, "Selecting a project's process documents") |
 | `NAME` | a local name, by the rules of `names register` |
 | `CLIENT` | `claude-code` or `codex` |
-| `DIR` | an existing directory, one for each member: a checkout or a worktree of its own |
+| `DIR` | an existing directory, one for each member: a checkout or a worktree of its own. Its path is one line of text of at most 1024 bytes |
 
 `-p` is required. Without `--hub` the hub is the one that the folder's
 `.aimem.json` names, else the machine's default. The process is read from
@@ -326,6 +326,11 @@ the lead that its record has until you run `aimem wire --member` for it
 again; its record then gets the new holder. While nobody holds the role,
 such a run changes nothing and says that the lead is disabled, and a new
 worker is refused.
+
+You can give a disabled member's folder to another member. `aimem names
+enable` of the first one is then refused while the other one is active and
+has that folder, and it names that member. While both the folder and that
+member stay in use, the first name does not come back: take another name.
 
 `wake off` is for an adopted name that you go on using: its earlier setting
 is not kept.

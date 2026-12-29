@@ -52,9 +52,9 @@ currently 29); a binary refuses a database newer than it understands.
 - **`aimem names bind` says when it contradicts a member's record:** it
   gives a member a second folder, or a member's folder to another name. It
   still binds.
-- **`aimem names enable` refuses a member whose role another one holds now,**
-  when that role is one that others report to. It names the holder. Other
-  names are enabled as before.
+- **`aimem names enable` refuses a member whose place is taken:** another
+  active member has its folder, or holds its role and others report to that
+  role. It names that member. Other names are enabled as before.
 
 ### Upgrade notes
 

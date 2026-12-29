@@ -81,6 +81,7 @@ type member struct {
 	keyFile  string
 	digest   string // "" when there is no key file
 	plan     msgstore.MemberResult
+	wired    bool // this run wrote wiring into the folder
 }
 
 // parseMember reads one ROLE:NAME:CLIENT:DIR, split at its first three
@@ -125,11 +126,19 @@ func memberDir(given string) (string, error) {
 	case errors.Is(err, os.ErrNotExist):
 		return "", fmt.Errorf("there is no directory %s%s", shown(given), dirHint(given, runtime.GOOS == "windows"))
 	case err != nil:
-		return "", fmt.Errorf("the directory %s cannot be looked at: %v", shown(given), err)
+		var pe *os.PathError
+		if errors.As(err, &pe) {
+			err = pe.Err // without the path, which it repeats as it is
+		}
+		return "", fmt.Errorf("the directory %s cannot be looked at: %w", shown(given), err)
 	case !fi.IsDir():
 		return "", fmt.Errorf("%s is not a directory", shown(given))
 	}
-	return msgstore.Canonical(abs)
+	dir, err := msgstore.Canonical(abs)
+	if err != nil {
+		return "", err
+	}
+	return dir, msgstore.ValidFolder(dir)
 }
 
 // swallowed refuses a value that holds a quotation mark, which no Windows
@@ -287,6 +296,11 @@ func memberHubs(ms []*member, o memberOptions, env memberEnv) error {
 // checkout takes none.
 func memberFolder(dir string, o memberOptions, env memberEnv) (string, wiring.ProjectOptions, error) {
 	w := wiring.ProjectOptions{Project: o.project, Hub: o.hub, Home: env.home, StateRoot: env.root}
+	// A linked worktree's main checkout is a path that the command line did
+	// not give, and what follows repeats it.
+	if err := msgstore.ValidFolder(ident.ProjectDir(dir)); err != nil {
+		return "", w, fmt.Errorf("%s is governed by another checkout: %w", dir, err)
+	}
 	gov, linked, err := wiring.ProjectDir(dir, env.home, env.root)
 	if err != nil {
 		return "", w, err
@@ -663,7 +677,7 @@ func checkMembers(ms []*member, o memberOptions, env memberEnv) error {
 			return err
 		}
 		w.Check = true
-		bad, todo := wireFolder(m.dir, w, env.out)
+		_, bad, todo := wireFolder(m.dir, w, env.out)
 		failed, missing = failed || bad, missing || todo
 		m.step(env.out, "binding", state(m.binding != nil, "bind "+m.dir+" to "+msgstore.Address(m.name)))
 		m.reportGone(env.out)
@@ -688,11 +702,11 @@ func (m *member) reportGone(w io.Writer) {
 
 // wireFolder wires one folder, or reports it with w.Check, in one line and
 // one more for each file that a person has to look at.
-func wireFolder(dir string, w wiring.ProjectOptions, out io.Writer) (failed, missing bool) {
+func wireFolder(dir string, w wiring.ProjectOptions, out io.Writer) (wrote, failed, missing bool) {
 	findings, err := wiring.Wire(dir, w)
 	if err != nil {
 		fmt.Fprintf(out, "  %-10s fail: %v\n", "wiring", err)
-		return true, false
+		return false, true, false
 	}
 	var written, lacking []string
 	var look []wiring.Finding
@@ -726,7 +740,7 @@ func wireFolder(dir string, w wiring.ProjectOptions, out io.Writer) (failed, mis
 			fmt.Fprintf(out, "                  fix: %s\n", f.Fix)
 		}
 	}
-	return failed, missing
+	return len(written) > 0, failed, missing
 }
 
 // fileNames names a few files, or two and the number of the others: a new
@@ -863,7 +877,7 @@ func setUpFolder(m *member, o memberOptions, env memberEnv) (failed bool, err er
 	if err != nil {
 		return false, err
 	}
-	failed, _ = wireFolder(m.dir, w, env.out)
+	m.wired, failed, _ = wireFolder(m.dir, w, env.out)
 	if err := beforeMemberStep("binding"); err != nil {
 		return failed, err
 	}
@@ -919,8 +933,8 @@ func leftForPerson(ms []*member, env memberEnv) {
 				`type one line, "check your messages", in that session: a message wakes it only after its first turn`)
 		case p.Holder == "":
 			left = append(left, "start "+start[m.client]+" in "+m.dir)
-		case p.Recorded || p.FormerLead != "":
-			left = append(left, "restart the session that holds "+msgstore.Address(m.name)+", in "+m.dir+": it gets its role at its next start")
+		case m.wired:
+			left = append(left, "restart the session that holds "+msgstore.Address(m.name)+": this run wrote wiring into "+m.dir+", and a running session keeps its old hooks")
 		}
 		if !p.Wake.On {
 			left = append(left, "waking is off for "+msgstore.Address(m.name)+": `aimem names wake on "+m.name+"` turns it on")
@@ -977,7 +991,7 @@ func wireMembers(check bool, env memberEnv) error {
 			}
 			continue
 		}
-		bad, todo := wireFolder(d, wiring.ProjectOptions{Check: check, Home: env.home, StateRoot: env.root}, env.out)
+		_, bad, todo := wireFolder(d, wiring.ProjectOptions{Check: check, Home: env.home, StateRoot: env.root}, env.out)
 		if bad {
 			failed++
 		}

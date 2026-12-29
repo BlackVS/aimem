@@ -233,7 +233,7 @@ the request:
 | Disabled | refused; the refusal names `aimem names enable NAME` |
 | Its key is missing, wrong or revoked | refused; the refusal names `aimem names reissue-key NAME` |
 | Not registered, but its default key file is there with a usable key: a run was interrupted between steps 1 and 2 | the name is registered with that key |
-| A session holds the name now | adopted. That session gets its role at its next start, and the command says to restart it |
+| A session holds the name now | adopted. That session gets its role at its next start, once task C is there. The command says to restart it when it wrote wiring into the folder, since a running session keeps its old hooks |
 
 **It is the operator's command.** It gives a session a lead, turns waking on
 and widens a client's permissions, so step 2 goes through the check that
@@ -279,8 +279,8 @@ installer runs `aimem wire --members` by itself is question Q6.
 **Changing and removing.** `aimem names disable NAME` ends a membership. A
 disabled name's session gets no role at its start, a disabled lead's messages are
 read as anyone's, and a disabled worker leaves its lead's start text. The record
-stays, so `enable` brings all of it back, unless another name holds its role by
-then (the table of decisions below). `aimem names unbind` has one effect
+stays, so `enable` brings all of it back, unless another name holds its role, or has
+its folder, by then (the table of decisions below). `aimem names unbind` has one effect
 here: a session that starts in that folder has the role of the binding that is
 then effective, or none. A folder inside a checkout falls back to the nearest
 binding above it, up to the checkout's top, as in every names command. Unbinding
@@ -311,6 +311,8 @@ open:
 | The holder of a role is disabled (the owner's decision) | it does not hold the role and is no valid lead: a new holder can be set up. A new worker without an active lead is refused, and the refusal names `aimem names enable NAME` |
 | A worker's recorded lead is disabled (the owner's decision) | its next run records the role's active holder as its lead. While there is none, that run writes nothing and says that the lead is disabled |
 | `aimem names enable` of a former holder (the owner's decision) | refused while another active name holds that role and others report to it; the refusal names the holder. The record keeps whether others report to its role, as the process said when it was made, since `enable` reads no process; one of the two records is enough |
+| `aimem names enable` of a member whose folder is another active member's now | refused, naming that member and `aimem names disable` for it. While that member stays there and the folder exists, the first name does not come back: another name takes its place |
+| The path of `DIR`, or of the checkout that governs a linked worktree, holds a control character, a line break or bytes that are no text, or is longer than 1024 bytes | refused, with the path quoted. Paths that a binding or a hub list has already are repeated as they are |
 | One name twice; `--groups` with `--member`; `--members` with another option than `--check` | refused |
 | `~` after a colon | refused, with the hint to write the path out: no shell replaces it there |
 | `names show` | has no entry for the record; `--check` shows project, role and lead until task C |
