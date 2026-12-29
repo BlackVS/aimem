@@ -13,6 +13,15 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+### Changed
+
+- **A release whose macOS job got no runner is tried again by itself.**
+  GitHub cancels a job that gets no runner, and the release was then not
+  published until someone re-ran the failed jobs. The workflow
+  `release-rerun.yml` now does that 15 minutes after the attempt ends, at
+  most three times for one run. It leaves a job that failed, and a run that
+  somebody cancelled, to a person (docs/DEVELOPMENT.md).
+
 ## [0.35.0] — 2026-12-28
 
 The hub's pages say when curation is failing, and why. Three faults that
