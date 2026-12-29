@@ -40,7 +40,7 @@ func TestWireMemberCommandLine(t *testing.T) {
 		put(filepath.Join(process.CacheDir(root, ref), "processes", "aimem", f.Name()), string(raw))
 	}
 	put(filepath.Join(process.CacheDir(root, ref), ".complete"), ref.Manifest+"\n")
-	last, _ := json.Marshal(map[string]any{"ref": ref, "observed_at": "2026-12-29T00:00:00Z"})
+	last, _ := json.Marshal(map[string]any{"ref": ref, "observed_at": "2026-12-29T00:00:00Z", "hub": "team", "hub_url": "http://127.0.0.1:1"})
 	put(filepath.Join(root, "process", "last-orders.json"), string(last))
 	arch, work := filepath.Join(base, "orders-arch"), filepath.Join(base, "orders-work")
 	for _, d := range []string{arch, work} {

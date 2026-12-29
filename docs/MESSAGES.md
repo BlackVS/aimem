@@ -241,12 +241,20 @@ the colon of a Windows drive stays in `DIR`:
 | `ROLE` | a role of the project's selected process: one with a `role-ROLE` template (docs/ADMIN-MANUAL.md, "Selecting a project's process documents") |
 | `NAME` | a local name, by the rules of `names register` |
 | `CLIENT` | `claude-code` or `codex` |
-| `DIR` | an existing directory, one for each member: a checkout or a worktree of its own. Its path is one line of text of at most 1024 bytes |
+| `DIR` | an existing directory, one for each member. Best a checkout or a worktree of its own; a folder inside a checkout that is not wired, or a folder outside Git, is taken too. A folder inside a wired checkout is refused unless it has an `.aimem.json` of its own. The path is one line of text of at most 1024 bytes |
+
+Two members of one command may not have one folder inside the other in one
+checkout, nor a main checkout and a folder below the top of a linked worktree
+of it. Set such members up in separate runs, the lower folder first: its run
+gives it an `.aimem.json` of its own. The other order is refused.
 
 `-p` is required. Without `--hub` the hub is the one that the folder's
 `.aimem.json` names, else the machine's default. The process is read from
-that hub, or from this machine's copy when the hub does not answer; the
-command then says so. The record holds the hub: when the default changes
+that hub. When it does not answer, the command uses this machine's copy and
+says so, if a session here has read it from the same hub at the same address
+with an aimem that has this command. A folder with a task credential of its
+own (`aimem task-token set`) is refused for another hub than the
+credential's. The record holds the hub: when the default changes
 later, the next run is refused and names the `--hub` that goes on. A
 machine with no hub configured is refused, a hub's own host included.
 `--check` reports every step and writes nothing.
@@ -291,7 +299,9 @@ are done, and the command ends with an error.
 space. In Windows PowerShell 5.1 leave out a last backslash before the
 closing quotation mark: the shell takes the two for one mark, and the
 command refuses the value. A `~` after a colon is not replaced by any
-shell, and Git Bash does not convert `/c/work` there: write the path out.
+shell, so a `DIR` that begins with `~/` is refused (`./~/demo` names a
+directory that is really called `~`). Git Bash does not convert `/c/work`
+there. Write the path out in both cases.
 
 ### Wiring the members again
 

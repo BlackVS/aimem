@@ -138,7 +138,8 @@ type Result struct {
 	// The hub and credential connect selected, for the content step.
 	hub       *adapter.HubConfig
 	hubClient *http.Client
-	onHub     string // the hub LoadOn was given
+	hubName   string
+	onHub     string // the hub LoadOn was given: the lookup is bound to it and writes nothing
 	// ungranted: the hub's identity answer said this credential has no
 	// current grant on the project (task_write false).
 	ungranted bool
@@ -206,6 +207,16 @@ func (r *Result) staleNote() string {
 	return ""
 }
 
+// lastSelection is process/last-PROJECT.json: the selection this machine
+// last read for a project, and from which hub. Hub and HubURL are "" in a
+// file of aimem 0.35.0 and earlier.
+type lastSelection struct {
+	Ref        process.Ref `json:"ref"`
+	ObservedAt string      `json:"observed_at"`
+	Hub        string      `json:"hub"`
+	HubURL     string      `json:"hub_url"`
+}
+
 func lastObservedNote(at string) string {
 	return fmt.Sprintf("NOTE: the hub is unreachable; the process selection below is as last observed at %s and tasks availability is unknown. Cached context never authorizes a task write.\n", at)
 }
@@ -214,12 +225,19 @@ func lastObservedNote(at string) string {
 // when given) with root as the state root, and says which state it is in.
 // The credential is the checkout's, selected strictly: a required local
 // credential that is missing or refused ends the lookup, never falls back.
-func Load(dir, root, projectID string) *Result { return LoadOn(dir, root, projectID, "") }
+func Load(dir, root, projectID string) *Result { return load(dir, root, projectID, "") }
 
-// LoadOn is Load on the configured hub named hubName, for a directory that
-// is not bound to it yet; "" is the hub the directory is bound to.
+// LoadOn is the lookup of a command that asks the configured hub named
+// hubName, for a directory that may not be bound to it yet. It is bound to
+// that hub: a directory's own credential for another hub is refused before
+// anything is sent, and only a selection observed on that hub stands in for
+// it. It writes nothing under root.
 func LoadOn(dir, root, projectID, hubName string) *Result {
-	r := &Result{Project: projectID, onHub: hubName}
+	return load(dir, root, projectID, hubName)
+}
+
+func load(dir, root, projectID, onHub string) *Result {
+	r := &Result{Project: projectID, onHub: onHub}
 	hub, hubClient, ok := r.connect(dir, root)
 	if !ok {
 		return r
@@ -252,13 +270,13 @@ func LoadOn(dir, root, projectID, hubName string) *Result {
 		// Hub offline or unreachable: availability unknown. Use the last
 		// observed selection, saying so, or report unavailable.
 		b, rerr := os.ReadFile(lastPath)
-		var last struct {
-			Ref        process.Ref `json:"ref"`
-			ObservedAt string      `json:"observed_at"`
-		}
+		var last lastSelection
 		if rerr != nil || json.Unmarshal(b, &last) != nil || last.Ref.Validate() != nil || !validTime(last.ObservedAt) {
 			return r.set(Unavailable, fmt.Sprintf("hub unreachable (%v) and no last-observed selection on this machine", ierr), "retry when the hub is reachable",
 				fmt.Sprintf("process context unavailable: hub unreachable (%v) and no last-observed selection on this machine; tasks availability unknown", ierr))
+		}
+		if r.onHub != "" && (last.Hub != r.hubName || last.HubURL != hub.URL) {
+			return r.set(Unavailable, fmt.Sprintf("the hub %s is unreachable (%v), and the selection last observed on this machine is not known to be that hub's", r.onHub, ierr), "retry when the hub is reachable", "")
 		}
 		r.Ref, r.ObservedAt, r.FromLastObserved = &last.Ref, last.ObservedAt, true
 	case identity.TasksEnabled == nil || !*identity.TasksEnabled:
@@ -280,7 +298,10 @@ func LoadOn(dir, root, projectID, hubName string) *Result {
 			// credential is not recorded as observed.
 			break
 		}
-		if b, err := json.Marshal(map[string]any{"ref": r.Ref, "observed_at": time.Now().UTC().Format(time.RFC3339)}); err == nil {
+		if r.onHub != "" {
+			break
+		}
+		if b, err := json.Marshal(lastSelection{Ref: *r.Ref, ObservedAt: time.Now().UTC().Format(time.RFC3339), Hub: r.hubName, HubURL: hub.URL}); err == nil {
 			os.MkdirAll(filepath.Dir(lastPath), 0o700)
 			os.WriteFile(lastPath, b, 0o600)
 		}
@@ -370,7 +391,8 @@ func (r *Result) connect(dir, root string) (*adapter.HubConfig, *http.Client, bo
 	if r.onHub != "" {
 		hubName = r.onHub
 	}
-	_, hub := adapter.ResolveHub(root, hubName)
+	name, hub := adapter.ResolveHub(root, hubName)
+	r.hubName = name
 	if hub == nil {
 		// No hub: no tasks anywhere; the hook says nothing.
 		return fail(Unavailable, "no hub is configured for this checkout", "configure the hub this project syncs with (aimem hub add)", "")
@@ -384,6 +406,10 @@ func (r *Result) connect(dir, root string) (*adapter.HubConfig, *http.Client, bo
 		selected, err := taskcred.Resolve(dir, root)
 		if err != nil {
 			return fail(Unavailable, err.Error(), "install this checkout's project credential with `aimem task-token set`, as the account that runs aimem; no other credential is used", "process context unavailable: "+err.Error())
+		}
+		if r.onHub != "" && selected.HubName != r.onHub {
+			return fail(Unavailable, fmt.Sprintf("%s has a task credential of its own for the hub %s, and such a credential is never sent to another hub, here %s", dir, selected.HubName, r.onHub),
+				fmt.Sprintf("name the hub %s, or bind the directory to the other one first, with `aimem wire --hub %s` and then `aimem task-token set` there", selected.HubName, r.onHub), "")
 		}
 		// An entry that may not carry the credential is refused before
 		// anything is sent; it is not an outage, so no retry is offered.
@@ -499,6 +525,17 @@ func (r *Result) content(root string) process.Result {
 	if r.hub != nil && r.Ref.Digest == "" && r.ungranted {
 		return process.Result{Status: process.StatusDenied, Err: fmt.Errorf("the hub reports no current grant on project %s for this checkout's credential", r.Project)}
 	}
+	// A set that is not cached is stored to be read; a lookup that writes
+	// nothing stores it in a directory of its own.
+	store := root
+	if r.onHub != "" {
+		tmp, err := os.MkdirTemp("", "aimem-process-")
+		if err != nil {
+			return process.Result{Status: process.StatusUnavailable, Err: err}
+		}
+		defer os.RemoveAll(tmp)
+		store = tmp
+	}
 	var cached *process.Set
 	if r.Ref.Digest != "" {
 		if set, err := process.CachedSet(root, *r.Ref); err == nil {
@@ -510,7 +547,7 @@ func (r *Result) content(root string) process.Result {
 	}
 	if r.hub != nil && r.Ref.Digest != "" {
 		byVersion := r.Pinned && (r.Current == nil || r.Current.Commit != r.Ref.Commit || r.Current.Manifest != r.Ref.Manifest)
-		outcome, err := hubSet(r.hub, r.hubClient, root, r.Project, r.Ref, byVersion, cached != nil)
+		outcome, err := hubSet(r.hub, r.hubClient, store, r.Project, r.Ref, byVersion, cached != nil)
 		// A cached set is served Ready only when the hub vouches for it
 		// under a current grant (304, or the set again); a refusal is a
 		// denial below; any other answer leaves it last observed.
@@ -522,7 +559,7 @@ func (r *Result) content(root string) process.Result {
 		}
 		switch outcome {
 		case hubSetStored:
-			set, err := process.CachedSet(root, *r.Ref)
+			set, err := process.CachedSet(store, *r.Ref)
 			if err != nil {
 				return process.Result{Status: process.StatusUnavailable, Err: err}
 			}
@@ -540,7 +577,10 @@ func (r *Result) content(root string) process.Result {
 	defer cancel()
 	ref := *r.Ref
 	ref.Digest = ""
-	res := process.Fetch(ctx, root, ref)
+	res := process.Cached(root, ref)
+	if res.Set == nil {
+		res = process.Fetch(ctx, store, ref)
+	}
 	if res.Set != nil {
 		res.Set.Ref = *r.Ref
 	}

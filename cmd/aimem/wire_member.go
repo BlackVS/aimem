@@ -117,6 +117,9 @@ func memberDir(given string) (string, error) {
 	if err := swallowed(given); err != nil {
 		return "", err
 	}
+	if given == "~" || strings.HasPrefix(given, "~/") || strings.HasPrefix(given, `~\`) {
+		return "", fmt.Errorf("DIR is %s: the shell does not replace ~ after a colon, so write the path out", shown(given))
+	}
 	abs, err := filepath.Abs(given)
 	if err != nil {
 		return "", err
@@ -150,12 +153,10 @@ func swallowed(v string) error {
 	return fmt.Errorf(`a quotation mark is inside the value %s: Windows PowerShell takes a last backslash and the closing quotation mark for one, and then what follows for a part of DIR. Leave out the last backslash of DIR`, shown(v))
 }
 
-// dirHint is what to write instead, for the two spellings a shell leaves as
-// they are after a colon.
+// dirHint is what to write instead, for the spellings that Git Bash changes
+// or leaves as they are.
 func dirHint(given string, windows bool) string {
 	switch {
-	case given == "~" || strings.HasPrefix(given, "~/") || strings.HasPrefix(given, `~\`):
-		return ": the shell does not replace ~ after a colon, so write the path out"
 	case windows && len(given) > 2 && given[1] == ':' && isLetter(given[0]) && given[2] != '/' && given[2] != '\\':
 		return ": Git Bash takes a backslash outside quotation marks away, so write the path with /, as in " + shown(given[:2]+"/work/demo")
 	case windows && len(given) >= 2 && given[0] == '/' && isLetter(given[1]) && (len(given) == 2 || given[2] == '/'):
@@ -269,10 +270,24 @@ func parseMembers(values []string) ([]*member, error) {
 			if top := ident.CheckoutDir(m.dir); top != "" && top == ident.CheckoutDir(o.dir) && (inside(o.dir, m.dir) || inside(m.dir, o.dir)) {
 				return nil, fmt.Errorf("the folders of %s and %s are one inside the other in the checkout %s: give each member a checkout or a worktree of its own", o.name, m.name, top)
 			}
+			for _, p := range [][2]*member{{o, &m}, {&m, o}} {
+				if main, in := p[0], p[1]; insideWorktreeOf(main.dir, in.dir) {
+					return nil, fmt.Errorf("%[1]s has the main checkout %[2]s, and the folder of %[3]s, %[4]s, is inside a linked worktree of it, which it governs once it is wired: give %[3]s the worktree's top, %[5]s", main.name, main.dir, in.name, in.dir, ident.CheckoutDir(in.dir))
+				}
+			}
 		}
 		ms = append(ms, &m)
 	}
 	return ms, nil
+}
+
+// insideWorktreeOf reports whether dir is below the top of a linked worktree
+// whose main checkout is main. Wired, main governs the whole worktree, and
+// only its top is wired then. A folder that has an .aimem.json already is no
+// exception, as for two nested folders of one checkout.
+func insideWorktreeOf(main, dir string) bool {
+	top := ident.CheckoutDir(dir)
+	return top != "" && !sameFolder(top, dir) && sameFolder(ident.MainCheckout(dir), main)
 }
 
 // memberHubs finds the hub each folder belongs to and refuses a folder that

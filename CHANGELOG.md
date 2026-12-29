@@ -56,6 +56,12 @@ currently 29); a binary refuses a database newer than it understands.
   active member has its folder, or holds its role and others report to that
   role. It names that member. Other names are enabled as before.
 
+- **A session's start records from which hub it read the project's process,**
+  in `process/last-PROJECT.json` under the state root. `aimem wire --member`
+  uses that copy only for the same hub, so a copy of an earlier aimem does
+  not serve it: with the hub out of reach, the command is refused until a
+  session has read the process once with this release.
+
 ### Upgrade notes
 
 - **The messages stores move from schema 15 to 16, one way, on the hub and
