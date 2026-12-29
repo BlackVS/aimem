@@ -167,7 +167,7 @@ func TestRoleRefusalRepeatsValuesSafely(t *testing.T) {
 		if err == nil {
 			t.Fatalf("accepted: %s", body)
 		}
-		if !strings.HasSuffix(err.Error(), `(a template whose kind begins with "role-" is a role file; give one that is not another kind in the manifest)`) {
+		if !strings.HasSuffix(err.Error(), `(a template whose kind begins with "role-" is read as a role file; one that is not meant as a role file needs another kind in the manifest)`) {
 			t.Fatalf("the refusal does not say what to do: %v", err)
 		}
 		return err.Error()

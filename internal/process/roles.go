@@ -90,7 +90,7 @@ func (b *Bundle) CheckRoles() error {
 }
 
 func roleError(name string, err error) error {
-	return fmt.Errorf("role file %s%s: %w (a template whose kind begins with %q is a role file; give one that is not another kind in the manifest)", RoleKindPrefix, name, err, RoleKindPrefix)
+	return fmt.Errorf("role file %s%s: %w (a template whose kind begins with %q is read as a role file; one that is not meant as a role file needs another kind in the manifest)", RoleKindPrefix, name, err, RoleKindPrefix)
 }
 
 func parseRole(name string, raw []byte) (Role, error) {
