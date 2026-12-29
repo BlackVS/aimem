@@ -97,13 +97,22 @@ func TestReleaseRerunDecides(t *testing.T) {
 	noRunner := list(ok("ref"), ok("build"), ok("macos-client-upgrade"), starved, skipped)
 
 	const rerun = "re-run: attempt "
+	const fails = "HTTP 502" // as an answer: the call fails
+	twice := func(v obj) string {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b) + "\n" + string(b)
+	}
 	cases := []struct {
 		name    string
 		attempt string // the event's, default 1
 		id      string // the event's, default 42
-		first   any    // the run as first read; a string is written as it is, nil fails the call
+		first   any    // the run as first read; a string is the answer as it is
 		second  any    // and after the wait; default as first
 		jobs    any    // default noRunner
+		jobs2   any    // and after the wait; default as jobs
 		waits   bool
 		reruns  bool // the request for the re-run is made
 		refused bool // and GitHub refuses it
@@ -123,6 +132,8 @@ func TestReleaseRerunDecides(t *testing.T) {
 			jobs: list(ok("ref"), ok("build"), rerunJob("macos-client-upgrade", "failure", 7, 1000), starved, skipped)},
 		{name: "row 3 no runner for one job, another timed out", first: run(nil), says: `ended as "timed_out"`,
 			jobs: list(ok("ref"), ok("build"), rerunJob("macos-client-upgrade", "timed_out", 7, 1000), starved, skipped)},
+		{name: "row 3 another job failed at the second reading", first: run(nil), waits: true, says: `job "macos-client-upgrade" ended as "failure"`,
+			jobs2: list(ok("ref"), ok("build"), rerunJob("macos-client-upgrade", "failure", 7, 1000), starved, skipped)},
 		{name: "row 4 a job failed", first: run(nil), says: `job "macos" ended as "failure"`,
 			jobs: list(ok("ref"), ok("build"), rerunJob("macos", "failure", 5, 1000), skipped)},
 		{name: "row 4 a job failed before its first step", first: run(nil), says: `job "macos" ended as "failure"`,
@@ -143,12 +154,17 @@ func TestReleaseRerunDecides(t *testing.T) {
 		{name: "row 10 re-run by hand during the wait", first: run(nil), second: run(obj{"run_attempt": 2, "status": "in_progress", "conclusion": nil}),
 			waits: true, says: "attempt 1 is not the last one"},
 		{name: "row 10 not completed after the wait", first: run(nil), second: run(obj{"status": "queued", "conclusion": nil}), waits: true, says: "it is not completed"},
-		{name: "row 11 the run cannot be read", first: nil, exit: 1, says: "::error::not re-run: the run or its jobs cannot be read"},
-		{name: "row 11 the run cannot be read after the wait", first: run(nil), second: "", waits: true, exit: 1, says: "cannot be read"},
-		{name: "row 11 the jobs cannot be read", first: run(nil), jobs: "", exit: 1, says: "cannot be read"},
+		{name: "row 11 the run cannot be read", first: fails, exit: 1, says: "::error::not re-run: the run or its jobs cannot be read"},
+		{name: "row 11 the run cannot be read after the wait", first: run(nil), second: fails, waits: true, exit: 1, says: "cannot be read"},
+		{name: "row 11 the jobs cannot be read", first: run(nil), jobs: fails, exit: 1, says: "cannot be read"},
 		{name: "row 11 the answer is not JSON", first: "<html>", exit: 1, says: "cannot be read"},
 		{name: "row 11 no jobs", first: run(nil), jobs: list(), exit: 1, says: "the list of its jobs is not complete"},
 		{name: "row 11 an answer without jobs", first: run(nil), jobs: obj{"message": "Not Found"}, exit: 1, says: "the list of its jobs is not complete"},
+		{name: "row 11 the run is an empty answer", first: "", exit: 1, says: "the answers are not one run and one list of jobs"},
+		{name: "row 11 the run is an empty answer after the wait", first: run(nil), second: "", waits: true, exit: 1, says: "the answers are not one run"},
+		{name: "row 11 the run is null", first: "null", exit: 1, says: "the answers are not one run"},
+		{name: "row 11 both answers are empty", first: "", jobs: "", exit: 1, says: "the answers are not one run"},
+		{name: "row 11 the list of jobs twice", first: run(nil), jobs: twice(noRunner), exit: 1, says: "the answers are not one run"},
 		{name: "row 12 a file of another name", first: run(obj{"path": ".github/workflows/other.yml"}), says: `its workflow file is ".github/workflows/other.yml"`},
 		{name: "row 12 the release file on a pull request", first: run(obj{"event": "pull_request"}), says: `its event is "pull_request"`},
 		{name: "row 12 no event", first: run(obj{"event": nil}), says: "its event is null"},
@@ -184,21 +200,21 @@ func TestReleaseRerunDecides(t *testing.T) {
 			if c.jobs == nil {
 				c.jobs = noRunner
 			}
-			// An empty answer stands for a call that fails.
-			for name, v := range map[string]any{"run1": c.first, "run2": c.second, "jobs": c.jobs} {
-				if v == nil {
-					v = ""
-				}
+			if c.jobs2 == nil {
+				c.jobs2 = c.jobs
+			}
+			for name, v := range map[string]any{"run1": c.first, "run2": c.second, "jobs1": c.jobs, "jobs2": c.jobs2} {
 				write(name, v, 0o644)
 			}
 			write("gh", `#!/bin/sh
 echo "gh $*" >> "$STUB/calls"
+n=1; [ ! -e "$STUB/slept" ] || n=2
 case "$*" in
 *rerun-failed-jobs) [ ! -e "$STUB/refused" ] || { echo "HTTP 403" >&2; exit 1; }; exit 0 ;;
-*/jobs*) f=jobs ;;
-*) if [ -e "$STUB/slept" ]; then f=run2; else f=run1; fi ;;
+*/jobs*) f=jobs$n ;;
+*) f=run$n ;;
 esac
-[ -s "$STUB/$f" ] || { echo "HTTP 502" >&2; exit 1; }
+case $(cat "$STUB/$f") in "`+fails+`") echo "`+fails+`" >&2; exit 1 ;; esac
 cat "$STUB/$f"
 `, 0o755)
 			if c.refused {

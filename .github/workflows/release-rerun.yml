@@ -53,7 +53,8 @@ jobs:
               --arg repo "$GITHUB_REPOSITORY" --argjson attempt "$ATTEMPT" --argjson max "$MAX_RERUNS" '
               def without_runner: .conclusion == "cancelled" and .steps == [] and .runner_id == 0;
               .[0] as $run | .[1] as $list
-              | if $run.path != ".github/workflows/release.yml" then "no: its workflow file is \($run.path | @json)"
+              | if map(type) != ["object", "object"] then "error: the answers are not one run and one list of jobs"
+                elif $run.path != ".github/workflows/release.yml" then "no: its workflow file is \($run.path | @json)"
                 elif $run.head_repository.full_name != $repo then "no: it is a run of another repository"
                 elif ["push", "workflow_dispatch"] | index($run.event) | not then "no: its event is \($run.event | @json)"
                 elif $run.run_attempt != $attempt then "no: attempt \($attempt) is not the last one any more"
