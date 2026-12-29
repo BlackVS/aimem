@@ -158,6 +158,23 @@ func projectPin(dir string) (string, error) {
 	return cfg.Project, nil
 }
 
+// ProjectPinStrict is the project the .aimem.json that governs dir names,
+// "" for none, for a caller that decides on it: a file that cannot be parsed
+// is ErrConfigUnreadable, not "none".
+func ProjectPinStrict(dir string) (string, error) {
+	cfg, err := loadConfig(dir)
+	if err != nil {
+		return "", err
+	}
+	if cfg.Project == "" {
+		return "", nil
+	}
+	if err := CheckProjectName(cfg.Project); err != nil {
+		return "", fmt.Errorf(".aimem.json: %w", err)
+	}
+	return cfg.Project, nil
+}
+
 // CheckProjectName reports whether name may be pinned as "project" in
 // .aimem.json.
 func CheckProjectName(name string) error {

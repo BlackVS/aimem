@@ -775,3 +775,24 @@ func TestUnreadableAnswerIsNeitherARefusalNorAnOutage(t *testing.T) {
 		t.Errorf("hub closed: %+v", r)
 	}
 }
+
+// LoadOn reads the process on the hub it is given, for a directory that is
+// not bound to that hub yet.
+func TestLoadOnTheGivenHub(t *testing.T) {
+	h := &fakeHub{}
+	h.change(ready)
+	dir, root, ts := checkout(t, h, false)
+	cache(t, root, selection, "# Handbook\n\nx\n")
+	if err := adapter.SaveHubs(root, map[string]*adapter.HubConfig{
+		"second": {URL: ts.URL, Pin: hubtest.Pin(ts), Token: "checkpoint", TaskToken: "aimem_user_global"},
+		"dead":   {URL: "http://127.0.0.1:1", Token: "t"},
+	}, "dead"); err != nil {
+		t.Fatal(err)
+	}
+	if r := LoadOn(dir, root, "alpha", "second"); r.State != Ready || r.Set == nil {
+		t.Fatalf("on the given hub: %+v", r)
+	}
+	if r := Load(dir, root, "alpha"); r.State == Ready {
+		t.Fatalf("on the default hub: %+v", r)
+	}
+}

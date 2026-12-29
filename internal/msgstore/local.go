@@ -182,6 +182,31 @@ func LoadBinding(root, dir string) (*Binding, error) {
 	return &b, nil
 }
 
+// Bindings is every local name binding of this machine, in no useful order.
+// A file that is not a binding of the directory it stands for is an error
+// that names the file: which name it binds is not known.
+func Bindings(root string) ([]Binding, error) {
+	dir := filepath.Join(KeysDir(root), "bindings")
+	files, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("the name bindings in %s cannot be listed: %w", dir, err)
+	}
+	var out []Binding
+	for _, f := range files {
+		if !strings.HasSuffix(f.Name(), ".json") || strings.HasSuffix(f.Name(), ".hub.json") {
+			continue
+		}
+		path := filepath.Join(dir, f.Name())
+		raw, err := os.ReadFile(path)
+		var b Binding
+		if err != nil || json.Unmarshal(raw, &b) != nil || b.Version != 1 || ValidName(b.Name) != nil || filepath.Base(BindingPath(root, b.Checkout)) != f.Name() {
+			return nil, fmt.Errorf("the name binding %s is unreadable, so which folder it binds to which name cannot be told: look at the file; `aimem names bind` in its folder writes it again", path)
+		}
+		out = append(out, b)
+	}
+	return out, nil
+}
+
 // FindBinding is the binding that names the session's name in dir: the
 // nearest binding from dir up to the top of the checkout dir is in (the
 // first directory holding a .git entry, ident.CheckoutDir), or dir's own

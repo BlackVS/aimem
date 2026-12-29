@@ -28,6 +28,9 @@ func TestMain(m *testing.M) {
 		return // a client process of a test
 	}
 	isolation.ClearInherited()
+	if os.Getenv(argvEnv) != "" {
+		os.Exit(printWireArgv())
+	}
 	os.Setenv(textcheck.ModelKey, "") // no real model behind an in-process hub
 	os.Setenv(textcheck.FilterKey, "")
 	wiring.ClaudeVersion = func() string { return wiring.StepFloor } // never a real client

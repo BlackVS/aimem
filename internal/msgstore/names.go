@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -158,46 +159,9 @@ const Operator = "operator"
 // Register adds a name to the registry with the digest of its key. owner
 // and host are the service's own: the OS user it runs as and its machine.
 func (s *Store) Register(n NewName, owner, host string) (Name, error) {
-	if err := s.reg.ValidName(n.Name); err != nil {
-		return Name{}, err
-	}
-	known := false
-	for _, c := range Clients {
-		known = known || n.Client == c
-	}
-	if !known {
-		return Name{}, refuse("invalid", "the client is one of %s", strings.Join(Clients, ", "))
-	}
-	if err := validLine("role", n.Role, 200, true); err != nil {
-		return Name{}, err
-	}
-	if err := validLine("checkout", n.Checkout, 1024, false); err != nil {
-		return Name{}, err
-	}
-	if !validDigest(n.KeyDigest) {
-		return Name{}, refuse("invalid", "the key digest is 64 lowercase hex digits")
-	}
 	var out Name
 	err := s.write(func(tx *sql.Tx) error {
-		var one int
-		switch err := tx.QueryRow(`SELECT 1 FROM names WHERE name = ?`, n.Name).Scan(&one); {
-		case err == nil:
-			return refuse("exists", "the name %s is already registered", n.Name)
-		case !errors.Is(err, sql.ErrNoRows):
-			return err
-		}
-		now := s.now()
-		if _, err := tx.Exec(`INSERT INTO names(name, registry, owner, client, host, checkout, role, state, key_digest, key_generation, created_at, updated_at)
-VALUES(?,?,?,?,?,?,?,'active',?,1,?,?)`, n.Name, s.registry, owner, n.Client, host, n.Checkout, n.Role, n.KeyDigest, now, now); err != nil {
-			return err
-		}
-		if err := s.step("register"); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`INSERT INTO claims(name, holder, generation, claimed_at) VALUES(?, '', 0, '')`, n.Name); err != nil {
-			return err
-		}
-		if err := s.event(tx, n.Name, Operator, "registered", "client "+n.Client); err != nil {
+		if err := s.register(tx, n, owner, host); err != nil {
 			return err
 		}
 		var err error
@@ -208,6 +172,44 @@ VALUES(?,?,?,?,?,?,?,'active',?,1,?,?)`, n.Name, s.registry, owner, n.Client, ho
 		return Name{}, err
 	}
 	return out, nil
+}
+
+// register is Register inside a transaction.
+func (s *Store) register(tx *sql.Tx, n NewName, owner, host string) error {
+	if err := s.reg.ValidName(n.Name); err != nil {
+		return err
+	}
+	if !slices.Contains(Clients, n.Client) {
+		return refuse("invalid", "the client is one of %s", strings.Join(Clients, ", "))
+	}
+	if err := validLine("role", n.Role, 200, true); err != nil {
+		return err
+	}
+	if err := validLine("checkout", n.Checkout, 1024, false); err != nil {
+		return err
+	}
+	if !validDigest(n.KeyDigest) {
+		return refuse("invalid", "the key digest is 64 lowercase hex digits")
+	}
+	var one int
+	switch err := tx.QueryRow(`SELECT 1 FROM names WHERE name = ?`, n.Name).Scan(&one); {
+	case err == nil:
+		return refuse("exists", "the name %s is already registered", n.Name)
+	case !errors.Is(err, sql.ErrNoRows):
+		return err
+	}
+	now := s.now()
+	if _, err := tx.Exec(`INSERT INTO names(name, registry, owner, client, host, checkout, role, state, key_digest, key_generation, created_at, updated_at)
+VALUES(?,?,?,?,?,?,?,'active',?,1,?,?)`, n.Name, s.registry, owner, n.Client, host, n.Checkout, n.Role, n.KeyDigest, now, now); err != nil {
+		return err
+	}
+	if err := s.step("register"); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO claims(name, holder, generation, claimed_at) VALUES(?, '', 0, '')`, n.Name); err != nil {
+		return err
+	}
+	return s.event(tx, n.Name, Operator, "registered", "client "+n.Client)
 }
 
 // write runs fn in one transaction: every write of the registry is whole
@@ -408,6 +410,11 @@ func (s *Store) SetState(name, state string) (Name, error) {
 			var err error
 			out, err = s.get(tx, name)
 			return err
+		}
+		if state == "active" {
+			if err := s.mayEnable(tx, name); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Exec(`UPDATE names SET state = ?, updated_at = ? WHERE name = ? AND registry = ?`, state, s.now(), name, s.registry); err != nil {
 			return err

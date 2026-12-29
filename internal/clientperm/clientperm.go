@@ -228,6 +228,18 @@ func Allow(p Paths, client string, now time.Time) (ClientState, error) {
 	return change(p, client, now, true)
 }
 
+// Pending reports whether Allow would change anything for client, and the
+// error it would fail with. It writes nothing.
+func Pending(p Paths, client string) (bool, error) {
+	rec, err := ReadRecord(p.Record)
+	if err != nil {
+		return false, err
+	}
+	old := rec.Clients[client]
+	_, ed, err := planAllow(p, client, old)
+	return ed != nil || old == nil || old.Answer != "yes", err
+}
+
 // Revoke removes exactly the entries aimem wrote for client and records
 // the answer no. A person's entries stay.
 func Revoke(p Paths, client string, now time.Time) (ClientState, error) {

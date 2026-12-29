@@ -42,7 +42,8 @@ read the key file (docs/MESSAGES.md).
   list                    the directory: every name, its state and its claim
   show NAME               one name and its history
   disable NAME            refuse the name; its claim ends, its history stays
-  enable NAME             accept the name again; a session claims it anew
+  enable NAME             accept the name again; a session claims it anew.
+                          Refused while another name holds its role as lead
   reissue-key NAME [--key-file PATH]
                           replace the key; the old key stops working and the
                           claim ends. Without --key-file: the binding's own
@@ -735,6 +736,9 @@ func namesBind(args []string, env namesEnv) error {
 	fmt.Fprintf(env.out, "bound %s to %s\nbinding: %s\n$%s, where set, overrides it for one session.\n", b.Checkout, msgstore.Address(name), path, msgstore.NameEnv)
 	if above != nil && above.Checkout != b.Checkout {
 		fmt.Fprintf(env.out, "The binding of %s (%s) still holds above this directory; this directory and those below it now take this one.\n", above.Checkout, msgstore.Address(above.Name))
+	}
+	for _, line := range memberBindNotes(env, b) {
+		fmt.Fprintln(env.out, line)
 	}
 	return nil
 }

@@ -437,4 +437,7 @@ func TestBindingWritersKeepWhatTheyCannotRead(t *testing.T) {
 }
 
 // rollBack15 takes step 15 out: the mark of a critical message.
-const rollBack15 = `ALTER TABLE messages DROP COLUMN critical; `
+const rollBack15 = rollBack16 + `ALTER TABLE messages DROP COLUMN critical; `
+
+// rollBack16 takes step 16 out: the member records.
+const rollBack16 = `DROP TABLE members; `

@@ -1,0 +1,939 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"aimem/internal/clientperm"
+	"aimem/internal/msgstore"
+	"aimem/internal/process"
+	"aimem/internal/processctx"
+	"aimem/internal/server"
+	"aimem/internal/wiring"
+)
+
+// memberWorld is a real local service with a person at its socket, a hub
+// list that names two hubs, a home of the account's clients, and a process
+// whose roles the test sets.
+type memberWorld struct {
+	*namesWorld
+	home  string
+	base  string // the parent of the members' folders
+	roles map[string]string
+	state processctx.State
+	hub   string // the hub the process was read from
+}
+
+func newMemberWorld(t *testing.T) *memberWorld {
+	t.Helper()
+	setCodexNote(t, "")
+	w := &memberWorld{namesWorld: newNamesWorld(t), home: t.TempDir(), roles: map[string]string{"architect": "", "worker": "architect"}, state: processctx.Ready}
+	var err error
+	if w.base, err = msgstore.Canonical(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(server.CallerForTests(true))
+	w.write(t, filepath.Join(w.root, "hub.json"), `{"hubs":{"team":{"url":"http://127.0.0.1:1","token":"t"},"second":{"url":"http://127.0.0.1:1","token":"t"}},"default":"team"}`)
+	w.write(t, filepath.Join(w.home, ".codex", "config.toml"), "[mcp_servers.aimem]\ncommand = \"aimem\"\nargs = [\"mcp\"]\n")
+	w.codexHooks(t, wiring.CodexAccountHooks)
+	return w
+}
+
+func (w *memberWorld) write(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (w *memberWorld) codexHooks(t *testing.T, hooks []wiring.CodexAccountHook) {
+	t.Helper()
+	events := map[string][]any{}
+	for _, h := range hooks {
+		events[h.Event] = append(events[h.Event], map[string]any{"hooks": []any{map[string]any{"type": "command", "command": h.Command}}})
+	}
+	raw, _ := json.Marshal(map[string]any{"hooks": events})
+	w.write(t, filepath.Join(w.home, ".codex", "hooks.json"), string(raw))
+}
+
+// dir makes a member's folder.
+func (w *memberWorld) dir(t *testing.T, name string) string {
+	t.Helper()
+	d := filepath.Join(w.base, name)
+	if err := os.MkdirAll(d, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func (w *memberWorld) env(out *bytes.Buffer) memberEnv {
+	return memberEnv{
+		namesEnv: namesEnv{call: namesSocket, root: w.root, getenv: func(string) string { return "" }, out: out},
+		home:     w.home,
+		perms:    clientperm.DefaultPaths(w.home, w.root, func(string) string { return "" }),
+		load: func(_, project, hub string) *processctx.Result {
+			w.hub = hub
+			r := &processctx.Result{Project: project, State: w.state, Detail: "said why", Fix: "do this"}
+			if w.state != processctx.Ready && w.state != processctx.LastObserved {
+				return r
+			}
+			r.Set = &process.Set{Templates: map[string]json.RawMessage{"task": json.RawMessage(`{}`)}}
+			for role, to := range w.roles {
+				r.Set.Templates["role-"+role] = json.RawMessage(fmt.Sprintf(`{"version":1,"role":%q,"reports_to":%q,"text":["x"]}`, role, to))
+			}
+			return r
+		},
+		now: time.Now,
+	}
+}
+
+func (w *memberWorld) wire(o memberOptions, values ...string) (string, error) {
+	var out bytes.Buffer
+	if o.project == "" {
+		o.project = "demo"
+	}
+	err := wireMember(values, o, w.env(&out))
+	fmt.Fprintf(&w.transcript, "%s%v\n", out.String(), err)
+	return out.String(), err
+}
+
+func (w *memberWorld) mustWire(t *testing.T, o memberOptions, values ...string) string {
+	t.Helper()
+	out, err := w.wire(o, values...)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	return out
+}
+
+// both are the plain two members.
+func (w *memberWorld) both(t *testing.T) (arch, work string) {
+	t.Helper()
+	return "architect:arch:claude-code:" + w.dir(t, "arch"), "worker:work:codex:" + w.dir(t, "work")
+}
+
+// files is everything the command may write: the keys and bindings, the
+// store, the permissions' record, the account's client files and the
+// members' folders.
+func (w *memberWorld) files(t *testing.T) map[string]string {
+	t.Helper()
+	all := map[string]string{}
+	for what, root := range map[string]string{"names": msgstore.KeysDir(w.root), "messages": msgstore.Dir(w.root), "home": w.home, "folders": w.base} {
+		if _, err := os.Stat(root); err != nil {
+			continue
+		}
+		for k, v := range rootSnapshot(t, root) {
+			if !strings.HasSuffix(k, "-journal") {
+				all[what+"/"+k] = v
+			}
+		}
+	}
+	raw, _ := os.ReadFile(filepath.Join(w.root, "client-permissions.json"))
+	all["permissions"] = string(raw)
+	return all
+}
+
+// refusedWire runs the command, as a run and as a check, and proves that
+// neither wrote anything.
+func (w *memberWorld) refusedWire(t *testing.T, o memberOptions, wants []string, values ...string) {
+	t.Helper()
+	w.ok("list") // the store's file is there before the comparison
+	before := w.files(t)
+	for _, check := range []bool{false, true} {
+		o.check = check
+		out, err := w.wire(o, values...)
+		if err == nil {
+			t.Fatalf("check %v: not refused\n%s", check, out)
+		}
+		for _, want := range wants {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("check %v: no %q in: %v", check, want, err)
+			}
+		}
+		sameRootSnapshot(t, "after the refusal", before, w.files(t))
+	}
+}
+
+func contains(t *testing.T, text string, wants ...string) {
+	t.Helper()
+	for _, w := range wants {
+		if !strings.Contains(text, w) {
+			t.Fatalf("no %q in:\n%s", w, text)
+		}
+	}
+}
+
+func TestWireMemberSetsUpAndASecondRunChangesNothing(t *testing.T) {
+	w := newMemberWorld(t)
+	arch, work := w.both(t)
+	// --check first: it says what a run would write, and writes nothing.
+	w.ok("list")
+	before := w.files(t)
+	out, err := w.wire(memberOptions{check: true}, work, arch)
+	if err == nil || !strings.Contains(err.Error(), "without --check writes what is missing") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	contains(t, out, "missing: a run would make one in", "missing: a run would register the name: project demo on the hub team, role worker, reports to local:arch",
+		"missing: a run would turn it on, at most 20 wakes in an hour", "missing: a run would bind", "missing: a run would allow send and find", ".claude/settings.json")
+	sameRootSnapshot(t, "--check", before, w.files(t))
+
+	// The worker is given first; its lead is set up before it.
+	out = w.mustWire(t, memberOptions{}, work, arch)
+	contains(t, out, "the name is registered: project demo on the hub team, role architect, answers to the person",
+		"the name is registered: project demo on the hub team, role worker, reports to local:arch", "turned on, at most 20 wakes in an hour",
+		"Left for you:", "- start claude in "+w.dir(t, "arch"), "- start codex in "+w.dir(t, "work")+`; when it asks "Hooks need review", choose "Trust all and continue"`,
+		`"check your messages"`, "Then check: aimem names list")
+	if strings.Index(out, "local:arch") > strings.Index(out, "worker local:work") {
+		t.Fatalf("the lead is not first:\n%s", out)
+	}
+	if w.hub != "team" {
+		t.Fatalf("the process was read from the hub %q", w.hub)
+	}
+	for _, n := range []string{"arch", "work"} {
+		if _, err := msgstore.ReadKey(msgstore.DefaultKeyFile(w.root, n)); err != nil {
+			t.Fatal(err)
+		}
+		if b, err := msgstore.LoadBinding(w.root, w.dir(t, n)); err != nil || b == nil || b.Name != n {
+			t.Fatalf("binding of %s: %+v %v", n, b, err)
+		}
+		contains(t, w.ok("wakes", n), "local:"+n+"  on")
+		if raw, _ := os.ReadFile(filepath.Join(w.dir(t, n), ".aimem.json")); !strings.Contains(string(raw), `"project": "demo"`) || strings.Contains(string(raw), `"hub"`) {
+			t.Fatalf(".aimem.json of %s: %s", n, raw)
+		}
+	}
+	perms, err := clientperm.Status(w.env(&bytes.Buffer{}).perms)
+	if err != nil || !perms[0].Allowed() || !perms[1].Allowed() {
+		t.Fatalf("%+v %v", perms, err)
+	}
+
+	// Each second-run cell: every step says present and no byte changes.
+	before = w.files(t)
+	out = w.mustWire(t, memberOptions{}, work, arch)
+	for what, n := range map[string]int{"key        present": 2, "record     present: ": 2, "waking     on as it was": 2, "wiring     present": 2, "binding    present": 2, "permission, present": 2} {
+		if strings.Count(out, what) != n {
+			t.Fatalf("%q is not there %d times:\n%s", what, n, out)
+		}
+	}
+	sameRootSnapshot(t, "a second run", before, w.files(t))
+	out = w.mustWire(t, memberOptions{check: true}, arch, work)
+	contains(t, out, "role architect, answers to the person", "role worker, reports to local:arch")
+	sameRootSnapshot(t, "--check of what is set up", before, w.files(t))
+	for _, n := range []string{"arch", "work"} { // no key in any output
+		key, _ := msgstore.ReadKey(msgstore.DefaultKeyFile(w.root, n))
+		if strings.Contains(w.transcript.String(), key) {
+			t.Fatal("a key was printed")
+		}
+	}
+}
+
+// Second-run cells that a person changed in between.
+func TestWireMemberSecondRunCells(t *testing.T) {
+	setUp := func(t *testing.T) (*memberWorld, string, string) {
+		w := newMemberWorld(t)
+		arch, work := w.both(t)
+		w.mustWire(t, memberOptions{}, arch, work)
+		return w, arch, work
+	}
+	t.Run("waking turned off stays off", func(t *testing.T) {
+		w, arch, work := setUp(t)
+		w.ok("wake", "off", "work")
+		before := w.files(t)
+		contains(t, w.mustWire(t, memberOptions{}, arch, work), "off as it was, last set by", "waking is off for local:work: `aimem names wake on work` turns it on")
+		sameRootSnapshot(t, "the run", before, w.files(t))
+	})
+	t.Run("key replaced", func(t *testing.T) {
+		w, arch, _ := setUp(t)
+		key, _ := msgstore.NewKey()
+		w.write(t, msgstore.DefaultKeyFile(w.root, "arch"), key+"\n")
+		w.refusedWire(t, memberOptions{}, []string{"does not hold the current key of local:arch", "`aimem names reissue-key arch`"}, arch)
+	})
+	t.Run("a hook taken out is written again", func(t *testing.T) {
+		w, arch, work := setUp(t)
+		p := filepath.Join(w.dir(t, "work"), ".codex", "hooks.json")
+		os.Remove(p)
+		contains(t, w.mustWire(t, memberOptions{}, arch, work), "written: .codex/hooks.json")
+	})
+	t.Run("binding removed", func(t *testing.T) {
+		w, arch, _ := setUp(t)
+		w.ok("unbind", "--dir", w.dir(t, "arch"))
+		contains(t, w.mustWire(t, memberOptions{}, arch), "binding    written: ")
+	})
+	t.Run("folder bound to another name", func(t *testing.T) {
+		w, arch, _ := setUp(t)
+		w.ok("register", "x", "--client", "codex", "--role", "r")
+		w.ok("bind", "x", "--dir", w.dir(t, "arch"))
+		w.refusedWire(t, memberOptions{}, []string{"is bound to local:x, not to local:arch", "`aimem names unbind --dir"}, arch)
+	})
+	t.Run("another folder while the first is there", func(t *testing.T) {
+		w, _, _ := setUp(t)
+		w.refusedWire(t, memberOptions{}, []string{"local:work is recorded with the folder " + w.dir(t, "work"), "that folder is there"}, "worker:work:codex:"+w.dir(t, "work2"))
+	})
+	t.Run("another folder when the first is gone", func(t *testing.T) {
+		w, _, _ := setUp(t)
+		gone := w.dir(t, "work")
+		if err := os.Rename(gone, filepath.Join(w.base, "work2")); err != nil {
+			t.Fatal(err)
+		}
+		v := "worker:work:codex:" + w.dir(t, "work2")
+		if out, err := w.wire(memberOptions{check: true}, v); err == nil || !strings.Contains(out, "missing: a run would replace the folder "+gone+", which is gone") {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		contains(t, w.mustWire(t, memberOptions{}, v), "the folder replaces "+gone+", which is gone", "the binding of "+gone+", which is gone, is left as it is", "binding    written")
+		contains(t, w.mustWire(t, memberOptions{}, v), "record     present", "binding    present")
+	})
+	t.Run("another client, role, project, hub", func(t *testing.T) {
+		w, _, _ := setUp(t)
+		w.roles["reviewer"] = "architect"
+		d := w.dir(t, "work")
+		w.refusedWire(t, memberOptions{}, []string{"registered for the client codex, not claude-code"}, "worker:work:claude-code:"+d)
+		w.refusedWire(t, memberOptions{}, []string{"recorded as the worker of project demo, not as its reviewer"}, "reviewer:work:codex:"+d)
+		w.refusedWire(t, memberOptions{project: "other"}, []string{"belongs to the project demo, by " + filepath.Join(d, ".aimem.json")}, "worker:work:codex:"+d)
+		os.Remove(filepath.Join(d, ".aimem.json"))
+		w.refusedWire(t, memberOptions{project: "other"}, []string{"recorded as a member of project demo"}, "worker:work:codex:"+d)
+		w.refusedWire(t, memberOptions{hub: "second"}, []string{"on the hub team, not on second", "`--hub team` goes on"}, "worker:work:codex:"+d)
+		// The machine's default changed since: the same command is refused,
+		// and with the hub it names it goes on.
+		raw, _ := os.ReadFile(filepath.Join(w.root, "hub.json"))
+		w.write(t, filepath.Join(w.root, "hub.json"), strings.Replace(string(raw), `"default":"team"`, `"default":"second"`, 1))
+		w.refusedWire(t, memberOptions{}, []string{"on the hub team, not on second", "`--hub team` goes on"}, "worker:work:codex:"+d)
+		w.mustWire(t, memberOptions{hub: "team"}, "worker:work:codex:"+d)
+	})
+	t.Run("the process changed", func(t *testing.T) {
+		w, _, work := setUp(t)
+		w.roles["chief"], w.roles["worker"] = "", "chief"
+		w.refusedWire(t, memberOptions{}, []string{"recorded with the lead local:arch", "reports to the role chief, which nobody holds"}, work)
+		delete(w.roles, "worker")
+		w.refusedWire(t, memberOptions{}, []string{"has no role worker, for work; it has architect, chief"}, work)
+	})
+}
+
+// The table of existing names (section 4), row by row. The rows on the
+// registry's own state are in internal/msgstore/members_test.go too.
+func TestWireMemberAdoptsAnExistingName(t *testing.T) {
+	start := func(t *testing.T, args ...string) (*memberWorld, string, string) {
+		w := newMemberWorld(t)
+		w.ok(append([]string{"register", "arch", "--client", "claude-code", "--role", "my own words"}, args...)...)
+		d := w.dir(t, "arch")
+		return w, d, "architect:arch:claude-code:" + d
+	}
+	t.Run("bound here, key elsewhere", func(t *testing.T) {
+		key := filepath.Join(t.TempDir(), "my.key")
+		w, d, v := start(t, "--key-file", key)
+		w.ok("bind", "arch", "--dir", d, "--key-file", key)
+		b, _ := msgstore.LoadBinding(w.root, d)
+		contains(t, w.mustWire(t, memberOptions{}, v), "key        present", "the name is adopted: ", "turned on", "binding    present", "wiring     written", "permission, written")
+		if after, _ := msgstore.LoadBinding(w.root, d); *after != *b {
+			t.Fatalf("the binding changed: %+v", after)
+		}
+		contains(t, w.ok("show", "arch"), "role:     my own words", "gen 1")
+		if fileExists(msgstore.DefaultKeyFile(w.root, "arch")) {
+			t.Fatal("a second key file")
+		}
+	})
+	t.Run("not bound", func(t *testing.T) {
+		w, _, v := start(t)
+		contains(t, w.mustWire(t, memberOptions{}, v), "the name is adopted: ", "binding    written")
+	})
+	t.Run("waking set before", func(t *testing.T) {
+		w, _, v := start(t)
+		w.ok("wake", "off", "arch")
+		contains(t, w.mustWire(t, memberOptions{}, v), "off as it was", "`aimem names wake on arch`")
+	})
+	t.Run("bound to another folder as well", func(t *testing.T) {
+		w, d, v := start(t)
+		other := w.dir(t, "other place")
+		w.ok("bind", "arch", "--dir", d)
+		w.ok("bind", "arch", "--dir", other)
+		w.refusedWire(t, memberOptions{}, []string{"local:arch is bound to another folder as well, " + other, "`aimem names unbind --dir \"" + other + "\"`"}, v)
+		os.RemoveAll(other) // gone: ignored and reported
+		contains(t, w.mustWire(t, memberOptions{}, v), "the binding of "+other+", which is gone")
+	})
+	t.Run("another client", func(t *testing.T) {
+		w, d, _ := start(t)
+		w.refusedWire(t, memberOptions{}, []string{"registered for the client claude-code, not codex"}, "architect:arch:codex:"+d)
+	})
+	t.Run("disabled", func(t *testing.T) {
+		w, _, v := start(t)
+		w.ok("disable", "arch")
+		w.refusedWire(t, memberOptions{}, []string{"`aimem names enable arch`"}, v)
+	})
+	t.Run("key revoked", func(t *testing.T) {
+		w, _, v := start(t)
+		w.ok("revoke-key", "arch")
+		w.refusedWire(t, memberOptions{}, []string{"`aimem names reissue-key arch`"}, v)
+	})
+	t.Run("key elsewhere and no binding that says where", func(t *testing.T) {
+		w, d, v := start(t, "--key-file", filepath.Join(t.TempDir(), "my.key"))
+		w.refusedWire(t, memberOptions{}, []string{"`aimem names bind arch --key-file PATH --dir " + d + "` tells it", "`aimem names reissue-key arch`"}, v)
+	})
+	t.Run("not registered, a usable key file: interrupted before", func(t *testing.T) {
+		w := newMemberWorld(t)
+		if _, err := placeNewKey(msgstore.DefaultKeyFile(w.root, "arch")); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := os.ReadFile(msgstore.DefaultKeyFile(w.root, "arch"))
+		contains(t, w.mustWire(t, memberOptions{}, "architect:arch:claude-code:"+w.dir(t, "arch")), "key        present", "the name is registered: ")
+		if after, _ := os.ReadFile(msgstore.DefaultKeyFile(w.root, "arch")); string(after) != string(raw) {
+			t.Fatal("the key was replaced")
+		}
+	})
+	t.Run("not registered, a key file that is no key or another's", func(t *testing.T) {
+		w, _, _ := start(t)
+		file := msgstore.DefaultKeyFile(w.root, "new")
+		v := "architect:new:claude-code:" + w.dir(t, "new")
+		if _, err := placeNewKey(file); err != nil { // for its access rights
+			t.Fatal(err)
+		}
+		for text, want := range map[string]string{"notes\n": "holds no name key", "": "does not hold one name key"} {
+			w.write(t, file, text)
+			w.refusedWire(t, memberOptions{}, []string{want, file}, v)
+		}
+		raw, _ := os.ReadFile(msgstore.DefaultKeyFile(w.root, "arch"))
+		w.write(t, file, string(raw))
+		w.refusedWire(t, memberOptions{}, []string{"its key file holds the current key of local:arch"}, v)
+	})
+	t.Run("a session holds it", func(t *testing.T) {
+		w, d, v := start(t)
+		w.ok("bind", "arch", "--dir", d)
+		w.checkout = d
+		w.ok("claim", "--session", "s1")
+		contains(t, w.mustWire(t, memberOptions{}, v), "restart the session that holds local:arch, in "+d+": it gets its role at its next start")
+		if out := w.mustWire(t, memberOptions{}, v); !strings.Contains(out, "Nothing is left for you.") {
+			t.Fatalf("a second run:\n%s", out)
+		}
+	})
+	t.Run("an unreadable binding file", func(t *testing.T) {
+		w, _, v := start(t)
+		p := filepath.Join(msgstore.KeysDir(w.root), "bindings", "zz.json")
+		w.write(t, p, "{")
+		w.refusedWire(t, memberOptions{}, []string{p, "cannot be told"}, v)
+	})
+}
+
+// Roles, leads, hubs and folders: every refusal before the first write.
+func TestWireMemberRefusesBeforeTheFirstWrite(t *testing.T) {
+	w := newMemberWorld(t)
+	arch, work := w.both(t)
+	d := w.dir(t, "x")
+	w.refusedWire(t, memberOptions{}, []string{"local:work has no lead", "--member architect:NAME:CLIENT:DIR"}, work)
+	w.refusedWire(t, memberOptions{}, []string{"has no role lead, for l; it has architect, worker"}, arch, "lead:l:codex:"+d)
+	w.refusedWire(t, memberOptions{}, []string{"local:arch is already the architect of project demo"}, arch, "architect:arch2:codex:"+d)
+	w.refusedWire(t, memberOptions{}, []string{"the name arch is given twice"}, arch, "worker:arch:codex:"+d)
+	w.refusedWire(t, memberOptions{}, []string{"arch and work have one folder"}, arch, "worker:work:codex:"+filepath.Join(w.base, "x", "..", "arch"))
+	w.refusedWire(t, memberOptions{}, []string{"CLIENT is claude-code or codex, not \"opencode\""}, "architect:arch:opencode:"+d)
+	w.refusedWire(t, memberOptions{}, []string{"CLIENT is claude-code or codex, not \"claude\""}, "architect:arch:claude:"+d)
+	w.refusedWire(t, memberOptions{}, []string{"use lowercase letters"}, "architect:Arch:codex:"+d)
+	w.refusedWire(t, memberOptions{}, []string{"is not ROLE:NAME:CLIENT:DIR"}, "architect:arch:codex")
+	file := filepath.Join(w.base, "a file")
+	w.write(t, file, "x")
+	w.refusedWire(t, memberOptions{}, []string{file + " is not a directory"}, "architect:arch:codex:"+file)
+	w.refusedWire(t, memberOptions{}, []string{"there is no directory " + filepath.Join(d, "none")}, "architect:arch:codex:"+filepath.Join(d, "none"))
+	w.refusedWire(t, memberOptions{}, []string{"DIR is empty"}, "architect:arch:codex:")
+	w.refusedWire(t, memberOptions{}, []string{"has no ROLE"}, ":arch:codex:"+d)
+	w.refusedWire(t, memberOptions{hub: "Bad"}, []string{"invalid hub name"}, arch)
+	w.refusedWire(t, memberOptions{project: "user"}, []string{"invalid project name"}, arch)
+	w.refusedWire(t, memberOptions{}, []string{"refusing to wire the home directory"}, "architect:arch:claude-code:"+w.home)
+	w.refusedWire(t, memberOptions{}, []string{"inside aimem's state root"}, "architect:arch:claude-code:"+msgstore.Dir(w.root))
+
+	// A role that some role reports to has one holder, with no code for its
+	// name; the last level has as many as wanted.
+	w.roles = map[string]string{"chief": "", "second": "chief", "hand": "second"}
+	w.refusedWire(t, memberOptions{}, []string{"local:s1 is already the second of project demo"}, "second:s1:codex:"+w.dir(t, "s1"), "second:s2:codex:"+w.dir(t, "s2"), "chief:c:codex:"+w.dir(t, "c"))
+	w.roles = map[string]string{"architect": "", "worker": "architect"}
+
+	// The process.
+	w.state = processctx.Unavailable
+	w.refusedWire(t, memberOptions{}, []string{"the process of the project demo cannot be read", "said why. Next: do this"}, arch)
+	w.state, w.roles = processctx.Ready, nil
+	w.refusedWire(t, memberOptions{}, []string{"has no roles"}, arch)
+	w.roles = map[string]string{"architect": "nobody"}
+	w.refusedWire(t, memberOptions{}, []string{"reports_to \"nobody\" is not a role"}, arch)
+
+	// A folder that belongs elsewhere.
+	w.roles = map[string]string{"architect": "", "worker": "architect"}
+	for text, wants := range map[string][]string{
+		`{"project":"other"}`: {"belongs to the project other"},
+		`{"hub":"second"}`:    {"belongs to the hub second", "not to team"},
+		`{`:                   {".aimem.json", "cannot be parsed"},
+		``:                    {".aimem.json", "cannot be parsed"},
+	} {
+		w.write(t, filepath.Join(d, ".aimem.json"), text)
+		w.refusedWire(t, memberOptions{hub: "team"}, wants, "architect:arch:codex:"+d)
+	}
+	w.write(t, filepath.Join(d, ".aimem.json"), `{"hub":"second"}`)
+	w.refusedWire(t, memberOptions{}, []string{"the members of one command are on one hub"}, arch, "worker:work:codex:"+d)
+	w.refusedWire(t, memberOptions{hub: "third"}, []string{"the hub third is not configured on this machine"}, arch)
+	for list, want := range map[string]string{
+		"-": "no hub is configured on this machine: add it with `aimem hub add`",
+		"":  "hub list cannot be used", "{": "hub list cannot be used",
+		`{"hubs":{}}`: "no hub is configured",
+		`{"hubs":{"a":{"url":"http://127.0.0.1:1"},"b":{"url":"http://127.0.0.1:1"}}}`: "several hubs and no default: name the hub with --hub",
+		`{"hubs":{"a":{"url":"http://127.0.0.1:1"}},"default":"gone"}`:                 "names no listed hub",
+	} {
+		path := filepath.Join(w.root, "hub.json")
+		if w.write(t, path, list); list == "-" {
+			os.Remove(path)
+		}
+		w.refusedWire(t, memberOptions{}, []string{want}, arch)
+	}
+}
+
+func TestWireMemberTheHubOfTheFolder(t *testing.T) {
+	w := newMemberWorld(t)
+	d := w.dir(t, "x")
+	w.write(t, filepath.Join(d, ".aimem.json"), `{"hub":"second","project":"demo"}`)
+	contains(t, w.mustWire(t, memberOptions{}, "architect:arch:codex:"+d), "project demo on the hub second")
+	if w.hub != "second" {
+		t.Fatalf("the process was read from %q", w.hub)
+	}
+	// Given on the command line, it is written into a folder without one.
+	y := w.dir(t, "y")
+	contains(t, w.mustWire(t, memberOptions{hub: "team"}, "architect:arch2:codex:"+y), "project demo on the hub team")
+	if raw, _ := os.ReadFile(filepath.Join(y, ".aimem.json")); !strings.Contains(string(raw), `"hub": "team"`) {
+		t.Fatalf("%s", raw)
+	}
+	// A role that only this process has, with no change of code; and the
+	// machine's copy of the process, which is said.
+	w.roles["reviewer"], w.state = "architect", processctx.LastObserved
+	contains(t, w.mustWire(t, memberOptions{hub: "team"}, "reviewer:rev:codex:"+w.dir(t, "z")), "note: the roles are those of this machine's copy", "role reviewer, reports to local:arch2")
+}
+
+// Each interruption between two writes: what is there stays, the second run
+// completes it, and a name has one folder and one key.
+func TestWireMemberInterrupted(t *testing.T) {
+	for at := 1; ; at++ {
+		w := newMemberWorld(t)
+		arch, work := w.both(t)
+		n := 0
+		beforeMemberStep = func(string) error {
+			if n++; n == at {
+				return errors.New("interrupted")
+			}
+			return nil
+		}
+		out, err := w.wire(memberOptions{}, arch, work)
+		beforeMemberStep = func(string) error { return nil }
+		if n < at {
+			if at != 11 { // 4 steps for each member and one permission for each client
+				t.Fatalf("%d steps", at-1)
+			}
+			return
+		}
+		if err == nil || !strings.Contains(err.Error(), "interrupted") {
+			t.Fatalf("step %d: %v\n%s", at, err, out)
+		}
+		key, _ := os.ReadFile(msgstore.DefaultKeyFile(w.root, "arch"))
+		w.mustWire(t, memberOptions{}, arch, work)
+		if after, _ := os.ReadFile(msgstore.DefaultKeyFile(w.root, "arch")); len(key) > 0 && string(key) != string(after) {
+			t.Fatalf("step %d: a second key", at)
+		}
+		w.mustWire(t, memberOptions{check: true}, arch, work)
+		contains(t, w.ok("show", "arch"), "gen 1")
+		if raw, _ := os.ReadFile(filepath.Join(w.home, ".claude", "settings.json")); strings.Count(string(raw), "mcp__aimem__send") != 1 {
+			t.Fatalf("step %d: %s", at, raw)
+		}
+	}
+}
+
+// An agent's session is refused before the first write, also where every
+// record is there already; it may check. A service without the routes, and
+// a refusal after the key was made, leave nothing either.
+func TestWireMemberTheCallerAndTheService(t *testing.T) {
+	w := newMemberWorld(t)
+	arch, work := w.both(t)
+	w.ok("list")
+	before := w.files(t)
+	asAgent := func(f func()) { defer server.CallerForTests(false)(); f() }
+	refused := func() {
+		t.Helper()
+		_, err := w.wire(memberOptions{}, arch, work)
+		if err == nil || !strings.Contains(err.Error(), "operator's command") || !strings.Contains(err.Error(), "`aimem wire --member` in their own terminal") {
+			t.Fatalf("%v", err)
+		}
+	}
+	asAgent(func() {
+		refused()
+		sameRootSnapshot(t, "an agent's run", before, w.files(t))
+		if out, err := w.wire(memberOptions{check: true}, arch, work); err == nil || !strings.Contains(out, "a run would register") {
+			t.Fatalf("an agent's check: %v\n%s", err, out)
+		}
+	})
+	w.mustWire(t, memberOptions{}, arch, work)
+	if _, err := clientperm.Revoke(w.env(&bytes.Buffer{}).perms, "claude", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	before = w.files(t)
+	asAgent(func() {
+		refused()
+		sameRootSnapshot(t, "an agent's second run", before, w.files(t))
+	})
+
+	// The write itself is guarded too: the caller changes after the check.
+	x := "worker:late:codex:" + w.dir(t, "late")
+	restore := func() {}
+	beforeMemberStep = func(step string) error {
+		if step == "record" {
+			restore = server.CallerForTests(false)
+		}
+		return nil
+	}
+	_, err := w.wire(memberOptions{}, x)
+	restore()
+	beforeMemberStep = func(string) error { return nil }
+	if err == nil || !strings.Contains(err.Error(), "operator's command") || fileExists(msgstore.DefaultKeyFile(w.root, "late")) {
+		t.Fatalf("%v", err)
+	}
+
+	// A lost answer: the key file stays, for the service may have taken it.
+	env := w.env(&bytes.Buffer{})
+	env.call = func(method, path string, body any) (int, []byte, error) {
+		if method == http.MethodPut {
+			return 0, nil, errors.New("the connection was lost")
+		}
+		return namesSocket(method, path, body)
+	}
+	if err := wireMember([]string{x}, memberOptions{project: "demo"}, env); err == nil || !fileExists(msgstore.DefaultKeyFile(w.root, "late")) {
+		t.Fatalf("%v", err)
+	}
+	w.mustWire(t, memberOptions{}, x)
+
+	// An older service answers 404 without a reason of its own.
+	env.call = func(string, string, any) (int, []byte, error) {
+		return http.StatusNotFound, []byte("404 page not found\n"), nil
+	}
+	for _, err := range []error{wireMember([]string{x}, memberOptions{project: "demo"}, env), wireMembers(false, env)} {
+		if err == nil || !strings.Contains(err.Error(), "older than this command") {
+			t.Fatalf("%v", err)
+		}
+	}
+	env.call = func(string, string, any) (int, []byte, error) { return 0, nil, errSocketUnreachable }
+	if err := wireMember([]string{x}, memberOptions{project: "demo"}, env); err == nil || !strings.Contains(err.Error(), "is `aimem serve` running?") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestWireMemberCodexAccount(t *testing.T) {
+	w := newMemberWorld(t)
+	arch, work := w.both(t)
+	config := filepath.Join(w.home, ".codex", "config.toml")
+	raw, _ := os.ReadFile(config)
+	for text, want := range map[string]string{"model = \"x\"\n": "[mcp_servers.aimem] is not registered", "[": "does not parse as TOML"} {
+		w.write(t, config, text)
+		w.refusedWire(t, memberOptions{}, []string{"the permission for Codex cannot be written", want, "docs/INSTALL-CLIENT.md"}, arch, work)
+	}
+	os.Remove(config)
+	w.refusedWire(t, memberOptions{}, []string{"does not exist", "docs/INSTALL-CLIENT.md"}, arch, work)
+	w.mustWire(t, memberOptions{}, arch) // no Codex in the command: not asked for
+	w.write(t, config, string(raw))
+
+	// Hooks that are missing are left for the person, and the rest is done.
+	w.codexHooks(t, wiring.CodexAccountHooks[1:])
+	contains(t, w.mustWire(t, memberOptions{}, arch, work), "run the client install of aimem (docs/INSTALL-CLIENT.md): ", "has no `aimem deliver` at SessionStart, so Codex gets no message", "binding    written")
+	for text, want := range map[string]string{"{": "cannot be read", "": "cannot be read"} {
+		w.write(t, filepath.Join(w.home, ".codex", "hooks.json"), text)
+		contains(t, w.mustWire(t, memberOptions{}, arch, work), want)
+	}
+
+	// The person's own rule stays, and an earlier no becomes a yes.
+	perms := w.env(&bytes.Buffer{}).perms
+	if err := clientperm.Decline(perms, "codex", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	w.mustWire(t, memberOptions{}, work)
+	if s, _ := clientperm.State(perms, "codex"); s.Answer != "yes" {
+		t.Fatalf("%+v", s)
+	}
+	settings := filepath.Join(w.home, ".claude", "settings.json")
+	w.write(t, settings, `{"permissions":{"deny":["mcp__aimem__send","mcp__aimem__find"]}}`)
+	os.Remove(perms.Record)
+	contains(t, w.mustWire(t, memberOptions{}, arch), "your own rules apply")
+	if raw, _ := os.ReadFile(settings); strings.Contains(string(raw), "allow") {
+		t.Fatalf("%s", raw)
+	}
+	w.write(t, settings, "{")
+	w.refusedWire(t, memberOptions{}, []string{"the permission for Claude Code cannot be written", "repair that file"}, arch)
+}
+
+// A broken file of a client in the folder does not stop the other steps;
+// the run ends with an error, and the same run finishes it once repaired.
+func TestWireMemberABrokenFileInTheFolder(t *testing.T) {
+	w := newMemberWorld(t)
+	arch, _ := w.both(t)
+	p := filepath.Join(w.dir(t, "arch"), ".mcp.json")
+	w.write(t, p, "{")
+	out, err := w.wire(memberOptions{}, arch)
+	if err == nil || !strings.Contains(err.Error(), "not everything is set up") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	contains(t, out, "fail .mcp.json: unreadable", "binding    written", "permission, written")
+	if raw, _ := os.ReadFile(p); string(raw) != "{" {
+		t.Fatalf("%s", raw)
+	}
+	os.Remove(p)
+	w.mustWire(t, memberOptions{}, arch)
+}
+
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+// Worktrees: a linked worktree is wired without a project of its own, in
+// the same command as its checkout and after it; a folder inside a wired
+// checkout is refused.
+func TestWireMemberWorktrees(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	w := newMemberWorld(t)
+	main, tree := w.dir(t, "main"), filepath.Join(w.base, "tree")
+	git(t, main, "init", "-q")
+	git(t, main, "commit", "-q", "--allow-empty", "-m", "x")
+	git(t, main, "worktree", "add", "-q", tree)
+	arch, work := "architect:arch:codex:"+main, "worker:work:codex:"+tree
+	w.refusedWire(t, memberOptions{}, []string{"one inside the other in the checkout " + main}, arch, "worker:work:codex:"+w.dir(t, "main/sub"))
+	for range 2 {
+		w.mustWire(t, memberOptions{}, work, arch)
+		if fileExists(filepath.Join(tree, ".aimem.json")) || !fileExists(filepath.Join(tree, ".codex", "hooks.json")) {
+			t.Fatal("the worktree's files")
+		}
+	}
+	w.mustWire(t, memberOptions{hub: "team", check: true}, work)
+	other := filepath.Join(w.base, "tree2")
+	git(t, main, "worktree", "add", "-q", other)
+	w.refusedWire(t, memberOptions{project: "else"}, []string{"belongs to the project demo, by " + filepath.Join(main, ".aimem.json")}, "architect:a2:codex:"+other)
+	w.refusedWire(t, memberOptions{hub: "second"}, []string{"belongs to the hub team, by"}, "architect:a2:codex:"+other)
+	w.refusedWire(t, memberOptions{}, []string{"inside the wired checkout"}, "worker:w2:codex:"+w.dir(t, "main/sub"))
+}
+
+// A disabled lead through the commands a person types: the worker's next
+// run before and after a new holder is there, and `names enable` of the old.
+func TestWireMemberADisabledLead(t *testing.T) {
+	w := newMemberWorld(t)
+	arch, work := w.both(t)
+	w.mustWire(t, memberOptions{}, arch, work)
+	w.ok("disable", "arch")
+	before := w.files(t)
+	contains(t, w.mustWire(t, memberOptions{}, work), "record     present: ", "reports to local:arch, which is disabled")
+	sameRootSnapshot(t, "a run without another holder", before, w.files(t))
+	w.refusedWire(t, memberOptions{}, []string{"`aimem names enable arch`", "is disabled"}, "worker:late:codex:"+w.dir(t, "late"))
+	w.ok("enable", "arch")
+	w.ok("disable", "arch")
+
+	next := "architect:arch2:claude-code:" + w.dir(t, "arch2")
+	out, err := w.wire(memberOptions{check: true}, work, next)
+	if err == nil {
+		t.Fatal("nothing is missing")
+	}
+	contains(t, out, "missing: a run would record the new lead: ", "reports to local:arch2, since local:arch is disabled")
+	contains(t, w.mustWire(t, memberOptions{}, next), "role architect, answers to the person")
+	w.checkout = w.dir(t, "work")
+	w.ok("claim", "--session", "s1")
+	contains(t, w.mustWire(t, memberOptions{}, work), "the lead is new: ", "reports to local:arch2, since local:arch is disabled", "restart the session that holds local:work")
+	contains(t, w.mustWire(t, memberOptions{}, work), "record     present: ", "reports to local:arch2\n")
+	if out, err := w.run("enable", "arch"); err == nil || !strings.Contains(err.Error(), "local:arch2 is the architect of project demo") {
+		t.Fatalf("enable: %v\n%s", err, out)
+	}
+	w.refusedWire(t, memberOptions{}, []string{"local:arch is disabled"}, arch)
+	w.ok("disable", "arch2")
+	w.ok("enable", "arch")
+	contains(t, w.mustWire(t, memberOptions{}, work), "reports to local:arch, since local:arch2 is disabled")
+}
+
+// One folder in two spellings is one folder.
+func TestWireMemberOneFolderTwoSpellings(t *testing.T) {
+	w := newMemberWorld(t)
+	arch, _ := w.both(t)
+	link := filepath.Join(t.TempDir(), "link")
+	if runtime.GOOS == "windows" {
+		if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, w.dir(t, "arch")).CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+		w.refusedWire(t, memberOptions{}, []string{"have one folder"}, arch, "worker:work:codex:"+strings.ToUpper(w.dir(t, "arch")))
+	} else if err := os.Symlink(w.dir(t, "arch"), link); err != nil {
+		t.Fatal(err)
+	}
+	w.refusedWire(t, memberOptions{}, []string{"have one folder"}, arch, "worker:work:codex:"+link)
+	w.mustWire(t, memberOptions{}, arch)
+	before := w.files(t)
+	contains(t, w.mustWire(t, memberOptions{}, "architect:arch:claude-code:"+link), "record     present", "binding    present")
+	sameRootSnapshot(t, "the other spelling", before, w.files(t))
+	w.refusedWire(t, memberOptions{}, []string{"is bound to local:arch, not to local:work"}, "worker:work:codex:"+link)
+	w.ok("unbind", "--dir", w.dir(t, "arch"))
+	w.refusedWire(t, memberOptions{}, []string{"is the folder of the member local:arch"}, "worker:work:codex:"+link)
+}
+
+func TestWireMembersOverTheRecords(t *testing.T) {
+	w := newMemberWorld(t)
+	members := func(check bool) (string, error) {
+		var out bytes.Buffer
+		err := wireMembers(check, w.env(&out))
+		return out.String(), err
+	}
+	if out, err := members(false); err != nil || !strings.Contains(out, "no members are recorded") {
+		t.Fatalf("%v %s", err, out)
+	}
+	arch, work := w.both(t)
+	w.mustWire(t, memberOptions{}, arch, work, "worker:work2:codex:"+w.dir(t, "work2"))
+	// A disabled member's folder can have a second record: it is wired once.
+	w.ok("disable", "work2")
+	w.ok("unbind", "--dir", w.dir(t, "work2"))
+	w.mustWire(t, memberOptions{}, "worker:work3:codex:"+w.dir(t, "work2"))
+	// Never the operator's guard: it writes what `aimem wire` writes.
+	t.Cleanup(server.CallerForTests(false))
+	before := w.files(t)
+	for _, check := range []bool{true, false} {
+		out, err := members(check)
+		if err != nil || strings.Count(out, "wiring     present") != 3 {
+			t.Fatalf("check %v: %v\n%s", check, err, out)
+		}
+		contains(t, out, "local:work2 (worker of project demo, disabled), local:work3 (worker of project demo, active)")
+		sameRootSnapshot(t, "--members", before, w.files(t))
+	}
+	// An aimem hook taken out, one of the person's own hooks and a command
+	// file of the person's.
+	settings := filepath.Join(w.dir(t, "arch"), ".claude", "settings.json")
+	w.write(t, settings, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"mine"}]}]}}`)
+	own := filepath.Join(w.dir(t, "arch"), ".claude", "commands", "aimem-analyze.md")
+	w.write(t, own, "my command\n")
+	if out, err := members(true); err == nil || !strings.Contains(err.Error(), "1 of 3 folders are not fully wired") || !strings.Contains(out, "missing: .claude/settings.json") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	out, err := members(false)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	contains(t, out, "written: .claude/settings.json", "not managed by aimem; left as is", "keeps its old hooks until it is restarted")
+	if raw, _ := os.ReadFile(settings); !strings.Contains(string(raw), `"mine"`) || !strings.Contains(string(raw), "aimem session-start") {
+		t.Fatalf("%s", raw)
+	}
+	if raw, _ := os.ReadFile(own); string(raw) != "my command\n" {
+		t.Fatalf("%s", raw)
+	}
+	// Broken JSON, and a folder that is gone: the others go on.
+	w.write(t, settings, "{")
+	os.RemoveAll(w.dir(t, "work"))
+	out, err = members(false)
+	if err == nil || !strings.Contains(err.Error(), "2 of 3 folders are not wired") || strings.Count(out, "wiring     present") != 1 {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	contains(t, out, "the folder is gone; the record stays", "fail .claude/settings.json: unreadable", "fix: repair the file by hand")
+	if raw, _ := os.ReadFile(settings); string(raw) != "{" {
+		t.Fatalf("%s", raw)
+	}
+	contains(t, w.ok("list"), "local:work ")
+	// The gone folder of a disabled member is no failure.
+	os.WriteFile(settings, []byte("{}"), 0o600)
+	w.ok("disable", "work")
+	if out, err = members(false); err != nil || !strings.Contains(out, "the folder is gone") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
+// `aimem names bind` goes through and says what it contradicts.
+func TestNamesBindSaysWhatItContradicts(t *testing.T) {
+	w := newMemberWorld(t)
+	arch, work := w.both(t)
+	w.mustWire(t, memberOptions{}, arch, work)
+	free := w.dir(t, "free")
+	w.ok("register", "x", "--client", "codex", "--role", "r")
+	if out := w.ok("bind", "x", "--dir", free); strings.Contains(out, "recorded member") {
+		t.Fatalf("%s", out)
+	}
+	if out := w.ok("bind", "work", "--dir", w.dir(t, "work")); strings.Contains(out, "recorded member") {
+		t.Fatalf("%s", out)
+	}
+	contains(t, w.ok("bind", "work", "--dir", free), "bound "+free, "local:work is a recorded member, worker of project demo, and its folder is "+w.dir(t, "work"))
+	contains(t, w.ok("bind", "x", "--dir", w.dir(t, "arch")), "local:arch is a recorded member, architect of project demo, and this is its folder", "now acts under local:x")
+	if out := w.ok("bind", "work", "--dir", w.dir(t, "arch")); strings.Count(out, "is a recorded member") != 2 {
+		t.Fatalf("both directions:\n%s", out)
+	}
+	w.ok("disable", "arch")
+	if out := w.ok("bind", "x", "--dir", w.dir(t, "arch")); strings.Contains(out, "is a recorded member") {
+		t.Fatalf("a disabled member's folder:\n%s", out)
+	}
+	var out bytes.Buffer
+	err := runNames([]string{"bind", "x", "--dir", free}, namesEnv{root: w.root, dir: free, out: &out, call: func(string, string, any) (int, []byte, error) { return 0, nil, errSocketUnreachable }})
+	if err != nil || !strings.Contains(out.String(), "The member records could not be read") {
+		t.Fatalf("%v %s", err, out.String())
+	}
+}
+
+func TestWireRefusesOptionsThatDoNotGoTogether(t *testing.T) {
+	d := t.TempDir()
+	t.Setenv("AIMEM_STATE_DIR", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	m := "worker:w:codex:" + d
+	for _, c := range []struct {
+		want string
+		args []string
+	}{
+		{"give one of the two", []string{"--members", "--member", m}},
+		{"it takes no directory", []string{"--members", d}},
+		{"leave out --project", []string{"--members", "-p", "demo"}},
+		{"leave out --project", []string{"--members", "--project", "demo"}},
+		{"leave out --project", []string{"--members", "--hub", "team"}},
+		{"leave out --project", []string{"--members", "--groups", ""}},
+		{"a separate directory is refused: " + d, []string{"-p", "demo", "--member", m, d}},
+		{"--groups does not go with --member", []string{"-p", "demo", "--member", m, "--groups", "a"}},
+		{"--member needs the project", []string{"--member", m}},
+		{"usage: aimem wire", []string{"--member"}},
+	} {
+		var out bytes.Buffer
+		if err := wireCmd(c.args, &out); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%v: %v, want %q", c.args, err, c.want)
+		}
+	}
+	if e, _ := os.ReadDir(d); len(e) != 0 {
+		t.Fatal("something was written")
+	}
+}
+
+// The list of Codex's account hooks is the one both installers write.
+func TestCodexAccountHooksAreTheInstallers(t *testing.T) {
+	for file, names := range map[string]map[string]string{
+		"install.ps1": {"Add-ExactAgentHook $codexHooks": "", "$CodexDeliverCmd": "aimem deliver", "$CodexWaiterCmd": "aimem waiter"},
+		"install.sh":  {`add_exact_agent_hook "$codex_hooks"`: "", `"$CODEX_DELIVER_CMD"`: "aimem deliver", `"$CODEX_WAITER_CMD"`: "aimem waiter"},
+	} {
+		raw, err := os.ReadFile(filepath.Join("..", "..", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var call string
+		for k, v := range names {
+			if v == "" {
+				call = k
+			}
+		}
+		var got []wiring.CodexAccountHook
+		for _, line := range strings.Split(string(raw), "\n") {
+			rest, ok := strings.CutPrefix(strings.TrimSpace(line), call)
+			if !ok {
+				continue
+			}
+			f := strings.Fields(rest)
+			got = append(got, wiring.CodexAccountHook{Event: strings.Trim(f[0], "'"), Command: names[f[1]]})
+		}
+		if !slices.Equal(got, wiring.CodexAccountHooks) {
+			t.Errorf("%s writes %v\nthe check has %v", file, got, wiring.CodexAccountHooks)
+		}
+	}
+}

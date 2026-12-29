@@ -64,6 +64,26 @@ type procReader interface {
 // callerProcs is the platform's reader; a test of this package replaces it.
 var callerProcs procReader = osProcs{}
 
+// CallerForTests makes every caller of the socket a person at a terminal,
+// or an agent's session, so a test of another package can run an operator's
+// command. Nothing outside tests calls it.
+func CallerForTests(person bool) (restore func()) {
+	old := callerProcs
+	callerProcs = fixedCaller(person)
+	return func() { callerProcs = old }
+}
+
+type fixedCaller bool
+
+func (fixedCaller) peerPID(net.Conn) (int, error) { return 1, nil }
+
+func (person fixedCaller) read(int, bool, int) (proc, error) {
+	if person {
+		return proc{tty: true, names: []string{"sh"}}, nil
+	}
+	return proc{tty: true, names: []string{"claude"}}, nil
+}
+
 type connKey struct{}
 
 // withConn keeps the accepted connection in the request's context, so the

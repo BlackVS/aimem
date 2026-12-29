@@ -138,6 +138,7 @@ type Result struct {
 	// The hub and credential connect selected, for the content step.
 	hub       *adapter.HubConfig
 	hubClient *http.Client
+	onHub     string // the hub LoadOn was given
 	// ungranted: the hub's identity answer said this credential has no
 	// current grant on the project (task_write false).
 	ungranted bool
@@ -213,8 +214,12 @@ func lastObservedNote(at string) string {
 // when given) with root as the state root, and says which state it is in.
 // The credential is the checkout's, selected strictly: a required local
 // credential that is missing or refused ends the lookup, never falls back.
-func Load(dir, root, projectID string) *Result {
-	r := &Result{Project: projectID}
+func Load(dir, root, projectID string) *Result { return LoadOn(dir, root, projectID, "") }
+
+// LoadOn is Load on the configured hub named hubName, for a directory that
+// is not bound to it yet; "" is the hub the directory is bound to.
+func LoadOn(dir, root, projectID, hubName string) *Result {
+	r := &Result{Project: projectID, onHub: hubName}
 	hub, hubClient, ok := r.connect(dir, root)
 	if !ok {
 		return r
@@ -361,6 +366,9 @@ func (r *Result) connect(dir, root string) (*adapter.HubConfig, *http.Client, bo
 	hubName, err := ident.ProjectHubNameStrict(dir)
 	if err != nil {
 		return fail(Unavailable, err.Error(), "fix the checkout's .aimem.json hub binding", "process context unavailable: "+err.Error())
+	}
+	if r.onHub != "" {
+		hubName = r.onHub
 	}
 	_, hub := adapter.ResolveHub(root, hubName)
 	if hub == nil {
