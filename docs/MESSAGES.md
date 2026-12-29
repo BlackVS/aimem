@@ -1204,8 +1204,9 @@ When to use the mark, and how many an hour pass to one receiver, stand in
 the server's `instructions` and in the description of `send`'s argument
 `critical`. Which client shows which is in the table above: a client that
 does not put the `instructions` into the context still gives the argument's
-description to a session that reads the tool in order to call it. A delivery
-does not repeat them.
+description to a session that reads the tool in order to call it (for Codex
+this is read in its source at 0.180.0, not measured). A delivery does not
+repeat them.
 
 **Measured** on Linux, with Claude Code 2.1.358 without a terminal and
 codex-cli 0.172.0 without one and in one: the text reaches the model in the
