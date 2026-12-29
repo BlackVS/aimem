@@ -723,7 +723,7 @@ func checkMembers(ms []*member, o memberOptions, env memberEnv) error {
 	case missing:
 		return errors.New("not everything is set up; the same command without --check writes what is missing")
 	}
-	leftForPerson(ms, env)
+	leftForPerson(ms, o, env)
 	return nil
 }
 
@@ -819,7 +819,7 @@ func setUpMembers(ms []*member, o memberOptions, env memberEnv) error {
 			failed = true
 		}
 	}
-	leftForPerson(ms, env)
+	leftForPerson(ms, o, env)
 	if failed {
 		return errors.New("not everything is set up; see the failures above. The same command finishes the rest once they are repaired")
 	}
@@ -954,9 +954,38 @@ func setUpPermission(client string, env memberEnv) error {
 	return nil
 }
 
+// withoutLead are the lines for the recorded members that wait for a new
+// lead which this command has just set up: their recorded one is disabled,
+// and one of ms holds its role in the project now. A record that cannot be
+// read gives no line; the next run of the command gives it.
+func withoutLead(ms []*member, o memberOptions, env memberEnv) []string {
+	recs, err := memberRecords(env)
+	if err != nil {
+		return nil
+	}
+	of := map[string]msgstore.Member{}
+	for _, r := range recs {
+		of[r.Name] = r
+	}
+	var out []string
+	for _, r := range recs {
+		was := of[r.Lead]
+		if r.State != "active" || r.Project != o.project || r.Lead == "" || was.State == "active" {
+			continue
+		}
+		for _, m := range ms {
+			if m.role == was.Role && m.name != r.Lead {
+				out = append(out, fmt.Sprintf("%s still has the disabled %s as its lead: `aimem wire --project %s --member %s` records %s, and it is told at its next start",
+					r.Address, msgstore.Address(r.Lead), o.project, quoted(strings.Join([]string{r.Role, r.Name, r.Client, r.Dir}, ":")), msgstore.Address(m.name)))
+			}
+		}
+	}
+	return out
+}
+
 // leftForPerson says what only a person can do now, and only what applies.
-func leftForPerson(ms []*member, env memberEnv) {
-	var left []string
+func leftForPerson(ms []*member, o memberOptions, env memberEnv) {
+	left := withoutLead(ms, o, env)
 	start := map[string]string{"claude-code": "claude", "codex": "codex"}
 	for _, m := range ms {
 		p := m.plan
@@ -968,6 +997,8 @@ func leftForPerson(ms []*member, env memberEnv) {
 			left = append(left, "start "+start[m.client]+" in "+m.dir)
 		case m.wired:
 			left = append(left, "restart the session that holds "+msgstore.Address(m.name)+": this run wrote wiring into "+m.dir+", and a running session keeps its old hooks")
+		case p.Recorded || p.FormerLead != "":
+			left = append(left, "restart the session that holds "+msgstore.Address(m.name)+", or type /clear in it: a session is told its role and its lead only at its start")
 		}
 		if !p.Wake.On {
 			left = append(left, "waking is off for "+msgstore.Address(m.name)+": `aimem names wake on "+m.name+"` turns it on")

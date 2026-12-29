@@ -7,6 +7,7 @@ package main
 // claim the name. No command prints a key.
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -372,14 +373,30 @@ func namesList(args []string, env namesEnv) error {
 		fmt.Fprintln(env.out, "no names are registered; register one with `aimem names register`")
 		return nil
 	}
+	var recs struct {
+		Members []msgstore.Member `json:"members"`
+	}
+	noRecs := namesDo(env, http.MethodGet, "/v1/members", nil, &recs)
+	members := map[string]msgstore.Member{}
+	for _, m := range recs.Members {
+		members[m.Name] = m
+	}
 	looks := waiterLooks(env.root, out.Names)
 	tw := tabwriter.NewWriter(env.out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ADDRESS\tSTATE\tCLIENT\tKEY\tCLAIMED\tWAITER\tROLE")
+	fmt.Fprintln(tw, "ADDRESS\tSTATE\tCLIENT\tKEY\tCLAIMED\tWAITER\tPROJECT\tMEMBER ROLE\tLEAD\tDESCRIPTION")
 	for _, n := range out.Names {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", n.Address, n.State, n.Client, keyState(n), claimState(n), looks[n.Name].column(), n.Role)
+		m, lead := members[n.Name], ""
+		if m.Lead != "" {
+			lead = msgstore.Address(m.Lead)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", n.Address, n.State, n.Client, keyState(n), claimState(n), looks[n.Name].column(),
+			cmp.Or(m.Project, "-"), cmp.Or(m.Role, "-"), cmp.Or(lead, "-"), n.Role)
 	}
 	if err := tw.Flush(); err != nil {
 		return err
+	}
+	if noRecs != nil {
+		fmt.Fprintf(env.out, "\nThe member records could not be read, so PROJECT, MEMBER ROLE and LEAD are not known: %v\n", noRecs)
 	}
 	if free := unheld(out.Names); len(free) > 0 {
 		_, err := fmt.Fprintf(env.out, "\nNo session holds %s. A session takes its name at its start: start it in the name's checkout. When it is open, give it a prompt, and restart it if that changes nothing.\n", strings.Join(free, ", "))

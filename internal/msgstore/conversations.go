@@ -63,6 +63,9 @@ func fullSize(m Message) int {
 	for _, l := range SplitLines(m.Text) {
 		n += utf8.RuneCountInString(l) + len("| \n")
 	}
+	if m.LeadProject != "" {
+		n += utf8.RuneCountInString(leadLine(m.LeadProject))
+	}
 	return n
 }
 
@@ -210,6 +213,10 @@ type Message struct {
 	// breaks folded and at most FragmentLimit characters: empty when the
 	// text holds no matching word.
 	Fragment string `json:"fragment,omitempty"`
+	// LeadProject is set on a whole message that the reader's recorded lead
+	// sent to the reader (leader.mark): the project of the record. Only this
+	// machine's service sets it, never a sender or a hub.
+	LeadProject string `json:"lead_project,omitempty"`
 }
 
 // Undeliverable lists the recipients the message did not reach, with their
@@ -811,10 +818,16 @@ func (s *Store) find(name string, h holder, req FindRequest) (Thread, error) {
 		}
 		conv = num
 		visible := func(sq int64) bool { return sq >= a.fromSeq }
+		lead := s.leadOf(tx, name)
+		whole := func(sq int64) (Message, error) {
+			m, err := message(tx, s.reg, conv, sq, true)
+			lead.mark(&m)
+			return m, err
+		}
 		if !visible(seq) {
 			return refuse("not_found", "no message %s for %s", s.reg.Msg(conv, seq), s.reg.Name(name))
 		}
-		m, err := message(tx, s.reg, conv, seq, true)
+		m, err := whole(seq)
 		if err != nil {
 			return err
 		}
@@ -854,7 +867,7 @@ func (s *Store) find(name string, h holder, req FindRequest) (Thread, error) {
 		if req.Thread && req.After == "" {        // a page of replies lists no messages up
 			up := m.ReplyTo
 			for ; up > 0 && visible(up) && len(thread) < 50; up = thread[0].ReplyTo {
-				p, err := message(tx, s.reg, conv, up, true)
+				p, err := whole(up)
 				if err != nil {
 					return err
 				}
@@ -889,7 +902,7 @@ func (s *Store) find(name string, h holder, req FindRequest) (Thread, error) {
 			}
 			rows.Close()
 			for _, r := range replies {
-				p, err := message(tx, s.reg, conv, r, true)
+				p, err := whole(r)
 				if err != nil {
 					return err
 				}
@@ -910,7 +923,7 @@ func (s *Store) find(name string, h holder, req FindRequest) (Thread, error) {
 				return err
 			}
 			if n, _ := res.RowsAffected(); n > 0 {
-				if thread[i], err = message(tx, s.reg, conv, t.Seq, true); err != nil {
+				if thread[i], err = whole(t.Seq); err != nil {
 					return err
 				}
 			}

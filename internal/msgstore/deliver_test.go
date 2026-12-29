@@ -230,7 +230,7 @@ func TestDeliverReplyRule(t *testing.T) {
 	s := world(t, "a", "b")
 	head := strings.SplitN(deliveryHead(LocalReg, "b", DeliverRequest{Point: PointPrompt}), "\n", 3)
 	for _, p := range []string{PointStart, PointPrompt, PointStop, PointStep} {
-		if h := deliveryHead(LocalReg, "b", DeliverRequest{Point: p}); !strings.HasSuffix(h, "of the person. "+ReplyRule+" "+CriticalRule+" find reads any message by its address.") {
+		if h := deliveryHead(LocalReg, "b", DeliverRequest{Point: p}); !strings.HasSuffix(h, "of the person. "+ReplyRule+" find reads any message by its address.") {
 			t.Fatalf("%s: %q", p, h)
 		}
 	}

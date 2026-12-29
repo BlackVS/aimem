@@ -23,19 +23,22 @@ import (
 const rolesLookupTimeout = 3 * time.Second
 
 // rolesNotice is the session-start line for the checkout's task credential,
-// or "" when the roles cannot be read.
-func rolesNotice() string {
+// or "" when the roles cannot be read. member: the session has a role in the
+// project on this machine, which its start text names.
+func rolesNotice(member bool) string {
 	body, err := ownRoles(rolesLookupTimeout)
 	if err != nil {
 		return ""
 	}
-	return startRolesLine(body)
+	return startRolesLine(body, member)
 }
 
 // startRolesLine is the session start's line: rolesLine, but nothing for a
 // user that holds no role and may not take one, so a hub with roles adds no
-// line to every session of every user that has none.
-func startRolesLine(body []byte) string {
+// line to every session of every user that has none. The sessions of a
+// project's members can share one hub user, so for a member its roles are
+// named as that user's, and none is offered.
+func startRolesLine(body []byte, member bool) string {
 	var ans struct {
 		Roles   []json.RawMessage `json:"roles"`
 		MayTake bool              `json:"may_take_roles"`
@@ -43,8 +46,21 @@ func startRolesLine(body []byte) string {
 	if json.Unmarshal(body, &ans) != nil || (len(ans.Roles) == 0 && !ans.MayTake) {
 		return ""
 	}
-	return rolesLine(body)
+	line := rolesLine(body)
+	if !member || line == "" {
+		return line
+	}
+	if len(ans.Roles) == 0 {
+		return ""
+	}
+	line = strings.TrimSuffix(line, mayTake)
+	return strings.Replace(line, rolesHeld, "\n\naimem: the hub user of this checkout's credential holds team roles, which are not your role here: ", 1)
 }
+
+const (
+	rolesHeld = "\n\naimem: your team roles on the hub: "
+	mayTake   = " You may take a role for a time with the MCP tool take_team_role."
+)
 
 // ownRoles reads GET /v1/access/roles with the checkout's task credential,
 // within d and the hook's deadline when one is set.
@@ -145,7 +161,7 @@ func rolesLine(body []byte) string {
 	}
 	take := ""
 	if ans.MayTake {
-		take = " You may take a role for a time with the MCP tool take_team_role."
+		take = mayTake
 	}
 	if len(*ans.Roles) == 0 {
 		return "\n\naimem: your hub user holds no team role (architect or reviewer)." + take
@@ -162,5 +178,5 @@ func rolesLine(body []byte) string {
 		}
 		held = append(held, s)
 	}
-	return "\n\naimem: your team roles on the hub: " + strings.Join(held, "; ") + "." + take
+	return rolesHeld + strings.Join(held, "; ") + "." + take
 }

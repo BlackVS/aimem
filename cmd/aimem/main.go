@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -668,7 +669,20 @@ func sessionStartCmd(args []string) error {
 			},
 		})
 	}
+	// The process of this directory, asked once for both its context and
+	// the role's rule.
+	load := sync.OnceValue(func() *processctx.Result { return processctx.Load(".", stateRoot(), "") })
 	parts := sessionParts{handoffPath: p}
+	var member bool
+	parts.role, member = roleBlock(startFolder(os.Stdin, os.Getenv, roleWait), roleEnv{
+		call: namesSocket, root: stateRoot(), getenv: os.Getenv, wait: roleWait,
+		load: func(dir string) *processctx.Result {
+			if sameFolder(dir, ".") {
+				return load()
+			}
+			return processctx.Load(dir, stateRoot(), "")
+		},
+	})
 	if readErr == nil {
 		parts.handoff, parts.hasHandoff = string(b), true
 	}
@@ -679,12 +693,12 @@ func sessionStartCmd(args []string) error {
 	parts.extra += newReleaseNotice()
 	// The user's team roles on the hub, one bounded read; no line when it
 	// cannot be read.
-	parts.extra += rolesNotice()
+	parts.extra += rolesNotice(member)
 	// The process context for a project whose tasks are on: the handbook
 	// and checklists from the selected Git commit, or an explicit
 	// availability notice (docs/DESIGN-kanban-docs.md). Bounded; never a
 	// blocked session start.
-	parts.process, parts.set = processBootstrap(".", "", false)
+	parts.process, parts.set = load().Bootstrap(".", false)
 	// An over-budget unit comes back as a notice with its set: the process
 	// is then read through the pointer, never shown inline.
 	parts.unit = isUnit(parts.set, parts.process)
@@ -719,6 +733,7 @@ const sessionHeadLimit = 2000
 // sessionParts are the pieces of the session-start text, in the order the
 // whole form prints them after its head.
 type sessionParts struct {
+	role        string // roleBlock
 	handoffPath string
 	handoff     string
 	hasHandoff  bool
@@ -735,6 +750,8 @@ type sessionParts struct {
 // the process after the handoff; when that does not fit, or the unit is
 // over its budget, the pointer form leaves the process out. The head is
 // first either way, so a client that shows only a preview still shows it.
+// Only a session with a role in the project gets that block before it, and
+// it is never cut.
 // Without a selected process there is no head, and a line on the process's
 // state may stand in the process's place. In every form the handoff is cut
 // to the room that remains, and left out when it does not fit even cut to
@@ -746,12 +763,16 @@ func (sp sessionParts) context() string {
 		proc = "\n\n--- Process context (docs/DESIGN-kanban-docs.md) ---\n" + t
 	}
 	notices := sp.hub + sp.extra
-	head := ""
+	role := ""
+	if sp.role != "" {
+		role = sp.role + "\n\n"
+	}
+	head := strings.TrimSpace(role)
 	if sp.set != nil {
-		head = processHead(sp.set, false)
+		head = role + processHead(sp.set, false)
 	}
 	if sp.unit {
-		whole := processHead(sp.set, true) + sp.handoffText(handoffInjectLimit) + notices + proc + sp.tail
+		whole := role + processHead(sp.set, true) + sp.handoffText(handoffInjectLimit) + notices + proc + sp.tail
 		if contextChars(whole) <= sessionStartLimit {
 			return whole
 		}

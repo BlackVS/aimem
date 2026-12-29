@@ -26,7 +26,7 @@ func TestRolesLine(t *testing.T) {
 		if c.name == "no roles" {
 			start = ""
 		}
-		if got := startRolesLine([]byte(c.body)); got != start {
+		if got := startRolesLine([]byte(c.body), false); got != start {
 			t.Errorf("start, %s: %q, want %q", c.name, got, start)
 		}
 	}

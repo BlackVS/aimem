@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -438,10 +439,11 @@ func TestWireMemberAdoptsAnExistingName(t *testing.T) {
 		w.checkout = d
 		w.ok("claim", "--session", "s1")
 		out := w.mustWire(t, memberOptions{}, v)
-		contains(t, out, "the name is adopted: ", "wiring     present")
-		if strings.Contains(out, "restart") {
-			t.Fatalf("a restart that nothing needs:\n%s", out)
+		contains(t, out, "the name is adopted: ", "wiring     present", "Left for you:\n  - restart the session that holds local:arch, or type /clear in it: a session is told its role and its lead only at its start\n")
+		if strings.Contains(out, "old hooks") {
+			t.Fatalf("a reason that does not apply:\n%s", out)
 		}
+		contains(t, w.mustWire(t, memberOptions{}, v), "Nothing is left for you.")
 	})
 	t.Run("an unreadable binding file", func(t *testing.T) {
 		w, _, v := start(t)
@@ -880,7 +882,7 @@ func roleSet(roles map[string]string, size int) *process.Bundle {
 	for role, to := range roles {
 		p := "proc/role-" + role + ".json"
 		templates["role-"+role] = p
-		set.Files[p] = fmt.Appendf(nil, `{"version":1,"role":%q,"reports_to":%q,"text":["x"]}`, role, to)
+		set.Files[p] = fmt.Appendf(nil, `{"version":1,"role":%q,"reports_to":%q,"text":["- the rule of %s","- its second line"]}`, role, to, role)
 	}
 	set.Files[set.Manifest], _ = json.Marshal(map[string]any{"version": 1, "handbook": "proc/handbook.md", "checklists": map[string]string{"READY": "proc/ready.json"}, "templates": templates, "skills": []string{"oh-code-review"}})
 	return set
@@ -1274,11 +1276,16 @@ func TestWireMemberADisabledLead(t *testing.T) {
 		t.Fatal("nothing is missing")
 	}
 	contains(t, out, "missing: a run would record the new lead: ", "reports to local:arch2, since local:arch is disabled")
-	contains(t, w.mustWire(t, memberOptions{}, next), "role architect, answers to the person")
+	left := "  - local:work still has the disabled local:arch as its lead: `aimem wire --project demo --member " + quoted("worker:work:codex:"+w.dir(t, "work")) + "` records local:arch2, and it is told at its next start\n"
+	contains(t, w.mustWire(t, memberOptions{}, next), "role architect, answers to the person", left)
 	w.checkout = w.dir(t, "work")
 	w.ok("claim", "--session", "s1")
-	contains(t, w.mustWire(t, memberOptions{}, work), "the lead is new: ", "reports to local:arch2, since local:arch is disabled", "Nothing is left for you.")
-	contains(t, w.mustWire(t, memberOptions{}, work), "record     present: ", "reports to local:arch2\n")
+	contains(t, w.mustWire(t, memberOptions{}, work), "the lead is new: ", "reports to local:arch2, since local:arch is disabled",
+		"  - restart the session that holds local:work, or type /clear in it: a session is told its role and its lead only at its start\n")
+	contains(t, w.mustWire(t, memberOptions{}, work), "record     present: ", "reports to local:arch2\n", "Nothing is left for you.")
+	if out := w.mustWire(t, memberOptions{}, next); strings.Contains(out, "still has the disabled") {
+		t.Fatal(out)
+	}
 	if out, err := w.run("enable", "arch"); err == nil || !strings.Contains(err.Error(), "local:arch2 is the architect of project demo") {
 		t.Fatalf("enable: %v\n%s", err, out)
 	}
@@ -1537,5 +1544,47 @@ func TestCodexAccountHooksAreTheInstallers(t *testing.T) {
 		if !slices.Equal(got, wiring.CodexAccountHooks) {
 			t.Errorf("%s writes %v\nthe check has %v", file, got, wiring.CodexAccountHooks)
 		}
+	}
+}
+
+// `aimem names list` with the member records, and when they cannot be read.
+func TestNamesListShowsTheMembers(t *testing.T) {
+	w := newMemberWorld(t)
+	arch, work := w.both(t)
+	w.mustWire(t, memberOptions{}, arch, work)
+	w.ok("register", "byhand", "--client", "codex", "--role", "the worker of project demo")
+	table := func(out string) map[string][]string {
+		rows := map[string][]string{}
+		for _, l := range strings.Split(out, "\n") {
+			if f := regexp.MustCompile(`  +`).Split(strings.TrimSpace(l), -1); len(f) == 10 {
+				rows[f[0]] = f[6:]
+			}
+		}
+		return rows
+	}
+	want := map[string][]string{
+		"ADDRESS":      {"PROJECT", "MEMBER ROLE", "LEAD", "DESCRIPTION"},
+		"local:arch":   {"demo", "architect", "-", "the architect of project demo"},
+		"local:work":   {"demo", "worker", "local:arch", "the worker of project demo"},
+		"local:byhand": {"-", "-", "-", "the worker of project demo"},
+	}
+	out := w.ok("list")
+	if got := table(out); !maps.EqualFunc(got, want, slices.Equal) || strings.Contains(out, "could not be read") {
+		t.Fatalf("%v\n%s", got, out)
+	}
+	var b bytes.Buffer
+	env := w.env(&b).namesEnv
+	env.call = func(method, path string, body any) (int, []byte, error) {
+		if path == "/v1/members" {
+			return 404, []byte("404 page not found"), nil
+		}
+		return namesSocket(method, path, body)
+	}
+	if err := namesList(nil, env); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, b.String(), "\nThe member records could not be read, so PROJECT, MEMBER ROLE and LEAD are not known: ")
+	if got := table(b.String())["local:work"]; !slices.Equal(got, []string{"-", "-", "-", "the worker of project demo"}) {
+		t.Fatalf("%v", got)
 	}
 }

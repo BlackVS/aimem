@@ -1,0 +1,381 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"aimem/internal/adapter"
+	"aimem/internal/hubtest"
+	"aimem/internal/msgstore"
+	"aimem/internal/process"
+	"aimem/internal/processctx"
+	"aimem/internal/teamsession"
+)
+
+// roleWorld is a real local service with the members arch and work, and a
+// hub that gives the project's process as the test sets it. The start text
+// is that of the real command.
+type roleWorld struct {
+	*memberWorld
+	site       *roleHub
+	set        atomic.Pointer[process.Bundle]
+	arch, work string // their folders
+}
+
+func newRoleWorld(t *testing.T) *roleWorld {
+	t.Helper()
+	w := &roleWorld{memberWorld: newMemberWorld(t)}
+	w.real = true
+	w.set.Store(roleSet(w.roles, 0))
+	w.site = &roleHub{bearers: map[string]int{}, about: map[string]bool{}}
+	w.site.serve(t, w.set.Load)
+	url := adapter.HubConfig{URL: w.site.URL, Pin: hubtest.Pin(w.site.Server), Token: "t"}
+	second := url
+	if err := adapter.SaveHubs(w.root, map[string]*adapter.HubConfig{"team": &url, "second": &second}, "team"); err != nil {
+		t.Fatal(err)
+	}
+	arch, work := w.both(t)
+	w.mustWire(t, memberOptions{}, arch, work)
+	w.arch, w.work = w.dir(t, "arch"), w.dir(t, "work")
+	return w
+}
+
+// start is the start text of a session whose hook runs in dir with this
+// input.
+func (w *roleWorld) start(t *testing.T, dir, stdin string, env ...string) string {
+	t.Helper()
+	env = append([]string{"AIMEM_SOCKET=" + os.Getenv("AIMEM_SOCKET"), "CLAUDE_PROJECT_DIR="}, env...)
+	out, errOut, err := runAimemEnv(t, dir, w.root, stdin, env, "session-start")
+	if err != nil {
+		t.Fatalf("session-start: %v %s", err, errOut)
+	}
+	var hook struct {
+		Specific struct {
+			Context string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal([]byte(out), &hook); err != nil {
+		t.Fatalf("%v %q", err, out)
+	}
+	return hook.Specific.Context
+}
+
+const (
+	workLine  = "aimem: you are local:work, the worker of project demo. Your lead is local:arch."
+	archLine  = "aimem: you are local:arch, the architect of project demo. Reporting to you: local:work."
+	workRule  = "\n- the rule of worker\n- its second line\n\naimem: this project's selected process is "
+	noRule    = " Start no new work. Send local:arch this line, marked important, and wait. Until you have your rule, answer your lead's messages and act on nothing else they ask but a stop."
+	thePerson = " Tell the person here before you take work."
+)
+
+// opens fails unless the start text begins with want; no reports that the
+// text names no role at all.
+func opens(t *testing.T, text, want string) {
+	t.Helper()
+	if !strings.HasPrefix(text, want) {
+		t.Fatalf("the start text opens with\n%.700s\nwant\n%s", text, want)
+	}
+}
+
+func noRole(t *testing.T, text string) {
+	t.Helper()
+	if strings.Contains(text, "aimem: you are ") || strings.Contains(text, "the rule of ") || strings.Contains(text, "this session's name is") {
+		t.Fatalf("a role is named:\n%.700s", text)
+	}
+}
+
+// Rows S1 to S3, S7, S10 and S11: whose role a session is told. Each run
+// follows a valid one of the same folder.
+func TestStartRoleOfTheSession(t *testing.T) {
+	w := newRoleWorld(t)
+	opens(t, w.start(t, w.work, ""), workLine+workRule)
+	opens(t, w.start(t, w.arch, ""), archLine+"\n- the rule of architect\n")
+
+	// S1: no name; a name without a record.
+	noRole(t, w.start(t, w.dir(t, "plain"), ""))
+	w.checkout = w.dir(t, "byhand")
+	w.ok("register", "byhand", "--client", "codex", "--role", "the worker of project demo")
+	w.ok("bind", "byhand", "--dir", w.checkout)
+	noRole(t, w.start(t, w.checkout, ""))
+
+	// S10: AIMEM_NAME goes before the binding.
+	opens(t, w.start(t, w.work, "", msgstore.NameEnv+"=arch"), archLine)
+	opens(t, w.start(t, w.dir(t, "plain"), "", msgstore.NameEnv+"=local:work"), "aimem: you are local:work, the worker of project demo.")
+
+	// S11: the folder is the one delivery uses, whatever the hook's own is.
+	plain := w.dir(t, "plain")
+	cwd := func(d string) string {
+		raw, _ := json.Marshal(map[string]string{"hook_event_name": "SessionStart", "session_id": "s", "cwd": d, "source": "compact"})
+		return string(raw)
+	}
+	opens(t, w.start(t, plain, cwd(w.work)), workLine+workRule[:strings.Index(workRule, "\n\n")])
+	opens(t, w.start(t, plain, cwd(plain), "CLAUDE_PROJECT_DIR="+w.work), workLine)
+	noRole(t, w.start(t, w.work, cwd(plain)))
+	for _, in := range []string{"not JSON", `{"cwd":7}`, `{"session_id":"s"}`, `{"cwd":""}`} {
+		opens(t, w.start(t, w.work, in), workLine)
+	}
+
+	// S7: a team conversation, also in a member's folder.
+	if text := w.start(t, w.work, "", teamsession.EnvVar+"="+w.root); !strings.Contains(text, "aicrew team conversation") {
+		t.Fatal(text)
+	} else {
+		noRole(t, text)
+	}
+
+	// S2: disabled, and enabled again.
+	w.ok("disable", "work")
+	noRole(t, w.start(t, w.work, ""))
+	opens(t, w.start(t, w.arch, ""), "aimem: you are local:arch, the architect of project demo. No active name reports to you.\n- the rule of architect")
+	w.ok("enable", "work")
+	opens(t, w.start(t, w.work, ""), workLine+workRule)
+}
+
+// Row S9: the recorded lead is disabled.
+func TestStartRoleOfAWorkerWithoutALead(t *testing.T) {
+	w := newRoleWorld(t)
+	opens(t, w.start(t, w.work, ""), workLine)
+	w.ok("disable", "arch")
+	const off = "aimem: you are local:work, the worker of project demo. Your recorded lead local:arch is disabled: start no work, say this here and wait. The person enables it again, or sets up a new one and then records it with `aimem wire --member` for this name."
+	opens(t, w.start(t, w.work, ""), off+workRule)
+	w.set.Store(roleSet(map[string]string{"architect": ""}, 0))
+	opens(t, w.start(t, w.work, ""), off+"\nThe project's process has no rule for this role.\n\naimem: this project's")
+}
+
+// Rows S4, S5 and S8: the rule is missing, with the reason and who is told.
+func TestStartRoleWithoutItsRule(t *testing.T) {
+	long := func() *process.Bundle {
+		b := roleSet(map[string]string{"architect": "", "worker": "architect"}, 0)
+		b.Files["proc/role-worker.json"] = fmt.Appendf(nil, `{"version":1,"role":"worker","reports_to":"architect","text":[%q]}`, strings.Repeat("x", process.MaxRoleTextBytes))
+		return b
+	}
+	answer := func(code int, body string) func(*testing.T, *roleWorld) {
+		return func(t *testing.T, w *roleWorld) {
+			w.site.mu.Lock()
+			defer w.site.mu.Unlock()
+			w.site.fail, w.site.answer = "identity", func(rw http.ResponseWriter, _ *http.Request) { rw.WriteHeader(code); fmt.Fprint(rw, body) }
+		}
+	}
+	config := func(text string) func(*testing.T, *roleWorld) {
+		return func(t *testing.T, w *roleWorld) {
+			w.write(t, filepath.Join(w.work, ".aimem.json"), text)
+			w.write(t, filepath.Join(w.arch, ".aimem.json"), text)
+		}
+	}
+	forget := func(t *testing.T, w *roleWorld) {
+		if err := os.RemoveAll(filepath.Join(w.root, "process")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		row   string
+		fault func(*testing.T, *roleWorld)
+		why   string // what the block's second line has
+		rule  bool   // the rule is there all the same
+	}{
+		{"S4 no file", func(t *testing.T, w *roleWorld) { w.set.Store(roleSet(map[string]string{"other": ""}, 0)) }, "The project's process has no rule for this role.", false},
+		{"S5 the hub is down, nothing cached", func(t *testing.T, w *roleWorld) { w.site.Close(); forget(t, w) }, "Your role's rule could not be read: ", false},
+		{"S3a the hub is down, cached", func(t *testing.T, w *roleWorld) { w.site.Close() }, "", true},
+		{"S3a too large to show", func(t *testing.T, w *roleWorld) { w.set.Store(roleSet(w.roles, 40000)) }, "", true},
+		{"S5a tasks are off", answer(200, `{"scope":"project","tasks_enabled":false}`), "Your role's rule could not be read: tasks are not enabled for project demo", false},
+		{"S5a the credential is refused", answer(401, `{"error":"no"}`), "Your role's rule could not be read: the hub refused this checkout's credential: ", false},
+		{"S5b over its bound", func(t *testing.T, w *roleWorld) { w.set.Store(long()) }, "Your role's rule could not be read: role file role-worker: the text is 1401 bytes", false},
+		{"S8 another project", config(`{"project":"other","hub":"team"}`), "Your record is of the hub team, and this folder now works with project other on the hub team, so your role's rule is not shown.", false},
+		{"S8 another hub", config(`{"project":"demo","hub":"second"}`), "Your record is of the hub team, and this folder now works with project demo on the hub second, so your role's rule is not shown.", false},
+		{"S8 the file is broken", config(`{"project":`), "Your role's rule could not be read: ", false},
+	} {
+		t.Run(c.row, func(t *testing.T) {
+			w := newRoleWorld(t)
+			opens(t, w.start(t, w.work, ""), workLine+workRule)
+			c.fault(t, w)
+			if c.rule {
+				opens(t, w.start(t, w.work, ""), workLine+"\n- the rule of worker\n- its second line\n")
+				return
+			}
+			for _, m := range []struct{ dir, line, who string }{{w.work, workLine, noRule}, {w.arch, archLine, thePerson}} {
+				w.site.mu.Lock()
+				w.site.skip = 0 // the hub fails once for each start
+				w.site.mu.Unlock()
+				text := w.start(t, m.dir, "")
+				opens(t, text, m.line+"\n"+c.why)
+				second := strings.SplitN(text, "\n", 3)[1]
+				if !strings.HasSuffix(second, "."+m.who) || strings.Contains(text, "the rule of ") {
+					t.Fatalf("%s\nwant it to end with%s", second, m.who)
+				}
+			}
+		})
+	}
+}
+
+// Rows S6 and S13: the record or the name cannot be read. The service's
+// faults come from its real answer, changed on the way.
+func TestStartRoleThatCannotBeRead(t *testing.T) {
+	w := newRoleWorld(t)
+	opens(t, w.start(t, w.work, ""), workLine)
+	const none = ". None is guessed. Say so here and wait."
+	opens(t, w.start(t, w.work, "", "AIMEM_SOCKET="+filepath.Join(w.root, "nobody.sock")),
+		"aimem: this session's name is local:work. Its role in a project, if it has one, could not be read: the local aimem service does not answer"+none)
+	opens(t, w.start(t, w.work, "", msgstore.NameEnv+"=Not A Name"), "aimem: the name of this session (AIMEM_NAME or this checkout's name binding) cannot be read, so its role in a project, if it has one, is not known. None is guessed. Say so here and wait.")
+
+	var fault func(int, []byte, error) (int, []byte, error)
+	env := roleEnv{root: w.root, wait: time.Second, getenv: func(string) string { return "" },
+		load: func(dir string) *processctx.Result { return processctx.Load(dir, w.root, "") },
+		call: func(method, path string, body any) (int, []byte, error) {
+			code, data, err := namesSocket(method, path, body)
+			return fault(code, data, err)
+		}}
+	for name, c := range map[string]struct {
+		change func(int, []byte, error) (int, []byte, error)
+		want   string
+	}{
+		"older":     {func(int, []byte, error) (int, []byte, error) { return 404, []byte("404 page not found"), nil }, "the local aimem service is older than this command and has no member records"},
+		"an error":  {func(int, []byte, error) (int, []byte, error) { return 500, []byte(`{"error":"x"}`), nil }, "the local aimem service answered HTTP 500 without the member records"},
+		"not JSON":  {func(int, []byte, error) (int, []byte, error) { return 200, []byte(`{"members":[`), nil }, "the local aimem service answered HTTP 200 without the member records"},
+		"no field":  {func(int, []byte, error) (int, []byte, error) { return 200, []byte(`{}`), nil }, "the local aimem service answered HTTP 200 without the member records"},
+		"broken":    {func(int, []byte, error) (int, []byte, error) { return 0, nil, errors.New("reset at /a/path") }, "the local aimem service does not answer"},
+		"it hangs":  {func(int, []byte, error) (int, []byte, error) { time.Sleep(3 * time.Second); return 200, nil, nil }, "the local aimem service does not answer"},
+		"no record": {func(int, []byte, error) (int, []byte, error) { return 200, []byte(`{"members":[]}`), nil }, ""},
+	} {
+		fault = func(code int, data []byte, err error) (int, []byte, error) { return code, data, err }
+		if text, member := roleBlock(w.work, env); !member || !strings.HasPrefix(text, workLine) {
+			t.Fatalf("%s, the valid one: %s", name, text)
+		}
+		fault = c.change
+		want := ""
+		if c.want != "" {
+			want = "aimem: this session's name is local:work. Its role in a project, if it has one, could not be read: " + c.want + none
+		}
+		if text, member := roleBlock(w.work, env); member || text != want {
+			t.Fatalf("%s: %v %q", name, member, text)
+		}
+	}
+}
+
+// The first line's sentences and its bound: each number of names, long
+// names, a role with a lead and others below it, and a disabled lead beside
+// a long list.
+func TestRoleLine(t *testing.T) {
+	member := func(name, lead string, sole bool) msgstore.Member {
+		return msgstore.Member{Name: name, Role: "architect", Project: "demo", Lead: lead, Sole: sole, State: "active"}
+	}
+	team := func(n int, name func(int) string) []msgstore.Member {
+		all := []msgstore.Member{member("arch", "", true)}
+		for i := n; i > 0; i-- {
+			all = append(all, member(name(i), "arch", false))
+		}
+		return all
+	}
+	short := func(i int) string { return fmt.Sprintf("w%d", i) }
+	const you = "aimem: you are local:arch, the architect of project demo."
+	const eight = "local:w1, local:w2, local:w3, local:w4, local:w5, local:w6, local:w7, local:w8"
+	for n, want := range map[int]string{
+		0: " No active name reports to you.",
+		1: " Reporting to you: local:w1.",
+		8: " Reporting to you: " + eight + ".",
+		9: " Reporting to you: " + eight + ", and 1 more: call find with names: true.",
+	} {
+		all := team(n, short)
+		if got, lead := roleLine(all[0], all); got != you+want || lead {
+			t.Errorf("%d names: %s", n, got)
+		}
+	}
+	all := team(2, short)
+	all[1].State = "disabled"
+	if got, _ := roleLine(all[0], all); got != you+" Reporting to you: local:w1." {
+		t.Error(got)
+	}
+	if got, _ := roleLine(member("rev", "", false), all); got != "aimem: you are local:rev, the architect of project demo. You answer to the person." {
+		t.Error(got)
+	}
+	// A role with a lead that others report to.
+	mid := member("w2", "arch", true)
+	if got, lead := roleLine(mid, append(all, member("low", "w2", false))); !lead || got != "aimem: you are local:w2, the architect of project demo. Your lead is local:arch. Reporting to you: local:low." {
+		t.Error(got)
+	}
+
+	wide := strings.Repeat("n", 60)
+	for _, n := range []int{1, 8, 9, 200} {
+		for _, state := range []string{"active", "disabled"} {
+			boss := member(strings.Repeat("b", 64), "", true)
+			boss.State = state
+			me := member(strings.Repeat("m", 64), boss.Name, true)
+			me.Role, me.Project = strings.Repeat("r", 32), strings.Repeat("p", 64)
+			all := []msgstore.Member{boss, me}
+			for i := range n {
+				all = append(all, member(fmt.Sprintf("%s%04d", wide, i), me.Name, false))
+			}
+			got, _ := roleLine(me, all)
+			if len(got) > roleLineLimit || strings.ContainsRune(got, '\n') || !strings.Contains(got, "Reporting to you: ") {
+				t.Errorf("%d long names, lead %s: %d bytes: %s", n, state, len(got), got)
+			}
+			if n > 1 && !strings.HasSuffix(got, ": call find with names: true.") {
+				t.Errorf("the rest is not counted: %s", got)
+			}
+		}
+	}
+	if roleLineLimit+1+process.MaxRoleTextBytes > sessionHeadLimit {
+		t.Fatal("the block at its largest is over what a client shows first")
+	}
+}
+
+// The block comes first and whole, in the whole form, in the pointer form
+// and in a text that is over the limit.
+func TestStartRoleComesFirst(t *testing.T) {
+	role := "aimem: you are X\n" + strings.Repeat("r", process.MaxRoleTextBytes)
+	for name, sp := range map[string]sessionParts{
+		"whole":    {set: limitTestSet(), unit: true, process: "the process", handoff: "h", hasHandoff: true},
+		"pointer":  {set: limitTestSet(), unit: true, process: strings.Repeat("p", 12000), handoff: strings.Repeat("h\n", 4000), hasHandoff: true},
+		"no set":   {process: "a notice", handoff: "h", hasHandoff: true},
+		"alone":    {},
+		"overfull": {set: limitTestSet(), extra: strings.Repeat("e", sessionStartLimit), handoff: "h", hasHandoff: true},
+	} {
+		sp.role = role
+		out := sp.context()
+		if !strings.HasPrefix(out, role) || strings.Contains(out, "\n\n\n\n") {
+			t.Errorf("%s: %.80q", name, out)
+		}
+		if name != "overfull" && contextChars(out) > sessionStartLimit {
+			t.Errorf("%s: %d characters", name, contextChars(out))
+		}
+		sp.role = ""
+		if name != "pointer" && role+"\n\n"+sp.context() != out && name != "alone" {
+			t.Errorf("%s: the block changes the rest", name)
+		}
+	}
+}
+
+// The hub's roles beside a member's own.
+func TestStartRolesLineOfAMember(t *testing.T) {
+	held := `{"roles":[{"service_id":"crew","team_id":"t1","team_name":"pilot","role":"architect","source":"assigned"}],"may_take_roles":%v}`
+	want := "\n\naimem: the hub user of this checkout's credential holds team roles, which are not your role here: architect in team \"pilot\" (service crew, team t1)."
+	for body, want := range map[string]string{
+		fmt.Sprintf(held, false):              want,
+		fmt.Sprintf(held, true):               want,
+		`{"roles":[],"may_take_roles":true}`:  "",
+		`{"roles":[],"may_take_roles":false}`: "",
+		`{`:                                   "",
+	} {
+		if got := startRolesLine([]byte(body), true); got != want {
+			t.Errorf("%s: %q", body, got)
+		}
+	}
+}
+
+// A reason from outside stays one bounded line.
+func TestShortReason(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "no reason was given", " \n": "no reason was given", "a\nb\u2028c\x1b[1m.": "a b c [1m",
+		strings.Repeat("ж", 200): strings.Repeat("ж", 150) + "...",
+	} {
+		if got := shortReason(in); got != want {
+			t.Errorf("%q: %q", in, got)
+		}
+	}
+}

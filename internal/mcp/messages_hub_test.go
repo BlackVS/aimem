@@ -28,6 +28,7 @@ type hubChannelFake struct {
 	mu    sync.Mutex
 	sends []msgstore.SendRequest
 	finds []msgstore.FindRequest
+	found *msgstore.Thread // what find answers, if not a row
 	// directories counts the directory calls.
 	directories int
 	checkout    string
@@ -72,6 +73,9 @@ func (f *hubChannelFake) Find(checkout, session string, req msgstore.FindRequest
 	defer f.mu.Unlock()
 	f.finds = append(f.finds, req)
 	f.checkout, f.session = checkout, session
+	if f.found != nil {
+		return *f.found, nil
+	}
 	return msgstore.Thread{Search: true, Messages: []msgstore.Message{{Address: "hub:c4#1", Conversation: "hub:c4", Seq: 1, From: "w2", Subject: "hi", At: "2026-12-17T10:00:00Z"}}}, nil
 }
 
