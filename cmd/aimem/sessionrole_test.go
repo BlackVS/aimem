@@ -118,6 +118,11 @@ func TestStartRoleOfTheSession(t *testing.T) {
 	}
 	opens(t, w.start(t, plain, cwd(w.work)), workLine+workRule[:strings.Index(workRule, "\n\n")])
 	opens(t, w.start(t, plain, cwd(plain), "CLAUDE_PROJECT_DIR="+w.work), workLine)
+	// The rule too is of the start folder: the one the session moved to is
+	// another project's, whose process cannot be read.
+	other := w.dir(t, "other")
+	w.write(t, filepath.Join(other, ".aimem.json"), `{"project":"other","hub":"nowhere"}`)
+	opens(t, w.start(t, other, cwd(w.work)), workLine+workRule[:strings.Index(workRule, "\n\n")])
 	noRole(t, w.start(t, w.work, cwd(plain)))
 	for _, in := range []string{"not JSON", `{"cwd":7}`, `{"session_id":"s"}`, `{"cwd":""}`} {
 		opens(t, w.start(t, w.work, in), workLine)
@@ -258,13 +263,14 @@ func TestStartRoleThatCannotBeRead(t *testing.T) {
 		change func(int, []byte, error) (int, []byte, error)
 		want   string
 	}{
-		"older":     {func(int, []byte, error) (int, []byte, error) { return 404, []byte("404 page not found"), nil }, "the local aimem service is older than this command and has no member records"},
-		"an error":  {func(int, []byte, error) (int, []byte, error) { return 500, []byte(`{"error":"x"}`), nil }, "the local aimem service answered HTTP 500 without the member records"},
-		"not JSON":  {func(int, []byte, error) (int, []byte, error) { return 200, []byte(`{"members":[`), nil }, "the local aimem service answered HTTP 200 without the member records"},
-		"no field":  {func(int, []byte, error) (int, []byte, error) { return 200, []byte(`{}`), nil }, "the local aimem service answered HTTP 200 without the member records"},
-		"broken":    {func(int, []byte, error) (int, []byte, error) { return 0, nil, errors.New("reset at /a/path") }, "the local aimem service does not answer"},
-		"it hangs":  {func(int, []byte, error) (int, []byte, error) { time.Sleep(3 * time.Second); return 200, nil, nil }, "the local aimem service does not answer"},
-		"no record": {func(int, []byte, error) (int, []byte, error) { return 200, []byte(`{"members":[]}`), nil }, ""},
+		"older":                     {func(int, []byte, error) (int, []byte, error) { return 404, []byte("404 page not found"), nil }, "the local aimem service is older than this command and has no member records"},
+		"an error with the records": {func(_ int, data []byte, _ error) (int, []byte, error) { return 500, data, nil }, "the local aimem service answered HTTP 500 without the member records"},
+		"an error":                  {func(int, []byte, error) (int, []byte, error) { return 500, []byte(`{"error":"x"}`), nil }, "the local aimem service answered HTTP 500 without the member records"},
+		"not JSON":                  {func(int, []byte, error) (int, []byte, error) { return 200, []byte(`{"members":[`), nil }, "the local aimem service answered HTTP 200 without the member records"},
+		"no field":                  {func(int, []byte, error) (int, []byte, error) { return 200, []byte(`{}`), nil }, "the local aimem service answered HTTP 200 without the member records"},
+		"broken":                    {func(int, []byte, error) (int, []byte, error) { return 0, nil, errors.New("reset at /a/path") }, "the local aimem service does not answer"},
+		"it hangs":                  {func(int, []byte, error) (int, []byte, error) { time.Sleep(3 * time.Second); return 200, nil, nil }, "the local aimem service does not answer"},
+		"no record":                 {func(int, []byte, error) (int, []byte, error) { return 200, []byte(`{"members":[]}`), nil }, ""},
 	} {
 		fault = func(code int, data []byte, err error) (int, []byte, error) { return code, data, err }
 		if text, member := roleBlock(w.work, env); !member || !strings.HasPrefix(text, workLine) {
@@ -320,6 +326,11 @@ func TestRoleLine(t *testing.T) {
 	// A role with a lead that others report to.
 	mid := member("w2", "arch", true)
 	if got, lead := roleLine(mid, append(all, member("low", "w2", false))); !lead || got != "aimem: you are local:w2, the architect of project demo. Your lead is local:arch. Reporting to you: local:low." {
+		t.Error(got)
+	}
+	// Row L17: a record that names itself as its lead, which no command writes.
+	self := member("w3", "w3", false)
+	if got, _ := roleLine(self, append(all, self)); got != "aimem: you are local:w3, the architect of project demo. Your lead is local:w3." {
 		t.Error(got)
 	}
 
@@ -395,7 +406,8 @@ func TestStartRolesLineOfAMember(t *testing.T) {
 func TestShortReason(t *testing.T) {
 	for in, want := range map[string]string{
 		"": "no reason was given", " \n": "no reason was given", "a\nb\u2028c\x1b[1m.": "a b c [1m",
-		strings.Repeat("ж", 200): strings.Repeat("ж", 150) + "...",
+		strings.Repeat("ж", 200):       strings.Repeat("ж", 150) + "...",
+		"a" + strings.Repeat("ж", 200): "a" + strings.Repeat("ж", 149) + "...", // the bound inside a character
 	} {
 		if got := shortReason(in); got != want {
 			t.Errorf("%q: %q", in, got)

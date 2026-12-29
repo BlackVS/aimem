@@ -1295,6 +1295,39 @@ func TestWireMemberADisabledLead(t *testing.T) {
 	contains(t, w.mustWire(t, memberOptions{}, work), "reports to local:arch, since local:arch2 is disabled")
 }
 
+// Who waits for a new lead: an active member of this project whose recorded
+// lead is disabled and whose lead's role the command has just given.
+func TestWireMemberNamesWhoWaitsForALead(t *testing.T) {
+	w := newMemberWorld(t)
+	w.roles["reviewer"] = ""
+	arch, work := w.both(t)
+	w.mustWire(t, memberOptions{}, arch, work, "worker:gone:codex:"+w.dir(t, "gone"))
+	other := memberOptions{project: "other"}
+	w.mustWire(t, other, "architect:oarch:claude-code:"+w.dir(t, "oarch"), "worker:owork:codex:"+w.dir(t, "owork"))
+	w.ok("disable", "arch")
+	w.ok("disable", "gone")
+	w.ok("disable", "oarch")
+	const waits = " still has the disabled "
+	if out := w.mustWire(t, memberOptions{}, "reviewer:rev:claude-code:"+w.dir(t, "rev")); strings.Contains(out, waits) {
+		t.Fatalf("a holder of another role:\n%s", out)
+	}
+	out := w.mustWire(t, memberOptions{}, "architect:arch2:claude-code:"+w.dir(t, "arch2"))
+	contains(t, out, "  - local:work"+waits+"local:arch as its lead: ")
+	if strings.Count(out, waits) != 1 {
+		t.Fatalf("a disabled member, or one of another project:\n%s", out)
+	}
+
+	// The process changes, so the role may have a second holder while the
+	// recorded lead is still active.
+	w = newMemberWorld(t)
+	arch, work = w.both(t)
+	w.mustWire(t, memberOptions{}, arch, work)
+	w.roles["chief"], w.roles["worker"] = "", "chief"
+	if out := w.mustWire(t, memberOptions{}, "architect:arch2:claude-code:"+w.dir(t, "arch2")); strings.Contains(out, waits) {
+		t.Fatalf("an active lead called disabled:\n%s", out)
+	}
+}
+
 // A disabled member's folder given to another one, by the commands a person
 // types.
 func TestWireMemberTheFolderOfADisabledOne(t *testing.T) {

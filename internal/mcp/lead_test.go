@@ -89,9 +89,13 @@ func TestFindNamesMarksWhoReports(t *testing.T) {
 	arch := m.named("arch")
 	m.member("architect", "arch", "claude-code")
 	for i := range 10 {
-		m.register(fmt.Sprintf("w%d", i), "codex")
+		client := "codex"
+		if i == 0 { // the one that a session holds below
+			client = "claude-code"
+		}
+		m.register(fmt.Sprintf("w%d", i), client)
 		if i < 9 {
-			m.member("worker", fmt.Sprintf("w%d", i), "codex")
+			m.member("worker", fmt.Sprintf("w%d", i), client)
 		}
 	}
 	var out map[string]any
@@ -115,9 +119,9 @@ func TestFindNamesMarksWhoReports(t *testing.T) {
 	m.claim("w0", "s-w0", false)
 	w0 := m.agent(map[string]string{msgstore.NameEnv: "w0", "CLAUDE_CODE_SESSION_ID": "s-w0"})
 	other := m.agent(map[string]string{msgstore.NameEnv: "arch", "CLAUDE_CODE_SESSION_ID": "s-other"})
-	for _, s := range []*srv{w0, other} {
+	for as, s := range map[string]*srv{"You act as local:w0.\n": w0, "You act as no name on this machine: ": other} {
 		text, isErr := call(t, s, "find", names)
-		if isErr || strings.Contains(strings.ReplaceAll(text, "local:zz | local:zz (reports to you)", ""), "reports to you") || strings.Contains(text, "could not be read") {
+		if isErr || !strings.HasPrefix(text, as) || !strings.Contains(text, "\nlocal:w1 | test\n") || strings.Contains(strings.ReplaceAll(text, "local:zz | local:zz (reports to you)", ""), "reports to you") || strings.Contains(text, "could not be read") {
 			t.Fatalf("%v\n%s", isErr, text)
 		}
 	}

@@ -20,7 +20,7 @@ func (s *Store) leadOf(q querier, name string) leader {
 		return leader{}
 	}
 	if err := q.QueryRow(`SELECT m.lead, m.project FROM members m JOIN names n ON n.name = m.lead
-WHERE m.name = ? AND m.lead != m.name AND n.registry = ? AND n.state = 'active'`, name, s.registry).Scan(&l.name, &l.project); err != nil {
+WHERE m.name = ? AND n.registry = ? AND n.state = 'active'`, name, s.registry).Scan(&l.name, &l.project); err != nil {
 		return leader{}
 	}
 	return l

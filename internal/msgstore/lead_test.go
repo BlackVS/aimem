@@ -173,6 +173,11 @@ func TestLeadLineOnlyForItsReceiver(t *testing.T) {
 			t.Fatalf("%s reads %d of the thread as its lead's, want %d", reader, n, want)
 		}
 	}
+	// The message above the asked one, which was read before.
+	th, err := s.Find("w1", "s-w1", FindRequest{Message: one.Address, Thread: true})
+	if err != nil || len(th.Messages) != 2 || !strings.Contains(MessageText(th.Messages[0]), demoLine) {
+		t.Fatalf("%v %+v", err, th)
+	}
 	if _, err := s.db.Exec(`UPDATE recipients SET status = 'undeliverable' WHERE name = 'w1' AND seq = ?`, one.Seq); err != nil {
 		t.Fatal(err)
 	}
@@ -296,6 +301,11 @@ func TestLeadThreadIsBounded(t *testing.T) {
 			continue
 		}
 		whole++
+		plain := x
+		plain.LeadProject = ""
+		if n := len([]rune(leadLine(x.LeadProject))); fullSize(x)-fullSize(plain) != n {
+			t.Fatalf("the lead's line of %d characters is not measured", n)
+		}
 		text := MessageText(x)
 		if !strings.Contains(text, "\n"+LeadStart) {
 			t.Fatal(text)
@@ -350,4 +360,18 @@ func TestLeadLineCannotBeForged(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Row L17: a record that names the reader as its own lead, which no command
+// writes, marks none of the reader's messages.
+func TestLeadLineOfARecordOfItself(t *testing.T) {
+	s := world(t, "arch", "w1", "w2")
+	leads(t, s, "demo", "arch", "w1", "w2")
+	first := send(t, s, "arch", SendRequest{To: []string{"w1", "w2"}, Subject: "valid", Text: "t"})
+	framed(t, "the valid one", found(t, s, "w1", first), "arch", true)
+	if _, err := s.db.Exec(`UPDATE members SET lead = 'w1' WHERE name = 'w1'`); err != nil {
+		t.Fatal(err)
+	}
+	own := send(t, s, "w1", SendRequest{Conversation: first.Conversation, To: []string{"all"}, Subject: "own", Text: "t"})
+	framed(t, "its own", found(t, s, "w1", own), "w1", false)
 }
