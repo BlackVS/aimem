@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,6 +23,7 @@ import (
 	"aimem/internal/adapter"
 	"aimem/internal/clientperm"
 	"aimem/internal/hubtest"
+	"aimem/internal/ident"
 	"aimem/internal/msgstore"
 	"aimem/internal/process"
 	"aimem/internal/processctx"
@@ -37,7 +40,7 @@ type memberWorld struct {
 	home  string
 	base  string // the parent of the members' folders
 	roles map[string]string
-	state processctx.State
+	why   error  // the process cannot be read
 	hub   string // the hub the process was read from
 	real  bool   // the process is read by the command's own lookup
 }
@@ -45,7 +48,7 @@ type memberWorld struct {
 func newMemberWorld(t *testing.T) *memberWorld {
 	t.Helper()
 	setCodexNote(t, "")
-	w := &memberWorld{namesWorld: newNamesWorld(t), home: t.TempDir(), roles: map[string]string{"architect": "", "worker": "architect"}, state: processctx.Ready}
+	w := &memberWorld{namesWorld: newNamesWorld(t), home: t.TempDir(), roles: map[string]string{"architect": "", "worker": "architect"}}
 	var err error
 	if w.base, err = msgstore.Canonical(t.TempDir()); err != nil {
 		t.Fatal(err)
@@ -92,7 +95,7 @@ func (w *memberWorld) env(out *bytes.Buffer) memberEnv {
 		namesEnv: namesEnv{call: namesSocket, root: w.root, getenv: func(string) string { return "" }, out: out},
 		home:     w.home,
 		perms:    clientperm.DefaultPaths(w.home, w.root, func(string) string { return "" }),
-		load: func(dir, project, hub string) *processctx.Result {
+		load: func(dir, project, hub string) (*process.Set, error) {
 			w.hub = hub
 			if w.real {
 				own, err := newMemberEnv(out)
@@ -101,15 +104,14 @@ func (w *memberWorld) env(out *bytes.Buffer) memberEnv {
 				}
 				return own.load(dir, project, hub)
 			}
-			r := &processctx.Result{Project: project, State: w.state, Detail: "said why", Fix: "do this"}
-			if w.state != processctx.Ready && w.state != processctx.LastObserved {
-				return r
+			if w.why != nil {
+				return nil, w.why
 			}
-			r.Set = &process.Set{Templates: map[string]json.RawMessage{"task": json.RawMessage(`{}`)}}
+			set := &process.Set{Templates: map[string]json.RawMessage{"task": json.RawMessage(`{}`)}}
 			for role, to := range w.roles {
-				r.Set.Templates["role-"+role] = json.RawMessage(fmt.Sprintf(`{"version":1,"role":%q,"reports_to":%q,"text":["x"]}`, role, to))
+				set.Templates["role-"+role] = json.RawMessage(fmt.Sprintf(`{"version":1,"role":%q,"reports_to":%q,"text":["x"]}`, role, to))
 			}
-			return r
+			return set, nil
 		},
 		now: time.Now,
 	}
@@ -489,9 +491,9 @@ func TestWireMemberRefusesBeforeTheFirstWrite(t *testing.T) {
 	w.roles = map[string]string{"architect": "", "worker": "architect"}
 
 	// The process.
-	w.state = processctx.Unavailable
-	w.refusedWire(t, memberOptions{}, []string{"the process of the project demo cannot be read", "said why. Next: do this"}, arch)
-	w.state, w.roles = processctx.Ready, nil
+	w.why = errors.New("said why; do this")
+	w.refusedWire(t, memberOptions{}, []string{"the process of the project demo cannot be read from the hub team", "said why; do this; run the command again when the hub gives it"}, arch)
+	w.why, w.roles = nil, nil
 	w.refusedWire(t, memberOptions{}, []string{"has no roles"}, arch)
 	w.roles = map[string]string{"architect": "nobody"}
 	w.refusedWire(t, memberOptions{}, []string{"reports_to \"nobody\" is not a role"}, arch)
@@ -539,10 +541,9 @@ func TestWireMemberTheHubOfTheFolder(t *testing.T) {
 	if raw, _ := os.ReadFile(filepath.Join(y, ".aimem.json")); !strings.Contains(string(raw), `"hub": "team"`) {
 		t.Fatalf("%s", raw)
 	}
-	// A role that only this process has, with no change of code; and the
-	// machine's copy of the process, which is said.
-	w.roles["reviewer"], w.state = "architect", processctx.LastObserved
-	contains(t, w.mustWire(t, memberOptions{hub: "team"}, "reviewer:rev:codex:"+w.dir(t, "z")), "note: the roles are those of this machine's copy", "role reviewer, reports to local:arch2")
+	// A role that only this process has, with no change of code.
+	w.roles["reviewer"] = "architect"
+	contains(t, w.mustWire(t, memberOptions{hub: "team"}, "reviewer:rev:codex:"+w.dir(t, "z")), "role reviewer, reports to local:arch2")
 }
 
 // Each interruption between two writes: what is there stays, the second run
@@ -855,12 +856,24 @@ type roleHub struct {
 	*httptest.Server
 	mu      sync.Mutex
 	bearers map[string]int
+	about   map[string]bool  // the projects it was asked for
+	fail    string           // the request that is answered by answer: identity, process or set
+	skip    int              // how many of them are answered as usual before
+	answer  http.HandlerFunc // nil: every request is answered as usual
+	size    int              // bytes added to the handbook
 }
 
 func newRoleHub(t *testing.T, roles map[string]string) *roleHub {
 	t.Helper()
+	h := &roleHub{bearers: map[string]int{}, about: map[string]bool{}}
+	h.serve(t, func() *process.Bundle { return roleSet(roles, h.size) })
+	return h
+}
+
+// roleSet is a process with the given roles, as they are at each request.
+func roleSet(roles map[string]string, size int) *process.Bundle {
 	set := &process.Bundle{Version: 1, Manifest: "proc/manifest.json", Files: map[string][]byte{
-		"proc/handbook.md": []byte("# Handbook\n\nx\n"),
+		"proc/handbook.md": []byte("# Handbook\n\n" + strings.Repeat("word word\n", size/10)),
 		"proc/ready.json":  []byte(`{"state":"READY","items":[{"id":"ready.outcome","text":"Objective and acceptance criteria are concrete."}]}`),
 	}}
 	templates := map[string]string{}
@@ -870,12 +883,30 @@ func newRoleHub(t *testing.T, roles map[string]string) *roleHub {
 		set.Files[p] = fmt.Appendf(nil, `{"version":1,"role":%q,"reports_to":%q,"text":["x"]}`, role, to)
 	}
 	set.Files[set.Manifest], _ = json.Marshal(map[string]any{"version": 1, "handbook": "proc/handbook.md", "checklists": map[string]string{"READY": "proc/ready.json"}, "templates": templates, "skills": []string{"oh-code-review"}})
-	ref := process.Ref{Repo: "https://127.0.0.1:1/process.git", Commit: strings.Repeat("ab", 20), Manifest: set.Manifest, Digest: set.Digest()}
-	h := &roleHub{bearers: map[string]int{}}
+	return set
+}
+
+func (h *roleHub) serve(t *testing.T, selected func() *process.Bundle) {
 	h.Server = hubtest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()
 		h.bearers[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]++
+		project := r.URL.Query().Get("project")
+		if rest, ok := strings.CutPrefix(r.URL.Path, "/v1/projects/"); ok {
+			project, _, _ = strings.Cut(rest, "/")
+		}
+		h.about[project] = true
+		fails := h.answer != nil && strings.HasSuffix(r.URL.Path, "/"+h.fail)
+		if fails && h.skip > 0 {
+			h.skip--
+			fails = false
+		}
 		h.mu.Unlock()
+		if fails {
+			h.answer(w, r)
+			return
+		}
+		set := selected()
+		ref := process.Ref{Repo: "https://127.0.0.1:1/process.git", Commit: strings.Repeat("ab", 20), Manifest: set.Manifest, Digest: set.Digest()}
 		switch {
 		case r.URL.Path == "/v1/access/identity":
 			json.NewEncoder(w).Encode(map[string]any{"scope": "project", "task_write": true, "tasks_enabled": true})
@@ -889,7 +920,6 @@ func newRoleHub(t *testing.T, roles map[string]string) *roleHub {
 		}
 	}))
 	t.Cleanup(h.Close)
-	return h
 }
 
 // sent is what the hub was sent since the last call.
@@ -945,6 +975,9 @@ func TestWireMemberReadsTheProcessOfItsHub(t *testing.T) {
 		if got := second.sent(); len(got) != 1 || got["of-second"] == 0 {
 			t.Fatalf("the hub second was sent %v", got)
 		}
+		if !maps.Equal(team.about, map[string]bool{"demo": true}) || !maps.Equal(second.about, team.about) {
+			t.Fatalf("asked about %v and %v", team.about, second.about)
+		}
 	})
 	// The folder with a credential of its own is the first member, whose
 	// folder the process is read in, or the second.
@@ -978,7 +1011,7 @@ func TestWireMemberReadsTheProcessOfItsHub(t *testing.T) {
 		t.Run(fmt.Sprintf("a folder's own credential, first %v", first), func(t *testing.T) {
 			w, team, second, d, members, set := own(t)
 			token := set("a")
-			w.refusedWire(t, memberOptions{hub: "second"}, []string{d + " requires a task credential of its own, for this machine's default hub, now team", "never sent to another hub, here second", "`aimem wire --hub second` and then `aimem task-token set` there"}, members...)
+			w.refusedWire(t, memberOptions{hub: "second"}, []string{d + " requires a task credential of its own, for the project demo on the hub team", "would not work for the project demo on the hub second", "`aimem wire -p demo --hub second` and then `aimem task-token set` there"}, members...)
 			if a, b := team.sent(), second.sent(); len(a)+len(b) != 0 {
 				t.Fatalf("sent: %v and %v", a, b)
 			}
@@ -1012,6 +1045,90 @@ func TestWireMemberReadsTheProcessOfItsHub(t *testing.T) {
 			usable(t, w, d, token)
 		})
 	}
+	// A folder that names no project has a derived one, and its credential is
+	// for that: another project, another hub or both are refused.
+	for _, first := range []bool{true, false} {
+		for _, installed := range []bool{true, false} {
+			for _, hub := range []string{"", "team", "second"} {
+				t.Run(fmt.Sprintf("a credential for a derived project, first %v, installed %v, hub %q", first, installed, hub), func(t *testing.T) {
+					w, team, second := start(t)
+					arch, work := w.both(t)
+					d := w.dir(t, "arch")
+					if !first {
+						d = w.dir(t, "work")
+					}
+					token := "aimem_user_" + strings.Repeat("a", 64)
+					if installed {
+						if err := taskcred.Set(context.Background(), d, w.root, token); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						w.write(t, filepath.Join(d, ".aimem.json"), `{"task_credential":"local"}`)
+					}
+					team.sent()
+					derived, err := ident.ProjectID(d)
+					if err != nil {
+						t.Fatal(err)
+					}
+					to := cmp.Or(hub, "team")
+					w.refusedWire(t, memberOptions{hub: hub}, []string{"for the project " + derived + " on the hub team", "would not work for the project demo on the hub " + to, "`aimem wire -p demo --hub " + to + "`"}, arch, work)
+					if a, b := team.sent(), second.sent(); len(a)+len(b) != 0 {
+						t.Fatalf("sent: %v and %v", a, b)
+					}
+					if s, err := taskcred.Resolve(d, w.root); installed && (err != nil || s.Token != token) {
+						t.Fatalf("the credential is not usable: %v", err)
+					}
+					// The way out.
+					if _, err := wiring.Wire(d, wiring.ProjectOptions{Project: "demo", Hub: to, Home: w.home, StateRoot: w.root}); err != nil {
+						t.Fatal(err)
+					}
+					if err := taskcred.Set(context.Background(), d, w.root, token); err != nil {
+						t.Fatal(err)
+					}
+					w.mustWire(t, memberOptions{hub: to}, arch, work)
+					if s, err := taskcred.Resolve(d, w.root); err != nil || s.Token != token {
+						t.Fatalf("the credential is not usable: %v", err)
+					}
+				})
+			}
+		}
+	}
+	t.Run("a worktree of a checkout with a credential for a derived project", func(t *testing.T) {
+		if _, err := exec.LookPath("git"); err != nil {
+			t.Skip("no git")
+		}
+		w, team, second := start(t)
+		main, tree := w.dir(t, "own"), filepath.Join(w.base, "tree")
+		w.write(t, filepath.Join(main, ".aimem.json"), `{"task_credential":"local"}`)
+		git(t, main, "init", "-q")
+		git(t, main, "commit", "-q", "--allow-empty", "-m", "x")
+		git(t, main, "worktree", "add", "-q", tree)
+		plain := w.dir(t, "plain")
+		for _, dirs := range [][2]string{{tree, plain}, {plain, tree}} {
+			for _, hub := range []string{"", "team", "second"} {
+				w.refusedWire(t, memberOptions{hub: hub}, []string{tree + " belongs to the project "}, "architect:arch:codex:"+dirs[0], "worker:work:codex:"+dirs[1])
+			}
+		}
+		if a, b := team.sent(), second.sent(); len(a)+len(b) != 0 {
+			t.Fatalf("sent: %v and %v", a, b)
+		}
+	})
+	t.Run("a credential for a default hub that is none now", func(t *testing.T) {
+		w, _, second := start(t)
+		arch, work := w.both(t)
+		w.write(t, filepath.Join(w.dir(t, "work"), ".aimem.json"), `{"project":"demo","task_credential":"local"}`)
+		hubs, _, err := adapter.LoadHubsStrict(w.root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := adapter.SaveHubs(w.root, hubs, ""); err != nil {
+			t.Fatal(err)
+		}
+		w.refusedWire(t, memberOptions{hub: "second"}, []string{"on a default hub, which this machine does not have now", "`aimem wire -p demo --hub second`"}, arch, work)
+		if got := second.sent(); len(got) != 0 {
+			t.Fatalf("sent %v", got)
+		}
+	})
 	// A folder that requires a credential of its own and has none: the marker
 	// alone, or a worktree of a checkout that has the marker. The first
 	// member's folder reads the process, so there it is refused; no folder is
@@ -1057,19 +1174,83 @@ func TestWireMemberReadsTheProcessOfItsHub(t *testing.T) {
 			}
 		}
 	}
-	t.Run("a hub that does not answer", func(t *testing.T) {
-		w, team, second := start(t)
-		d := w.dir(t, "session")
-		w.write(t, filepath.Join(d, ".aimem.json"), `{"project":"demo"}`)
-		if r := processctx.Load(d, w.root, ""); r.State != processctx.Ready { // a session starts
-			t.Fatalf("%+v", r)
+}
+
+// No copy stands in for the hub: each request of the lookup crossed with
+// each answer that is not the accepted one, for a role that the copy of this
+// machine has and the hub has dropped since.
+func TestWireMemberTakesTheRolesOnlyFromTheHub(t *testing.T) {
+	status := func(code int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
+	}
+	answers := map[string]http.HandlerFunc{
+		"refused": status(403), "hidden": status(404), "a server error": status(500), "a gateway's": status(503), "not modified": status(304),
+		"unreadable": func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("<html>")) },
+		"none": func(w http.ResponseWriter, _ *http.Request) {
+			if c, _, err := http.NewResponseController(w).Hijack(); err == nil {
+				c.Close()
+			}
+		},
+	}
+	for _, own := range []bool{false, true} {
+		for _, copied := range []bool{false, true} {
+			w := newMemberWorld(t)
+			w.real = true
+			roles := map[string]string{"architect": "", "reviewer": ""}
+			team := newRoleHub(t, roles)
+			if err := adapter.SaveHubs(w.root, map[string]*adapter.HubConfig{"team": {URL: team.URL, Pin: hubtest.Pin(team.Server), Token: "of-team"}}, "team"); err != nil {
+				t.Fatal(err)
+			}
+			d := w.dir(t, "rev")
+			w.write(t, filepath.Join(d, ".aimem.json"), `{"project":"demo"}`)
+			if own {
+				if err := taskcred.Set(context.Background(), d, w.root, "aimem_user_"+strings.Repeat("a", 64)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if copied {
+				if r := processctx.Load(d, w.root, ""); r.State != processctx.Ready {
+					t.Fatalf("%+v", r)
+				}
+			}
+			rev, arch := "reviewer:rev:codex:"+d, "architect:arch:codex:"+d
+			type request struct {
+				name string
+				skip int
+			}
+			requests := []request{{"identity", 0}, {"process", 0}, {"set", 0}}
+			if own { // the credential's check is the first request for the identity
+				requests = append(requests, request{"identity", 1})
+			}
+			for _, q := range requests {
+				for name, answer := range answers {
+					t.Run(fmt.Sprintf("own credential %v, copy %v, %s after %d: %s", own, copied, q.name, q.skip, name), func(t *testing.T) {
+						team.fail, team.answer = q.name, answer
+						for _, check := range []bool{false, true} {
+							team.skip = q.skip
+							before := w.files(t)
+							out, err := w.wire(memberOptions{check: check}, rev)
+							if err == nil || !strings.Contains(err.Error(), "cannot be read from the hub team, so its roles are not known") || !strings.HasSuffix(err.Error(), "; run the command again when the hub gives it") {
+								t.Fatalf("check %v: %v\n%s", check, err, out)
+							}
+							sameRootSnapshot(t, "after the refusal", before, w.files(t))
+						}
+					})
+				}
+			}
+			team.answer = nil
+			delete(roles, "reviewer") // on the hub; the copy still has it
+			w.refusedWire(t, memberOptions{}, []string{"has no role reviewer, for rev; it has architect"}, rev)
+			team.size = processctx.MaxDeliveryBytes + 10
+			w.refusedWire(t, memberOptions{}, []string{"has no role reviewer, for rev; it has architect"}, rev)
+			contains(t, w.mustWire(t, memberOptions{}, arch), "role architect, answers to the person")
+			team.Close()
+			w.refusedWire(t, memberOptions{}, []string{"cannot be read from the hub team", "run the command again when the hub gives it"}, arch)
+			if err := wireMembers(false, w.env(&bytes.Buffer{})); err != nil { // it asks no hub
+				t.Fatal(err)
+			}
 		}
-		second.Close()
-		rev := "reviewer:rev:codex:" + w.dir(t, "rev")
-		w.refusedWire(t, memberOptions{hub: "second"}, []string{"the hub second is unreachable", "is not known to be that hub's"}, rev)
-		team.Close()
-		contains(t, w.mustWire(t, memberOptions{}, rev), "this machine's copy of the process", "role reviewer, answers to the person")
-	})
+	}
 }
 
 // A disabled lead through the commands a person types: the worker's next

@@ -195,10 +195,11 @@ texts.
   earlier one. Without such a member the command is refused.
 - **A role that others report to has one holder** for each project on a host.
   Otherwise a worker would have two leads. Any other role has as many as wanted.
-- **The process has to be readable** when the command runs, from the hub or the
-  local cache. When it cannot be read, or has no such role, the command is
-  refused and nothing is written; in the second case the refusal lists the roles
-  the process has.
+- **The process has to be readable** from the hub when the command runs. (The
+  local cache was allowed here too; decided by the scope owner at the second
+  external return, see the table below.) When it cannot be read, or has no such
+  role, the command is refused and nothing is written; in the second case the
+  refusal lists the roles the process has.
 - **A role that changes later.** The record keeps the role and the lead it was
   made with. When a newer process names another `reports_to`, or drops the role,
   `--check` says so; a session's lead never changes by itself.
@@ -315,7 +316,8 @@ open:
 | The path of `DIR`, or of the checkout that governs a linked worktree, holds a control character, a line break or bytes that are no text, or is longer than 1024 bytes | refused, with the path quoted. Paths that a binding or a hub list has already are repeated as they are |
 | One name twice; `--groups` with `--member`; `--members` with another option than `--check` | refused |
 | `~` after a colon | refused, with the hint to write the path out: no shell replaces it there. Also where a directory of that name exists; `./~/demo` names it |
-| The process is read for this command | on the member's hub alone, and nothing of it is kept under the state root. The first member's folder reads it, with its own task credential when it requires one. A member's folder, first or not, that requires a credential of its own and would be moved to another hub is refused before anything is sent. While the hub does not answer, only a selection that a session read from the same hub, by name and address, stands in, and none for a folder with a credential of its own; a session records both from this version on |
+| The process is read for this command | from the member's hub alone, in the same run: the selection, and the whole set against its digest. This machine's copy never stands in for it, and nothing of the process is read or written under the state root. Any other answer refuses the command, and so does a hub that keeps no set for its selection (selecting the process again on the hub host stores it). This narrows "from the hub or the local cache", decided by the scope owner at the second external return: a role in a record cannot be corrected, setting members up is rare, and a retry costs one command. `aimem wire --members` reads no process and works without the hub |
+| A folder that requires a task credential of its own | the command never changes what that credential is bound to. A member's folder, first or not, that would get another project or another hub than it has now is refused before the process is read. The first member's folder reads the process, with its own credential when it requires one |
 | One member has a main checkout, another a folder below the top of a linked worktree of it | refused in either order, as two nested folders of one checkout are: wired, the main checkout governs the worktree, and only its top can be wired then. In two runs with the lower folder first both are taken, since the first run gives it an `.aimem.json` of its own |
 | `names show` | has no entry for the record; `--check` shows project, role and lead until task C |
 

@@ -249,21 +249,31 @@ of it. Set such members up in separate runs, the lower folder first: its run
 gives it an `.aimem.json` of its own. The other order is refused.
 
 `-p` is required. Without `--hub` the hub is the one that the folder's
-`.aimem.json` names, else the machine's default. The process is read from
-that hub. When it does not answer, the command uses this machine's copy and
-says so, if a session here has read it from the same hub at the same address
-with an aimem that has this command. The record holds the hub: when the
-default changes later, the next run is refused and names the `--hub` that
-goes on. A machine with no hub configured is refused, a hub's own host
-included. `--check` reports every step and writes nothing.
+`.aimem.json` names, else the machine's default. The record holds the hub:
+when the default changes later, the next run is refused and names the
+`--hub` that goes on. A machine with no hub configured is refused, a hub's
+own host included. `--check` reports every step and writes nothing.
+
+**The hub has to answer.** The roles are read from it at every run, a check
+and a second run included, and never from this machine's copy of the
+process, since no command corrects the role in a record. When the hub does
+not answer or refuses, the command is refused and nothing is written: run it
+again when the hub gives the process. A hub that keeps no set for its
+selection is refused too. Its admin selects the process again on the hub
+host (`aimem process select`), which stores the set; for a selection older
+than stored sets, `aimem process refresh` does it as well.
 
 The process is read in the folder of the first member given: with that
 folder's own task credential (`aimem task-token set`) when it requires one,
 else with the hub's. When that credential is missing or the hub refuses it,
-the command is refused. A folder's own credential is checked with the hub
-each time, so with it this machine's copy is not used. No member's folder
-that requires a credential of its own is moved to another hub: such a
-`--hub` is refused.
+the command is refused.
+
+A credential of a folder's own is for one project on one hub. The command
+never changes these two for a folder that requires such a credential: any
+member's folder that names no project or no hub in its `.aimem.json`, and
+would get another one than it has now, is refused. Bind it first, with
+`aimem wire -p PROJECT --hub HUB` and then `aimem task-token set` in that
+folder.
 
 For each member, a lead before those who report to it, the command writes:
 

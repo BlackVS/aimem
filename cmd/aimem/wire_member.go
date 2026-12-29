@@ -45,7 +45,7 @@ type memberEnv struct {
 	namesEnv
 	home  string
 	perms clientperm.Paths
-	load  func(dir, project, hub string) *processctx.Result
+	load  func(dir, project, hub string) (*process.Set, error)
 	now   func() time.Time
 }
 
@@ -59,8 +59,8 @@ func newMemberEnv(w io.Writer) (memberEnv, error) {
 		namesEnv: namesEnv{call: namesSocket, root: root, getenv: os.Getenv, out: w},
 		home:     home,
 		perms:    clientperm.DefaultPaths(home, root, os.Getenv),
-		load: func(dir, project, hub string) *processctx.Result {
-			return processctx.LoadOn(dir, root, project, hub)
+		load: func(dir, project, hub string) (*process.Set, error) {
+			return processctx.SetOnHub(dir, root, project, hub)
 		},
 		now: time.Now,
 	}, nil
@@ -236,15 +236,11 @@ func wireMember(values []string, o memberOptions, env memberEnv) error {
 	if err := memberHubs(ms, o, env); err != nil {
 		return err
 	}
-	note, err := memberRoles(ms, o, env)
-	if err != nil {
+	if err := memberRoles(ms, o, env); err != nil {
 		return err
 	}
 	if err := planMembers(ms, o, env); err != nil {
 		return err
-	}
-	if note != "" {
-		fmt.Fprintln(env.out, note)
 	}
 	if o.check {
 		return checkMembers(ms, o, env)
@@ -342,16 +338,7 @@ func memberFolder(dir string, o memberOptions, env memberEnv) (string, wiring.Pr
 		return "", w, fmt.Errorf("%s belongs to the project %s, by %s, not to %s", dir, pin, where, o.project)
 	}
 	name := bound
-	if name == "" && !linked && o.hub != "" {
-		// Wired for --hub, the folder would lose a credential of its own. Every
-		// member's folder is asked; the lookup reads in the first one alone.
-		if own, err := taskcred.LocalRequired(dir); err != nil {
-			return "", w, fmt.Errorf("the .aimem.json that governs %s: %w", dir, err)
-		} else if own {
-			if def, _ := adapter.ResolveHub(env.root, ""); def != o.hub {
-				return "", w, fmt.Errorf("%s requires a task credential of its own, for this machine's default hub, now %s, and such a credential is never sent to another hub, here %s: leave out --hub, or bind the folder to the other hub first, with `aimem wire --hub %s` and then `aimem task-token set` there", dir, shown(def), o.hub, o.hub)
-			}
-		}
+	if name == "" && !linked {
 		name = o.hub
 	}
 	if name, err = memberHub(env.root, name); err != nil {
@@ -360,7 +347,41 @@ func memberFolder(dir string, o memberOptions, env memberEnv) (string, wiring.Pr
 	if o.hub != "" && name != o.hub {
 		return "", w, fmt.Errorf("%s belongs to the hub %s, by %s, not to %s", dir, name, where, o.hub)
 	}
+	if err := keepsCredential(dir, pin, bound, o.project, name, env.root); err != nil {
+		return "", w, err
+	}
 	return name, w, nil
+}
+
+// keepsCredential refuses a folder that requires a task credential of its
+// own when wiring it for project on hub would change what that credential is
+// bound to: the folder's project or its hub, which are derived and the
+// default where .aimem.json names none (pin and bound are ""). Only the
+// requirement is read, not the credential.
+func keepsCredential(dir, pin, bound, project, hub, root string) error {
+	own, err := taskcred.LocalRequired(dir)
+	if err != nil {
+		return fmt.Errorf("the .aimem.json that governs %s: %w", dir, err)
+	}
+	if !own {
+		return nil
+	}
+	if pin == "" {
+		if pin, err = ident.ProjectID(dir); err != nil {
+			return err
+		}
+	}
+	if bound == "" {
+		bound, _ = adapter.ResolveHub(root, "")
+	}
+	if pin == project && bound == hub {
+		return nil
+	}
+	now := "the hub " + bound
+	if bound == "" {
+		now = "a default hub, which this machine does not have now"
+	}
+	return fmt.Errorf("%s requires a task credential of its own, for the project %s on %s, and that credential would not work for the project %s on the hub %s: bind the folder to them first, with `aimem wire -p %s --hub %s` and then `aimem task-token set` there", dir, pin, now, project, hub, project, hub)
 }
 
 // memberHub is the configured hub a name means, "" being the default.
@@ -383,16 +404,17 @@ func memberHub(root, name string) (string, error) {
 }
 
 // memberRoles reads the project's process and gives each member its role's
-// relation, then puts a lead before those who report to it. The note says
-// when the process is not the hub's word of now.
-func memberRoles(ms []*member, o memberOptions, env memberEnv) (string, error) {
-	r := env.load(ms[0].dir, o.project, ms[0].hub)
-	if r.Set == nil {
-		return "", fmt.Errorf("the process of the project %s cannot be read, so its roles are not known: %s", o.project, processWhy(r))
-	}
-	roles, err := process.Roles(r.Set.Templates)
+// relation, then puts a lead before those who report to it. The
+// roles are the hub's word of now, never a copy's: no command corrects the
+// role in a record.
+func memberRoles(ms []*member, o memberOptions, env memberEnv) error {
+	set, err := env.load(ms[0].dir, o.project, ms[0].hub)
 	if err != nil {
-		return "", fmt.Errorf("the process of the project %s: %w", o.project, err)
+		return fmt.Errorf("the process of the project %s cannot be read from the hub %s, so its roles are not known: %w; run the command again when the hub gives it", o.project, ms[0].hub, err)
+	}
+	roles, err := process.Roles(set.Templates)
+	if err != nil {
+		return fmt.Errorf("the process of the project %s: %w", o.project, err)
 	}
 	var names []string
 	reported := map[string]bool{}
@@ -405,9 +427,9 @@ func memberRoles(ms []*member, o memberOptions, env memberEnv) (string, error) {
 		role, ok := roles[m.role]
 		switch {
 		case len(roles) == 0:
-			return "", fmt.Errorf("the process of the project %s has no roles, so %s cannot be its %s: select a process set that has them", o.project, m.name, shown(m.role))
+			return fmt.Errorf("the process of the project %s has no roles, so %s cannot be its %s: select a process set that has them", o.project, m.name, shown(m.role))
 		case !ok:
-			return "", fmt.Errorf("the process of the project %s has no role %s, for %s; it has %s", o.project, shown(m.role), m.name, strings.Join(names, ", "))
+			return fmt.Errorf("the process of the project %s has no role %s, for %s; it has %s", o.project, shown(m.role), m.name, strings.Join(names, ", "))
 		}
 		m.reportsTo, m.sole = role.ReportsTo, reported[m.role]
 		// Roles has refused a ring, so this ends.
@@ -416,21 +438,7 @@ func memberRoles(ms []*member, o memberOptions, env memberEnv) (string, error) {
 		}
 	}
 	sort.SliceStable(ms, func(i, j int) bool { return ms[i].depth < ms[j].depth })
-	if r.State == processctx.LastObserved {
-		return "note: the roles are those of this machine's copy of the process: " + r.Detail, nil
-	}
-	return "", nil
-}
-
-func processWhy(r *processctx.Result) string {
-	why := r.Detail
-	if why == "" {
-		why = string(r.State)
-	}
-	if r.Fix != "" {
-		why += ". Next: " + r.Fix
-	}
-	return why
+	return nil
 }
 
 // serviceTooOld is said where the local service has no routes for members.
