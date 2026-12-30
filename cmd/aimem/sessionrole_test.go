@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -69,7 +70,39 @@ func (w *roleWorld) start(t *testing.T, dir, stdin string, env ...string) string
 	return hook.Specific.Context
 }
 
+// change makes another answer of what the local service answered.
+type change func(int, []byte, error) (int, []byte, error)
+
+func valid(code int, data []byte, err error) (int, []byte, error) { return code, data, err }
+
+// env reads the real service's answer as changed says, and waits this long
+// for it.
+func (w *roleWorld) env(changed change, wait time.Duration) roleEnv {
+	return roleEnv{root: w.root, wait: wait, getenv: func(string) string { return "" },
+		load: func(dir string) *processctx.Result { return processctx.Load(dir, w.root, "") },
+		call: func(method, path string, body any) (int, []byte, error) {
+			return changed(namesSocket(method, path, body))
+		}}
+}
+
+// block is the role's part of the start text in dir. A valid row takes it
+// from here and not from the command, whose bound of 2 seconds a loaded
+// machine can pass.
+func (w *roleWorld) block(dir string) string {
+	text, _ := roleBlock(dir, w.env(valid, time.Minute))
+	return text
+}
+
+func says(t *testing.T, text, want string) {
+	t.Helper()
+	if text != want {
+		t.Fatalf("the block is\n%.700s\nwant\n%.700s", text, want)
+	}
+}
+
 const (
+	workBlock = workLine + "\n- the rule of worker\n- its second line"
+	archRule  = "\n- the rule of architect\n- its second line"
 	workLine  = "aimem: you are local:work, the worker of project demo. Your lead is local:arch."
 	archLine  = "aimem: you are local:arch, the architect of project demo. Reporting to you: local:work."
 	workRule  = "\n- the rule of worker\n- its second line\n\naimem: this project's selected process is "
@@ -98,18 +131,23 @@ func noRole(t *testing.T, text string) {
 func TestStartRoleOfTheSession(t *testing.T) {
 	w := newRoleWorld(t)
 	opens(t, w.start(t, w.work, ""), workLine+workRule)
-	opens(t, w.start(t, w.arch, ""), archLine+"\n- the rule of architect\n")
+	says(t, w.block(w.work), workBlock)
+	says(t, w.block(w.arch), archLine+archRule)
 
 	// S1: no name; a name without a record.
-	noRole(t, w.start(t, w.dir(t, "plain"), ""))
+	says(t, w.block(w.dir(t, "plain")), "")
 	w.checkout = w.dir(t, "byhand")
 	w.ok("register", "byhand", "--client", "codex", "--role", "the worker of project demo")
 	w.ok("bind", "byhand", "--dir", w.checkout)
-	noRole(t, w.start(t, w.checkout, ""))
+	says(t, w.block(w.checkout), "")
 
 	// S10: AIMEM_NAME goes before the binding.
 	opens(t, w.start(t, w.work, "", msgstore.NameEnv+"=arch"), archLine)
-	opens(t, w.start(t, w.dir(t, "plain"), "", msgstore.NameEnv+"=local:work"), "aimem: you are local:work, the worker of project demo.")
+	named := w.env(valid, time.Minute)
+	named.getenv = func(string) string { return "local:work" }
+	if text, _ := roleBlock(w.dir(t, "plain"), named); !strings.HasPrefix(text, workLine) {
+		t.Fatal(text)
+	}
 
 	// S11: the folder is the one delivery uses, whatever the hook's own is.
 	plain := w.dir(t, "plain")
@@ -126,7 +164,9 @@ func TestStartRoleOfTheSession(t *testing.T) {
 	opens(t, w.start(t, other, cwd(w.work)), workLine+workRule[:strings.Index(workRule, "\n\n")])
 	noRole(t, w.start(t, w.work, cwd(plain)))
 	for _, in := range []string{"not JSON", `{"cwd":7}`, `{"session_id":"s"}`, `{"cwd":""}`} {
-		opens(t, w.start(t, w.work, in), workLine)
+		if d := startFolder(strings.NewReader(in), func(string) string { return "" }, time.Minute); d != "." {
+			t.Fatalf("%s: %s", in, d)
+		}
 	}
 
 	// S7: a team conversation, also in a member's folder.
@@ -138,10 +178,10 @@ func TestStartRoleOfTheSession(t *testing.T) {
 
 	// S2: disabled, and enabled again.
 	w.ok("disable", "work")
-	noRole(t, w.start(t, w.work, ""))
-	opens(t, w.start(t, w.arch, ""), "aimem: you are local:arch, the architect of project demo. No active name reports to you.\n- the rule of architect")
+	says(t, w.block(w.work), "")
+	says(t, w.block(w.arch), "aimem: you are local:arch, the architect of project demo. No active name reports to you."+archRule)
 	w.ok("enable", "work")
-	opens(t, w.start(t, w.work, ""), workLine+workRule)
+	says(t, w.block(w.work), workBlock)
 }
 
 // A client that keeps the hook's input open does not hold the start back.
@@ -175,10 +215,10 @@ func TestStartRoleBelowACheckoutsTop(t *testing.T) {
 			t.Fatal(err)
 		}
 		w.ok("bind", "work", "--dir", sub)
-		opens(t, w.start(t, sub, ""), "aimem: you are local:work, ")
+		opens(t, w.block(sub), "aimem: you are local:work, ")
 		w.ok("unbind", "--dir", sub)
-		if text := w.start(t, sub, ""); c.want == "" {
-			noRole(t, text)
+		if text := w.block(sub); c.want == "" {
+			says(t, text, "")
 		} else {
 			opens(t, text, c.want)
 		}
@@ -188,12 +228,12 @@ func TestStartRoleBelowACheckoutsTop(t *testing.T) {
 // Row S9: the recorded lead is disabled.
 func TestStartRoleOfAWorkerWithoutALead(t *testing.T) {
 	w := newRoleWorld(t)
-	opens(t, w.start(t, w.work, ""), workLine)
+	says(t, w.block(w.work), workBlock)
 	w.ok("disable", "arch")
 	const off = "aimem: you are local:work, the worker of project demo. Your recorded lead local:arch is disabled: start no work, say this here and wait. The person enables it again, or sets up a new one and then records it with `aimem wire --member` for this name."
-	opens(t, w.start(t, w.work, ""), off+workRule)
+	says(t, w.block(w.work), strings.Replace(workBlock, workLine, off, 1))
 	w.set.Store(roleSet(map[string]string{"architect": ""}, 0))
-	opens(t, w.start(t, w.work, ""), off+"\nThe project's process has no rule for this role.\n\naimem: this project's")
+	says(t, w.block(w.work), off+"\nThe project's process has no rule for this role.")
 }
 
 // Rows S4, S5 and S8: the rule is missing, with the reason and who is told.
@@ -242,17 +282,17 @@ func TestStartRoleWithoutItsRule(t *testing.T) {
 	} {
 		t.Run(c.row, func(t *testing.T) {
 			w := newRoleWorld(t)
-			opens(t, w.start(t, w.work, ""), workLine+workRule)
+			says(t, w.block(w.work), workBlock)
 			c.fault(t, w)
 			if c.rule {
-				opens(t, w.start(t, w.work, ""), workLine+"\n- the rule of worker\n- its second line\n")
+				says(t, w.block(w.work), workBlock)
 				return
 			}
 			for _, m := range []struct{ dir, line, who string }{{w.work, workLine, noRule}, {w.arch, archLine, thePerson}} {
 				w.site.mu.Lock()
-				w.site.skip = 0 // the hub fails once for each start
+				w.site.skip = 0 // the hub fails once for each block
 				w.site.mu.Unlock()
-				text := w.start(t, m.dir, "")
+				text := w.block(m.dir)
 				opens(t, text, m.line+"\n"+c.why)
 				second := strings.SplitN(text, "\n", 3)[1]
 				if !strings.HasSuffix(second, "."+m.who) || strings.Contains(text, "the rule of ") {
@@ -267,7 +307,7 @@ func TestStartRoleWithoutItsRule(t *testing.T) {
 // faults come from its real answer, changed on the way.
 func TestStartRoleThatCannotBeRead(t *testing.T) {
 	w := newRoleWorld(t)
-	opens(t, w.start(t, w.work, ""), workLine)
+	says(t, w.block(w.work), workBlock)
 	const none = ". Say so once to the person at this window, and go on with what they ask. Take no task on your own until the role has been read: once the cause is gone, a /clear typed here reads it again."
 	const silent = "the local aimem service does not answer; it may be starting, else the person starts it again"
 	opens(t, w.start(t, w.work, "", "AIMEM_SOCKET="+filepath.Join(w.root, "nobody.sock")),
@@ -285,17 +325,15 @@ func TestStartRoleThatCannotBeRead(t *testing.T) {
 		noRole(t, w.start(t, dir, "", "AIMEM_SOCKET="+filepath.Join(w.root, "nobody.sock")))
 	}
 	// The service is back: the next start has the role.
-	opens(t, w.start(t, w.work, ""), workLine)
+	says(t, w.block(w.work), workBlock)
 
-	var fault func(int, []byte, error) (int, []byte, error)
-	env := roleEnv{root: w.root, wait: time.Second, getenv: func(string) string { return "" },
-		load: func(dir string) *processctx.Result { return processctx.Load(dir, w.root, "") },
-		call: func(method, path string, body any) (int, []byte, error) {
-			code, data, err := namesSocket(method, path, body)
-			return fault(code, data, err)
-		}}
+	// The call that hangs ends with the test, or when the start did wait for
+	// it: it then has the valid answer.
+	hang := make(chan struct{})
+	release := sync.OnceFunc(func() { close(hang) })
+	defer release()
 	for name, c := range map[string]struct {
-		change func(int, []byte, error) (int, []byte, error)
+		change change
 		want   string
 	}{
 		"older":                     {func(int, []byte, error) (int, []byte, error) { return 404, []byte("404 page not found\n"), nil }, "the local aimem service is older than this command and has no member records, until the person restarts it with this release"},
@@ -304,19 +342,22 @@ func TestStartRoleThatCannotBeRead(t *testing.T) {
 		"not JSON":                  {func(int, []byte, error) (int, []byte, error) { return 200, []byte(`{"members":[`), nil }, "the local aimem service answered HTTP 200 without the member records"},
 		"no field":                  {func(int, []byte, error) (int, []byte, error) { return 200, []byte(`{}`), nil }, "the local aimem service answered HTTP 200 without the member records"},
 		"broken":                    {func(int, []byte, error) (int, []byte, error) { return 0, nil, errors.New("reset at /a/path") }, silent},
-		"it hangs":                  {func(int, []byte, error) (int, []byte, error) { time.Sleep(3 * time.Second); return 200, nil, nil }, silent},
+		"it hangs":                  {func(code int, data []byte, err error) (int, []byte, error) { <-hang; return code, data, err }, silent},
 		"no record":                 {func(int, []byte, error) (int, []byte, error) { return 200, []byte(`{"members":[]}`), nil }, ""},
 	} {
-		fault = func(code int, data []byte, err error) (int, []byte, error) { return code, data, err }
-		if text, member := roleBlock(w.work, env); !member || !strings.HasPrefix(text, workLine) {
+		if text, member := roleBlock(w.work, w.env(valid, time.Minute)); !member || !strings.HasPrefix(text, workLine) {
 			t.Fatalf("%s, the valid one: %s", name, text)
 		}
-		fault = c.change
+		wait := time.Minute
+		if name == "it hangs" {
+			wait = 10 * time.Millisecond
+			defer time.AfterFunc(30*time.Second, release).Stop()
+		}
 		want := ""
 		if c.want != "" {
 			want = "aimem: this session's name is local:work. Its role in a project, if it has one, could not be read: " + c.want + none
 		}
-		if text, member := roleBlock(w.work, env); member || text != want {
+		if text, member := roleBlock(w.work, w.env(c.change, wait)); member || text != want {
 			t.Fatalf("%s: %v %q", name, member, text)
 		}
 		if n := len(want) - len("work") + 64; n > roleLineLimit {
@@ -436,6 +477,38 @@ func TestStartRolesLineOfAMember(t *testing.T) {
 	} {
 		if got := startRolesLine([]byte(body), true); got != want {
 			t.Errorf("%s: %q", body, got)
+		}
+	}
+}
+
+// The same line in the real command's start text: a member's, and that of a
+// folder without a record on the same hub.
+func TestStartTextNamesTheHubUsersRoles(t *testing.T) {
+	w := newRoleWorld(t)
+	hub := adapter.HubConfig{URL: w.site.URL, Pin: hubtest.Pin(w.site.Server), Token: "t", TaskToken: "aimem_user_" + strings.Repeat("ab", 32)}
+	if err := adapter.SaveHubs(w.root, map[string]*adapter.HubConfig{"team": &hub}, "team"); err != nil {
+		t.Fatal(err)
+	}
+	const roles = `architect in team "pilot" (service crew, team t1).`
+	const ofTheUser = "\n\naimem: the hub user of this checkout's credential holds team roles, which are not your role here: " + roles + "\n"
+	const own = "\n\naimem: your team roles on the hub: " + roles + mayTake + "\n"
+	for _, c := range []struct{ dir, block, has, not string }{
+		{w.work, workLine + workRule, ofTheUser, "take_team_role"},
+		{w.dir(t, "plain"), "", own, "not your role here"},
+	} {
+		w.site.mu.Lock()
+		w.site.fail, w.site.skip = "roles", 0 // once for each start
+		w.site.answer = func(rw http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(rw, `{"roles":[{"service_id":"crew","team_id":"t1","team_name":"pilot","role":"architect","source":"assigned"}],"may_take_roles":true}`)
+		}
+		w.site.mu.Unlock()
+		text := w.start(t, c.dir, "")
+		opens(t, text, c.block)
+		if c.block == "" {
+			noRole(t, text)
+		}
+		if !strings.Contains(text, c.has) || strings.Contains(text, c.not) {
+			t.Fatalf("want%s\nand no %q in\n%s", c.has, c.not, text)
 		}
 	}
 }
