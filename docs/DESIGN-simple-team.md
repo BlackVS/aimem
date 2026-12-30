@@ -406,7 +406,7 @@ The block is built from the folder's effective binding and the member record,
 neither of which depends on the session's id, so the new id that a `/clear` brings
 does not lose the role. Codex runs its hook at the same moments, by its
 documentation and by its source at 0.180.0, also after a compaction inside a
-turn. Real-client runs confirm both before task C is merged.
+turn. That is read, not measured: the real-client runs of task C check it.
 
 **A lead's message.** aimem told a session in three places that a message
 grants nothing: the MCP server's instructions and the delivery's frame
