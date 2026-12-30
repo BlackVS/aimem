@@ -179,6 +179,16 @@ type teamReadProject struct {
 	Process    *process.Ref    `json:"process"`
 	// ReviewGates is the project's review gates record, always present.
 	ReviewGates teamReadGates `json:"review_gates"`
+	// ScopeOwners is the project's list of scope owners, always present.
+	ScopeOwners teamReadScopeOwners `json:"scope_owners"`
+}
+
+// teamReadScopeOwners is the list as team.read carries it: status set with
+// the accounts (an empty list when the person named none), or not_set with
+// null.
+type teamReadScopeOwners struct {
+	Status   string   `json:"status"`
+	Accounts []string `json:"accounts"`
 }
 
 // teamReadGates is the review gates record as team.read carries it: status
@@ -271,9 +281,10 @@ func (s *Server) readTeams(w http.ResponseWriter, r *http.Request) {
 	s.ok(w, map[string]any{"teams": teams})
 }
 
-// teamReadProject reads one granted project's repository, process pin and
-// review gates. A stored gates record no set could store fails the read,
-// as an unreadable repository record does: never a partial answer.
+// teamReadProject reads one granted project's repository, process pin,
+// review gates and scope owners. A stored gates record or list no set could
+// store fails the read, as an unreadable repository record does: never a
+// partial answer.
 func (s *Server) teamReadProject(project string) (teamReadProject, error) {
 	tp := teamReadProject{Project: project}
 	db, err := s.reg.OpenExisting(project)
@@ -310,6 +321,12 @@ func (s *Server) teamReadProject(project string) (teamReadProject, error) {
 			tp.ReviewGates.ExternalReviewer = &g.ExternalReviewer
 		}
 	}
+	owners, err := storedScopeOwners(db.GetMeta)
+	if err != nil {
+		return tp, err
+	}
+	a := reviewgates.AnswerScopeOwners(owners)
+	tp.ScopeOwners = teamReadScopeOwners{Status: a.Status, Accounts: a.Accounts}
 	return tp, nil
 }
 

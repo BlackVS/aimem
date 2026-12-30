@@ -31,12 +31,30 @@ func TestReadReviewGates(t *testing.T) {
 		t.Fatalf("set: %+v %v", got, err)
 	}
 
+	// The scope owners, in a checkout: from a hub that keeps them, from an
+	// older one, and damaged.
+	if got.ScopeOwners.Status != reviewgates.StatusNotSet || got.ScopeOwners.Note != reviewgates.ScopeOwnersNotReportedNote {
+		t.Fatalf("an answer without scope owners: %+v", got.ScopeOwners)
+	}
+	owners := func(v any) {
+		h.change(func(h *fakeHub) {
+			h.reviewGates = map[string]any{"project": "alpha", "status": "not_set", "review_gates": nil, "scope_owners": v}
+		})
+	}
+	owners(map[string]any{"status": "set", "accounts": []string{"alice", "Bob"}})
+	got, err = ReadReviewGates(dir, root, "")
+	if err != nil || got.Status != reviewgates.StatusNotSet || got.ScopeOwners.Line() != "scope owners: alice, Bob" {
+		t.Fatalf("scope owners: %+v %v", got, err)
+	}
+
 	fails := func(name, want string) {
 		t.Helper()
 		if got, err := ReadReviewGates(dir, root, ""); err == nil || got != nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("%s: %+v %v (want %q)", name, got, err, want)
 		}
 	}
+	owners(map[string]any{"status": "set", "accounts": []string{"@alice"}})
+	fails("a damaged list", "malformed")
 	h.change(func(h *fakeHub) {
 		h.reviewGates = map[string]any{"project": "alpha", "status": "set", "review_gates": nil}
 	})
@@ -64,13 +82,15 @@ func TestReadReviewGatesUnderATeamSession(t *testing.T) {
 	noGit(t)
 	inner := &fakeHub{}
 	inner.change(func(h *fakeHub) {
-		h.reviewGates = map[string]any{"project": "alpha", "status": "set", "review_gates": map[string]any{"external_review": "none"}}
+		h.reviewGates = map[string]any{"project": "alpha", "status": "set", "review_gates": map[string]any{"external_review": "none"},
+			"scope_owners": map[string]any{"status": "set", "accounts": []string{"alice", "Bob"}}}
 	})
 	h := &teamPinHub{inner: inner, granted: map[string]bool{"alpha": true}, userID: "user-1"}
 	dir, root := teamPinSetup(t, h)
 
 	got, err := ReadReviewGates(dir, root, "")
-	if err != nil || got.Status != reviewgates.StatusSet || got.ReviewGates.ExternalReview != reviewgates.None {
+	if err != nil || got.Status != reviewgates.StatusSet || got.ReviewGates.ExternalReview != reviewgates.None ||
+		got.ScopeOwners.Line() != "scope owners: alice, Bob" {
 		t.Fatalf("team read: %+v %v", got, err)
 	}
 	if _, err := ReadReviewGates(dir, root, "beta"); err == nil || !strings.Contains(err.Error(), "grant_denied") ||

@@ -803,8 +803,8 @@
     },
     "/v1/projects/{p}/review-gates": {
       "get": {
-        "summary": "The project's review gates (whether an external review is done, and from which forge account)",
-        "description": "A project property beside the repository (internal/reviewgates). status is set or not_set; not_set means the record is absent: unknown, never \"no external review\", and the answer carries the note a reader follows (ask the person). review_gates holds external_review (required or none), external_reviewer (the forge account the external review is posted from, present when required), set_at and set_by. The record describes review on a forge; a project with no forge records none. It does not name whose other reviews count and holds no review count: a consumer derives the count from external_review and the review rule, which counts a review only from an identity other than the pull request's author. An ordinary user token needs a live grant on the project (the repository's rule); an unknown project answers as one without a grant. A team session reads it under its profile's live grant (grant_denied otherwise, ?history refused with invalid_request). ?history=1 (admin only) adds the recorded changes, newest first, each with its action (project.review_gates.set or project.review_gates.clear), time, actor and the values before and after.",
+        "summary": "The project's review gates (whether an external review is done, and from which forge account) and its scope owners",
+        "description": "A project property beside the repository (internal/reviewgates). status is set or not_set; not_set means the record is absent: unknown, never \"no external review\", and the answer carries the note a reader follows (ask the person). review_gates holds external_review (required or none), external_reviewer (the forge account the external review is posted from, present when required), set_at and set_by. scope_owners is always present and has a status of its own: accounts lists the forge accounts whose word on a pull request's scope binds (an empty list means the person named none), with set_at and set_by, or is null with the note when not_set, which is never none named. An answer without scope_owners comes from a hub older than the list. The record describes review on a forge; a project with no forge records none. It does not name whose other reviews count and holds no review count: a consumer derives the count from external_review and the review rule, which counts a review only from an identity other than the pull request's author. An ordinary user token needs a live grant on the project (the repository's rule); an unknown project answers as one without a grant. A team session reads it under its profile's live grant (grant_denied otherwise, ?history refused with invalid_request). ?history=1 (admin only) adds the recorded changes, newest first, each with its action (project.review_gates.set or project.review_gates.clear), time, actor and the values before and after, and scope_owners_history the same for the list (project.scope_owners.set or project.scope_owners.clear).",
         "x-role": "writer",
         "x-team-mode": "Team mode: served to a verified session under the linked team access profile's live grant on the project, over TLS terminated by the hub, never under the caller's personal grants. Refusals use the envelope with active_mode team: grant_denied (no profile grant, a reserved or unknown project), invalid_request (?history=1), context_unavailable (503, retryable), context_stale, identity_mismatch.",
         "parameters": [
@@ -838,8 +838,8 @@
         }
       },
       "put": {
-        "summary": "Set or clear the project's review gates (admin)",
-        "description": "Body: external_review (required or none) and, with required, external_reviewer (the forge account the external review is posted from: letters, digits, '.', '_' and '-', at most 100 characters, an optional [bot] suffix); none takes no external_reviewer. required needs the project's repository (409 without it): the external reviewer is an account on its forge; none needs no repository. {\"clear\":true} clears, after which the project reads not_set. Every change is recorded in the project's review gates history in the same storage step.",
+        "summary": "Set or clear the project's review gates and its scope owners (admin)",
+        "description": "Body: external_review (required or none) and, with required, external_reviewer (the forge account the external review is posted from: letters, digits, '.', '_' and '-', at most 100 characters, an optional [bot] suffix); none takes no external_reviewer. required needs the project's repository (409 without it): the external reviewer is an account on its forge; none needs no repository. scope_owners, with external_review or alone, replaces the list: up to 16 forge accounts of the same form, none twice (letter case does not count), an empty list when none is named; a name needs the project's repository (409 without it). A field that is not sent leaves its part as it is, and everything one request writes, the histories included, is one storage step. {\"clear\":true} clears the review gates and {\"clear_scope_owners\":true} the list, each on its own, after which that part reads not_set.",
         "x-role": "admin",
         "parameters": [
           {
@@ -853,7 +853,7 @@
         ],
         "responses": {
           "200": {
-            "description": "the action, the new review gates and the previous ones"
+            "description": "for the review gates, when written, the action, the new ones and the previous ones; for the list, when written, scope_owners with action, now and previous"
           },
           "400": {
             "description": "malformed review gates"
@@ -862,7 +862,7 @@
             "description": "unknown project, or clear with nothing set"
           },
           "409": {
-            "description": "external_review required for a project with no repository"
+            "description": "external_review required, or named scope owners, for a project with no repository"
           }
         }
       }

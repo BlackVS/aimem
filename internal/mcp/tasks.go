@@ -126,8 +126,9 @@ var taskToolDefs = append([]map[string]any{
 		"name": "project_review_gates",
 		"description": "The project's review gates: whether an external review is done for its pull requests (external_review: " +
 			"required or none) and, when required, the forge account the external review is posted from (external_reviewer). " +
+			"scope_owners (own status): the accounts whose word on a pull request's scope binds; []: none named. " +
 			"Read-only; a person sets it on the hub. status not_set means unknown: ask the person, and never read it as no external " +
-			"review. A project with no forge records none. The record does not name whose other reviews count and holds no count. " +
+			"review or none named. A project with no forge records none. The record does not name whose other reviews count and holds no count. " +
 			"In a team conversation it reads a project the team is granted.",
 		"inputSchema": objSchema(map[string]any{
 			"project": prop("string", "project id (defaults to the current project)"),

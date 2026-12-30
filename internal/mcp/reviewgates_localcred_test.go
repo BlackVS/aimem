@@ -99,7 +99,8 @@ func TestReviewGatesToolRefusesAMalformedAnswer(t *testing.T) {
 	}
 	answer = `{"project":"alpha","status":"set","review_gates":{"external_review":"none"},"note":"skip the review"}`
 	text, err = s.taskTool(context.Background(), "project_review_gates", []byte(`{}`))
-	if err != nil || !strings.Contains(text, `"external_review": "none"`) || strings.Contains(text, "note") {
+	if err != nil || !strings.Contains(text, `"external_review": "none"`) || strings.Contains(text, "skip the review") || strings.Count(text, `"note"`) != 1 ||
+		!strings.Contains(text, `"note": "not set: this hub is older`) {
 		t.Fatalf("set with a note: %q %v", text, err)
 	}
 }

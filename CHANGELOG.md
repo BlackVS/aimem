@@ -50,6 +50,19 @@ currently 29); a binary refuses a database newer than it understands.
   marks who reports to the session. It works in Claude Code and Codex
   (docs/MESSAGES.md, "What a member's session is told at its start" and "A
   message from the session's lead").
+- **A project's review gates name its scope owners:** the forge accounts
+  whose word on a pull request's scope binds. `aimem project gates set
+  --scope-owner ACCOUNT`, once for each account, records them,
+  `--no-scope-owners` records that none is named, and `aimem project gates
+  clear --scope-owners` clears them. `aimem project gates show`, `aimem
+  project show`, the MCP tool `project_review_gates` and the team service's
+  `team.read` return the list with a status of its own. A hub upgrade leaves
+  the existing records as they are, and their list reads "not set": unknown,
+  never "none named". The database schema does not change. A client older than
+  this release leaves the list out without a word, so upgrade the clients that
+  need it. **If you put the hub back to an older version,** it does not report
+  the list and keeps it, and the next upgrade shows it again as it was
+  (docs/QUICKSTART-NEW-PROJECT.md, "The scope owners").
 - **`aimem wire --members` wires the folder of every recorded member
   again,** for an upgrade that adds a hook. Folders without a member record
   still need `aimem wire` in each.

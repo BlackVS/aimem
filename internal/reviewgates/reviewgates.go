@@ -128,6 +128,9 @@ type Answer struct {
 	Status      string `json:"status"`
 	ReviewGates *Gates `json:"review_gates"`
 	Note        string `json:"note,omitempty"`
+	// ScopeOwners is the project's list of scope owners, whatever Status
+	// says of the record. An accepted answer always has it.
+	ScopeOwners *ScopeOwnersAnswer `json:"scope_owners"`
 }
 
 // Check refuses an answer for another project than the one asked for, one
@@ -153,14 +156,20 @@ func (a *Answer) Check(project string) error {
 	return fmt.Errorf("unknown status %q", a.Status)
 }
 
-// Accept checks the answer for project and replaces its note with the
-// reader's own: NotSetNote for not_set, none for set. The status decides
+// Accept checks the answer for project, the scope owners included, and
+// replaces its notes with the reader's own: NotSetNote for not_set, none for
+// set. The status decides
 // what a reader says; a note that came from the hub is never shown or
 // relayed, so a reworded or misleading one cannot reach the person.
 func (a *Answer) Accept(project string) error {
 	if err := a.Check(project); err != nil {
 		return err
 	}
+	owners, err := a.ScopeOwners.accept()
+	if err != nil {
+		return err
+	}
+	a.ScopeOwners = owners
 	a.Note = ""
 	if a.Status == StatusNotSet {
 		a.Note = NotSetNote
