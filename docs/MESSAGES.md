@@ -362,12 +362,12 @@ for example while an upgrade restarts the service. Once the cause is gone, type
 yet can get a message of its lead meanwhile; the line above that message says
 what it may do ("A message from the session's lead").
 
-A member that knows its role but has no rule starts no new work. A worker sends its lead that
-line, marked important, and until it has the rule it answers its lead and
-does nothing else the lead asks, except to stop. A session that answers to
-the person tells the person. A session that already ran when its record was
-made or its lead changed is told at its next start: restart it, or type
-`/clear` in it.
+A member that knows its role but has no rule starts no new work. A worker
+sends its lead that line, marked important, and until it has the rule it
+answers its lead and does nothing else the lead asks, except to stop. A
+session that answers to the person tells the person. A session that already
+ran when its record was made or its lead changed is told at its next start:
+restart it, or type `/clear` in it.
 
 ### A message from the session's lead
 
