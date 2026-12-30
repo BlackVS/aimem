@@ -116,6 +116,7 @@ func TestFindCriticalLine(t *testing.T) {
 			}, line},
 			{"another recipient answered", "w1", answer("w3", 2), line},
 			{"the reader answered another message", "w1", answer("w1", 1), line},
+			{"the sender is disabled at the reading", "w1", func(t *testing.T, s *Store, m Message) { state(t, s, from, "disabled") }, otherLine},
 			{"answered", "w1", answer("w1", 2), ""},
 			{"it did not reach the reader", "w1", exec("undeliverable"), ""},
 			{"the sender", from, func(t *testing.T, s *Store, m Message) {}, ""},

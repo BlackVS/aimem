@@ -781,6 +781,35 @@ func TestUnreadableAnswerIsNeitherARefusalNorAnOutage(t *testing.T) {
 	}
 }
 
+// A folder that names no hub works with the default one, whose name an older
+// hub list does not even hold; a folder that names the default hub shares
+// its last seen selection.
+func TestLastSeenSelectionOfTheDefaultHub(t *testing.T) {
+	h := &fakeHub{}
+	h.change(ready)
+	dir, root, _ := checkout(t, h, false)
+	plain := httptest.NewServer(h) // that list has no pin
+	defer plain.Close()
+	cache(t, root, selection, "# Handbook\n\nour rules\n")
+	list, _ := json.Marshal(map[string]string{"url": plain.URL, "token": "checkpoint"})
+	if err := os.WriteFile(filepath.Join(root, "hub.json"), list, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	named := t.TempDir()
+	if err := os.WriteFile(filepath.Join(named, ".aimem.json"), []byte(`{"project":"alpha","hub":"`+adapter.DefaultHubName+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := Load(dir, root, ""); r.State != Ready {
+		t.Fatalf("%+v", r)
+	}
+	h.change(func(h *fakeHub) { h.gatewayStatus = http.StatusServiceUnavailable })
+	for _, d := range []string{dir, named} {
+		if r := Load(d, root, ""); r.State != LastObserved || !strings.Contains(r.Unit, "our rules") {
+			t.Fatalf("%s: %+v", d, r)
+		}
+	}
+}
+
 // Whose last seen selection stands in for a hub that cannot be reached: the
 // file's own hub's alone. Two hubs have a project of one name here.
 func TestLastSeenSelectionIsOfItsHub(t *testing.T) {
