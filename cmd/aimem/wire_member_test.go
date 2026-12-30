@@ -1336,6 +1336,7 @@ func TestWireMemberNamesOnlyWhomTheStoreTakes(t *testing.T) {
 	for name, c := range map[string]struct {
 		change  func(w *memberWorld)
 		hub     string
+		role    string // the role the command gives, architect when ""
 		named   bool
 		refused string // what the worker's own run says then
 	}{
@@ -1344,6 +1345,9 @@ func TestWireMemberNamesOnlyWhomTheStoreTakes(t *testing.T) {
 		"its role reports to another role": {change: func(w *memberWorld) {
 			w.roles["chief"], w.roles["worker"], w.roles["reviewer"] = "", "chief", "architect"
 		}, refused: "a recorded lead is changed only when it is disabled"},
+		"the command gives the role it reports to now": {change: func(w *memberWorld) {
+			w.roles["chief"], w.roles["worker"] = "", "chief"
+		}, role: "chief", refused: "a recorded lead is changed only when it is disabled"},
 		"its role answers to the person": {change: func(w *memberWorld) {
 			w.roles["worker"], w.roles["reviewer"] = "", "architect"
 		}, refused: "a recorded lead is changed only when it is disabled"},
@@ -1360,7 +1364,10 @@ func TestWireMemberNamesOnlyWhomTheStoreTakes(t *testing.T) {
 			if c.change != nil {
 				c.change(w)
 			}
-			out := w.mustWire(t, memberOptions{hub: c.hub}, "architect:arch2:claude-code:"+w.dir(t, "arch2"))
+			if c.role == "" {
+				c.role = "architect"
+			}
+			out := w.mustWire(t, memberOptions{hub: c.hub}, c.role+":arch2:claude-code:"+w.dir(t, "arch2"))
 			if strings.Contains(out, waits) != c.named {
 				t.Fatalf("named, want %v:\n%s", c.named, out)
 			}
@@ -1374,6 +1381,22 @@ func TestWireMemberNamesOnlyWhomTheStoreTakes(t *testing.T) {
 				contains(t, w.mustWire(t, memberOptions{}, "architect:arch3:claude-code:"+w.dir(t, "arch3")), "local:work"+waits+"local:arch as its lead")
 			}
 		})
+	}
+}
+
+// The records alone decide, whatever the store let through: a lead that is
+// active is not called disabled.
+func TestWithoutLeadReadsTheLeadsState(t *testing.T) {
+	for state, want := range map[string]int{"disabled": 1, "active": 0} {
+		recs, _ := json.Marshal(map[string]any{"members": []msgstore.Member{
+			{Name: "arch", Address: "local:arch", Project: "demo", Hub: "team", Role: "architect", State: state},
+			{Name: "work", Address: "local:work", Project: "demo", Hub: "team", Role: "worker", Lead: "arch", State: "active"},
+		}})
+		env := memberEnv{namesEnv: namesEnv{call: func(string, string, any) (int, []byte, error) { return 200, recs, nil }}}
+		got := withoutLead([]*member{{role: "architect", name: "arch2", hub: "team", reporters: []string{"worker"}}}, memberOptions{project: "demo"}, env)
+		if len(got) != want {
+			t.Fatalf("%s: %q", state, got)
+		}
 	}
 }
 

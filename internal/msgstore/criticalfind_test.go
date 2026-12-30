@@ -183,6 +183,9 @@ func TestFindCriticalLineInAThread(t *testing.T) {
 				}
 				continue
 			}
+			if m.AnswerDue != m.Critical {
+				t.Fatalf("not the mark of this message: %+v", m)
+			}
 			out = append(out, MessageText(m))
 		}
 		return "\n\n" + strings.Join(out, "\n\n")

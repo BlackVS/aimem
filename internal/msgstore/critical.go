@@ -7,7 +7,6 @@ package msgstore
 
 import (
 	"database/sql"
-	"slices"
 	"strings"
 )
 
@@ -56,12 +55,12 @@ func criticalNote(m Message) string {
 	return criticalLine
 }
 
-// markAnswerDue sets m.AnswerDue when m is critical, reached reader and has no
-// reply of reader's yet.
+// markAnswerDue sets m.AnswerDue when m is critical, reached reader and has
+// no reply of reader's yet.
 func markAnswerDue(m *Message, reader string) {
 	for _, r := range m.Recipients {
 		if r.Name == reader {
-			m.AnswerDue = m.Critical && slices.Contains([]string{"accepted", "delivered", "noticed", "read"}, r.Status)
+			m.AnswerDue = m.Critical && r.Status != "replied" && r.Status != "undeliverable"
 		}
 	}
 }
