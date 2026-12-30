@@ -20,11 +20,12 @@ currently 29); a binary refuses a database newer than it understands.
   the role it reports to. aimem's own set has two, `role-architect` and
   `role-worker`; read one with `aimem process show --template role-worker`.
   `aimem process select` and `aimem process default set` refuse a set whose
-  role file is wrong and say what is wrong with it (docs/ADMIN-MANUAL.md, "Selecting a project's process
-  documents"). **If your own process set has a template whose kind begins with
-  `role-` for another purpose,** give it another kind in the manifest before you
-  select that set again; the current selection keeps working. The check is the
-  hub's, so upgrade the hub before you select a set with roles.
+  role file is wrong and say what is wrong with it (docs/ADMIN-MANUAL.md,
+  "Selecting a project's process documents"). **If your own process set has
+  a template whose kind begins with `role-` for another purpose,** give it
+  another kind in the manifest before you select that set again; the current
+  selection keeps working. The check is the hub's, so upgrade the hub before
+  you select a set with roles.
 - **One command sets up the agent sessions of a project on a machine.**
   `aimem wire -p PROJECT --member ROLE:NAME:CLIENT:DIR`, with one
   `--member` for each session, gives each one its name and key, its role
@@ -96,6 +97,8 @@ currently 29); a binary refuses a database newer than it understands.
 - **Restart `aimem serve` with the new release before `aimem wire
   --member`.** With an older service the command refuses before its first
   write and says so.
+  Until then a new session that has a local name is also told at its start
+  that its role could not be read, since the service is older, and to wait.
 
 ## [0.35.0] — 2026-12-28
 
