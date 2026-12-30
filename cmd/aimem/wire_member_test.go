@@ -372,7 +372,11 @@ func TestWireMemberAdoptsAnExistingName(t *testing.T) {
 		other := w.dir(t, "other place")
 		w.ok("bind", "arch", "--dir", d)
 		w.ok("bind", "arch", "--dir", other)
-		w.refusedWire(t, memberOptions{}, []string{"local:arch is bound to another folder as well, " + other, "`aimem names unbind --dir \"" + other + "\"`"}, v)
+		inQuotes := "'" + other + "'"
+		if runtime.GOOS == "windows" {
+			inQuotes = `"` + other + `"`
+		}
+		w.refusedWire(t, memberOptions{}, []string{"local:arch is bound to another folder as well, " + other, "`aimem names unbind --dir " + inQuotes + "`"}, v)
 		os.RemoveAll(other) // gone: ignored and reported
 		contains(t, w.mustWire(t, memberOptions{}, v), "the binding of "+other+", which is gone")
 	})
