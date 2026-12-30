@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	"aimem/internal/store"
 )
@@ -174,6 +175,120 @@ var (
 )
 
 func opts(parts ...[]string) []string { return slices.Concat(parts...) }
+
+// A recorded value, or the text of a failed answer, can hold control
+// characters: each line that repeats one writes it as an escape. The hub
+// takes them in the scp form of a repository URL.
+func TestOnboardPrintsNoControlCharacter(t *testing.T) {
+	g := newRecordsRig(t)
+	const (
+		raw   = "\x1b[2J\u009b1m\u2028\rx"
+		shown = `\x1b[2J\u009b1m\u2028\rx`
+		rec   = "git@forge.example.org:team/a\x1b[2J\u009b\u2028.git"
+		recS  = `gitea git@forge.example.org:team/a\x1b[2J\u009b\u2028.git (host forge.example.org, access write)`
+		named = "git@forge.example.org:team/b\x1b[2J.git"
+	)
+	var before func()
+	var method, path, answer string
+	pass := 0 // requests let through before the answer
+	standIn(t, func(next http.Handler, w http.ResponseWriter, r *http.Request) {
+		if f := before; f != nil && r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/repository") {
+			before = nil
+			f()
+		}
+		if path != "" && r.Method == method && strings.HasSuffix(r.URL.Path, path) {
+			if pass--; pass < 0 {
+				w.WriteHeader(http.StatusInternalServerError)
+				io.WriteString(w, answer)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+	quoted := func(v string) string {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	repo := func(u string) string { return `{"kind":"gitea","url":` + quoted(u) + `,"access":"write"}` }
+	failed := `{"error":` + quoted(raw) + `}`
+	url := func(u string) []string { return []string{"--repo-kind", "gitea", "--repo-url", u} }
+	for i, tc := range []struct {
+		name                 string
+		set                  [2]string // a record of the project before the run
+		other                string    // the repository another command records in between
+		method, path, answer string    // what the hub answers
+		args                 []string
+		out, err             string // a part of the output, and of the error
+	}{
+		{name: "recorded", args: url(rec), out: "  repository: recorded, " + recS + "\n"},
+		{name: "already recorded", set: [2]string{"repository", repo(rec)}, out: "  repository: already recorded, " + recS + "\n"},
+		{name: "refused, both values", set: [2]string{"repository", repo(rec)}, args: url(named),
+			err: "\n  its repository is " + recS + `, and this run names gitea git@forge.example.org:team/b\x1b[2J.git; to change it: aimem project repo set --project p2 --kind gitea --url 'git@forge.example.org:team/b\x1b[2J.git'`},
+		{name: "replaced", other: repo(rec), args: optRepo, out: "  repository: REPLACED\n    previous: " + recS + "\n    now:      gitea " + repoA + " (host forge.example.org, access write)\n",
+			err: "this run replaced its value"},
+		{name: "a reviewer", set: [2]string{"review_gates", `{"external_review":"required","external_reviewer":` + quoted(raw) + `}`}, out: "  review gates and scope owners: unknown (project p4's review gates "},
+		{name: "a scope owner", set: [2]string{"review_scope_owners", `{"accounts":[` + quoted(raw) + `]}`}, out: "  review gates and scope owners: unknown (project p5's review gates "},
+		{name: "the repository's reason", method: "GET", path: "/repository", answer: failed, out: "  repository: unknown (HTTP 500: " + shown + ")\n"},
+		{name: "the repository's reason, refused", method: "GET", path: "/repository", answer: failed, args: optRepo, err: "the project's repository could not be read: HTTP 500: " + shown},
+		{name: "a reason that is no JSON", method: "GET", path: "/repository", answer: "a\nb\x9bc" + raw, out: `  repository: unknown (HTTP 500: a\nb` + "\ufffd" + "c" + shown + ")\n"},
+		{name: "the gates' reason", method: "GET", path: "/review-gates", answer: failed, out: "could not be read from this host's store: HTTP 500: " + shown + "; unknown, "},
+		{name: "the gates' reason, refused", method: "GET", path: "/review-gates", answer: failed, args: opts(optRepo, optGates), err: "could not be read from this host's store: HTTP 500: " + shown + "; unknown, "},
+		{name: "the repository's write", method: "PUT", path: "/repository", answer: failed, args: optRepo, err: "recording the repository: HTTP 500: " + shown + "\nthe steps printed above are done"},
+		{name: "the gates' write", method: "PUT", path: "/review-gates", answer: failed, args: opts(optRepo, optOwn), err: "recording the review gates and the scope owners: HTTP 500: " + shown + "\nthe steps printed above are done"},
+		{name: "the hint's reason", method: "GET", path: "/v1/projects", answer: failed, args: optRepo, out: "the hub's other projects could not be read (HTTP 500: " + shown + ")\n"},
+		{name: "the hint's accounts", args: optRepo, out: "    projects whose records could not be read, and are left out here: 1\n"},
+	} {
+		p := fmt.Sprintf("p%d", i)
+		if tc.name == "the hint's accounts" { // another project's reviewer
+			g.set("other", "repository", repo(repoB))
+			g.set("other", "review_gates", `{"external_review":"required","external_reviewer":`+quoted(raw)+`}`)
+			for n := range i { // the rows above left damaged records of their own
+				g.set(fmt.Sprintf("p%d", n), "repository", "")
+			}
+		}
+		if tc.set[0] != "" {
+			g.set(p, tc.set[0], tc.set[1])
+		}
+		if tc.other != "" {
+			before = func() {
+				db, err := g.reg.OpenExisting(p)
+				if err == nil {
+					err = db.SetMeta("repository", tc.other)
+				}
+				if err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		method, path, answer, pass = tc.method, tc.path, tc.answer, 0
+		if tc.path == "/v1/projects" {
+			pass = 1 // the step that turns tasks on reads the list too
+		}
+		out, err := g.onboard(p, tc.args...)
+		method, path, answer = "", "", ""
+		text := ""
+		if err != nil {
+			text = err.Error()
+		}
+		if (err != nil) != (tc.err != "") || !strings.Contains(out, tc.out) || !strings.Contains(text, tc.err) {
+			t.Errorf("%s: %q\n%q", tc.name, text, out)
+		}
+		if i := strings.IndexFunc(out+text, func(r rune) bool { return r != '\n' && (unicode.IsControl(r) || r == '\u2028') }); i >= 0 {
+			t.Errorf("%s: a control character is printed: %q", tc.name, (out + text)[i:])
+		}
+	}
+	// The warning names the machine's default hub, which is any text.
+	if err := os.WriteFile(filepath.Join(stateRoot(), "hub.json"), []byte(`{"hubs":{`+quoted(raw)+`:{"url":"https://one.example"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g.must("gates", "set", "--project", "p0", "--external", "none")
+	if got, want := g.notices.String(), "warning: this directory works with the hub "+shown+", and this command writes this machine's own store; run it on the hub host\n"; got != want {
+		t.Errorf("the warning: %q, want %q", got, want)
+	}
+}
 
 // One command records everything, in one step for the gates and the
 // owners; a second run of it reports each record and writes nothing.

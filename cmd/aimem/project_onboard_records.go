@@ -104,19 +104,29 @@ func readProjectRecords(p string) projectRecords {
 	switch err := localJSON(http.MethodGet, "/v1/projects/"+url.PathEscape(p)+"/repository", nil, &repo); {
 	case unknownProject(err):
 	case err != nil:
-		have.repoErr = err
+		have.repoErr = plainError(err)
 	default:
 		have.repo = repo.Repository
 	}
 	switch ans, err := localReviewGates(p); {
 	case unknownProject(err):
 	case err != nil:
-		have.gatesErr = err
+		have.gatesErr = plainError(err)
 	default:
 		have.gates, have.owners = ans.ReviewGates, ans.ScopeOwners
 	}
 	return have
 }
+
+// printLine prints one line. A recorded value can hold a control character
+// (a repository URL in its scp form), and none reaches the terminal.
+func printLine(out io.Writer, format string, args ...any) {
+	fmt.Fprintln(out, oneLine(fmt.Sprintf(format, args...)))
+}
+
+// plainError is err with its text on one line, as printLine prints it: the
+// text can come from the service's answer.
+func plainError(err error) error { return errors.New(oneLine(err.Error())) }
 
 // unknownProject is the hub's answer for a project it does not hold. A
 // service without the route answers 404 with another text.
@@ -171,6 +181,9 @@ func (r onboardRecords) check(p string, have projectRecords) (onboardRecords, er
 		}
 		r.owners = nil
 	}
+	for i, d := range differ {
+		differ[i] = oneLine(d)
+	}
 	if differ != nil {
 		return r, fmt.Errorf("project %s records other values, and onboard never replaces a record:\n  %s", p, strings.Join(differ, "\n  "))
 	}
@@ -189,13 +202,13 @@ func (r onboardRecords) record(out io.Writer, p string, named onboardRecords, ha
 	case r.repo != nil:
 		_, now, previous, err := putRepository(p, map[string]any{"kind": r.repo.Kind, "url": r.repo.URL, "access": r.repo.Access})
 		if err != nil {
-			return fmt.Errorf("recording the repository: %w", err)
+			return fmt.Errorf("recording the repository: %w", plainError(err))
 		}
 		have.repo = now
 		if previous != nil && (previous.Kind != now.Kind || previous.URL != now.URL || previous.Access != now.Access) {
 			return replaced(out, "repository", previous.line(), now.line())
 		}
-		fmt.Fprintf(out, "  repository: recorded, %s\n", now.line())
+		printLine(out, "  repository: recorded, %s", now.line())
 		var gates *reviewgates.Gates
 		var owners []string
 		if named.gates == nil {
@@ -206,11 +219,11 @@ func (r onboardRecords) record(out io.Writer, p string, named onboardRecords, ha
 		}
 		remindAccounts(out, p, gates, owners)
 	case have.repoErr != nil:
-		fmt.Fprintf(out, "  repository: unknown (%v)\n", have.repoErr)
+		printLine(out, "  repository: unknown (%v)", have.repoErr)
 	case have.repo != nil:
-		fmt.Fprintf(out, "  repository: already recorded, %s\n", have.repo.line())
+		printLine(out, "  repository: already recorded, %s", have.repo.line())
 	default:
-		fmt.Fprintln(out, "  repository: not set (--repo-kind and --repo-url record it)")
+		printLine(out, "  repository: not set (--repo-kind and --repo-url record it)")
 	}
 
 	body := map[string]any{}
@@ -227,14 +240,14 @@ func (r onboardRecords) record(out io.Writer, p string, named onboardRecords, ha
 		// One request, and so one step on the hub, for both.
 		got, err := putReviewGates(p, body)
 		if err != nil {
-			return fmt.Errorf("recording the review gates and the scope owners: %w", err)
+			return fmt.Errorf("recording the review gates and the scope owners: %w", plainError(err))
 		}
 		var other error
 		if r.gates != nil {
 			if old := got.Previous; old != nil && (old.ExternalReview != r.gates.ExternalReview || !reviewgates.SameAccount(old.ExternalReviewer, r.gates.ExternalReviewer)) {
 				other = replaced(out, "review gates", reviewgates.Line(old), reviewgates.Line(got.ReviewGates))
 			} else {
-				fmt.Fprintf(out, "  review gates: recorded, %s\n", reviewgates.Line(got.ReviewGates))
+				printLine(out, "  review gates: recorded, %s", reviewgates.Line(got.ReviewGates))
 			}
 		}
 		if r.owners != nil {
@@ -245,7 +258,7 @@ func (r onboardRecords) record(out io.Writer, p string, named onboardRecords, ha
 			if old != nil && !reviewgates.SameAccounts(old.Accounts, r.owners) {
 				other = replaced(out, "scope owners", ownersText(reviewgates.AnswerScopeOwners(old)), ownersText(now))
 			} else {
-				fmt.Fprintf(out, "  scope owners: recorded, %s\n", ownersText(now))
+				printLine(out, "  scope owners: recorded, %s", ownersText(now))
 			}
 		}
 		if other != nil {
@@ -253,14 +266,14 @@ func (r onboardRecords) record(out io.Writer, p string, named onboardRecords, ha
 		}
 	}
 	if have.gatesErr != nil {
-		fmt.Fprintf(out, "  review gates and scope owners: unknown (%v)\n", have.gatesErr)
+		printLine(out, "  review gates and scope owners: unknown (%v)", have.gatesErr)
 		return nil
 	}
 	if r.gates == nil {
 		if have.gates != nil {
-			fmt.Fprintf(out, "  review gates: already recorded, %s\n", reviewgates.Line(have.gates))
+			printLine(out, "  review gates: already recorded, %s", reviewgates.Line(have.gates))
 		} else {
-			fmt.Fprintf(out, "  review gates: %s\n", reviewgates.Line(nil))
+			printLine(out, "  review gates: %s", reviewgates.Line(nil))
 			if have.repo != nil {
 				printReviewerHint(out, p, have.repo.Host)
 			}
@@ -268,9 +281,9 @@ func (r onboardRecords) record(out io.Writer, p string, named onboardRecords, ha
 	}
 	if r.owners == nil {
 		if have.owners.Status == reviewgates.StatusSet {
-			fmt.Fprintf(out, "  scope owners: already recorded, %s\n", ownersText(have.owners))
+			printLine(out, "  scope owners: already recorded, %s", ownersText(have.owners))
 		} else {
-			fmt.Fprintf(out, "  scope owners: %s\n", ownersText(have.owners))
+			printLine(out, "  scope owners: %s", ownersText(have.owners))
 		}
 	}
 	return nil
@@ -279,7 +292,9 @@ func (r onboardRecords) record(out io.Writer, p string, named onboardRecords, ha
 // replaced says that a value another command wrote between this run's
 // check and its write is gone, and is the run's error.
 func replaced(out io.Writer, record, previous, now string) error {
-	fmt.Fprintf(out, "  %s: REPLACED\n    previous: %s\n    now:      %s\n", record, previous, now)
+	printLine(out, "  %s: REPLACED", record)
+	printLine(out, "    previous: %s", previous)
+	printLine(out, "    now:      %s", now)
 	return fmt.Errorf("another command recorded the %s while this one ran, and this run replaced its value: decide which of the two is right", record)
 }
 
@@ -295,7 +310,7 @@ func printReviewerHint(out io.Writer, p, host string) {
 		Projects []string `json:"projects"`
 	}
 	if err := localJSON(http.MethodGet, "/v1/projects", nil, &all); err != nil {
-		fmt.Fprintf(out, "    %s; the hub's other projects could not be read (%v)\n", how, err)
+		printLine(out, "    %s; the hub's other projects could not be read (%v)", how, err)
 		return
 	}
 	var accounts []string
@@ -318,16 +333,16 @@ func printReviewerHint(out io.Writer, p, host string) {
 			}
 		}
 	}
-	fmt.Fprintf(out, "    %s\n", how)
+	printLine(out, "    %s", how)
 	if len(accounts) > 0 {
 		slices.SortFunc(accounts, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
 		more := ""
 		if n := len(accounts) - maxHintAccounts; n > 0 {
 			accounts, more = accounts[:maxHintAccounts], fmt.Sprintf(" and %d more", n)
 		}
-		fmt.Fprintf(out, "    this hub's other projects on %s name as their external reviewer: %s%s\n", host, strings.Join(accounts, ", "), more)
+		printLine(out, "    this hub's other projects on %s name as their external reviewer: %s%s", host, strings.Join(accounts, ", "), more)
 	}
 	if unread > 0 {
-		fmt.Fprintf(out, "    projects whose records could not be read, and are left out here: %d\n", unread)
+		printLine(out, "    projects whose records could not be read, and are left out here: %d", unread)
 	}
 }

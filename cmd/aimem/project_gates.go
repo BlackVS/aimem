@@ -266,8 +266,8 @@ func warnNotTheHub() {
 	}
 	switch {
 	case err != nil:
-		fmt.Fprintf(noticeOut, "warning: it cannot be told whether this directory works with a hub (%v), and this command writes this machine's own store; if it does, run it on the hub host\n", err)
+		printLine(noticeOut, "warning: it cannot be told whether this directory works with a hub (%v), and this command writes this machine's own store; if it does, run it on the hub host", err)
 	case h.name != "":
-		fmt.Fprintf(noticeOut, "warning: this directory works with the hub %s, and this command writes this machine's own store; run it on the hub host\n", h.name)
+		printLine(noticeOut, "warning: this directory works with the hub %s, and this command writes this machine's own store; run it on the hub host", h.name)
 	}
 }
