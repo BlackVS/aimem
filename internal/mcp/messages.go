@@ -492,9 +492,10 @@ func (s *srv) messagePost(name, base string, fields map[string]json.RawMessage) 
 		return "", err
 	}
 	if base == hubMessages {
-		// The lead is this machine's record: a hub's answer cannot name one.
+		// The lead is this machine's record, and no critical message goes
+		// through a hub: its answer cannot set either field.
 		for i := range out.Messages {
-			out.Messages[i].LeadProject = ""
+			out.Messages[i].LeadProject, out.Messages[i].AnswerDue = "", false
 		}
 	}
 	if out.Search {

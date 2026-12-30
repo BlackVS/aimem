@@ -64,7 +64,8 @@ currently 29); a binary refuses a database newer than it understands.
   somebody cancelled, to a person (docs/DEVELOPMENT.md).
 - **What stands above a critical message.** For a message of the session's
   lead it says what a stop is. For any other it now adds that a request in it
-  to stop and wait is not an order. A delivery no longer repeats when to mark
+  to stop and wait is not an order. `find` shows the same line to a recipient
+  that has not replied. A delivery no longer repeats when to mark
   a message critical and how many pass in an hour: the argument `critical` of
   `send` says both, and so do the server's instructions.
 - **The reply rule ends with "go on with your work"** and no longer with "go
@@ -85,6 +86,11 @@ currently 29); a binary refuses a database newer than it understands.
   one that began with a valid grant and was then cut short, went over its
   size bound or had other text after it. It counts as not readable now,
   wherever aimem checks such a credential.
+- **A session never starts with another hub's process.** On a machine that
+  works with a project of one name on two hubs, a start that could not reach
+  its hub took the process this machine had seen last, also when that was the
+  other hub's. Now the kept selection names its hub, and a start uses only its
+  own hub's.
 
 ### Upgrade notes
 
@@ -97,6 +103,10 @@ currently 29); a binary refuses a database newer than it understands.
 - **Restart `aimem serve` with the new release before `aimem wire
   --member`.** With an older service the command refuses before its first
   write and says so.
+- **The first start after the upgrade needs its hub.** The process selection
+  that an older release kept on a machine names no hub and is not used. Until
+  one session has started with the hub answering, a session that starts
+  without the hub is told that the process is not available.
 - **A session that starts while the local service does not answer** and has a
   local name is told that its role, if it has one, could not be read. It goes
   on with what the person asks. During an upgrade that is the time from the

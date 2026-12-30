@@ -22,6 +22,9 @@ func StatusLine(m Message) string {
 // "| ", so a header copied into a text never reads as the next message's.
 func MessageText(m Message) string {
 	var b strings.Builder
+	if m.AnswerDue {
+		b.WriteString(criticalNote(m))
+	}
 	b.WriteString(messageHeader(m))
 	if len(m.Refs) > 0 {
 		fmt.Fprintf(&b, "refs: %s\n", strings.Join(m.Refs, ", "))

@@ -137,6 +137,7 @@ type Result struct {
 	notice string
 	// The hub and credential connect selected, for the content step.
 	hub       *adapter.HubConfig
+	hubName   string
 	hubClient *http.Client
 	onHub     string // the hub SetOnHub was given, in place of the directory's
 	// ungranted: the hub's identity answer said this credential has no
@@ -246,13 +247,17 @@ func Load(dir, root, projectID string) *Result {
 		return r.set(Unavailable, "the hub answered with an error: "+ierr.Error(), "retry; if it persists, check the hub's log", "process context unavailable: "+ierr.Error())
 	case ierr != nil:
 		// Hub offline or unreachable: availability unknown. Use the last
-		// observed selection, saying so, or report unavailable.
+		// observed selection, saying so, or report unavailable. The file is
+		// the project's, and another hub can have a project of this name:
+		// only one that names this hub is its word. An older release named
+		// none.
 		b, rerr := os.ReadFile(lastPath)
 		var last struct {
+			Hub        string      `json:"hub"`
 			Ref        process.Ref `json:"ref"`
 			ObservedAt string      `json:"observed_at"`
 		}
-		if rerr != nil || json.Unmarshal(b, &last) != nil || last.Ref.Validate() != nil || !validTime(last.ObservedAt) {
+		if rerr != nil || json.Unmarshal(b, &last) != nil || last.Hub != r.hubName || last.Ref.Validate() != nil || !validTime(last.ObservedAt) {
 			return r.set(Unavailable, fmt.Sprintf("hub unreachable (%v) and no last-observed selection on this machine", ierr), "retry when the hub is reachable",
 				fmt.Sprintf("process context unavailable: hub unreachable (%v) and no last-observed selection on this machine; tasks availability unknown", ierr))
 		}
@@ -276,7 +281,7 @@ func Load(dir, root, projectID string) *Result {
 			// credential is not recorded as observed.
 			break
 		}
-		if b, err := json.Marshal(map[string]any{"ref": r.Ref, "observed_at": time.Now().UTC().Format(time.RFC3339)}); err == nil {
+		if b, err := json.Marshal(map[string]any{"hub": r.hubName, "ref": r.Ref, "observed_at": time.Now().UTC().Format(time.RFC3339)}); err == nil {
 			os.MkdirAll(filepath.Dir(lastPath), 0o700)
 			os.WriteFile(lastPath, b, 0o600)
 		}
@@ -366,7 +371,7 @@ func (r *Result) connect(dir, root string) (*adapter.HubConfig, *http.Client, bo
 	if r.onHub != "" {
 		hubName = r.onHub
 	}
-	_, hub := adapter.ResolveHub(root, hubName)
+	hubName, hub := adapter.ResolveHub(root, hubName)
 	if hub == nil {
 		// No hub: no tasks anywhere; the hook says nothing.
 		return fail(Unavailable, "no hub is configured for this checkout", "configure the hub this project syncs with (aimem hub add)", "")
@@ -411,7 +416,7 @@ func (r *Result) connect(dir, root string) (*adapter.HubConfig, *http.Client, bo
 		hub = &copyHub
 		hubClient = strict
 	}
-	r.hub, r.hubClient = hub, hubClient
+	r.hub, r.hubName, r.hubClient = hub, hubName, hubClient
 	return hub, hubClient, true
 }
 

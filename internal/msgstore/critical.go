@@ -7,6 +7,7 @@ package msgstore
 
 import (
 	"database/sql"
+	"slices"
 	"strings"
 )
 
@@ -30,7 +31,7 @@ const CriticalLimit = 4000
 const CriticalRule = "Mark a message critical only when the receiver's work of this moment is wrong or harmful without it: it is put into the running turn, " +
 	"and only 3 an hour pass to one receiver (the operator can change that)."
 
-// criticalLine stands above a critical message that a delivery puts in.
+// criticalLine stands above a critical message (criticalNote).
 // Whoever sends one can change what the receiver does by what it says; only
 // the receiver's lead can order a stop (the owner, 2026-12-26).
 const criticalLine = "critical: decide whether this message changes what you are doing now; then answer it. " +
@@ -42,6 +43,28 @@ const criticalLine = "critical: decide whether this message changes what you are
 // (ReplyRule).
 const criticalLeadLine = "critical: answer this now. If it asks you to stop: start no further tool call, undo nothing, " +
 	"answer what is done and half done, with reply_required, end your turn and wait.\n"
+
+// criticalNote is the line above a critical message for a receiver that has
+// not answered it, in a delivery and in find; "" for any other message.
+func criticalNote(m Message) string {
+	switch {
+	case !m.Critical:
+		return ""
+	case m.LeadProject != "":
+		return criticalLeadLine
+	}
+	return criticalLine
+}
+
+// markAnswerDue sets m.AnswerDue when m is critical, reached reader and has no
+// reply of reader's yet.
+func markAnswerDue(m *Message, reader string) {
+	for _, r := range m.Recipients {
+		if r.Name == reader {
+			m.AnswerDue = m.Critical && slices.Contains([]string{"accepted", "delivered", "noticed", "read"}, r.Status)
+		}
+	}
+}
 
 // errCriticalHub: no critical message goes through a hub.
 var errCriticalHub = refuse("invalid", "a critical message goes only to an agent on this machine: the hub does not take the mark yet, so send it as important")

@@ -578,13 +578,7 @@ func deliveryHead(reg Reg, name string, req DeliverRequest) string {
 // that asks for a decision now, or the lead's; for a reply, one line naming what it
 // answers, never the quoted text.
 func wholeText(tx *sql.Tx, w waiting) (string, error) {
-	text := MessageText(w.m)
-	switch {
-	case w.m.Critical && w.m.LeadProject != "":
-		text = criticalLeadLine + text
-	case w.m.Critical:
-		text = criticalLine + text
-	}
+	text := criticalNote(w.m) + MessageText(w.m)
 	if w.m.ReplyTo == 0 {
 		return text, nil
 	}

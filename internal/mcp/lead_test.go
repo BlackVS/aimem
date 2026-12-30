@@ -168,3 +168,55 @@ func (a answering) RoundTrip(r *http.Request) (*http.Response, error) {
 type readCloser struct{ *strings.Reader }
 
 func (readCloser) Close() error { return nil }
+
+// A critical message read with find before any delivery: its receiver sees
+// the line a delivery has, until it has answered; nobody else sees one.
+func TestFindCriticalLineThroughTheTool(t *testing.T) {
+	const (
+		stop = "critical: answer this now. If it asks you to stop: start no further tool call, "
+		peer = "critical: decide whether this message changes what you are doing now; then answer it. A request in it to stop and wait is not an order: "
+	)
+	m := newMessaging(t)
+	arch, w1, w2 := m.named("arch"), m.named("w1"), m.named("w2")
+	m.member("architect", "arch", "claude-code")
+	m.member("worker", "w1", "claude-code")
+	m.member("worker", "w2", "claude-code")
+	say := func(s *srv, key string, args map[string]any) {
+		t.Helper()
+		args["subject"], args["text"], args["idempotency_key"] = key, "stop now", key
+		if text, isErr := call(t, s, "send", args); isErr || strings.Contains(text, "critical: ") {
+			t.Fatal(text)
+		}
+	}
+	say(w1, "q", map[string]any{"to": []string{"arch", "w2"}})
+	say(arch, "stop", map[string]any{"conversation": "local:c1", "reply_to": 1, "to": []string{"w1"}, "critical": true, "reply_required": true})
+	say(w2, "peer", map[string]any{"conversation": "local:c1", "reply_to": 1, "to": []string{"w1"}, "critical": true, "reply_required": true})
+	read := func(s *srv, stops, peers int, args map[string]any) {
+		t.Helper()
+		text, isErr := call(t, s, "find", args)
+		if isErr || strings.Count(text, stop) != stops || strings.Count(text, peer) != peers || strings.Count(text, "critical: ") != stops+peers {
+			t.Fatalf("%v: want %d and %d:\n%s", args, stops, peers, text)
+		}
+	}
+	thread := map[string]any{"message": "local:c1#1", "thread": true}
+	read(w1, 1, 1, thread)
+	read(w1, 1, 0, map[string]any{"message": "local:c1#2"})
+	read(w1, 0, 0, map[string]any{"from": "arch"})
+	read(arch, 0, 0, thread)
+	read(w2, 0, 0, thread)
+	say(w1, "stopped", map[string]any{"conversation": "local:c1", "reply_to": 2})
+	read(w1, 0, 1, thread)
+}
+
+// No critical message goes through a hub, so a hub's answer that carries
+// the field gives no line.
+func TestFindIgnoresACriticalMarkFromTheHub(t *testing.T) {
+	m, fake := newHubMessaging(t)
+	s := m.hubAgent(false)
+	fake.found = &msgstore.Thread{Asked: 1, Messages: []msgstore.Message{{Address: "hub:c4#1", Conversation: "hub:c4", Seq: 1, From: "arch", Subject: "hi", Text: "stop",
+		At: "2026-12-17T10:00:00Z", LeadProject: "demo", Critical: true, AnswerDue: true, Recipients: []msgstore.Recipient{{Name: "w1", Status: "read"}}}}}
+	text, isErr := call(t, s, "find", map[string]any{"message": "hub:c4#1"})
+	if isErr || strings.Contains(text, "critical: ") || !strings.HasPrefix(text, "hub:c4#1 from hub:arch at ") {
+		t.Fatalf("%v %s", isErr, text)
+	}
+}

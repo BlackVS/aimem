@@ -525,3 +525,53 @@ func TestShortReason(t *testing.T) {
 		}
 	}
 }
+
+// Two hubs have a project of one name with different rules, and a start of
+// each reads and keeps its own process. With its hub down, a member gets a
+// kept rule only when the file is its own hub's.
+func TestStartRoleOfAnotherHubsProcess(t *testing.T) {
+	w := newRoleWorld(t)
+	set := roleSet(w.roles, 0)
+	set.Files["proc/role-worker.json"] = []byte(`{"version":1,"role":"worker","reports_to":"architect","text":["- the second hub's rule"]}`)
+	second := &roleHub{bearers: map[string]int{}, about: map[string]bool{}}
+	second.serve(t, func() *process.Bundle { return set })
+	if err := adapter.SaveHubs(w.root, map[string]*adapter.HubConfig{
+		"team":   {URL: w.site.URL, Pin: hubtest.Pin(w.site.Server), Token: "t"},
+		"second": {URL: second.URL, Pin: hubtest.Pin(second.Server), Token: "t"},
+	}, "team"); err != nil {
+		t.Fatal(err)
+	}
+	last := filepath.Join(w.root, "process", "last-demo.json")
+	theirs := w.dir(t, "theirs")
+	w.write(t, filepath.Join(theirs, ".aimem.json"), `{"project":"demo","hub":"second"}`)
+	unread := func(what string) {
+		t.Helper()
+		text := w.block(w.work)
+		opens(t, text, workLine+"\nYour role's rule could not be read: hub unreachable (")
+		if !strings.HasSuffix(text, noRule) || strings.Contains(text, "hub's rule") || strings.Contains(text, "the rule of ") {
+			t.Fatalf("%s:\n%s", what, text)
+		}
+	}
+
+	says(t, w.block(w.work), workBlock)
+	ours, err := os.ReadFile(last)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := processctx.Load(theirs, w.root, ""); r.State != processctx.Ready || !strings.Contains(string(r.Set.Templates["role-worker"]), "the second hub's rule") {
+		t.Fatalf("%+v", r)
+	}
+	w.site.Close()
+	unread("the file is the second hub's")
+	if r := processctx.Load(w.work, w.root, ""); r.State != processctx.Unavailable || r.Set != nil {
+		t.Fatalf("the process part: %+v", r)
+	}
+	w.write(t, last, string(ours))
+	says(t, w.block(w.work), workBlock)
+	older := strings.Replace(string(ours), `"hub":"team",`, "", 1)
+	if older == string(ours) {
+		t.Fatalf("the file names no hub: %s", ours)
+	}
+	w.write(t, last, older)
+	unread("the file is an older release's")
+}

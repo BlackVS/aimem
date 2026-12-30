@@ -1328,6 +1328,108 @@ func TestWireMemberNamesWhoWaitsForALead(t *testing.T) {
 	}
 }
 
+// A worker is named only when the store takes the printed command: the new
+// holder is on the worker's hub, and the worker's role reports to it by the
+// process now.
+func TestWireMemberNamesOnlyWhomTheStoreTakes(t *testing.T) {
+	const waits = " still has the disabled "
+	for name, c := range map[string]struct {
+		change  func(w *memberWorld)
+		hub     string
+		named   bool
+		refused string // what the worker's own run says then
+	}{
+		"the same hub and process": {named: true},
+		"another hub":              {hub: "second"},
+		"its role reports to another role": {change: func(w *memberWorld) {
+			w.roles["chief"], w.roles["worker"], w.roles["reviewer"] = "", "chief", "architect"
+		}, refused: "a recorded lead is changed only when it is disabled"},
+		"its role answers to the person": {change: func(w *memberWorld) {
+			w.roles["worker"], w.roles["reviewer"] = "", "architect"
+		}, refused: "a recorded lead is changed only when it is disabled"},
+		"the process has its role no more": {change: func(w *memberWorld) {
+			delete(w.roles, "worker")
+			w.roles["reviewer"] = "architect"
+		}, refused: "has no role worker, for work"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newMemberWorld(t)
+			arch, work := w.both(t)
+			w.mustWire(t, memberOptions{}, arch, work)
+			w.ok("disable", "arch")
+			if c.change != nil {
+				c.change(w)
+			}
+			out := w.mustWire(t, memberOptions{hub: c.hub}, "architect:arch2:claude-code:"+w.dir(t, "arch2"))
+			if strings.Contains(out, waits) != c.named {
+				t.Fatalf("named, want %v:\n%s", c.named, out)
+			}
+			switch {
+			case c.named:
+				contains(t, w.mustWire(t, memberOptions{}, work), "reports to local:arch2, since local:arch is disabled")
+			case c.refused != "":
+				w.refusedWire(t, memberOptions{}, []string{c.refused}, work)
+			default: // on its own hub the role has no holder yet
+				contains(t, w.mustWire(t, memberOptions{}, work), "reports to local:arch, which is disabled")
+				contains(t, w.mustWire(t, memberOptions{}, "architect:arch3:claude-code:"+w.dir(t, "arch3")), "local:work"+waits+"local:arch as its lead")
+			}
+		})
+	}
+}
+
+// Only the last read of the records fails, after everything is set up: the
+// command says that it cannot tell who waits, and never that nothing is left.
+func TestWireMemberSaysWhenItCannotTellWhoWaits(t *testing.T) {
+	w := newMemberWorld(t)
+	arch, work := w.both(t)
+	w.mustWire(t, memberOptions{}, arch, work)
+	w.ok("disable", "arch")
+	next := "architect:arch2:claude-code:" + w.dir(t, "arch2")
+	w.mustWire(t, memberOptions{}, next)
+	w.checkout = w.dir(t, "arch2")
+	w.ok("claim", "--session", "s1")
+
+	reads := 0
+	run := func(check bool, fail int, answer func() (int, []byte, error)) string {
+		t.Helper()
+		var out bytes.Buffer
+		env := w.env(&out)
+		call := env.call
+		reads = 0
+		env.call = func(method, path string, body any) (int, []byte, error) {
+			if method == http.MethodGet && path == "/v1/members" {
+				if reads++; reads == fail {
+					return answer()
+				}
+			}
+			return call(method, path, body)
+		}
+		if err := wireMember([]string{next}, memberOptions{project: "demo", check: check}, env); err != nil {
+			t.Fatalf("%v\n%s", err, out.String())
+		}
+		return out.String()
+	}
+	for _, check := range []bool{false, true} {
+		contains(t, run(check, 0, nil), "Left for you:\n  - local:work still has the disabled local:arch as its lead: ")
+		last := reads
+		for why, answer := range map[string]func() (int, []byte, error){
+			"the disk is full":                          func() (int, []byte, error) { return 500, []byte(`{"error":"the disk is full"}`), nil },
+			"the local aimem service answered HTTP 502": func() (int, []byte, error) { return 502, nil, nil },
+			"is `aimem serve` running?":                 func() (int, []byte, error) { return 0, nil, errSocketUnreachable },
+			"unexpected end of JSON input":              func() (int, []byte, error) { return 200, nil, nil },
+		} {
+			out := run(check, last, answer)
+			if reads != last {
+				t.Fatalf("%d reads, not %d: another one failed", reads, last)
+			}
+			contains(t, out, "Left for you:\n  - run the same command again: it could not be read whether workers still wait for a lead: ", why+"\n")
+			if strings.Contains(out, "Nothing is left for you") {
+				t.Fatal(out)
+			}
+		}
+	}
+}
+
 // A disabled member's folder given to another one, by the commands a person
 // types.
 func TestWireMemberTheFolderOfADisabledOne(t *testing.T) {

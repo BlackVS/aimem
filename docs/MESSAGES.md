@@ -301,7 +301,15 @@ with or without it.
 
 When a lead is disabled and you set up a new holder of its role, the command
 names each worker that still has the old one, with the command that gives it
-the new one.
+the new one. It names a worker of the same hub only, and only while the
+worker's role reports to that role by the project's process. When the records
+cannot be read at that point, it says so and asks you to run it again.
+
+A folder in a command that aimem prints stands in quotes when its name has
+more than ASCII letters, digits and a few plain characters: in single quotes
+on Linux and macOS, in double quotes on Windows. No spelling suits both cmd
+and PowerShell for a folder with `%`, `$` or a backtick in its name; check
+such a command before you run it.
 
 **A name that is registered already** is adopted: it keeps its own
 description, key, conversations and waking setting. The command refuses,
@@ -350,7 +358,7 @@ start hook at each of them.
 | no name here, or a name without a member record | nothing about a role |
 | the name is disabled | nothing about a role |
 | an aicrew team conversation | nothing; its launcher tells it |
-| the process cannot be asked for now, and this machine has a copy | its role and the rule of the copy |
+| the process cannot be asked for now, and this machine has a copy of the selection last seen on that hub | its role and the rule of the copy |
 | the process has no rule for the role, or the rule cannot be read | its role, and the reason in one line |
 | the folder's `.aimem.json` names another project or hub than the record | its role, and what the folder works with now; no rule, since that would be another project's |
 | the recorded lead is disabled | that nobody gives it work: it starts none, says so in its window and waits |
@@ -1152,6 +1160,11 @@ runs. Nothing stops the turn. Above the message stands one line:
 
 The agent decides. Its text is data like any other message's, and grants no
 permission.
+
+`find` shows the same line above a critical message to a recipient that has
+not replied to it, so a session that reads the message there first, or again
+after a compaction, is told the same. The sender, other participants, a
+recipient that has replied, and a message shown as a row have no such line.
 
 Only the session's lead can order it to stop. Above a critical message of
 the lead ("A message from the session's lead" above) stands another line:

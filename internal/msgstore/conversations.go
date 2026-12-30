@@ -66,6 +66,9 @@ func fullSize(m Message) int {
 	if m.LeadProject != "" {
 		n += utf8.RuneCountInString(leadLine(m.LeadProject))
 	}
+	if m.AnswerDue {
+		n += utf8.RuneCountInString(criticalNote(m))
+	}
 	return n
 }
 
@@ -217,6 +220,10 @@ type Message struct {
 	// sent to the reader (leader.mark): the project of the record. Only this
 	// machine's service sets it, never a sender or a hub.
 	LeadProject string `json:"lead_project,omitempty"`
+	// AnswerDue is set on a whole critical message that find gives to a
+	// recipient which has sent no reply to it (markAnswerDue): it then stands
+	// under criticalNote, as in a delivery. Set by the service alone, too.
+	AnswerDue bool `json:"answer_due,omitempty"`
 }
 
 // Undeliverable lists the recipients the message did not reach, with their
@@ -822,6 +829,7 @@ func (s *Store) find(name string, h holder, req FindRequest) (Thread, error) {
 		whole := func(sq int64) (Message, error) {
 			m, err := message(tx, s.reg, conv, sq, true)
 			lead.mark(&m)
+			markAnswerDue(&m, name)
 			return m, err
 		}
 		if !visible(seq) {

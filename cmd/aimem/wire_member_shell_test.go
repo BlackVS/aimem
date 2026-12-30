@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -28,6 +29,10 @@ type arrived struct {
 }
 
 func printWireArgv() int {
+	if os.Getenv(argvEnv) == "args" { // the arguments alone, as they came
+		json.NewEncoder(os.Stdout).Encode(os.Args[1:])
+		return 0
+	}
 	var a arrived
 	runWireMember = func(values []string, o memberOptions, _ memberEnv) error {
 		ms, err := parseMembers(values)
@@ -135,9 +140,7 @@ func TestWireMemberSpellingsInTheShells(t *testing.T) {
 	}
 	inPowerShell := func(exe string) func(t *testing.T, line string) arrived {
 		return func(t *testing.T, line string) arrived {
-			var raw bytes.Buffer
-			binary.Write(&raw, binary.LittleEndian, utf16.Encode([]rune("$ProgressPreference='SilentlyContinue'; "+line)))
-			return run(t, exe, "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.StdEncoding.EncodeToString(raw.Bytes()))
+			return run(t, exe, powershellArgs(line)...)
 		}
 	}
 	last := `"` + w + spaced + `\"`
@@ -186,4 +189,145 @@ func TestShownIsBounded(t *testing.T) {
 	if _, err := parseMember(fmt.Sprintf("worker:w:%s:/", strings.Repeat("c", 5000))); err == nil || len(err.Error()) > 700 {
 		t.Errorf("%v", err)
 	}
+}
+
+// The table of "How a folder stands in a printed command": what is printed
+// on each system, and that the shells of this one give it back.
+func TestQuoted(t *testing.T) {
+	type row struct {
+		name, unix, windows string // the folder's name, and it in a command
+		limit               bool   // PowerShell does not give it back
+	}
+	rows := []row{
+		{name: "plain-1_b.c+d", unix: `/w/plain-1_b.c+d`, windows: `E:\w\plain-1_b.c+d`},
+		{name: "SHORT~1", unix: `'/w/SHORT~1'`, windows: `E:\w\SHORT~1`},
+		{name: "my demo", unix: `'/w/my demo'`, windows: `"E:\w\my demo"`},
+		{name: "work;archive", unix: `'/w/work;archive'`, windows: `"E:\w\work;archive"`},
+		{name: "a&b", unix: `'/w/a&b'`, windows: `"E:\w\a&b"`},
+		{name: "a(b)", unix: `'/w/a(b)'`, windows: `"E:\w\a(b)"`},
+		{name: "a%b%", unix: `'/w/a%b%'`, windows: `"E:\w\a%b%"`}, // cmd puts a variable b there
+		{name: "it's", unix: `'/w/it'\''s'`, windows: `"E:\w\it's"`},
+		{name: "it's 'b' c", unix: `'/w/it'\''s '\''b'\'' c'`, windows: `"E:\w\it's 'b' c"`},
+		{name: "a,@{b}#!^=[c]", unix: `'/w/a,@{b}#!^=[c]'`, windows: `"E:\w\a,@{b}#!^=[c]"`},
+		{name: "робоча тека", unix: `'/w/робоча тека'`, windows: `"E:\w\робоча тека"`},
+		{name: "тека", unix: `'/w/тека'`, windows: `"E:\w\тека"`},
+		{name: "a$HOME", unix: `'/w/a$HOME'`, windows: `"E:\w\a$HOME"`, limit: true},
+		{name: "a`b", unix: "'/w/a`b'", windows: "\"E:\\w\\a`b\"", limit: true},
+		{name: "a\u201cb", unix: "'/w/a\u201cb'", windows: "\"E:\\w\\a\u201cb\"", limit: true},
+	}
+	for _, r := range rows {
+		if got := quotedFor("/w/"+r.name, false); got != r.unix {
+			t.Errorf("Linux and macOS: %s, want %s", got, r.unix)
+		}
+		if got := quotedFor(`E:\w\`+r.name, true); got != r.windows {
+			t.Errorf("Windows: %s, want %s", got, r.windows)
+		}
+	}
+	for _, c := range []struct {
+		v, want string
+		windows bool
+	}{
+		// No command records or binds an empty folder.
+		{"", `''`, false}, {"", `""`, true},
+		{`/w/a"b`, `'/w/a"b'`, false},
+		{`/w/a\b`, `'/w/a\b'`, false},
+		{`C:\`, `C:\`, true},
+		{`\\srv\my share\`, `"\\srv\my share\\"`, true},
+		{`worker:w:codex:E:\w\my demo`, `"worker:w:codex:E:\w\my demo"`, true},
+		{`worker:w:codex:/w/it's`, `'worker:w:codex:/w/it'\''s'`, false},
+	} {
+		if got := quotedFor(c.v, c.windows); got != c.want {
+			t.Errorf("%q: %s, want %s", c.v, got, c.want)
+		}
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// through gives the arguments that a program gets from the printed line.
+	through := func(t *testing.T, name string, args ...string) []string {
+		t.Helper()
+		cmd := exec.Command(name, args...)
+		cmd.Env = append(os.Environ(), argvEnv+"=args", "AIMEM_EXE="+exe, "AIMEM_STATE_DIR="+t.TempDir())
+		out, err := cmd.Output()
+		var got []string
+		if jerr := json.Unmarshal(out, &got); err != nil || jerr != nil {
+			t.Fatalf("%v %v\n%s", err, jerr, out)
+		}
+		return got
+	}
+	missing := func(t *testing.T, shell string) {
+		if os.Getenv("CI") != "" {
+			t.Fatalf("no %s on CI: the printed spelling was read by no shell", shell)
+		}
+		t.Skipf("no %s", shell)
+	}
+	var values, limits []string
+	for _, r := range rows {
+		at := "/w/"
+		if runtime.GOOS == "windows" {
+			at = `E:\w\`
+		}
+		for _, v := range []string{at + r.name, "worker:w:codex:" + at + r.name} {
+			if r.limit && runtime.GOOS == "windows" {
+				limits = append(limits, v)
+			} else {
+				values = append(values, v)
+			}
+		}
+	}
+	line := func(values []string) string {
+		var out []string
+		for _, v := range values {
+			out = append(out, quoted(v))
+		}
+		return strings.Join(out, " ")
+	}
+	if runtime.GOOS != "windows" {
+		sh, err := exec.LookPath("sh")
+		if err != nil {
+			missing(t, "sh")
+		}
+		values = append(values, "", `/w/a"b`, `/w/a\b`)
+		if got := through(t, sh, "-c", `"$AIMEM_EXE" `+line(values)); !slices.Equal(got, values) {
+			t.Fatalf("sh gives\n%q\nwant\n%q", got, values)
+		}
+		return
+	}
+	for _, shell := range []string{"powershell.exe", "pwsh.exe"} {
+		t.Run(shell, func(t *testing.T) {
+			p, err := exec.LookPath(shell)
+			if err != nil {
+				missing(t, shell)
+			}
+			run := func(line string) []string { return through(t, p, powershellArgs("& $env:AIMEM_EXE "+line)...) }
+			if got := run(line(values)); !slices.Equal(got, values) {
+				t.Fatalf("%s gives\n%q\nwant\n%q", shell, got, values)
+			}
+			// The root of a share keeps its last backslash. One more of them
+			// is the same folder, and the argument after it stays its own.
+			for _, v := range []string{`\\srv\my share\`, `\\srv\a;b\`, `worker:w:codex:\\srv\my share\`} {
+				if got := run(line([]string{v}) + " --check"); len(got) != 2 || strings.TrimRight(got[0], `\`) != strings.TrimRight(v, `\`) || got[1] != "--check" {
+					t.Fatalf("%s gives %q for %s", shell, got, v)
+				}
+			}
+			// The named limit: these do not come back as they are.
+			for _, v := range limits {
+				if strings.Contains(v, "\u201c") {
+					continue // it ends the string, so the line does not even end
+				}
+				if got := run(line([]string{v})); slices.Equal(got, []string{v}) {
+					t.Fatalf("%s gives %q back: it is no limit", shell, v)
+				}
+			}
+		})
+	}
+}
+
+// powershellArgs makes PowerShell run line, in whichever characters.
+func powershellArgs(line string) []string {
+	var raw bytes.Buffer
+	binary.Write(&raw, binary.LittleEndian, utf16.Encode([]rune("$ProgressPreference='SilentlyContinue'; "+line)))
+	return []string{"-NoProfile", "-NonInteractive", "-EncodedCommand", base64.StdEncoding.EncodeToString(raw.Bytes())}
 }

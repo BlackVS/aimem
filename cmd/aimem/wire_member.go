@@ -73,6 +73,7 @@ type member struct {
 	given              string // DIR as the command line has it
 	hub                string // the configured hub the folder belongs to
 	reportsTo          string
+	reporters          []string // the roles that report to this one, by the process now
 	sole               bool
 	depth              int // how many roles are above this one
 
@@ -417,10 +418,10 @@ func memberRoles(ms []*member, o memberOptions, env memberEnv) error {
 		return fmt.Errorf("the process of the project %s: %w", o.project, err)
 	}
 	var names []string
-	reported := map[string]bool{}
+	reporters := map[string][]string{}
 	for n, role := range roles {
 		names = append(names, n)
-		reported[role.ReportsTo] = true
+		reporters[role.ReportsTo] = append(reporters[role.ReportsTo], n)
 	}
 	sort.Strings(names)
 	for _, m := range ms {
@@ -431,7 +432,8 @@ func memberRoles(ms []*member, o memberOptions, env memberEnv) error {
 		case !ok:
 			return fmt.Errorf("the process of the project %s has no role %s, for %s; it has %s", o.project, shown(m.role), m.name, strings.Join(names, ", "))
 		}
-		m.reportsTo, m.sole = role.ReportsTo, reported[m.role]
+		m.reportsTo, m.reporters = role.ReportsTo, reporters[m.role]
+		m.sole = len(m.reporters) > 0
 		// Roles has refused a ring, so this ends.
 		for up := role.ReportsTo; up != ""; up = roles[up].ReportsTo {
 			m.depth++
@@ -565,12 +567,27 @@ func planFiles(m *member, recs []msgstore.Member, binds []msgstore.Binding, env 
 	return nil
 }
 
-// quoted is a path as a command line takes it.
-func quoted(p string) string {
-	if strings.ContainsAny(p, " '&()") {
-		return `"` + p + `"`
+// quoted is a value of a printed command as this system's shells take it.
+func quoted(v string) string { return quotedFor(v, runtime.GOOS == "windows") }
+
+// quotedFor puts v in quotes unless each character is one that no shell
+// acts on. On Windows a last backslash is doubled, or a program reads it and
+// the closing quotation mark for a mark; only the root of a share has one.
+// Nothing there suits both cmd and PowerShell for %, $ and a backtick.
+func quotedFor(v string, windows bool) string {
+	acts := func(r rune) bool {
+		plain := 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9' || strings.ContainsRune("/:._-+", r)
+		return !plain && !(windows && (r == '\\' || r == '~'))
 	}
-	return p
+	switch {
+	case v != "" && !strings.ContainsFunc(v, acts):
+		return v
+	case !windows:
+		return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
+	case strings.HasSuffix(v, `\`):
+		v += `\`
+	}
+	return `"` + v + `"`
 }
 
 // permClient is the client's name in the permissions commands.
@@ -956,12 +973,13 @@ func setUpPermission(client string, env memberEnv) error {
 
 // withoutLead are the lines for the recorded members that wait for a new
 // lead which this command has just set up: their recorded one is disabled,
-// and one of ms holds its role in the project now. A record that cannot be
-// read gives no line; the next run of the command gives it.
+// and one of ms holds its role in the project on their hub now, to which
+// their role still reports. The store takes no other. When the records
+// cannot be read, the one line says so.
 func withoutLead(ms []*member, o memberOptions, env memberEnv) []string {
 	recs, err := memberRecords(env)
 	if err != nil {
-		return nil
+		return []string{fmt.Sprintf("run the same command again: it could not be read whether workers still wait for a lead: %v", err)}
 	}
 	of := map[string]msgstore.Member{}
 	for _, r := range recs {
@@ -974,7 +992,7 @@ func withoutLead(ms []*member, o memberOptions, env memberEnv) []string {
 			continue
 		}
 		for _, m := range ms {
-			if m.role == was.Role && m.name != r.Lead {
+			if m.role == was.Role && m.name != r.Lead && m.hub == r.Hub && slices.Contains(m.reporters, r.Role) {
 				out = append(out, fmt.Sprintf("%s still has the disabled %s as its lead: `aimem wire --project %s --member %s` records %s, and it is told at its next start",
 					r.Address, msgstore.Address(r.Lead), o.project, quoted(strings.Join([]string{r.Role, r.Name, r.Client, r.Dir}, ":")), msgstore.Address(m.name)))
 			}
