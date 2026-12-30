@@ -300,10 +300,12 @@ no right to write: every registered local name can write to every other,
 with or without it.
 
 When a lead is disabled and you set up a new holder of its role, the command
-names each worker that still has the old one, with the command that gives it
-the new one. It names a worker of the same hub only, and only while the
-worker's role reports to that role by the project's process. When the records
-cannot be read at that point, it says so and asks you to run it again.
+names each worker that still has the old one, with the command to run for
+that worker. That command names the worker's recorded hub and, as any
+`aimem wire --hub` does, writes it into the folder's `.aimem.json` when that
+file names none. A worker is named only when it is on the same hub, and only
+while its role reports to that role by the project's process. When the records cannot be read at that point, the
+command says so and asks you to run it again.
 
 A folder in a command that aimem prints stands in quotes when its name has
 more than ASCII letters, digits and a few plain characters: in single quotes

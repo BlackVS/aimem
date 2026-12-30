@@ -972,10 +972,13 @@ func setUpPermission(client string, env memberEnv) error {
 }
 
 // withoutLead are the lines for the recorded members that wait for a new
-// lead which this command has just set up: their recorded one is disabled,
-// and one of ms holds its role in the project on their hub now, to which
-// their role still reports. The store takes no other. When the records
-// cannot be read, the one line says so.
+// lead: their recorded one is disabled, and one of ms, which are set up by
+// now, has its role in the project on their hub, to which their role still
+// reports. A line gives the command to run for the member and does not say
+// what comes of it: that command meets rules which are not asked here. It
+// names the recorded hub, since a folder's file may name none and the
+// default may have changed. When the records cannot be read, the one line
+// says so.
 func withoutLead(ms []*member, o memberOptions, env memberEnv) []string {
 	recs, err := memberRecords(env)
 	if err != nil {
@@ -993,8 +996,8 @@ func withoutLead(ms []*member, o memberOptions, env memberEnv) []string {
 		}
 		for _, m := range ms {
 			if m.role == was.Role && m.name != r.Lead && m.hub == r.Hub && slices.Contains(m.reporters, r.Role) {
-				out = append(out, fmt.Sprintf("%s still has the disabled %s as its lead: `aimem wire --project %s --member %s` records %s, and it is told at its next start",
-					r.Address, msgstore.Address(r.Lead), o.project, quoted(strings.Join([]string{r.Role, r.Name, r.Client, r.Dir}, ":")), msgstore.Address(m.name)))
+				out = append(out, fmt.Sprintf("%s still has the disabled %s as its lead, and %s has that role now. Run `aimem wire --project %s --hub %s --member %s`",
+					r.Address, msgstore.Address(r.Lead), msgstore.Address(m.name), o.project, r.Hub, quoted(strings.Join([]string{r.Role, r.Name, r.Client, r.Dir}, ":"))))
 			}
 		}
 	}
