@@ -73,15 +73,41 @@ func (o ScopeOwners) Validate(hasRepository bool) error {
 			return fmt.Errorf("scope owner %d has a comma or a space: give each account on its own (--scope-owner once for each)", i+1)
 		case !login.MatchString(a):
 			return fmt.Errorf("scope owner %d must be a forge account name: letters, digits, '.', '_' and '-', first a letter or a digit, last not '.' or '-', at most 100 characters, an optional [bot] suffix", i+1)
-		case seen[strings.ToLower(a)]:
+		case seen[foldAccount(a)]:
 			return fmt.Errorf("scope owner %d names %s a second time (letter case does not count)", i+1, a)
 		}
-		seen[strings.ToLower(a)] = true
+		seen[foldAccount(a)] = true
 	}
 	if len(o.Accounts) > 0 && !hasRepository {
 		return ErrScopeOwnersNeedRepository
 	}
 	return nil
+}
+
+// foldAccount is the form in which two spellings of one forge account are
+// equal: forges compare logins without letter case, and a checked name is
+// ASCII.
+func foldAccount(a string) string { return strings.ToLower(a) }
+
+// SameAccount reports whether two checked names are one forge account.
+func SameAccount(a, b string) bool { return foldAccount(a) == foldAccount(b) }
+
+// SameAccounts reports whether two checked lists name the same accounts,
+// in any order. Neither names one twice (Validate).
+func SameAccounts(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	in := map[string]bool{}
+	for _, x := range a {
+		in[foldAccount(x)] = true
+	}
+	for _, x := range b {
+		if !in[foldAccount(x)] {
+			return false
+		}
+	}
+	return true
 }
 
 // CheckStored checks a list read back, without the repository, since named

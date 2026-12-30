@@ -2,7 +2,8 @@ package main
 
 // `aimem project onboard`: the hub side of a new project in one command,
 // composed of the routes the separate commands use (tasks on, process
-// select or the hub default, the grant, a task token). It reads and checks
+// select or the hub default, the grant, a task token, and the project's
+// records: project_onboard_records.go). It reads and checks
 // everything first, so a refusal changes nothing, and a second run reports
 // what exists and issues nothing.
 
@@ -24,12 +25,16 @@ import (
 )
 
 const onboardUsage = `usage: aimem project onboard <project> --user <name> [--process <repo> <tag>] [--manifest <path>]
+                             [--repo-kind github|gitea|gitlab --repo-url <clone URL>]
+                             [--external required --reviewer <forge account> | --external none]
+                             [--scope-owner <forge account>]...
                              [--expires TIME|DATE|+Nd] [--label <label>] [--output FILE|-] [--new-token]`
 
 // onboardArgs is one parsed onboard command.
 type onboardArgs struct {
 	project, user, repo, tag, manifest, expires, label, output string
 	newToken                                                   bool
+	records                                                    onboardRecords
 }
 
 func parseOnboard(args []string) (onboardArgs, error) {
@@ -43,6 +48,7 @@ func parseOnboard(args []string) (onboardArgs, error) {
 	fs.StringVar(&a.label, "label", "", "")
 	fs.StringVar(&a.output, "output", "", "")
 	fs.BoolVar(&a.newToken, "new-token", false, "")
+	records := recordFlags(fs)
 	var pos, rest []string
 	for i := 0; i < len(args); i++ { // --process takes two values; flags may follow the project
 		switch arg := args[i]; {
@@ -65,6 +71,10 @@ func parseOnboard(args []string) (onboardArgs, error) {
 	}
 	if a.manifest != "" && a.repo == "" {
 		return a, errors.New("--manifest goes with --process")
+	}
+	var err error
+	if a.records, err = records(); err != nil {
+		return a, err
 	}
 	a.project = pos[0]
 	if a.label == "" {
@@ -133,6 +143,11 @@ func onboard(a onboardArgs, stdout io.Writer) error {
 		if selectBody, err = selectRequest(p, a.repo, a.tag, a.manifest, "", "", "", "", false); err != nil {
 			return fmt.Errorf("nothing changed: %w", err)
 		}
+	}
+	have := readProjectRecords(p)
+	records, err := a.records.check(p, have)
+	if err != nil {
+		return fmt.Errorf("nothing changed: %w", err)
 	}
 	var sink *secretOutput
 	if issue {
@@ -241,6 +256,13 @@ func onboard(a onboardArgs, stdout io.Writer) error {
 		delivered = true
 		fmt.Fprintf(out, "  token: issued %s, label %s, project %s, expires %s; the secret was written once to %s\n",
 			resp.Token.ID, a.label, p, expiryText(expires), sink.where())
+	}
+	if err := records.record(out, p, a.records, have); err != nil {
+		again := "run the same command again"
+		if a.newToken {
+			again += " without --new-token"
+		}
+		return fmt.Errorf("%w\nthe steps printed above are done; to do the rest, %s", err, again)
 	}
 	printReadiness(out, p)
 	return nil

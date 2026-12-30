@@ -44,6 +44,9 @@ const projectUsage = `usage: aimem project repo set --project <p> --kind github|
        aimem project show --project <p>
        aimem project list | id [dir] | drop --project <p> --yes
        aimem project onboard <p> --user <name> [--process <repo> <tag>] [--manifest <path>]
+                             [--repo-kind github|gitea|gitlab --repo-url <clone URL>]
+                             [--external required --reviewer <forge account> | --external none]
+                             [--scope-owner <forge account>]...
                              [--expires TIME|DATE|+Nd] [--label <label>] [--output FILE|-] [--new-token]
 
 repo set|clear, show and list run on the hub host (admin). list prints
@@ -84,8 +87,14 @@ unless --label; expiry +90d unless --expires) whose secret goes to
 --output, written as access token-issue writes it. It checks the user,
 the process and --output before the first change, so a refusal changes
 nothing; it never re-selects a project's process; a second run reports
-what exists and issues nothing unless --new-token. It ends with the
-project's readiness checklist.
+what exists and issues nothing unless --new-token. --repo-kind and
+--repo-url record the project's repository, --external its review gates
+and --scope-owner its scope owners, each when none is recorded. An equal
+record stays, and a different one refuses the run: repo set and gates set
+change it. It ends with the project's readiness checklist.
+repo set|clear and gates set|clear write this machine's own store. In a
+directory that works with a hub they warn and still write: run them on
+the hub host.
 
 Examples, one per command:
   aimem project repo set --project example --kind github --url https://github.com/example/example.git
@@ -96,6 +105,7 @@ Examples, one per command:
   aimem project gates show --project example
   aimem project show --project example
   aimem project onboard example --user pilot-worker --output example.token
+  aimem project onboard example --user pilot-worker --repo-kind github --repo-url https://github.com/example/example.git --external none --scope-owner example-owner
   aimem project list
   aimem project id /path/to/checkout
   aimem project drop --project example --yes`
@@ -152,32 +162,47 @@ func projectRepoCmd(verb string, args []string) error {
 	} else if *kind != "" || *cloneURL != "" || *accessLevel != "" {
 		return errors.New("repo clear takes only --project")
 	}
-	raw, _ := json.Marshal(body)
-	var out struct {
-		Action     string          `json:"action"`
-		Repository *repositoryJSON `json:"repository"`
-		Previous   *repositoryJSON `json:"previous"`
-	}
-	if err := localJSON(http.MethodPut, "/v1/projects/"+url.PathEscape(*p)+"/repository", raw, &out); err != nil {
+	warnNotTheHub()
+	action, now, previous, err := putRepository(*p, body)
+	if err != nil {
 		return err
 	}
-	fmt.Printf("%s for project %q\n", out.Action, *p)
-	fmt.Printf("  previous: %s\n", out.Previous.line())
-	fmt.Printf("  now:      %s\n", out.Repository.line())
+	fmt.Printf("%s for project %q\n", action, *p)
+	fmt.Printf("  previous: %s\n", previous.line())
+	fmt.Printf("  now:      %s\n", now.line())
 	// The review gates' external reviewer and scope owners are accounts on
 	// the repository's forge: a changed or cleared repository leaves them
 	// naming the old one's.
 	if gates, err := localReviewGates(*p); err != nil {
 		fmt.Printf("  the review gates could not be read (%v): check them with aimem project gates show --project %s\n", err, *p)
 	} else {
-		if g := gates.ReviewGates; g != nil && g.ExternalReview == reviewgates.Required {
-			fmt.Printf("  the review gates still name the forge account %s as the external reviewer: check them (aimem project gates show --project %s)\n", g.ExternalReviewer, *p)
-		}
-		if o := gates.ScopeOwners; len(o.Accounts) > 0 {
-			fmt.Printf("  the scope owners are still %s: check them (aimem project gates show --project %s)\n", strings.Join(o.Accounts, ", "), *p)
-		}
+		remindAccounts(os.Stdout, *p, gates.ReviewGates, gates.ScopeOwners.Accounts)
 	}
 	return nil
+}
+
+// remindAccounts names the recorded accounts that a new repository leaves
+// as they are.
+func remindAccounts(w io.Writer, project string, g *reviewgates.Gates, owners []string) {
+	if g != nil && g.ExternalReview == reviewgates.Required {
+		fmt.Fprintf(w, "  the review gates still name the forge account %s as the external reviewer: check them (aimem project gates show --project %s)\n", g.ExternalReviewer, project)
+	}
+	if len(owners) > 0 {
+		fmt.Fprintf(w, "  the scope owners are still %s: check them (aimem project gates show --project %s)\n", strings.Join(owners, ", "), project)
+	}
+}
+
+// putRepository sets or clears the project's repository over the local
+// socket, and answers the action with the values after and before it.
+func putRepository(project string, body map[string]any) (action string, now, previous *repositoryJSON, err error) {
+	raw, _ := json.Marshal(body)
+	var out struct {
+		Action     string          `json:"action"`
+		Repository *repositoryJSON `json:"repository"`
+		Previous   *repositoryJSON `json:"previous"`
+	}
+	err = localJSON(http.MethodPut, "/v1/projects/"+url.PathEscape(project)+"/repository", raw, &out)
+	return out.Action, out.Repository, out.Previous, err
 }
 
 type repositoryJSON struct {

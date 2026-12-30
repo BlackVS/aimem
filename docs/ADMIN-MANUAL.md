@@ -1132,12 +1132,17 @@ over the local socket, and adds no route:
 
 ```sh
 aimem project onboard <project> --user <name> [--process <repo> <tag>] [--manifest <path>] \
+  [--repo-kind github|gitea|gitlab --repo-url <clone URL>] \
+  [--external required --reviewer <forge account> | --external none] \
+  [--scope-owner <forge account>]... \
   [--expires TIME|DATE|+Nd] [--label <label>] [--output FILE|-] [--new-token]
 ```
 
 In order, it turns tasks on (which creates a project the hub does not
-know yet), selects the process, grants the user the project and makes
-sure the user holds a live token that can write to it. The process is
+know yet), selects the process, grants the user the project, makes
+sure the user holds a live token that can write to it, and records the
+project's repository, its review gates and its scope owners, those that you
+name. The process is
 the one `--process` names, resolved by tag as `aimem process select`
 resolves it; without `--process`, the hub's default process; with
 neither, the step stays open and the checklist names the command. A
@@ -1156,12 +1161,41 @@ token-issue` writes it: a new owner-only file, or `-` for a pipe, in
 which case the report goes to standard error. `--new-token` issues one
 even when the user already has a writer.
 
+`--repo-kind` and `--repo-url`, `--external` with `--reviewer`, and
+`--scope-owner` take what `aimem project repo set` and `aimem project gates
+set` take. `--external required` and `--scope-owner` need a repository, named
+in the same command or recorded before. For each of the three records:
+
+| Recorded before the run | Named in the run | Result |
+| --- | --- | --- |
+| nothing | yes | recorded; a repository with the access `write` |
+| the same value | yes | nothing written, reported as already recorded |
+| another value | yes | the whole run is refused before any change, with both values and the command that changes the record |
+| anything | no | only reported |
+
+A repository is the same when its kind and URL are the same, character for
+character; its recorded access is reported and not compared. Accounts are
+compared without letter case, and the scope owners without order. When no
+review gates are recorded after the run, the command names, as a hint, the
+external reviewers that this hub's other projects on the same forge host
+record. It does not choose one.
+
 Every input is checked before the first change: the user (an unknown
 name is refused with the users that exist, and a disabled user is
-refused), the expiry, the process tag, and `--output` when a token will
-be issued. A refusal changes nothing. A second run reports each step as
-it finds it and issues nothing. The command ends with the project's
-readiness checklist.
+refused), the expiry, the process tag, the three records, and `--output`
+when a token will be issued. A refusal changes nothing. A second run reports
+each step as it finds it and issues nothing. If a run is interrupted, run the
+same command again, without `--new-token`: it does what is missing. One thing
+it cannot bring back is the secret of a token that was issued just before the
+interruption; `--new-token` with a new `--output` issues another. The command
+ends with the project's readiness checklist.
+
+`aimem project repo set`, `repo clear`, `gates set` and `gates clear` write the
+store of the machine they run on. In a directory that works with a hub, by its
+own binding or by this machine's default hub, they print a warning on standard
+error that says so, and still write. On a workstation that is the wrong store:
+run them on the hub host. A hub host that lists other hubs, for its peers, can
+print the warning too.
 
 ### Selecting a project's process documents
 

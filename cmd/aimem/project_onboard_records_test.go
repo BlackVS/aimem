@@ -1,0 +1,863 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"aimem/internal/store"
+)
+
+// recordsRig is a hub with the user pilot-worker, whose user-scoped token
+// lets every onboard run go without --output. The working directory works
+// with no hub.
+type recordsRig struct {
+	t       *testing.T
+	reg     *store.Registry
+	notices *bytes.Buffer
+}
+
+func newRecordsRig(t *testing.T) *recordsRig {
+	t.Helper()
+	g := &recordsRig{t: t, reg: projectService(t), notices: captureNotices(t)}
+	t.Chdir(t.TempDir())
+	for _, args := range [][]string{
+		{"user-add", "--user-name", "pilot-worker"},
+		{"token-issue-user", "--user-name", "pilot-worker", "--label", "all", "--expires", "+90d", "--output", filepath.Join(t.TempDir(), "user.token")},
+	} {
+		if out, err := stdoutOf(t, func() error { return accessCmd(args) }); err != nil {
+			t.Fatalf("%q: %v\n%s", args, err, out)
+		}
+	}
+	return g
+}
+
+func (g *recordsRig) run(args ...string) (string, error) {
+	g.t.Helper()
+	return stdoutOf(g.t, func() error { return projectNamespaceCmd(args) })
+}
+
+func (g *recordsRig) must(args ...string) string {
+	g.t.Helper()
+	out, err := g.run(args...)
+	if err != nil {
+		g.t.Fatalf("%q: %v\n%s", args, err, out)
+	}
+	return out
+}
+
+func (g *recordsRig) onboard(p string, args ...string) (string, error) {
+	g.t.Helper()
+	return g.run(append([]string{"onboard", p, "--user", "pilot-worker"}, args...)...)
+}
+
+// stored is the three records of p as the store holds them, with the
+// number of their history entries: "repository | gates | owners". A
+// project that the hub does not know is "no project".
+func (g *recordsRig) stored(p string) string {
+	g.t.Helper()
+	db, err := g.reg.OpenExisting(p)
+	if err != nil {
+		return "no project"
+	}
+	var parts []string
+	for _, k := range []string{"repository", "review_gates", "review_scope_owners"} {
+		v, err := db.GetMeta(k)
+		if err != nil {
+			g.t.Fatal(err)
+		}
+		h, err := db.GetMeta(k + "_history")
+		if err != nil {
+			g.t.Fatal(err)
+		}
+		var entries []json.RawMessage
+		if h != "" {
+			if err := json.Unmarshal([]byte(h), &entries); err != nil {
+				g.t.Fatal(err)
+			}
+		}
+		text := "-"
+		if v != "" {
+			var f struct {
+				Kind, URL, Access string
+				External          string `json:"external_review"`
+				Reviewer          string `json:"external_reviewer"`
+				Accounts          []string
+			}
+			if err := json.Unmarshal([]byte(v), &f); err != nil {
+				text = "damaged"
+			} else {
+				switch k {
+				case "repository":
+					text = f.Kind + " " + f.URL + " " + f.Access
+				case "review_gates":
+					text = strings.TrimSpace(f.External + " " + f.Reviewer)
+				default:
+					text = "[" + strings.Join(f.Accounts, " ") + "]"
+				}
+			}
+		}
+		parts = append(parts, fmt.Sprintf("%s #%d", text, len(entries)))
+	}
+	return strings.Join(parts, " | ")
+}
+
+func (g *recordsRig) wantStored(what, p, want string) {
+	g.t.Helper()
+	if got := g.stored(p); got != want {
+		g.t.Errorf("%s: stored %q, want %q", what, got, want)
+	}
+}
+
+func (g *recordsRig) set(p, key, value string) {
+	g.t.Helper()
+	db, err := g.reg.Open(p)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	if err := db.SetMeta(key, value); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+// standIn puts h between the commands and the service: next is the real
+// service.
+func standIn(t *testing.T, h func(next http.Handler, w http.ResponseWriter, r *http.Request)) {
+	t.Helper()
+	sock := os.Getenv("AIMEM_SOCKET")
+	next := &httputil.ReverseProxy{
+		Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(&url.URL{Scheme: "http", Host: "aimem"}) },
+		Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", sock)
+		}},
+	}
+	dir, err := os.MkdirTemp("", "asi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	ln, err := net.Listen("unix", filepath.Join(dir, "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h(next, w, r) })}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	t.Setenv("AIMEM_SOCKET", filepath.Join(dir, "s"))
+}
+
+const (
+	repoA    = "https://forge.example.org/team/a.git"
+	repoB    = "https://forge.example.org/team/b.git"
+	lineRepo = "  repository: already recorded, gitea " + repoA + " (host forge.example.org, access write)\n"
+	lineGate = "  review gates: already recorded, external review: required, posted from the forge account review-bot\n"
+	lineOwn  = "  scope owners: already recorded, ann, bob\n"
+)
+
+var (
+	optRepo  = []string{"--repo-kind", "gitea", "--repo-url", repoA}
+	optGates = []string{"--external", "required", "--reviewer", "review-bot"}
+	optOwn   = []string{"--scope-owner", "ann", "--scope-owner", "bob"}
+)
+
+func opts(parts ...[]string) []string { return slices.Concat(parts...) }
+
+// One command records everything, in one step for the gates and the
+// owners; a second run of it reports each record and writes nothing.
+func TestOnboardRecords(t *testing.T) {
+	g := newRecordsRig(t)
+	all := opts(optRepo, optGates, optOwn)
+	out, err := g.onboard("fresh", all...)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	const recorded = "  repository: recorded, gitea " + repoA + " (host forge.example.org, access write)\n" +
+		"  review gates: recorded, external review: required, posted from the forge account review-bot\n" +
+		"  scope owners: recorded, ann, bob\n"
+	if !strings.Contains(out, recorded) || !strings.Contains(out, "already has one that can write") || strings.Index(out, "  token: ") > strings.Index(out, "  repository: ") || strings.Index(out, "readiness:") < strings.Index(out, "  scope owners: ") {
+		t.Fatalf("first run:\n%s", out)
+	}
+	const want = "gitea " + repoA + " write #1 | required review-bot #1 | [ann bob] #1"
+	g.wantStored("first run", "fresh", want)
+	for what, args := range map[string][]string{"the same command": all, "no option": nil} {
+		out, err := g.onboard("fresh", args...)
+		if err != nil || !strings.Contains(out, lineRepo+lineGate+lineOwn) || strings.Contains(out, "other projects") {
+			t.Errorf("%s: %v\n%s", what, err, out)
+		}
+		g.wantStored(what, "fresh", want)
+	}
+	if g.notices.Len() != 0 {
+		t.Errorf("notices: %s", g.notices)
+	}
+}
+
+// Without the new options the command does what it did, and says that
+// nothing is recorded.
+func TestOnboardRecordsNotNamed(t *testing.T) {
+	g := newRecordsRig(t)
+	out, err := g.onboard("fresh")
+	const want = "  repository: not set (--repo-kind and --repo-url record it)\n" +
+		"  review gates: not set: unknown, ask the person; never read it as \"no external review\"\n" +
+		"  scope owners: not set: unknown, ask the person; never read it as \"none named\"\n"
+	if err != nil || !strings.Contains(out, want) {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	g.wantStored("plain run", "fresh", "- #0 | - #0 | - #0")
+	// A cleared record is absent, and "none" needs no repository.
+	g.must("gates", "set", "--project", "fresh", "--external", "none", "--no-scope-owners")
+	g.must("gates", "clear", "--project", "fresh")
+	if out, err := g.onboard("fresh", "--external", "none"); err != nil || !strings.Contains(out, "  review gates: recorded, external review: none\n  scope owners: already recorded, none named\n") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	g.wantStored("after a clear", "fresh", "- #0 | none #3 | [] #1")
+}
+
+// Every value is checked before the first change: a project that the hub
+// does not know is not created.
+func TestOnboardRecordsRefusedValues(t *testing.T) {
+	g := newRecordsRig(t)
+	many := []string{}
+	for i := range 17 {
+		many = append(many, "--scope-owner", fmt.Sprintf("a%d", i))
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--repo-kind", "", "--repo-url", repoA}, "--repo-kind is empty"},
+		{[]string{"--repo-kind", "gitea", "--repo-url", ""}, "--repo-url is empty"},
+		{[]string{"--repo-kind", "", "--repo-url", ""}, "--repo-kind is empty"},
+		{[]string{"--external", ""}, "--external is empty"},
+		{[]string{"--external", "required", "--reviewer", ""}, "--reviewer is empty"},
+		{[]string{"--external", "none", "--reviewer", ""}, "--reviewer is empty"},
+		{[]string{"--scope-owner", ""}, "scope owner 1 is empty"},
+		{[]string{"--repo-kind", "gitea"}, "--repo-kind and --repo-url go together"},
+		{[]string{"--repo-url", repoA}, "--repo-kind and --repo-url go together"},
+		{[]string{"--reviewer", "review-bot"}, "--reviewer goes with --external required"},
+		{[]string{"--external", "required"}, "needs external_reviewer"},
+		{[]string{"--external", "none", "--reviewer", "review-bot"}, "takes no external_reviewer"},
+		{[]string{"--external", "None"}, "must be one of required, none"},
+		{opts(optRepo, []string{"--external", "required", "--reviewer", "@review-bot"}), "external_reviewer must be a forge account name"},
+		{[]string{"--repo-kind", "Gitea", "--repo-url", repoA}, "kind must be one of"},
+		{[]string{"--repo-kind", "gitea", "--repo-url", "https://user:pw@forge.example.org/a"}, "must not carry a user name or password"},
+		{[]string{"--repo-kind", "gitea", "--repo-url", "https://forge.example.org/\xff.git"}, "must be valid UTF-8"},
+		{opts(optRepo, []string{"--scope-owner", "ann", "--scope-owner", "Ann"}), "scope owner 2 names Ann a second time"},
+		{opts(optRepo, []string{"--scope-owner", "ann,bob"}), "has a comma or a space"},
+		{opts(optRepo, many), "at most 16 scope owners"},
+		{optGates, "need the project's repository"},
+		{optOwn, "need the project's repository"},
+	} {
+		if out, err := g.onboard("fresh", tc.args...); err == nil || !strings.Contains(err.Error(), tc.want) || out != "" {
+			t.Errorf("%q: %v (want %q)\n%s", tc.args, err, tc.want, out)
+		}
+		g.wantStored(fmt.Sprintf("%q", tc.args), "fresh", "no project")
+	}
+	if _, err := g.onboard("fresh", opts(optRepo, many[:32])...); err != nil {
+		t.Errorf("16 owners: %v", err)
+	}
+}
+
+// The same command line twice is equal, for each spelling of an address
+// that the hub accepts; another spelling is another value.
+func TestOnboardRepositorySpellings(t *testing.T) {
+	g := newRecordsRig(t)
+	for i, u := range []string{
+		"HTTPS://forge.example.org/team/a.git", "https://Forge.Example.ORG/team/a.git", "https://forge.example.org/team/a/",
+		"https://forge.example.org:8443/team/a.git", "git@Forge.example.org:team/a.git", "ssh://git@forge.example.org:2222/team/a.git",
+		"https://forge.example.org/team/a&b<c>.git", "https://forge.example.org/team/%C3%A9.git", "https://forge.example.org/team/é.git",
+	} {
+		p := fmt.Sprintf("p%d", i)
+		for n := range 2 {
+			if out, err := g.onboard(p, "--repo-kind", "gitea", "--repo-url", u); err != nil || strings.Contains(out, "already recorded") != (n == 1) {
+				t.Errorf("%s, run %d: %v\n%s", u, n+1, err, out)
+			}
+			g.wantStored(u, p, "gitea "+u+" write #1 | - #0 | - #0")
+		}
+	}
+	g.must("repo", "set", "--project", "p0", "--kind", "gitea", "--url", repoA)
+	for _, o := range [][]string{
+		{"--repo-kind", "gitea", "--repo-url", "https://forge.example.org/team/a"},
+		{"--repo-kind", "gitea", "--repo-url", repoA + "/"},
+		{"--repo-kind", "gitea", "--repo-url", "https://Forge.example.org/team/a.git"},
+		{"--repo-kind", "gitea", "--repo-url", "git@forge.example.org:team/a.git"},
+		{"--repo-kind", "gitlab", "--repo-url", repoA},
+	} {
+		_, err := g.onboard("p0", o...)
+		want := "nothing changed: project p0 records other values, and onboard never replaces a record:\n  its repository is gitea " + repoA +
+			" (host forge.example.org, access write), and this run names " + o[1] + " " + o[3] + "; to change it: aimem project repo set --project p0 --kind " + o[1] + " --url " + shellArg(o[3], false)
+		if err == nil || err.Error() != want {
+			t.Errorf("%q: %v", o, err)
+		}
+	}
+}
+
+// The recorded access is shown and not changed.
+func TestOnboardKeepsTheAccess(t *testing.T) {
+	g := newRecordsRig(t)
+	if _, err := g.reg.Open("fresh"); err != nil {
+		t.Fatal(err)
+	}
+	g.must("repo", "set", "--project", "fresh", "--kind", "gitea", "--url", repoA, "--access", "read")
+	if out, err := g.onboard("fresh", optRepo...); err != nil || !strings.Contains(out, "  repository: already recorded, gitea "+repoA+" (host forge.example.org, access read)\n") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	g.wantStored("a recorded read", "fresh", "gitea "+repoA+" read #1 | - #0 | - #0")
+}
+
+// Accounts are compared without letter case and order; the hub refuses two
+// owners that differ only in case, so no list has both.
+func TestOnboardAccountSpellings(t *testing.T) {
+	g := newRecordsRig(t)
+	if out, err := g.onboard("fresh", opts(optRepo, optGates, optOwn)...); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	const want = "gitea " + repoA + " write #1 | required review-bot #1 | [ann bob] #1"
+	if out, err := g.onboard("fresh", "--external", "required", "--reviewer", "Review-BOT", "--scope-owner", "BOB", "--scope-owner", "Ann"); err != nil || !strings.Contains(out, lineGate+lineOwn) {
+		t.Errorf("%v\n%s", err, out)
+	}
+	g.wantStored("another case and order", "fresh", want)
+	if _, err := g.run("gates", "set", "--project", "fresh", "--scope-owner", "ann", "--scope-owner", "ANN"); err == nil || !strings.Contains(err.Error(), "a second time") {
+		t.Errorf("the hub took two spellings of one owner: %v", err)
+	}
+	g.wantStored("two spellings", "fresh", want)
+}
+
+// Each state of the gates with each state of the owners, for every choice
+// of the two options: what is written, and that the other record and its
+// history stay.
+func TestOnboardGatesWithOwners(t *testing.T) {
+	g := newRecordsRig(t)
+	gates := map[string]string{"absent": "- #0", "equal": "required review-bot #1", "different": "none #1"}
+	owners := map[string]string{"absent": "- #0", "equal": "[ann bob] #1", "none named": "[] #1", "one fewer": "[ann] #1", "one more": "[ann bob cat] #1", "another": "[ann cat] #1"}
+	setGates := map[string][]string{"equal": optGates, "different": {"--external", "none"}}
+	setOwners := map[string][]string{"equal": optOwn, "none named": {"--no-scope-owners"}, "one fewer": {"--scope-owner", "ann"},
+		"one more": opts(optOwn, []string{"--scope-owner", "cat"}), "another": {"--scope-owner", "ann", "--scope-owner", "cat"}}
+	n := 0
+	for gs, gStored := range gates {
+		for os, oStored := range owners {
+			for _, given := range []string{"both", "gates", "owners", "neither"} {
+				n++
+				p, what := fmt.Sprintf("p%d", n), fmt.Sprintf("gates %s, owners %s, given %s", gs, os, given)
+				if _, err := g.reg.Open(p); err != nil {
+					t.Fatal(err)
+				}
+				g.must("repo", "set", "--project", p, "--kind", "gitea", "--url", repoA)
+				if a := setGates[gs]; a != nil {
+					g.must(append([]string{"gates", "set", "--project", p}, a...)...)
+				}
+				if a := setOwners[os]; a != nil {
+					g.must(append([]string{"gates", "set", "--project", p}, a...)...)
+				}
+				const repo = "gitea " + repoA + " write #1 | "
+				g.wantStored(what+", before", p, repo+gStored+" | "+oStored)
+				var args []string
+				wantG, wantO, refused := gStored, oStored, false
+				if given == "both" || given == "gates" {
+					args = append(args, optGates...)
+					refused = gs == "different"
+					wantG = gates["equal"]
+				}
+				if given == "both" || given == "owners" {
+					args = append(args, optOwn...)
+					refused = refused || os != "absent" && os != "equal"
+					wantO = owners["equal"]
+				}
+				out, err := g.onboard(p, args...)
+				if refused {
+					wantG, wantO = gStored, oStored
+					if err == nil || !strings.HasPrefix(err.Error(), "nothing changed: project "+p+" records other values") || !strings.Contains(err.Error(), "aimem project gates set --project "+p+" --") || out != "" {
+						t.Errorf("%s: %v\n%s", what, err, out)
+					}
+				} else if err != nil || strings.Count(out, "\n  review gates: ") != 1 || strings.Count(out, "\n  scope owners: ") != 1 {
+					t.Errorf("%s: %v\n%s", what, err, out)
+				}
+				g.wantStored(what, p, repo+wantG+" | "+wantO)
+			}
+		}
+	}
+	if n != 3*6*4 {
+		t.Fatalf("%d cells", n)
+	}
+}
+
+// A different record refuses the run whole, names every difference with
+// the command that changes it, and leaves an absent record absent.
+func TestOnboardDifferentRecords(t *testing.T) {
+	g := newRecordsRig(t)
+	if _, err := g.reg.Open("fresh"); err != nil {
+		t.Fatal(err)
+	}
+	g.must("repo", "set", "--project", "fresh", "--kind", "gitea", "--url", repoB)
+	out, err := g.onboard("fresh", opts(optRepo, optGates, optOwn)...)
+	if err == nil || out != "" {
+		t.Errorf("%v\n%s", err, out)
+	}
+	g.wantStored("an absent record beside a different one", "fresh", "gitea "+repoB+" write #1 | - #0 | - #0")
+	if db, err := g.reg.OpenExisting("fresh"); err != nil {
+		t.Fatal(err)
+	} else if on, _ := db.GetMeta(store.TasksMetaKey); on == "on" {
+		t.Error("a refused run turned tasks on")
+	}
+	g.must("gates", "set", "--project", "fresh", "--external", "none", "--scope-owner", "zoe")
+	_, err = g.onboard("fresh", opts(optRepo, []string{"--external", "required", "--reviewer", "review[bot]"}, optOwn)...)
+	const want = "nothing changed: project fresh records other values, and onboard never replaces a record:\n" +
+		"  its repository is gitea " + repoB + " (host forge.example.org, access write), and this run names gitea " + repoA + "; to change it: aimem project repo set --project fresh --kind gitea --url " + repoA + "\n" +
+		`  its review gates are "external review: none", and this run names "external review: required, posted from the forge account review[bot]"; to change them: aimem project gates set --project fresh --external required --reviewer 'review[bot]'` + "\n" +
+		`  its scope owners are "zoe", and this run names "ann, bob"; to replace the list: aimem project gates set --project fresh --scope-owner ann --scope-owner bob`
+	if err == nil || err.Error() != want {
+		t.Errorf("got  %v\nwant %s", err, want)
+	}
+}
+
+// A record that cannot be read refuses the options that need it, before
+// any change. A run that names none of them does its steps, says unknown,
+// and succeeds.
+func TestOnboardUnreadableRecords(t *testing.T) {
+	g := newRecordsRig(t)
+	for i, tc := range []struct {
+		key, value string
+		refused    [][]string
+		allowed    []string
+		unknown    string
+	}{
+		{"repository", "{", [][]string{optRepo, optGates, optOwn}, []string{"--external", "none"}, "  repository: unknown (HTTP 500: stored repository is unreadable"},
+		{"review_gates", `{"external_review":"maybe"}`, [][]string{optGates, optOwn, {"--external", "none"}}, optRepo, "  review gates and scope owners: unknown (project "},
+		{"review_scope_owners", `{"accounts":["ann"],"Accounts":[]}`, [][]string{optGates, optOwn, {"--external", "none"}}, optRepo, "  review gates and scope owners: unknown (project "},
+	} {
+		p := fmt.Sprintf("p%d", i)
+		g.set(p, tc.key, tc.value)
+		before := g.stored(p)
+		for _, o := range tc.refused {
+			if out, err := g.onboard(p, o...); err == nil || !strings.HasPrefix(err.Error(), "nothing changed: ") || !strings.Contains(err.Error(), "could not be read") || out != "" {
+				t.Errorf("%s, %q: %v\n%s", tc.key, o, err, out)
+			}
+			g.wantStored(tc.key, p, before)
+		}
+		for _, o := range [][]string{nil, tc.allowed} {
+			out, err := g.onboard(p, o...)
+			if err != nil || !strings.Contains(out, "\n"+tc.unknown) || !strings.Contains(out, "\nreadiness: ") {
+				t.Errorf("%s, %q: %v\n%s", tc.key, o, err, out)
+			}
+		}
+		if g.stored(p) == before {
+			t.Errorf("%s: the allowed option %q wrote nothing", tc.key, tc.allowed)
+		}
+	}
+}
+
+// A new repository leaves the accounts recorded for an earlier one, and
+// says so for those that the run does not name.
+func TestOnboardAccountsOfAnEarlierRepository(t *testing.T) {
+	g := newRecordsRig(t)
+	const gates, owners = "  the review gates still name the forge account review-bot as the external reviewer", "  the scope owners are still ann, bob"
+	for i, tc := range []struct {
+		args          []string
+		gates, owners bool
+	}{
+		{nil, true, true}, {optGates, false, true}, {optOwn, true, false}, {opts(optGates, optOwn), false, false},
+	} {
+		p := fmt.Sprintf("p%d", i)
+		if out, err := g.onboard(p, opts([]string{"--repo-kind", "gitea", "--repo-url", repoB}, optGates, optOwn)...); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		g.must("repo", "clear", "--project", p)
+		if len(tc.args) > 0 { // equal, and still in need of a repository
+			if _, err := g.onboard(p, tc.args...); err == nil || !strings.Contains(err.Error(), "need the project's repository") {
+				t.Errorf("%q without a repository: %v", tc.args, err)
+			}
+		}
+		out, err := g.onboard(p, opts(optRepo, tc.args)...)
+		if err != nil || strings.Contains(out, gates) != tc.gates || strings.Contains(out, owners) != tc.owners {
+			t.Errorf("%q: %v\n%s", tc.args, err, out)
+		}
+		g.wantStored(fmt.Sprintf("%q", tc.args), p, "gitea "+repoA+" write #3 | required review-bot #1 | [ann bob] #1")
+	}
+}
+
+// The hint names the reviewers that other projects on the same host
+// record, and only where the project has a repository and no gates.
+func TestOnboardReviewerHint(t *testing.T) {
+	g := newRecordsRig(t)
+	const how = "    --external required --reviewer ACCOUNT, or --external none, records them\n"
+	if out, err := g.onboard("fresh", optRepo...); err != nil || !strings.Contains(out, how+"  scope owners: ") {
+		t.Fatalf("no other project: %v\n%s", err, out)
+	}
+	add := func(p, repo string, gates ...string) {
+		t.Helper()
+		if out, err := g.onboard(p, append([]string{"--repo-kind", "gitea", "--repo-url", repo}, gates...)...); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+	}
+	rev := func(a string) []string { return []string{"--external", "required", "--reviewer", a} }
+	add("o1", "git@FORGE.example.org:x/y.git", rev("review-b")...)
+	add("o2", repoB, rev("Review-A")...)
+	add("o3", repoB, rev("review-a")...)
+	add("o4", repoB, "--external", "none")
+	add("o5", "https://other.example.org/x/y", rev("review-elsewhere")...)
+	add("o6", "https://forge.example.org:8443/x/y", rev("review-port")...)
+	add("o7", repoB, rev("review-lost")...)
+	g.set("o7", "review_gates", "{")
+	g.set("o8", "repository", "{")
+	const names = "    this hub's other projects on forge.example.org name as their external reviewer: "
+	if out, err := g.onboard("fresh"); err != nil || !strings.Contains(out, how+names+"Review-A, review-b\n    projects whose records could not be read, and are left out here: 2\n  scope owners: ") {
+		t.Errorf("%v\n%s", err, out)
+	}
+	for i := range 8 {
+		add(fmt.Sprintf("r%d", i), repoB, rev(fmt.Sprintf("z%d", i))...)
+	}
+	if out, err := g.onboard("fresh"); err != nil || !strings.Contains(out, names+"Review-A, review-b, z0, z1, z2, z3, z4, z5 and 2 more\n") {
+		t.Errorf("%v\n%s", err, out)
+	}
+	g.wantStored("the hint", "fresh", "gitea "+repoA+" write #1 | - #0 | - #0")
+	for p, args := range map[string][]string{"bare": nil, "fresh": {"--external", "none"}} {
+		if out, err := g.onboard(p, args...); err != nil || strings.Contains(out, "other projects") {
+			t.Errorf("%s: %v\n%s", p, err, out)
+		}
+	}
+}
+
+// The command interrupted at each of its writes, before the hub does it or
+// with its answer lost: a second run completes it, and each record has one
+// history entry.
+func TestOnboardInterrupted(t *testing.T) {
+	g := newRecordsRig(t)
+	repo, _ := defaultRig(t)
+	if out, err := stdoutOf(t, func() error { return accessCmd([]string{"user-add", "--user-name", "new-worker"}) }); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	var stop string
+	var done bool // the hub does the request, and its answer is lost
+	standIn(t, func(next http.Handler, w http.ResponseWriter, r *http.Request) {
+		if stop == "" || r.Method == http.MethodGet || !strings.Contains(r.URL.Path, stop) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if done {
+			next.ServeHTTP(httptest.NewRecorder(), r)
+		}
+		panic(http.ErrAbortHandler)
+	})
+	lines := []string{"  tasks: ", "  process: ", "  grant: ", "  token: ", "  repository: ", "  review gates: ", "  scope owners: "}
+	for i, step := range []struct {
+		path string
+		done int // the lines that the first run has printed
+		left string
+	}{
+		{"/meta/", 0, "no project"},
+		{"/process", 1, "- #0 | - #0 | - #0"},
+		{"/access/user/", 2, "- #0 | - #0 | - #0"},
+		{"/access/tokens", 3, "- #0 | - #0 | - #0"},
+		{"/repository", 4, "- #0 | - #0 | - #0"},
+		{"/review-gates", 5, "gitea " + repoA + " write #1 | - #0 | - #0"},
+	} {
+		for _, lost := range []bool{false, true} {
+			p := fmt.Sprintf("p%d%v", i, lost)
+			what := fmt.Sprintf("%s, done %v", step.path, lost)
+			file := filepath.Join(t.TempDir(), "token")
+			args := append([]string{"onboard", p, "--user", "new-worker", "--process", repo, "v1", "--output", file}, opts(optRepo, optGates, optOwn)...)
+			stop, done = step.path, lost
+			out, err := g.run(args...)
+			stop = ""
+			if err == nil {
+				t.Errorf("%s: the first run succeeded\n%s", what, out)
+			}
+			for n, l := range lines {
+				if strings.Contains(out, l) != (n < step.done) {
+					t.Errorf("%s: line %q\n%s", what, l, out)
+				}
+			}
+			if again := strings.HasSuffix(err.Error(), "\nthe steps printed above are done; to do the rest, run the same command again"); again != (step.done >= 4) {
+				t.Errorf("%s: %v", what, err)
+			}
+			if !lost {
+				g.wantStored(what, p, step.left)
+			}
+			out, err = g.run(args...)
+			if err != nil || !strings.Contains(out, "\nreadiness: ready for work\n") {
+				t.Errorf("%s, second run: %v\n%s", what, err, out)
+			}
+			g.wantStored(what+", second run", p, "gitea "+repoA+" write #1 | required review-bot #1 | [ann bob] #1")
+			// The secret of a token whose answer was lost is lost with it;
+			// the second run says how to get another.
+			_, statErr := os.Stat(file)
+			if gone := statErr != nil; gone != (step.path == "/access/tokens" && lost) {
+				t.Errorf("%s: secret file: %v", what, statErr)
+			} else if gone && !strings.Contains(out, "--new-token issues another") {
+				t.Errorf("%s:\n%s", what, out)
+			}
+			if st := readOnboardState(t, p, "new-worker"); st.projectWriters != 1 || !st.direct || st.tasks != "on" || st.ref != "v1" {
+				t.Errorf("%s: %+v", what, st)
+			}
+		}
+	}
+	// With --new-token the way on leaves it out: its file is there.
+	file := filepath.Join(t.TempDir(), "token")
+	args := append([]string{"onboard", "p00", "--user", "new-worker", "--new-token", "--output", file}, optRepo...)
+	stop, done = "/repository", false
+	_, err := g.run(args...)
+	stop = ""
+	if err == nil || !strings.HasSuffix(err.Error(), "run the same command again without --new-token") {
+		t.Errorf("--new-token: %v", err)
+	}
+	if _, err := g.run(args...); err == nil || !strings.Contains(err.Error(), "already exists and is never overwritten") {
+		t.Errorf("--new-token again: %v", err)
+	}
+	g.wantStored("--new-token again", "p00", "- #0 | - #0 | - #0")
+	if out, err := g.run(slices.DeleteFunc(args, func(a string) bool { return a == "--new-token" })...); err != nil || !strings.Contains(out, "  token: none issued") {
+		t.Errorf("without --new-token: %v\n%s", err, out)
+	}
+	g.wantStored("without --new-token", "p00", "gitea "+repoA+" write #1 | - #0 | - #0")
+}
+
+// Another command writes a record between this run's check and its write:
+// the run says what it replaced and fails, and an equal value is no fault.
+func TestOnboardOvertaken(t *testing.T) {
+	g := newRecordsRig(t)
+	var before func()
+	var route string
+	standIn(t, func(next http.Handler, w http.ResponseWriter, r *http.Request) {
+		if f := before; f != nil && r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, route) {
+			before = nil
+			f()
+		}
+		next.ServeHTTP(w, r)
+	})
+	direct := func(p, path, body string) {
+		db, err := g.reg.OpenExisting(p)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if err := db.SetMeta(path, body); err != nil {
+			t.Error(err)
+		}
+	}
+	for i, tc := range []struct {
+		route, key, other string
+		replaced          string
+		stored            string
+	}{
+		{"/repository", "repository", `{"kind":"gitea","url":"` + repoB + `","access":"write"}`,
+			"  repository: REPLACED\n    previous: gitea " + repoB + " (host forge.example.org, access write)\n    now:      gitea " + repoA + " (host forge.example.org, access write)\n",
+			"gitea " + repoA + " write #1 | - #0 | - #0"},
+		{"/repository", "repository", `{"kind":"gitea","url":"` + repoA + `","access":"read"}`,
+			"  repository: REPLACED\n    previous: gitea " + repoA + " (host forge.example.org, access read)\n    now:      gitea " + repoA + " (host forge.example.org, access write)\n",
+			"gitea " + repoA + " write #1 | - #0 | - #0"},
+		{"/review-gates", "review_gates", `{"external_review":"none"}`,
+			"  review gates: REPLACED\n    previous: external review: none\n    now:      external review: required, posted from the forge account review-bot\n  scope owners: recorded, ann, bob\n",
+			"gitea " + repoA + " write #1 | required review-bot #1 | [ann bob] #1"},
+		{"/review-gates", "review_scope_owners", `{"accounts":["ann"]}`,
+			"  review gates: recorded, external review: required, posted from the forge account review-bot\n  scope owners: REPLACED\n    previous: ann\n    now:      ann, bob\n",
+			"gitea " + repoA + " write #1 | required review-bot #1 | [ann bob] #1"},
+		{"/repository", "repository", `{"kind":"gitea","url":"` + repoA + `","access":"write"}`, "", "gitea " + repoA + " write #1 | required review-bot #1 | [ann bob] #1"},
+		{"/review-gates", "review_gates", `{"external_review":"required","external_reviewer":"Review-Bot"}`, "", "gitea " + repoA + " write #1 | required review-bot #1 | [ann bob] #1"},
+		{"/review-gates", "review_scope_owners", `{"accounts":["Bob","ann"]}`, "", "gitea " + repoA + " write #1 | required review-bot #1 | [ann bob] #1"},
+	} {
+		p := fmt.Sprintf("p%d", i)
+		route, before = tc.route, func() { direct(p, tc.key, tc.other) }
+		out, err := g.onboard(p, opts(optRepo, optGates, optOwn)...)
+		if before != nil {
+			t.Fatalf("%s %s: the other command did not write", tc.key, tc.other)
+		}
+		switch {
+		case tc.replaced == "":
+			if err != nil || strings.Contains(out, "REPLACED") {
+				t.Errorf("%s %s: %v\n%s", tc.key, tc.other, err, out)
+			}
+		case err == nil || !strings.Contains(err.Error(), "this run replaced its value: decide which of the two is right") || !strings.HasSuffix(out, tc.replaced):
+			t.Errorf("%s %s: %v\n%s", tc.key, tc.other, err, out)
+		}
+		g.wantStored(tc.key+" "+tc.other, p, tc.stored)
+	}
+}
+
+// With the secret on standard output, every line of the records goes
+// where the command's other lines go.
+func TestOnboardRecordsBesideASecret(t *testing.T) {
+	g := newRecordsRig(t)
+	read := pipeSecretStdout(t)
+	out, err := g.onboard("fresh", append([]string{"--new-token", "--output", "-"}, optRepo...)...)
+	piped := read()
+	if err != nil || out != "" || strings.Count(piped, "\n") != 1 || len(strings.TrimSpace(piped)) < 20 || strings.ContainsAny(strings.TrimSpace(piped), " :\n") {
+		t.Fatalf("%v stdout %q, secret of %d bytes", err, out, len(piped))
+	}
+	for _, want := range []string{"  repository: recorded, ", "  review gates: not set", "    --external required", "  scope owners: not set", "readiness: "} {
+		if !strings.Contains(g.notices.String(), want) {
+			t.Errorf("standard error lacks %q:\n%s", want, g.notices)
+		}
+	}
+}
+
+// A service older than the list, and one older than the review gates: a
+// run without the new options does its steps and succeeds; one that names
+// what the service lacks changes nothing.
+func TestOnboardOnAnOlderService(t *testing.T) {
+	g := newRecordsRig(t)
+	noRoute := false
+	standIn(t, func(next http.Handler, w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/review-gates") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if noRoute {
+			http.NotFound(w, r)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), `"scope_owners"`) {
+			w.WriteHeader(http.StatusBadRequest)
+			io.WriteString(w, `{"error":"invalid JSON body: field \"scope_owners\": unknown field"}`)
+			return
+		}
+		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+		rec := httptest.NewRecorder()
+		next.ServeHTTP(rec, r)
+		var ans map[string]any
+		json.Unmarshal(rec.Body.Bytes(), &ans)
+		delete(ans, "scope_owners")
+		w.WriteHeader(rec.Code)
+		json.NewEncoder(w).Encode(ans)
+	})
+	if out, err := g.onboard("fresh"); err != nil || !strings.Contains(out, "  tasks: turned on\n") || !strings.Contains(out, "\nreadiness: ") {
+		t.Fatalf("a new project: %v\n%s", err, out)
+	}
+	const unreported = "  scope owners: not set: this hub is older than the list and does not report it; ask the person, and never read it as \"none named\"\n"
+	if out, err := g.onboard("fresh"); err != nil || !strings.Contains(out, unreported) {
+		t.Errorf("no option: %v\n%s", err, out)
+	}
+	if out, err := g.onboard("fresh", opts(optRepo, optOwn)...); err == nil || !strings.HasPrefix(err.Error(), "nothing changed: the aimem service on this host is older than this command") || out != "" {
+		t.Errorf("--scope-owner: %v\n%s", err, out)
+	}
+	g.wantStored("--scope-owner", "fresh", "- #0 | - #0 | - #0")
+	if out, err := g.onboard("fresh", opts(optRepo, optGates)...); err != nil || !strings.Contains(out, "  review gates: recorded, ") || !strings.Contains(out, unreported) {
+		t.Errorf("without --scope-owner: %v\n%s", err, out)
+	}
+	const all = "gitea " + repoA + " write #1 | required review-bot #1 | - #0"
+	g.wantStored("without --scope-owner", "fresh", all)
+	// For a project that the hub does not know there is no answer to
+	// judge the service by: the list is refused at its write.
+	if _, err := g.onboard("later", opts(optRepo, optOwn)...); err == nil || !strings.Contains(err.Error(), "older than this command") || !strings.Contains(err.Error(), "the steps printed above are done") {
+		t.Errorf("a new project with --scope-owner: %v", err)
+	}
+	g.wantStored("a new project with --scope-owner", "later", "gitea "+repoA+" write #1 | - #0 | - #0")
+
+	noRoute = true
+	for _, p := range []string{"fresh", "newer"} {
+		if out, err := g.onboard(p); err != nil || !strings.Contains(out, "  review gates and scope owners: unknown (") || !strings.Contains(out, "HTTP 404: 404 page not found") || !strings.Contains(out, "\nreadiness: ") {
+			t.Errorf("no route, %s: %v\n%s", p, err, out)
+		}
+	}
+	for _, o := range [][]string{optGates, optOwn} {
+		if out, err := g.onboard("last", opts(optRepo, o)...); err == nil || !strings.HasPrefix(err.Error(), "nothing changed: ") || out != "" {
+			t.Errorf("no route, %q: %v\n%s", o, err, out)
+		}
+		g.wantStored("no route", "last", "no project")
+	}
+}
+
+// The four commands that write a project's record warn where the directory
+// works with a hub, or that cannot be told, and write as they do without
+// the warning.
+func TestProjectRecordCommandsWarn(t *testing.T) {
+	const (
+		two     = `{"hubs":{"one":{"url":"https://one.example"},"two":{"url":"https://two.example"}}`
+		warns   = "warning: this directory works with the hub %s, and this command writes this machine's own store; run it on the hub host\n"
+		untold  = "warning: it cannot be told whether this directory works with a hub ("
+		untold2 = "), and this command writes this machine's own store; if it does, run it on the hub host\n"
+	)
+	for _, tc := range []struct{ name, bind, list, want string }{
+		{"nothing", "", "", ""},
+		{"a binding without a hub", `{"project":"p"}`, "", ""},
+		{"an empty list", "", `{}`, ""},
+		{"several hubs, no default", "", two + `}`, ""},
+		{"bound, no list", `{"hub":"bound"}`, "", fmt.Sprintf(warns, "bound")},
+		{"bound, another default", `{"hub":"bound"}`, two + `,"default":"two"}`, fmt.Sprintf(warns, "bound")},
+		{"bound, damaged list", `{"hub":"bound"}`, `{`, fmt.Sprintf(warns, "bound")},
+		{"named default", "", two + `,"default":"two"}`, fmt.Sprintf(warns, "two")},
+		{"the only hub", "", `{"hubs":{"one":{"url":"https://one.example"}}}`, fmt.Sprintf(warns, "one")},
+		{"the old flat form", "", `{"url":"https://one.example"}`, fmt.Sprintf(warns, "default")},
+		{"damaged binding", `{`, "", untold},
+		{"malformed hub name", `{"hub":"a b"}`, two + `,"default":"two"}`, untold},
+		{"damaged list", "", `{`, untold},
+		{"a default that is not listed", "", two + `,"default":"three"}`, untold},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRecordsRig(t)
+			if _, err := g.reg.Open("fresh"); err != nil {
+				t.Fatal(err)
+			}
+			commands := [][]string{
+				{"repo", "set", "--project", "fresh", "--kind", "gitea", "--url", repoA},
+				{"gates", "set", "--project", "fresh", "--external", "none"},
+				{"gates", "clear", "--project", "fresh"},
+				{"repo", "clear", "--project", "fresh"},
+			}
+			var plain []string
+			for _, c := range commands {
+				plain = append(plain, g.must(c...))
+			}
+			if g.notices.Len() != 0 {
+				t.Fatalf("the control warned: %s", g.notices)
+			}
+			for path, text := range map[string]string{".aimem.json": tc.bind, filepath.Join(stateRoot(), "hub.json"): tc.list} {
+				if text != "" {
+					if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			warned := func(what string) {
+				t.Helper()
+				got := g.notices.String()
+				g.notices.Reset()
+				if tc.want == untold {
+					if !strings.HasPrefix(got, untold) || !strings.HasSuffix(got, untold2) || strings.Count(got, "\n") != 1 {
+						t.Errorf("%s: %q", what, got)
+					}
+				} else if got != tc.want {
+					t.Errorf("%s: %q, want %q", what, got, tc.want)
+				}
+			}
+			for i, c := range commands {
+				if out := g.must(c...); out != plain[i] {
+					t.Errorf("%q printed %q, and %q without the hub", c, out, plain[i])
+				}
+				warned(strings.Join(c, " "))
+			}
+			g.wantStored("the writes", "fresh", "- #4 | - #4 | - #0")
+			for _, c := range commands { // the hub refuses the write
+				c = slices.Clone(c)
+				c[3] = "unknown"
+				if out, err := g.run(c...); err == nil || !strings.Contains(err.Error(), "unknown project") || out != "" {
+					t.Errorf("%q: %v\n%s", c, err, out)
+				}
+				warned("a failed " + strings.Join(c, " "))
+			}
+			for _, c := range [][]string{
+				{"repo", "set", "--project", "fresh"}, {"repo", "clear"}, {"repo", "clear", "--project", "fresh", "--kind", "gitea"},
+				{"gates", "set", "--project", "fresh"}, {"gates", "clear", "--project", "fresh", "--external", "none"},
+			} {
+				if _, err := g.run(c...); err == nil {
+					t.Errorf("%q was taken", c)
+				}
+				if g.notices.Len() != 0 {
+					t.Errorf("%q, refused for its arguments, warned: %s", c, g.notices)
+					g.notices.Reset()
+				}
+			}
+		})
+	}
+}
