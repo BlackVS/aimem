@@ -50,20 +50,46 @@ func decodeScopeOwners(v string) (*reviewgates.ScopeOwners, error) {
 	return &o, nil
 }
 
-// storedScopeOwners reads the project's scope owners, nil when not set. A
-// list no set could store is an error, never answered.
+// storedReviewGates and storedScopeOwners read a stored value to answer it,
+// nil when not set. One that names a field twice, or that no set could
+// store, is an error, never answered as a policy. A set or a clear decodes
+// the old value without these checks, so that it can replace a damaged one,
+// and keeps it in the history as it was read.
+func storedReviewGates(get func(string) (string, error)) (*reviewgates.Gates, error) {
+	v, err := get(reviewGatesMetaKey)
+	if err != nil {
+		return nil, err
+	}
+	g, err := decodeReviewGates(v)
+	if err != nil || g == nil {
+		return nil, err
+	}
+	if err := soundStored(v, g.CheckStored); err != nil {
+		return nil, fmt.Errorf("stored review gates are malformed: %w", err)
+	}
+	return g, nil
+}
+
 func storedScopeOwners(get func(string) (string, error)) (*reviewgates.ScopeOwners, error) {
 	v, err := get(scopeOwnersMetaKey)
 	if err != nil {
 		return nil, err
 	}
 	o, err := decodeScopeOwners(v)
-	if err == nil && o != nil {
-		if cerr := o.CheckStored(); cerr != nil {
-			return nil, fmt.Errorf("stored scope owners are malformed: %w", cerr)
-		}
+	if err != nil || o == nil {
+		return nil, err
 	}
-	return o, err
+	if err := soundStored(v, o.CheckStored); err != nil {
+		return nil, fmt.Errorf("stored scope owners are malformed: %w", err)
+	}
+	return o, nil
+}
+
+func soundStored(v string, check func() error) error {
+	if err := reviewgates.NamedOnce([]byte(v)); err != nil {
+		return err
+	}
+	return check()
 }
 
 // reviewGatesAnswer is the read's body: the status says set or not_set,
@@ -91,19 +117,7 @@ func (s *Server) getReviewGates(w http.ResponseWriter, r *http.Request) {
 	if db == nil {
 		return
 	}
-	v, err := db.GetMeta(reviewGatesMetaKey)
-	if err != nil {
-		s.fail(w, http.StatusInternalServerError, err)
-		return
-	}
-	cur, err := decodeReviewGates(v)
-	if err == nil && cur != nil {
-		// A record no set could store is never answered as a policy. A
-		// set or clear still replaces it, keeping it in the history.
-		if cerr := cur.CheckStored(); cerr != nil {
-			err = fmt.Errorf("stored review gates are malformed: %w", cerr)
-		}
-	}
+	cur, err := storedReviewGates(db.GetMeta)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, err)
 		return

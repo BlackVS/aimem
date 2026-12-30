@@ -81,6 +81,9 @@ func TestReviewGatesToolRefusesAMalformedAnswer(t *testing.T) {
 		`{"project":"alpha","status":"none"}`,
 		`{"project":"alpha","status":"set","review_gates":{"external_review":"none","external_reviewer":"x"}}`,
 		`[]`,
+		// A field named twice, the second value good.
+		`{"project":"alpha","status":"set","review_gates":{"external_review":"none"},"scope_owners":{"status":"set","accounts":["alice"],"Accounts":[]}}`,
+		`{"project":"alpha","status":"set","review_gates":{"external_review":"required","external_reviewer":"review-bot","external_review":"none","external_reviewer":""}}`,
 		// Another project's answer, however well formed.
 		`{"project":"beta","status":"set","review_gates":{"external_review":"none"}}`,
 	} {

@@ -175,7 +175,7 @@ func TestScopeOwnersSetReadClear(t *testing.T) {
 	if r := g.call(t, g.tls, "GET", gatesPath, g.env, nil, "", true); strings.Contains(string(r.body), "history") {
 		t.Fatalf("a plain read with the history: %s", r.body)
 	}
-	for len(g.read(t).Owners) < 50 {
+	for range 50 {
 		g.mustPut(t, `{"scope_owners":["alice"]}`)
 	}
 	for range 2 {
@@ -309,8 +309,8 @@ func TestScopeOwnersOneStep(t *testing.T) {
 	}
 }
 
-// A stored list no set could store fails the read, whatever the record
-// says, and an admin's set replaces it.
+// A stored record or list that is not JSON, has a wrong type or that no set
+// could store fails the read, and an admin's set replaces a malformed list.
 func TestScopeOwnersDamagedInTheStore(t *testing.T) {
 	g := newOwnersRig(t)
 	g.mustPut(t, `{"external_review":"none"}`)
@@ -318,13 +318,24 @@ func TestScopeOwnersDamagedInTheStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, stored := range []string{`{}`, `{"accounts":null}`, `{"accounts":["@alice"]}`, `{"accounts":["alice","ALICE"]}`, `{not json`} {
-		if err := db.SetMeta("review_scope_owners", stored); err != nil {
-			t.Fatal(err)
+	for _, c := range []struct {
+		key, words string
+		values     []string
+	}{
+		{"review_gates", "stored review gates are", []string{`{}`, `null`, `{"external_review":"required"}`, `{"external_review":7}`, `{not json`, `{"external_review":"none"}{}`}},
+		{"review_scope_owners", "stored scope owners are", []string{`{}`, `null`, `{"accounts":null}`, `{"accounts":["@alice"]}`, `{"accounts":["alice","ALICE"]}`, `{"accounts":7}`, `{not json`, `{"accounts":[]}{}`}},
+	} {
+		for _, stored := range c.values {
+			if err := db.SetMeta(c.key, stored); err != nil {
+				t.Fatal(err)
+			}
+			r := g.call(t, g.tls, "GET", gatesPath, g.alice, nil, "", true)
+			if r.status != 500 || !strings.Contains(string(r.body), c.words) || strings.Contains(string(r.body), `"status"`) {
+				t.Fatalf("%s holds %s: %d %s", c.key, stored, r.status, r.body)
+			}
 		}
-		r := g.call(t, g.tls, "GET", gatesPath, g.alice, nil, "", true)
-		if r.status != 500 || !strings.Contains(string(r.body), "stored scope owners are") || strings.Contains(string(r.body), `"status"`) {
-			t.Fatalf("the stored list %s: %d %s", stored, r.status, r.body)
+		if err := db.SetMeta(c.key, ""); err != nil {
+			t.Fatal(err)
 		}
 	}
 	if err := db.SetMeta("review_scope_owners", `{"accounts":["@alice"]}`); err != nil {
@@ -461,4 +472,71 @@ func TestTeamReadCarriesTheScopeOwners(t *testing.T) {
 		t.Fatalf("a damaged list was answered: %d %s", r.status, r.body)
 	}
 	g.assertNoSecretLeak(t)
+}
+
+// A stored value that names a field twice is damaged, for the list and for
+// the record, at the gates route and at team.read: Go's decoder would keep
+// the last of the two. Each second value is one that a set could store. A
+// set or a clear still replaces it.
+func TestStoredReviewGatesNamedTwice(t *testing.T) {
+	g := newBoardRig(t)
+	for _, project := range []string{"alpha", "beta"} {
+		if r := g.admin(t, "PUT", "/v1/projects/"+project+"/repository", `{"kind":"github","url":"https://github.com/example/`+project+`.git"}`); r.status != 200 {
+			t.Fatalf("repository: %d %s", r.status, r.body)
+		}
+	}
+	db, err := g.s.reg.OpenExisting("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const good = `{"external_review":"required","external_reviewer":"review-bot","scope_owners":["alice"]}`
+	read := func(when string, want int, words string) {
+		t.Helper()
+		if r := g.call(t, g.tls, "GET", gatesPath, g.env, nil, "", true); r.status != want || !strings.Contains(string(r.body), words) || want != 200 && strings.Contains(string(r.body), `"status"`) {
+			t.Errorf("%s, the gates route: %d %s", when, r.status, r.body)
+		}
+		r := g.readAll(t, g.teamRegRig.read)
+		if (r.status == 200) != (want == 200) || want != 200 && (r.code() != "identity_unavailable" || strings.Contains(string(r.body), "scope_owners")) {
+			t.Errorf("%s, team.read: %d %s", when, r.status, r.body)
+		}
+	}
+	const list, record = `{"accounts":["alice"],"set_by":"admin"`, `{"external_review":"required","external_reviewer":"review-bot","set_by":"admin"`
+	for _, c := range []struct{ name, key, value, words string }{
+		{"the list, same name", scopeOwnersMetaKey, list + `,"accounts":[]}`, "stored scope owners are malformed: an object names a field twice"},
+		{"the list, other case", scopeOwnersMetaKey, list + `,"Accounts":[]}`, "stored scope owners are malformed: an object names a field twice"},
+		{"the list, escape", scopeOwnersMetaKey, list + `,"\u0061ccounts":["mallory"]}`, "stored scope owners are malformed: an object names a field twice"},
+		{"the list, long s", scopeOwnersMetaKey, list + `,"accountſ":[]}`, "stored scope owners are malformed: an object names a field twice"},
+		{"the record, same name", reviewGatesMetaKey, record + `,"external_review":"none","external_reviewer":""}`, "stored review gates are malformed: an object names a field twice"},
+		{"the record, other case", reviewGatesMetaKey, record + `,"External_Review":"none","External_Reviewer":""}`, "stored review gates are malformed: an object names a field twice"},
+		{"the record, escape", reviewGatesMetaKey, record + `,"\u0065xternal_reviewer":"mallory"}`, "stored review gates are malformed: an object names a field twice"},
+		{"the record, long s", reviewGatesMetaKey, record + `,"ſet_by":"mallory"}`, "stored review gates are malformed: an object names a field twice"},
+	} {
+		if r := g.admin(t, "PUT", gatesPath, good); r.status != 200 {
+			t.Fatalf("%s: set: %d %s", c.name, r.status, r.body)
+		}
+		read(c.name+", before", 200, `"alice"`)
+		if err := db.SetMeta(c.key, c.value); err != nil {
+			t.Fatal(err)
+		}
+		read(c.name, 500, c.words)
+	}
+	// The record is damaged now. A clear replaces it, and a set the list.
+	if r := g.admin(t, "PUT", gatesPath, `{"clear":true}`); r.status != 200 {
+		t.Fatalf("clear a damaged record: %d %s", r.status, r.body)
+	}
+	if err := db.SetMeta(scopeOwnersMetaKey, list+`,"Accounts":[]}`); err != nil {
+		t.Fatal(err)
+	}
+	r := g.admin(t, "PUT", gatesPath, `{"scope_owners":["bob"]}`)
+	if r.status != 200 || !strings.Contains(string(r.body), `"previous":{"accounts":[]`) {
+		t.Fatalf("set over a damaged list: %d %s", r.status, r.body)
+	}
+	read("after the repair", 200, `"bob"`)
+	// An empty stored value is not set.
+	for _, key := range []string{scopeOwnersMetaKey, reviewGatesMetaKey} {
+		if err := db.SetMeta(key, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read("empty values", 200, `"status":"not_set"`)
 }

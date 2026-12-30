@@ -198,11 +198,9 @@ func TestProjectScopeOwnersRefusals(t *testing.T) {
 	}
 }
 
-// A service older than the list refuses the whole request. The person reads
-// that the service is old and that nothing was written, for a set, for a
-// set of both parts and for a clear; a read from it says that it does not
-// report the list.
-func TestProjectScopeOwnersOnAnOlderService(t *testing.T) {
+// serviceAnswering is this host's service with h for its answers.
+func serviceAnswering(t *testing.T, h http.HandlerFunc) {
+	t.Helper()
 	root := t.TempDir()
 	t.Setenv("AIMEM_STATE_DIR", root)
 	sockDir, err := os.MkdirTemp("", "aso")
@@ -217,8 +215,18 @@ func TestProjectScopeOwnersOnAnOlderService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	srv := &http.Server{Handler: h}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+}
+
+// A service older than the list refuses the whole request. The person reads
+// that the service is old and that nothing was written, for a set, for a
+// set of both parts and for a clear; a read from it says that it does not
+// report the list.
+func TestProjectScopeOwnersOnAnOlderService(t *testing.T) {
 	// The answers of v0.34.0's routes.
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	serviceAnswering(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodGet {
 			io.WriteString(w, `{"project":"example","review_gates":{"external_review":"none"},"status":"set"}`)
@@ -234,9 +242,7 @@ func TestProjectScopeOwnersOnAnOlderService(t *testing.T) {
 			}
 		}
 		io.WriteString(w, `{"action":"project.review_gates.clear","previous":{"external_review":"none"},"project":"example","review_gates":null}`)
-	})}
-	go srv.Serve(ln)
-	t.Cleanup(func() { srv.Close() })
+	})
 	t.Chdir(t.TempDir())
 	run := func(args ...string) (string, error) {
 		return stdoutOf(t, func() error { return projectNamespaceCmd(args) })
@@ -285,5 +291,59 @@ func TestProjectScopeOwnersDamaged(t *testing.T) {
 	}
 	if out, err := run("gates", "clear", "--project", "example"); err != nil || !strings.Contains(out, "project.review_gates.clear") || !strings.Contains(out, "  the scope owners could not be read (") {
 		t.Errorf("gates clear: %v\n%s", err, out)
+	}
+}
+
+// A value that names a field twice is unknown to the command: stored on
+// this host, and in a service's answer. The second value alone would read
+// as "none named" and as "external review: none".
+func TestProjectReviewGatesNamedTwice(t *testing.T) {
+	stored := map[string][2]string{
+		"scope owners": {"review_scope_owners", `{"accounts":["alice"],"Accounts":[]}`},
+		"review gates": {"review_gates", `{"external_review":"required","external_reviewer":"review-bot","External_Review":"none","External_Reviewer":""}`},
+	}
+	reg := projectService(t)
+	db, err := reg.Open("example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	refused := func(name, want string) {
+		t.Helper()
+		for _, args := range [][]string{{"gates", "show", "--project", "example"}, {"gates", "show", "--project", "example", "--json"}, {"show", "--project", "example"}} {
+			out, err := stdoutOf(t, func() error { return projectNamespaceCmd(args) })
+			if err == nil || !strings.Contains(err.Error()+out, want) || strings.Contains(out, "none named") || strings.Contains(out, "external review: none") {
+				t.Errorf("%s, %q: %v\n%s", name, args, err, out)
+			}
+		}
+	}
+	for name, v := range stored {
+		if err := db.SetMeta(v[0], v[1]); err != nil {
+			t.Fatal(err)
+		}
+		refused("stored "+name, "stored "+name+" are malformed: an object names a field twice")
+		if err := db.SetMeta(v[0], ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, answer := range map[string]string{
+		"scope owners": `{"project":"example","status":"set","review_gates":{"external_review":"none"},"scope_owners":{"status":"set","accounts":["alice"],"Accounts":[]}}`,
+		"review gates": `{"project":"example","status":"set","review_gates":` + stored["review gates"][1] + `}`,
+	} {
+		t.Run("answered "+name, func(t *testing.T) {
+			serviceAnswering(t, func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/review-gates") {
+					io.WriteString(w, answer)
+					return
+				}
+				http.NotFound(w, r)
+			})
+			for _, args := range [][]string{{"gates", "show", "--project", "example"}, {"gates", "show", "--project", "example", "--json"}} {
+				out, err := stdoutOf(t, func() error { return projectNamespaceCmd(args) })
+				if err == nil || out != "" || !strings.Contains(err.Error(), "the answer is malformed: an object names a field twice; unknown, not") {
+					t.Errorf("%q: %v\n%s", args, err, out)
+				}
+			}
+		})
 	}
 }

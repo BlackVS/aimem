@@ -53,8 +53,8 @@ type ScopeOwnersChange struct {
 }
 
 // Validate checks the list; hasRepository says whether the project has a
-// repository record, which named accounts need. A refused name is given by
-// its place in the list and never repeated.
+// repository record, which named accounts need. A malformed name is given
+// by its place in the list and never repeated.
 func (o ScopeOwners) Validate(hasRepository bool) error {
 	if o.Accounts == nil {
 		return errors.New("scope_owners must be a list of forge accounts")

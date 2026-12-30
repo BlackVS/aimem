@@ -303,19 +303,12 @@ func (s *Server) teamReadProject(project string) (teamReadProject, error) {
 	if tp.Process, err = currentProcessRef(db); err != nil {
 		return tp, err
 	}
-	v, err = db.GetMeta(reviewGatesMetaKey)
-	if err != nil {
-		return tp, err
-	}
-	g, err := decodeReviewGates(v)
+	g, err := storedReviewGates(db.GetMeta)
 	if err != nil {
 		return tp, err
 	}
 	tp.ReviewGates = teamReadGates{Status: reviewgates.StatusNotSet}
 	if g != nil {
-		if err := g.CheckStored(); err != nil {
-			return tp, fmt.Errorf("stored review gates are malformed: %w", err)
-		}
 		tp.ReviewGates.Status, tp.ReviewGates.ExternalReview = reviewgates.StatusSet, &g.ExternalReview
 		if g.ExternalReviewer != "" {
 			tp.ReviewGates.ExternalReviewer = &g.ExternalReviewer

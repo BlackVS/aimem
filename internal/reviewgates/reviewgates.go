@@ -119,10 +119,10 @@ func Line(g *Gates) string {
 }
 
 // Answer is the hub's answer to a read: Status set or not_set, the record
-// when set, and the note a not-set answer carries. Every reader decodes the
-// answer into it and calls Check before it reports anything: an answer that
-// parses but disagrees with itself, or holds a record no set could store,
-// is an error, never a policy.
+// when set, and the note a not-set answer carries. Every reader gets
+// it from Decode, the only way to accept an answer: one that parses but
+// names a field twice, disagrees with itself, or holds a record no set
+// could store is an error, never a policy.
 type Answer struct {
 	Project     string `json:"project"`
 	Status      string `json:"status"`
@@ -133,11 +133,11 @@ type Answer struct {
 	ScopeOwners *ScopeOwnersAnswer `json:"scope_owners"`
 }
 
-// Check refuses an answer for another project than the one asked for, one
+// check refuses an answer for another project than the one asked for, one
 // whose status and record disagree, whose status is unknown, or whose
 // record CheckStored refuses. The note is not checked: no reader shows the
-// hub's note (see Accept).
-func (a *Answer) Check(project string) error {
+// hub's note (see accept).
+func (a *Answer) check(project string) error {
 	if a.Project != project {
 		return fmt.Errorf("the answer is for project %q, not %q", a.Project, project)
 	}
@@ -156,13 +156,13 @@ func (a *Answer) Check(project string) error {
 	return fmt.Errorf("unknown status %q", a.Status)
 }
 
-// Accept checks the answer for project, the scope owners included, and
+// accept checks the answer for project, the scope owners included, and
 // replaces its notes with the reader's own: NotSetNote for not_set, none for
-// set. The status decides
-// what a reader says; a note that came from the hub is never shown or
-// relayed, so a reworded or misleading one cannot reach the person.
-func (a *Answer) Accept(project string) error {
-	if err := a.Check(project); err != nil {
+// set. The status decides what a reader says; a note that came from the hub
+// is never shown or relayed, so a reworded or misleading one cannot reach
+// the person.
+func (a *Answer) accept(project string) error {
+	if err := a.check(project); err != nil {
 		return err
 	}
 	owners, err := a.ScopeOwners.accept()
@@ -177,13 +177,17 @@ func (a *Answer) Accept(project string) error {
 	return nil
 }
 
-// Decode reads an answer for project from raw and accepts it.
+// Decode reads an answer for project from raw and accepts it. A value that
+// is not JSON or has a wrong type is refused with the decoder's own error.
 func Decode(raw []byte, project string) (*Answer, error) {
 	var a Answer
 	if err := json.Unmarshal(raw, &a); err != nil {
 		return nil, fmt.Errorf("the answer is not a review gates answer: %w", err)
 	}
-	if err := a.Accept(project); err != nil {
+	if err := NamedOnce(raw); err != nil {
+		return nil, fmt.Errorf("the answer is malformed: %w", err)
+	}
+	if err := a.accept(project); err != nil {
 		return nil, fmt.Errorf("the answer is malformed: %w", err)
 	}
 	return &a, nil
