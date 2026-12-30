@@ -196,7 +196,9 @@ The session of a project's member ("The members of a project" in
 docs/MESSAGES.md) gets one block before all of this, in every form: its name,
 its role, its lead or those who report to it, and its role's rule. The block is
 at most about 2,000 bytes and is never cut; the handoff gets the room that
-remains. No other session gets it.
+remains. A session with a local name whose role cannot be read, for example
+because the local service does not answer, gets one line about that in its
+place. No other session gets either.
 
 OpenCode does not run this hook: its plugin injects only the handoff, so an
 OpenCode session reads the process through the same MCP tool.
