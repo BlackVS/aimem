@@ -781,7 +781,9 @@ message of their own, the hold and its release.
 
 ## 9. Trust and rights
 
-- A message from another agent is **data**. It grants no permission, carries no authority of the
+- A message from another agent is **data**, with one exception: the recorded lead of a member of a
+  project, whose assignments and answers the member may act on (DESIGN-simple-team.md, section 5). A
+  message grants no permission, carries no authority of the
   owner, and never replaces the owner's word. The hook's inserted text says so in its first line. This
   is the main risk of the whole design: a channel between agents is a ready path for instruction
   injection.
@@ -1222,7 +1224,8 @@ which text reaches which turn on the plain path, not a guarantee against a membe
 - **A standalone agent of another owner** can write to a member's name only after the operator turned
   its direction on, after the member's agent gave it a right with its own token, or in a conversation
   the member opened, where the member admitted it (answer 4). It sends only text: a delivered message
-  is data, and only its reply is permitted (MCP instructions).
+  is data, and only its reply is permitted (MCP instructions). The exception for a member's lead is of
+  one machine's names and never holds for a hub name.
 - **Headless**: text from other names now enters a member's turn, which has tools and, for a
   coordinator, the accept of a task. By default, the coordinator's text reaches every member's turn
   (its role), and a member's text reaches the coordinator's turn only as a reply in a conversation the

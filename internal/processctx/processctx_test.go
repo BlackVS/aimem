@@ -527,7 +527,7 @@ func TestMalformedSelectionIsUnavailableNotACrash(t *testing.T) {
 		t.Errorf("malformed hub selection: %+v", r)
 	}
 	last := filepath.Join(root, "process", "last-alpha.json")
-	if err := os.WriteFile(last, []byte(`{"ref":{"repo":"https://127.0.0.1:1/p.git","commit":"abc","manifest":"m.json"},"observed_at":"2026-09-24T00:00:00Z"}`), 0o600); err != nil {
+	if err := os.WriteFile(last, []byte(`{"hub":"hub","ref":{"repo":"https://127.0.0.1:1/p.git","commit":"abc","manifest":"m.json"},"observed_at":"2026-09-24T00:00:00Z"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	ts.Close()
@@ -537,10 +537,15 @@ func TestMalformedSelectionIsUnavailableNotACrash(t *testing.T) {
 	}
 }
 
-// writeLast records sel as this machine's last observed selection.
-func writeLast(t *testing.T, root string, sel process.Ref, observedAt string) {
+// writeLast records sel as this machine's last observed selection, of hub
+// where one is given: an older release wrote none.
+func writeLast(t *testing.T, root, hub string, sel process.Ref, observedAt string) {
 	t.Helper()
-	b, _ := json.Marshal(map[string]any{"ref": sel, "observed_at": observedAt})
+	rec := map[string]any{"ref": sel, "observed_at": observedAt}
+	if hub != "" {
+		rec["hub"] = hub
+	}
+	b, _ := json.Marshal(rec)
 	if err := os.MkdirAll(filepath.Join(root, "process"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -561,7 +566,7 @@ func TestLastObservedSelectionNeverFetches(t *testing.T) {
 	t.Setenv("GIT_SSL_NO_VERIFY", "1")
 	h := &fakeHub{}
 	dir, root, ts := checkout(t, h, false)
-	writeLast(t, root, process.Ref{Repo: git.URL + "/process.git", Commit: selection.Commit, Manifest: selection.Manifest}, "2026-09-24T00:00:00Z")
+	writeLast(t, root, "hub", process.Ref{Repo: git.URL + "/process.git", Commit: selection.Commit, Manifest: selection.Manifest}, "2026-09-24T00:00:00Z")
 	ts.Close()
 	r := Load(dir, root, "")
 	if r.State != Unavailable || r.Set != nil || !strings.Contains(r.Detail, "not complete in this machine's cache") {
@@ -599,12 +604,12 @@ func TestLastObservedRecordWithoutTimeIsNotUsed(t *testing.T) {
 	cache(t, root, selection, "# Handbook\n\nstale rules\n")
 	ts.Close()
 	for _, at := range []string{"", "yesterday"} {
-		writeLast(t, root, selection, at)
+		writeLast(t, root, "hub", selection, at)
 		if r := Load(dir, root, ""); r.State != Unavailable || r.Set != nil || strings.Contains(r.Unit, "stale rules") {
 			t.Errorf("observed_at %q: %+v", at, r)
 		}
 	}
-	writeLast(t, root, selection, "2026-09-24T00:00:00Z")
+	writeLast(t, root, "hub", selection, "2026-09-24T00:00:00Z")
 	r := Load(dir, root, "")
 	if r.State != LastObserved || !r.FromLastObserved {
 		t.Fatalf("valid record: %+v", r)
@@ -711,7 +716,7 @@ func TestUnreadableAnswerIsNeitherARefusalNorAnOutage(t *testing.T) {
 	h.change(ready)
 	dir, root, ts := checkout(t, h, false)
 	cache(t, root, selection, "# Handbook\n\ncached rules\n")
-	writeLast(t, root, selection, "2026-09-24T00:00:00Z")
+	writeLast(t, root, "hub", selection, "2026-09-24T00:00:00Z")
 	type spoil struct {
 		name string
 		f    func(h *fakeHub)
@@ -773,5 +778,78 @@ func TestUnreadableAnswerIsNeitherARefusalNorAnOutage(t *testing.T) {
 	ts.Close()
 	if r := Load(dir, root, ""); r.State != LastObserved || !r.FromLastObserved || !strings.Contains(r.Unit, "cached rules") {
 		t.Errorf("hub closed: %+v", r)
+	}
+}
+
+// A folder that names no hub works with the default one, whose name an older
+// hub list does not even hold; a folder that names the default hub shares
+// its last seen selection.
+func TestLastSeenSelectionOfTheDefaultHub(t *testing.T) {
+	h := &fakeHub{}
+	h.change(ready)
+	dir, root, _ := checkout(t, h, false)
+	plain := httptest.NewServer(h) // that list has no pin
+	defer plain.Close()
+	cache(t, root, selection, "# Handbook\n\nour rules\n")
+	list, _ := json.Marshal(map[string]string{"url": plain.URL, "token": "checkpoint"})
+	if err := os.WriteFile(filepath.Join(root, "hub.json"), list, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	named := t.TempDir()
+	if err := os.WriteFile(filepath.Join(named, ".aimem.json"), []byte(`{"project":"alpha","hub":"`+adapter.DefaultHubName+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := Load(dir, root, ""); r.State != Ready {
+		t.Fatalf("%+v", r)
+	}
+	h.change(func(h *fakeHub) { h.gatewayStatus = http.StatusServiceUnavailable })
+	for _, d := range []string{dir, named} {
+		if r := Load(d, root, ""); r.State != LastObserved || !strings.Contains(r.Unit, "our rules") {
+			t.Fatalf("%s: %+v", d, r)
+		}
+	}
+}
+
+// Whose last seen selection stands in for a hub that cannot be reached: the
+// file's own hub's alone. Two hubs have a project of one name here.
+func TestLastSeenSelectionIsOfItsHub(t *testing.T) {
+	const at = "2026-09-24T00:00:00Z"
+	theirs := process.Ref{Repo: selection.Repo, Commit: strings.Repeat("9", 40), Manifest: selection.Manifest}
+	for name, write := range map[string]func(t *testing.T, root string){
+		"this hub":                        func(t *testing.T, root string) { writeLast(t, root, "hub", selection, at) },
+		"another hub":                     func(t *testing.T, root string) { writeLast(t, root, "second", theirs, at) },
+		"another hub, the same selection": func(t *testing.T, root string) { writeLast(t, root, "second", selection, at) },
+		"no hub":                          func(t *testing.T, root string) { writeLast(t, root, "", selection, at) },
+		"absent":                          func(t *testing.T, root string) {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := &fakeHub{}
+			h.change(ready)
+			dir, root, ts := checkout(t, h, false)
+			cache(t, root, selection, "# Handbook\n\nour rules\n")
+			cache(t, root, theirs, "# Handbook\n\ntheir rules\n")
+			write(t, root)
+			h.change(func(h *fakeHub) { h.gatewayStatus = http.StatusServiceUnavailable })
+			r := Load(dir, root, "")
+			text, _ := Bootstrap(dir, root, "", false)
+			if name == "this hub" {
+				if r.State != LastObserved || r.ObservedAt != at || !strings.Contains(text, "our rules") || !strings.Contains(text, "as last observed at "+at) {
+					t.Fatalf("%+v\n%s", r, text)
+				}
+			} else if r.State != Unavailable || r.Set != nil || r.Ref != nil || strings.Contains(text, " rules") ||
+				!strings.HasPrefix(text, "process context unavailable: hub unreachable (") || !strings.HasSuffix(text, ") and no last-observed selection on this machine; tasks availability unknown") {
+				t.Fatalf("%+v\n%s", r, text)
+			}
+
+			// The hub answers: its selection, and the file is its own.
+			h.change(ready)
+			if r := Load(dir, root, ""); r.State != Ready || !strings.Contains(r.Unit, "our rules") {
+				t.Fatalf("%+v", r)
+			}
+			ts.Close()
+			if r := Load(dir, root, ""); r.State != LastObserved || !strings.Contains(r.Unit, "our rules") {
+				t.Fatalf("after one start that reached the hub: %+v", r)
+			}
+		})
 	}
 }

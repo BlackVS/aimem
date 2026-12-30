@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -140,6 +141,15 @@ func (w *memberWorld) mustWire(t *testing.T, o memberOptions, values ...string) 
 func (w *memberWorld) both(t *testing.T) (arch, work string) {
 	t.Helper()
 	return "architect:arch:claude-code:" + w.dir(t, "arch"), "worker:work:codex:" + w.dir(t, "work")
+}
+
+// inQuotes is a folder with a space in its name as a printed command has it,
+// written out here: the command's own function would agree with itself.
+func inQuotes(v string) string {
+	if runtime.GOOS == "windows" {
+		return `"` + v + `"`
+	}
+	return "'" + v + "'"
 }
 
 // files is everything the command may write: the state root, the account's
@@ -290,6 +300,9 @@ func TestWireMemberSecondRunCells(t *testing.T) {
 		w.ok("register", "x", "--client", "codex", "--role", "r")
 		w.ok("bind", "x", "--dir", w.dir(t, "arch"))
 		w.refusedWire(t, memberOptions{}, []string{"is bound to local:x, not to local:arch", "`aimem names unbind --dir"}, arch)
+		d := w.dir(t, "x here")
+		w.ok("bind", "x", "--dir", d)
+		w.refusedWire(t, memberOptions{}, []string{d + " is bound to local:x, not to local:late: `aimem names unbind --dir " + inQuotes(d) + "` ends that binding"}, "worker:late:codex:"+d)
 	})
 	t.Run("another folder while the first is there", func(t *testing.T) {
 		w, _, _ := setUp(t)
@@ -371,7 +384,7 @@ func TestWireMemberAdoptsAnExistingName(t *testing.T) {
 		other := w.dir(t, "other place")
 		w.ok("bind", "arch", "--dir", d)
 		w.ok("bind", "arch", "--dir", other)
-		w.refusedWire(t, memberOptions{}, []string{"local:arch is bound to another folder as well, " + other, "`aimem names unbind --dir \"" + other + "\"`"}, v)
+		w.refusedWire(t, memberOptions{}, []string{"local:arch is bound to another folder as well, " + other, "`aimem names unbind --dir " + inQuotes(other) + "`"}, v)
 		os.RemoveAll(other) // gone: ignored and reported
 		contains(t, w.mustWire(t, memberOptions{}, v), "the binding of "+other+", which is gone")
 	})
@@ -390,8 +403,9 @@ func TestWireMemberAdoptsAnExistingName(t *testing.T) {
 		w.refusedWire(t, memberOptions{}, []string{"`aimem names reissue-key arch`"}, v)
 	})
 	t.Run("key elsewhere and no binding that says where", func(t *testing.T) {
-		w, d, v := start(t, "--key-file", filepath.Join(t.TempDir(), "my.key"))
-		w.refusedWire(t, memberOptions{}, []string{"`aimem names bind arch --key-file PATH --dir " + d + "` tells it", "`aimem names reissue-key arch`"}, v)
+		w, _, _ := start(t, "--key-file", filepath.Join(t.TempDir(), "my.key"))
+		d := w.dir(t, "the arch")
+		w.refusedWire(t, memberOptions{}, []string{"`aimem names bind arch --key-file PATH --dir " + inQuotes(d) + "` tells it", "`aimem names reissue-key arch`"}, "architect:arch:claude-code:"+d)
 	})
 	t.Run("not registered, a usable key file: interrupted before", func(t *testing.T) {
 		w := newMemberWorld(t)
@@ -438,10 +452,11 @@ func TestWireMemberAdoptsAnExistingName(t *testing.T) {
 		w.checkout = d
 		w.ok("claim", "--session", "s1")
 		out := w.mustWire(t, memberOptions{}, v)
-		contains(t, out, "the name is adopted: ", "wiring     present")
-		if strings.Contains(out, "restart") {
-			t.Fatalf("a restart that nothing needs:\n%s", out)
+		contains(t, out, "the name is adopted: ", "wiring     present", "Left for you:\n  - restart the session that holds local:arch, or type /clear in it: a session is told its role and its lead only at its start\n")
+		if strings.Contains(out, "old hooks") {
+			t.Fatalf("a reason that does not apply:\n%s", out)
 		}
+		contains(t, w.mustWire(t, memberOptions{}, v), "Nothing is left for you.")
 	})
 	t.Run("an unreadable binding file", func(t *testing.T) {
 		w, _, v := start(t)
@@ -880,7 +895,7 @@ func roleSet(roles map[string]string, size int) *process.Bundle {
 	for role, to := range roles {
 		p := "proc/role-" + role + ".json"
 		templates["role-"+role] = p
-		set.Files[p] = fmt.Appendf(nil, `{"version":1,"role":%q,"reports_to":%q,"text":["x"]}`, role, to)
+		set.Files[p] = fmt.Appendf(nil, `{"version":1,"role":%q,"reports_to":%q,"text":["- the rule of %s","- its second line"]}`, role, to, role)
 	}
 	set.Files[set.Manifest], _ = json.Marshal(map[string]any{"version": 1, "handbook": "proc/handbook.md", "checklists": map[string]string{"READY": "proc/ready.json"}, "templates": templates, "skills": []string{"oh-code-review"}})
 	return set
@@ -1258,7 +1273,9 @@ func TestWireMemberTakesTheRolesOnlyFromTheHub(t *testing.T) {
 // run before and after a new holder is there, and `names enable` of the old.
 func TestWireMemberADisabledLead(t *testing.T) {
 	w := newMemberWorld(t)
-	arch, work := w.both(t)
+	arch, _ := w.both(t)
+	folder := w.dir(t, "the work")
+	work := "worker:work:codex:" + folder
 	w.mustWire(t, memberOptions{}, arch, work)
 	w.ok("disable", "arch")
 	before := w.files(t)
@@ -1274,11 +1291,20 @@ func TestWireMemberADisabledLead(t *testing.T) {
 		t.Fatal("nothing is missing")
 	}
 	contains(t, out, "missing: a run would record the new lead: ", "reports to local:arch2, since local:arch is disabled")
-	contains(t, w.mustWire(t, memberOptions{}, next), "role architect, answers to the person")
-	w.checkout = w.dir(t, "work")
+	left := "  - local:work still has the disabled local:arch as its lead, and local:arch2 has that role now. Run `aimem wire --project demo --hub team --member " + inQuotes(work) + "`\n"
+	if out, err := w.wire(memberOptions{check: true}, next); err == nil || strings.Contains(out, "still has the disabled") {
+		t.Fatalf("local:arch2 is not set up yet: %v\n%s", err, out)
+	}
+	contains(t, w.mustWire(t, memberOptions{}, next), "role architect, answers to the person", left)
+	contains(t, w.mustWire(t, memberOptions{check: true}, next), left)
+	w.checkout = folder
 	w.ok("claim", "--session", "s1")
-	contains(t, w.mustWire(t, memberOptions{}, work), "the lead is new: ", "reports to local:arch2, since local:arch is disabled", "Nothing is left for you.")
-	contains(t, w.mustWire(t, memberOptions{}, work), "record     present: ", "reports to local:arch2\n")
+	contains(t, w.mustWire(t, memberOptions{}, work), "the lead is new: ", "reports to local:arch2, since local:arch is disabled",
+		"  - restart the session that holds local:work, or type /clear in it: a session is told its role and its lead only at its start\n")
+	contains(t, w.mustWire(t, memberOptions{}, work), "record     present: ", "reports to local:arch2\n", "Nothing is left for you.")
+	if out := w.mustWire(t, memberOptions{}, next); strings.Contains(out, "still has the disabled") {
+		t.Fatal(out)
+	}
 	if out, err := w.run("enable", "arch"); err == nil || !strings.Contains(err.Error(), "local:arch2 is the architect of project demo") {
 		t.Fatalf("enable: %v\n%s", err, out)
 	}
@@ -1286,6 +1312,244 @@ func TestWireMemberADisabledLead(t *testing.T) {
 	w.ok("disable", "arch2")
 	w.ok("enable", "arch")
 	contains(t, w.mustWire(t, memberOptions{}, work), "reports to local:arch, since local:arch2 is disabled")
+}
+
+// Who waits for a new lead: an active member of this project whose recorded
+// lead is disabled and whose lead's role the command has just given.
+func TestWireMemberNamesWhoWaitsForALead(t *testing.T) {
+	w := newMemberWorld(t)
+	w.roles["reviewer"] = ""
+	arch, work := w.both(t)
+	w.mustWire(t, memberOptions{}, arch, work, "worker:gone:codex:"+w.dir(t, "gone"))
+	other := memberOptions{project: "other"}
+	w.mustWire(t, other, "architect:oarch:claude-code:"+w.dir(t, "oarch"), "worker:owork:codex:"+w.dir(t, "owork"))
+	w.ok("disable", "arch")
+	w.ok("disable", "gone")
+	w.ok("disable", "oarch")
+	const waits = " still has the disabled "
+	if out := w.mustWire(t, memberOptions{}, "reviewer:rev:claude-code:"+w.dir(t, "rev")); strings.Contains(out, waits) {
+		t.Fatalf("a holder of another role:\n%s", out)
+	}
+	out := w.mustWire(t, memberOptions{}, "architect:arch2:claude-code:"+w.dir(t, "arch2"))
+	contains(t, out, "  - local:work"+waits+"local:arch as its lead, and local:arch2 has that role now. Run `aimem wire ")
+	if strings.Count(out, waits) != 1 {
+		t.Fatalf("a disabled member, or one of another project:\n%s", out)
+	}
+
+	// The process changes, so the role may have a second holder while the
+	// recorded lead is still active.
+	w = newMemberWorld(t)
+	arch, work = w.both(t)
+	w.mustWire(t, memberOptions{}, arch, work)
+	w.roles["chief"], w.roles["worker"] = "", "chief"
+	if out := w.mustWire(t, memberOptions{}, "architect:arch2:claude-code:"+w.dir(t, "arch2")); strings.Contains(out, waits) {
+		t.Fatalf("an active lead called disabled:\n%s", out)
+	}
+}
+
+// A worker is named only when the new holder is on its hub and its role
+// reports to that role by the process now.
+func TestWireMemberNamesOnlyWhomTheStoreTakes(t *testing.T) {
+	const waits = " still has the disabled "
+	for name, c := range map[string]struct {
+		change  func(w *memberWorld)
+		on      string // the hub of the worker and its lead, the default when ""
+		hub     string // the hub the command gives
+		role    string // the role the command gives, architect when ""
+		named   bool
+		refused string // what the worker's own run says then
+	}{
+		"the same hub and process":             {named: true},
+		"another hub":                          {hub: "second"},
+		"both on another hub than the default": {on: "second", hub: "second", named: true},
+		"its role reports to another role": {change: func(w *memberWorld) {
+			w.roles["chief"], w.roles["worker"], w.roles["reviewer"] = "", "chief", "architect"
+		}, refused: "a recorded lead is changed only when it is disabled"},
+		"the command gives the role it reports to now": {change: func(w *memberWorld) {
+			w.roles["chief"], w.roles["worker"] = "", "chief"
+		}, role: "chief", refused: "a recorded lead is changed only when it is disabled"},
+		"its role answers to the person": {change: func(w *memberWorld) {
+			w.roles["worker"], w.roles["reviewer"] = "", "architect"
+		}, refused: "a recorded lead is changed only when it is disabled"},
+		"the process has its role no more": {change: func(w *memberWorld) {
+			delete(w.roles, "worker")
+			w.roles["reviewer"] = "architect"
+		}, refused: "has no role worker, for work"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newMemberWorld(t)
+			arch, work := w.both(t)
+			w.mustWire(t, memberOptions{hub: c.on}, arch, work)
+			w.ok("disable", "arch")
+			if c.change != nil {
+				c.change(w)
+			}
+			if c.role == "" {
+				c.role = "architect"
+			}
+			out := w.mustWire(t, memberOptions{hub: c.hub}, c.role+":arch2:claude-code:"+w.dir(t, "arch2"))
+			if strings.Contains(out, waits) != c.named {
+				t.Fatalf("named, want %v:\n%s", c.named, out)
+			}
+			switch {
+			case c.named:
+				on := c.on
+				if on == "" {
+					on = "team"
+				}
+				o, values := printed(t, out)
+				if len(values) != 1 || values[0] != work || o[0] != (memberOptions{project: "demo", hub: on}) {
+					t.Fatalf("printed: %+v %q", o, values)
+				}
+				contains(t, w.mustWire(t, o[0], values[0]), "the lead is new: project demo on the hub "+on+", role worker, reports to local:arch2, since local:arch is disabled")
+			case c.refused != "":
+				w.refusedWire(t, memberOptions{}, []string{c.refused}, work)
+			default: // on its own hub the role has no holder yet
+				contains(t, w.mustWire(t, memberOptions{}, work), "reports to local:arch, which is disabled")
+				contains(t, w.mustWire(t, memberOptions{}, "architect:arch3:claude-code:"+w.dir(t, "arch3")), "local:work"+waits+"local:arch as its lead")
+			}
+		})
+	}
+}
+
+// printed are the arguments of the commands that out gives for the workers
+// that wait for a lead, as a shell passes them on.
+func printed(t *testing.T, out string) (o []memberOptions, values []string) {
+	t.Helper()
+	for _, c := range regexp.MustCompile("(?m)^  - local:\\S+ still has the disabled .* Run `aimem wire --project (\\S+) --hub (\\S+) --member (.+)`$").FindAllStringSubmatch(out, -1) {
+		o, values = append(o, memberOptions{project: c[1], hub: c[2]}), append(values, strings.Trim(c[3], `"'`))
+	}
+	return o, values
+}
+
+// What a printed command says when it is run later. It names the recorded
+// hub, so another default changes nothing; a rule that it then meets gives
+// its own reason.
+func TestWireMemberThePrintedCommandLater(t *testing.T) {
+	replaced := func(t *testing.T, before func(w *memberWorld)) (*memberWorld, []memberOptions, []string) {
+		w := newMemberWorld(t)
+		arch, work := w.both(t)
+		w.mustWire(t, memberOptions{}, arch, work)
+		if before != nil {
+			before(w)
+		}
+		w.ok("disable", "arch")
+		o, values := printed(t, w.mustWire(t, memberOptions{hub: "team"}, "architect:arch2:claude-code:"+w.dir(t, "arch2")))
+		return w, o, values
+	}
+	other := func(w *memberWorld) {
+		p := filepath.Join(w.root, "hub.json")
+		raw, _ := os.ReadFile(p)
+		w.write(t, p, strings.Replace(string(raw), `"default":"team"`, `"default":"second"`, 1))
+	}
+	for name, change := range map[string][2]func(w *memberWorld){
+		"the default hub changed before the lead was replaced": {other, nil},
+		"the default hub changed after it":                     {nil, other},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, o, values := replaced(t, change[0])
+			if change[1] != nil {
+				change[1](w)
+			}
+			if len(values) != 1 {
+				t.Fatalf("printed: %q", values)
+			}
+			w.refusedWire(t, memberOptions{}, []string{"on the hub team, not on second"}, values[0])
+			contains(t, w.mustWire(t, o[0], values[0]), "the lead is new: project demo on the hub team, role worker, reports to local:arch2, since local:arch is disabled")
+			if raw, _ := os.ReadFile(filepath.Join(w.dir(t, "work"), ".aimem.json")); !strings.Contains(string(raw), `"hub": "team"`) {
+				t.Fatalf("the folder's file: %s", raw)
+			}
+		})
+	}
+	t.Run("the role has one holder now and two hold it", func(t *testing.T) {
+		w, o, values := replaced(t, func(w *memberWorld) {
+			w.mustWire(t, memberOptions{}, "worker:two:codex:"+w.dir(t, "two"))
+			w.roles["helper"] = "worker"
+		})
+		if len(values) != 2 {
+			t.Fatalf("printed: %q", values)
+		}
+		for i, v := range values {
+			w.refusedWire(t, o[i], []string{"is already the worker of project demo", "a role that others report to has one holder", "nothing was written"}, v)
+		}
+	})
+	t.Run("the new holder is disabled again", func(t *testing.T) {
+		w, o, values := replaced(t, nil)
+		if len(values) != 1 {
+			t.Fatalf("printed: %q", values)
+		}
+		w.ok("disable", "arch2")
+		contains(t, w.mustWire(t, o[0], values[0]), "present: project demo on the hub team, role worker, reports to local:arch, which is disabled")
+	})
+}
+
+// The records alone decide, whatever the store let through: a lead that is
+// active is not called disabled.
+func TestWithoutLeadReadsTheLeadsState(t *testing.T) {
+	for state, want := range map[string]int{"disabled": 1, "active": 0} {
+		recs, _ := json.Marshal(map[string]any{"members": []msgstore.Member{
+			{Name: "arch", Address: "local:arch", Project: "demo", Hub: "team", Role: "architect", State: state},
+			{Name: "work", Address: "local:work", Project: "demo", Hub: "team", Role: "worker", Lead: "arch", State: "active"},
+		}})
+		env := memberEnv{namesEnv: namesEnv{call: func(string, string, any) (int, []byte, error) { return 200, recs, nil }}}
+		got := withoutLead([]*member{{role: "architect", name: "arch2", hub: "team", reporters: []string{"worker"}}}, memberOptions{project: "demo"}, env)
+		if len(got) != want {
+			t.Fatalf("%s: %q", state, got)
+		}
+	}
+}
+
+// Only the last read of the records fails, after everything is set up: the
+// command says that it cannot tell who waits, and never that nothing is left.
+func TestWireMemberSaysWhenItCannotTellWhoWaits(t *testing.T) {
+	w := newMemberWorld(t)
+	arch, work := w.both(t)
+	w.mustWire(t, memberOptions{}, arch, work)
+	w.ok("disable", "arch")
+	next := "architect:arch2:claude-code:" + w.dir(t, "arch2")
+	w.mustWire(t, memberOptions{}, next)
+	w.checkout = w.dir(t, "arch2")
+	w.ok("claim", "--session", "s1")
+
+	reads := 0
+	run := func(check bool, fail int, answer func() (int, []byte, error)) string {
+		t.Helper()
+		var out bytes.Buffer
+		env := w.env(&out)
+		call := env.call
+		reads = 0
+		env.call = func(method, path string, body any) (int, []byte, error) {
+			if method == http.MethodGet && path == "/v1/members" {
+				if reads++; reads == fail {
+					return answer()
+				}
+			}
+			return call(method, path, body)
+		}
+		if err := wireMember([]string{next}, memberOptions{project: "demo", check: check}, env); err != nil {
+			t.Fatalf("%v\n%s", err, out.String())
+		}
+		return out.String()
+	}
+	for _, check := range []bool{false, true} {
+		contains(t, run(check, 0, nil), "Left for you:\n  - local:work still has the disabled local:arch as its lead, and local:arch2 has that role now. Run `aimem wire ")
+		last := reads
+		for why, answer := range map[string]func() (int, []byte, error){
+			"the disk is full":                          func() (int, []byte, error) { return 500, []byte(`{"error":"the disk is full"}`), nil },
+			"the local aimem service answered HTTP 502": func() (int, []byte, error) { return 502, nil, nil },
+			"is `aimem serve` running?":                 func() (int, []byte, error) { return 0, nil, errSocketUnreachable },
+			"unexpected end of JSON input":              func() (int, []byte, error) { return 200, nil, nil },
+		} {
+			out := run(check, last, answer)
+			if reads != last {
+				t.Fatalf("%d reads, not %d: another one failed", reads, last)
+			}
+			contains(t, out, "Left for you:\n  - run the same command again: it could not be read whether workers still wait for a lead: ", why+"\n")
+			if strings.Contains(out, "Nothing is left for you") {
+				t.Fatal(out)
+			}
+		}
+	}
 }
 
 // A disabled member's folder given to another one, by the commands a person
@@ -1537,5 +1801,47 @@ func TestCodexAccountHooksAreTheInstallers(t *testing.T) {
 		if !slices.Equal(got, wiring.CodexAccountHooks) {
 			t.Errorf("%s writes %v\nthe check has %v", file, got, wiring.CodexAccountHooks)
 		}
+	}
+}
+
+// `aimem names list` with the member records, and when they cannot be read.
+func TestNamesListShowsTheMembers(t *testing.T) {
+	w := newMemberWorld(t)
+	arch, work := w.both(t)
+	w.mustWire(t, memberOptions{}, arch, work)
+	w.ok("register", "byhand", "--client", "codex", "--role", "the worker of project demo")
+	table := func(out string) map[string][]string {
+		rows := map[string][]string{}
+		for _, l := range strings.Split(out, "\n") {
+			if f := regexp.MustCompile(`  +`).Split(strings.TrimSpace(l), -1); len(f) == 10 {
+				rows[f[0]] = f[6:]
+			}
+		}
+		return rows
+	}
+	want := map[string][]string{
+		"ADDRESS":      {"PROJECT", "MEMBER ROLE", "LEAD", "DESCRIPTION"},
+		"local:arch":   {"demo", "architect", "-", "the architect of project demo"},
+		"local:work":   {"demo", "worker", "local:arch", "the worker of project demo"},
+		"local:byhand": {"-", "-", "-", "the worker of project demo"},
+	}
+	out := w.ok("list")
+	if got := table(out); !maps.EqualFunc(got, want, slices.Equal) || strings.Contains(out, "could not be read") {
+		t.Fatalf("%v\n%s", got, out)
+	}
+	var b bytes.Buffer
+	env := w.env(&b).namesEnv
+	env.call = func(method, path string, body any) (int, []byte, error) {
+		if path == "/v1/members" {
+			return 404, []byte("404 page not found"), nil
+		}
+		return namesSocket(method, path, body)
+	}
+	if err := namesList(nil, env); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, b.String(), "\nThe member records could not be read, so PROJECT, MEMBER ROLE and LEAD are not known: ")
+	if got := table(b.String())["local:work"]; !slices.Equal(got, []string{"-", "-", "-", "the worker of project demo"}) {
+		t.Fatalf("%v", got)
 	}
 }

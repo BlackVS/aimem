@@ -192,6 +192,14 @@ news for the person: the agent is asked to pass it on once and not to run
 the upgrade. INSTALL-CLIENT, "The notice of a newer release", says where the
 version comes from and how to turn the line off.
 
+The session of a project's member ("The members of a project" in
+docs/MESSAGES.md) gets one block before all of this, in every form: its name,
+its role, its lead or those who report to it, and its role's rule. The block is
+at most about 2,000 bytes and is never cut; the handoff gets the room that
+remains. A session with a local name whose role cannot be read, for example
+because the local service does not answer, gets one line about that in its
+place. No other session gets either.
+
 OpenCode does not run this hook: its plugin injects only the handoff, so an
 OpenCode session reads the process through the same MCP tool.
 

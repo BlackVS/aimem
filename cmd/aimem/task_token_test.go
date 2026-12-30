@@ -12,6 +12,7 @@ import (
 
 	"aimem/internal/adapter"
 	"aimem/internal/hubtest"
+	"aimem/internal/processctx"
 	"aimem/internal/taskcred"
 )
 
@@ -158,7 +159,7 @@ func TestProcessBootstrapHonorsLocalRequirement(t *testing.T) {
 	if err := taskcred.Set(context.Background(), repo, root, secret); err != nil {
 		t.Fatal(err)
 	}
-	if text, _ := processBootstrap(repo, "", false); text != "" {
+	if text, _ := processctx.Bootstrap(repo, stateRoot(), "", false); text != "" {
 		t.Fatalf("tasks off: %s", text)
 	}
 	files, _ := filepath.Glob(filepath.Join(root, "task-credentials", "*.json"))
@@ -169,7 +170,7 @@ func TestProcessBootstrapHonorsLocalRequirement(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := calls.Load()
-	if text, _ := processBootstrap(repo, "", false); !strings.Contains(text, "local task credential required") {
+	if text, _ := processctx.Bootstrap(repo, stateRoot(), "", false); !strings.Contains(text, "local task credential required") {
 		t.Fatalf("missing override: %s", text)
 	}
 	if calls.Load() != before {

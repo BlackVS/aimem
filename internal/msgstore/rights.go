@@ -221,6 +221,9 @@ type DirEntry struct {
 	Address string `json:"address"`
 	Role    string `json:"role"`
 	Enabled bool   `json:"enabled"`
+	// Reports: this machine's record gives the session's name as the lead
+	// of this one. Never on the wire, so no hub can say it.
+	Reports bool `json:"-"`
 }
 
 // HubDirectory is the directory of the session that holds name with its

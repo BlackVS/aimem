@@ -47,6 +47,21 @@ type hookInput struct {
 	TranscriptPath string `json:"transcript_path"`
 }
 
+// folder is the checkout whose name the session uses: the project directory
+// the client gives its hooks, as the MCP server's working directory is.
+// The input's cwd follows the session's shell, so it is the fallback; dir,
+// the hook's own directory, is the last. The delivery and the start's role
+// (startFolder) both take it from here.
+func (in hookInput) folder(dir string, getenv func(string) string) string {
+	if pd := getenv("CLAUDE_PROJECT_DIR"); pd != "" {
+		return pd
+	}
+	if in.Cwd != "" {
+		return in.Cwd
+	}
+	return dir
+}
+
 // deliverEnv is what the delivery reads from its surroundings, so a test
 // runs it against a real service with its own root and directory.
 type deliverEnv struct {
@@ -150,15 +165,8 @@ func runDeliver(env deliverEnv) error {
 	if !ok && in.Event != "SessionEnd" {
 		return nil
 	}
-	// The checkout whose name the session uses: the project directory the
-	// client gives its hooks, as the MCP server's working directory is.
-	// The input's cwd follows the session's shell, so it is the fallback.
 	pd := env.getenv("CLAUDE_PROJECT_DIR")
-	if pd != "" {
-		env.dir = pd
-	} else if in.Cwd != "" {
-		env.dir = in.Cwd
-	}
+	env.dir = in.folder(env.dir, env.getenv)
 	if in.Event == "SessionEnd" {
 		hub := hubAtPoint(env, hubAsk{session: in.Session, point: hubPointEnd, by: env.releaseBy, wait: env.releaseBy})
 		if !env.team {

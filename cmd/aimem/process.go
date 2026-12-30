@@ -600,11 +600,6 @@ func projectOrCurrent(p string) (string, error) {
 	return ident.ProjectID(".")
 }
 
-// processBootstrap is processctx.Bootstrap for this process's state root.
-func processBootstrap(dir, projectID string, full bool) (string, *process.Set) {
-	return processctx.Bootstrap(dir, stateRoot(), projectID, full)
-}
-
 // processShowText is the bootstrap `process show` prints. A directory
 // bound to a hub, or any directory on a machine with a default hub, gets
 // what the session-start hook builds there: a named project is still
