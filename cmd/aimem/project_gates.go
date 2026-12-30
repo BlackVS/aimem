@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"aimem/internal/adapter"
 	"aimem/internal/ident"
@@ -20,8 +21,8 @@ import (
 )
 
 // projectGatesCmd runs `aimem project gates set|clear|show`: the project's
-// review gates record (internal/reviewgates). set and clear run on the hub
-// host (admin); show runs on any machine.
+// review gates record and its scope owners (internal/reviewgates). set and
+// clear run on the hub host (admin); show runs on any machine.
 func projectGatesCmd(verb string, args []string) error {
 	if verb == "show" {
 		return projectGatesShow(args, os.Stdout)
@@ -31,37 +32,101 @@ func projectGatesCmd(verb string, args []string) error {
 	p := projectFlag(fs, "project id (required)")
 	external := fs.String("external", "", "whether an external review is done: required or none")
 	reviewer := fs.String("reviewer", "", "the forge account the external review is posted from (with --external required)")
+	var owners []string
+	var noOwners, clearOwners bool
+	if verb == "set" {
+		fs.Func("scope-owner", "a forge account that is a scope owner (repeat it for each; the accounts given replace the list)", func(v string) error {
+			owners = append(owners, v)
+			return nil
+		})
+		fs.BoolVar(&noOwners, "no-scope-owners", false, "record that no scope owner is named")
+	} else {
+		fs.BoolVar(&clearOwners, "scope-owners", false, "clear the scope owners, not the external review")
+	}
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *p == "" || fs.NArg() != 0 {
 		return errors.New(projectUsage)
 	}
-	body := map[string]any{"clear": true}
-	if verb == "set" {
-		if *external == "" {
-			return errors.New(projectUsage)
+	// An option given with an empty value (an unset shell variable) is not
+	// an option left out.
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	body := map[string]any{}
+	switch {
+	case verb == "clear" && (given["external"] || given["reviewer"]):
+		return errors.New("gates clear takes only --project and --scope-owners")
+	case verb == "clear" && clearOwners:
+		body["clear_scope_owners"] = true
+	case verb == "clear":
+		body["clear"] = true
+	case len(owners) > 0 && noOwners:
+		return errors.New("--scope-owner and --no-scope-owners exclude each other")
+	case given["external"] && *external == "":
+		return errors.New("--external is empty: give required or none")
+	case !given["external"] && (given["reviewer"] || len(owners) == 0 && !noOwners):
+		return errors.New(projectUsage)
+	default:
+		if given["external"] {
+			body["external_review"] = *external
 		}
-		body = map[string]any{"external_review": *external}
 		if *reviewer != "" {
 			body["external_reviewer"] = *reviewer
 		}
-	} else if *external != "" || *reviewer != "" {
-		return errors.New("gates clear takes only --project")
+		if noOwners {
+			owners = []string{}
+		}
+		if owners != nil {
+			body["scope_owners"] = owners
+		}
 	}
 	raw, _ := json.Marshal(body)
 	var out struct {
 		Action      string             `json:"action"`
 		ReviewGates *reviewgates.Gates `json:"review_gates"`
 		Previous    *reviewgates.Gates `json:"previous"`
+		ScopeOwners *struct {
+			Action   string                   `json:"action"`
+			Now      *reviewgates.ScopeOwners `json:"now"`
+			Previous *reviewgates.ScopeOwners `json:"previous"`
+		} `json:"scope_owners"`
 	}
 	if err := localJSON(http.MethodPut, "/v1/projects/"+url.PathEscape(*p)+"/review-gates", raw, &out); err != nil {
-		return err
+		return olderThanScopeOwners(err)
 	}
-	fmt.Printf("%s for project %q\n", out.Action, *p)
-	fmt.Printf("  previous: %s\n", reviewgates.Line(out.Previous))
-	fmt.Printf("  now:      %s\n", reviewgates.Line(out.ReviewGates))
+	if out.Action != "" {
+		fmt.Printf("%s for project %q\n", out.Action, *p)
+		fmt.Printf("  previous: %s\n", reviewgates.Line(out.Previous))
+		fmt.Printf("  now:      %s\n", reviewgates.Line(out.ReviewGates))
+	}
+	if o := out.ScopeOwners; o != nil {
+		fmt.Printf("%s for project %q\n", o.Action, *p)
+		fmt.Printf("  previous: %s\n", reviewgates.ScopeOwnersLine(o.Previous))
+		fmt.Printf("  now:      %s\n", reviewgates.ScopeOwnersLine(o.Now))
+	}
+	if body["clear"] == true {
+		// The list is its own record: a clear of the external review leaves
+		// it, and says so.
+		if ans, err := localReviewGates(*p); err != nil {
+			fmt.Printf("  the scope owners could not be read (%v): check them with aimem project gates show --project %s\n", err, *p)
+		} else if ans.ScopeOwners.Status == reviewgates.StatusSet {
+			fmt.Printf("  not cleared: %s (aimem project gates clear --project %s --scope-owners clears them)\n", ans.ScopeOwners.Line(), *p)
+		}
+	}
 	return nil
+}
+
+// olderThanScopeOwners turns the refusal of a service that does not know
+// the scope owners' fields into words about its age. Such a service refuses
+// the whole request before it writes.
+func olderThanScopeOwners(err error) error {
+	for _, field := range []string{"scope_owners", "clear_scope_owners"} {
+		if strings.Contains(err.Error(), fmt.Sprintf("field %q: unknown field", field)) {
+			return fmt.Errorf("nothing was written: the aimem service on this host is older than this command and does not keep scope owners; upgrade it, or restart it when the installed aimem is already newer (%w)", err)
+		}
+	}
+	return err
 }
 
 // projectGatesShow prints the project's review gates. In a checkout bound to
@@ -109,6 +174,7 @@ func projectGatesShow(args []string, w io.Writer) error {
 		return enc.Encode(ans)
 	}
 	fmt.Fprintf(w, "review gates for project %s: %s\n", ans.Project, reviewgates.Line(ans.ReviewGates))
+	fmt.Fprintln(w, ans.ScopeOwners.Line())
 	return nil
 }
 

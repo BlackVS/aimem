@@ -7,6 +7,7 @@ package processctx
 // "unknown", not "no external review".
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -66,16 +67,21 @@ func taskReadHub(dir, root, projectID, what string) (*adapter.HubConfig, *http.C
 }
 
 func readReviewGates(hub *adapter.HubConfig, client *http.Client, id, fix string) (*ReviewGates, error) {
-	var out ReviewGates
-	if err := hubGetJSONClient(hub, client, "/v1/projects/"+url.PathEscape(id)+"/review-gates", &out); err != nil {
+	var raw json.RawMessage
+	if err := hubGetJSONClient(hub, client, "/v1/projects/"+url.PathEscape(id)+"/review-gates", &raw); err != nil {
 		var refusal *hubRefusal
 		if errors.As(err, &refusal) && refusal.denied() {
 			return nil, pinError("the hub refused to read project "+id+"'s review gates: "+err.Error(), fix)
 		}
 		return nil, pinError("project "+id+"'s review gates could not be read: "+err.Error(), "")
 	}
-	if err := out.Accept(id); err != nil {
-		return nil, errors.New("project " + id + "'s review gates: the hub's answer is malformed: " + err.Error())
+	out, err := reviewgates.Decode(raw, id)
+	var wrongType *json.UnmarshalTypeError
+	if errors.As(err, &wrongType) {
+		return nil, pinError("project "+id+"'s review gates could not be read: "+wrongType.Error(), "")
 	}
-	return &out, nil
+	if err != nil {
+		return nil, errors.New("project " + id + "'s review gates: the hub's answer is malformed: " + errors.Unwrap(err).Error())
+	}
+	return out, nil
 }

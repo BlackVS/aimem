@@ -37,7 +37,9 @@ const projectUsage = `usage: aimem project repo set --project <p> --kind github|
        aimem project repo clear --project <p>
        aimem project gates set --project <p> --external required --reviewer <forge account>
        aimem project gates set --project <p> --external none
-       aimem project gates clear --project <p>
+       aimem project gates set --project <p> --scope-owner <forge account> [--scope-owner <forge account>]...
+       aimem project gates set --project <p> --no-scope-owners
+       aimem project gates clear --project <p> [--scope-owners]
        aimem project gates show [--project <p>] [--json]
        aimem project show --project <p>
        aimem project list | id [dir] | drop --project <p> --yes
@@ -60,11 +62,19 @@ since that account is on its forge), or --external none (a project with
 no forge records none). The record does not name whose other reviews
 count and holds no review count: a pull request needs a review from an
 identity other than its author, the external one where required.
+--scope-owner names a forge account whose word on a pull request's scope
+binds, up to 16 of them; the accounts given replace the list. It needs
+the repository too. --no-scope-owners records that none is named. Both
+go with --external in one command or on their own, and what a command
+does not name stays. gates clear clears the external review, and with
+--scope-owners the list instead. The accounts are not looked up on the
+forge: read the list that the command prints.
 gates show runs on any machine: in a checkout it reads through the
 project's hub with the checkout's credential, in a team conversation
 with the team's, and on the hub host with no hub binding it reads this
 host's store. "not set" means unknown: ask the person; it is never "no
-external review". A failed read is an error, never a default.
+external review", and never "none named". A failed read is an error,
+never a default.
 onboard runs on the hub host (admin) and does the hub side of a new
 project in one command: it turns tasks on, selects the process (the one
 --process names, else the hub's default, else it leaves the step open),
@@ -81,6 +91,7 @@ Examples, one per command:
   aimem project repo set --project example --kind github --url https://github.com/example/example.git
   aimem project repo clear --project example
   aimem project gates set --project example --external required --reviewer example-reviewer
+  aimem project gates set --project example --scope-owner example-owner --scope-owner example-architect
   aimem project gates clear --project example
   aimem project gates show --project example
   aimem project show --project example
@@ -153,12 +164,18 @@ func projectRepoCmd(verb string, args []string) error {
 	fmt.Printf("%s for project %q\n", out.Action, *p)
 	fmt.Printf("  previous: %s\n", out.Previous.line())
 	fmt.Printf("  now:      %s\n", out.Repository.line())
-	// The review gates' external reviewer is an account on the repository's
-	// forge: a changed or cleared repository leaves it naming the old one.
+	// The review gates' external reviewer and scope owners are accounts on
+	// the repository's forge: a changed or cleared repository leaves them
+	// naming the old one's.
 	if gates, err := localReviewGates(*p); err != nil {
 		fmt.Printf("  the review gates could not be read (%v): check them with aimem project gates show --project %s\n", err, *p)
-	} else if g := gates.ReviewGates; g != nil && g.ExternalReview == reviewgates.Required {
-		fmt.Printf("  the review gates still name the forge account %s as the external reviewer: check them (aimem project gates show --project %s)\n", g.ExternalReviewer, *p)
+	} else {
+		if g := gates.ReviewGates; g != nil && g.ExternalReview == reviewgates.Required {
+			fmt.Printf("  the review gates still name the forge account %s as the external reviewer: check them (aimem project gates show --project %s)\n", g.ExternalReviewer, *p)
+		}
+		if o := gates.ScopeOwners; len(o.Accounts) > 0 {
+			fmt.Printf("  the scope owners are still %s: check them (aimem project gates show --project %s)\n", strings.Join(o.Accounts, ", "), *p)
+		}
 	}
 	return nil
 }
@@ -431,10 +448,16 @@ func projectShowCmd(args []string) error {
 	gates, gatesErr := localReviewGates(*p)
 	if gatesErr != nil {
 		fmt.Fprintf(w, "review gates: unknown (%v)\n", gatesErr)
+		fmt.Fprintln(w, "scope owners: unknown (they are read with the review gates)")
 	} else {
 		fmt.Fprintf(w, "review gates: %s\n", reviewgates.Line(gates.ReviewGates))
 		if g := gates.ReviewGates; g != nil && g.SetBy != "" {
 			fmt.Fprintf(w, "  set %s by %s\n", g.SetAt, g.SetBy)
+		}
+		o := gates.ScopeOwners
+		fmt.Fprintln(w, o.Line())
+		if o.SetBy != "" {
+			fmt.Fprintf(w, "  set %s by %s\n", o.SetAt, o.SetBy)
 		}
 	}
 	if tasksOn {

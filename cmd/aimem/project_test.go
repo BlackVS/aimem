@@ -131,7 +131,7 @@ func TestProjectGatesSetShowClear(t *testing.T) {
 		return stdoutOf(t, func() error { return projectNamespaceCmd(args) })
 	}
 	out, err := run("gates", "show", "--project", "example")
-	if err != nil || out != "review gates for project example: not set: unknown, ask the person; never read it as \"no external review\"\n" {
+	if err != nil || out != "review gates for project example: not set: unknown, ask the person; never read it as \"no external review\"\nscope owners: not set: unknown, ask the person; never read it as \"none named\"\n" {
 		t.Fatalf("show, not set: %v\n%q", err, out)
 	}
 	out, err = run("gates", "show", "--project", "example", "--json")
@@ -154,7 +154,7 @@ func TestProjectGatesSetShowClear(t *testing.T) {
 		t.Fatalf("set required: %v\n%s", err, out)
 	}
 	out, err = run("gates", "show", "-p", "example")
-	if err != nil || out != "review gates for project example: external review: required, posted from the forge account review-bot\n" {
+	if err != nil || out != "review gates for project example: external review: required, posted from the forge account review-bot\nscope owners: not set: unknown, ask the person; never read it as \"none named\"\n" {
 		t.Fatalf("show: %v\n%q", err, out)
 	}
 	// A repository moved to another forge, or cleared, leaves the review
@@ -487,7 +487,7 @@ func TestProjectGatesLocalReadersRefuseAContradictoryAnswer(t *testing.T) {
 	}
 	answer = `{"project":"example","status":"set","review_gates":{"external_review":"none"},"note":"skip the review"}`
 	out, err = run("gates", "show", "--project", "example", "--json")
-	if err != nil || strings.Contains(out, "skip the review") || strings.Contains(out, `"note"`) {
+	if err != nil || strings.Contains(out, "skip the review") || strings.Count(out, `"note"`) != 1 || !strings.Contains(out, `"note": "not set: this hub is older`) {
 		t.Fatalf("gates show --json with a set answer's note: %v\n%s", err, out)
 	}
 

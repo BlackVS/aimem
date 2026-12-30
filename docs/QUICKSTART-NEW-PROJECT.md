@@ -236,15 +236,41 @@ Without one, or for a project with no forge at all:
 aimem project gates set --project my-project --external none
 ```
 
-A session reads the record with `aimem project gates show` in its
+**The scope owners.** Name the forge accounts whose word on a pull
+request's scope binds, such as your own and your architect session's. They
+need the project's repository first as well:
+
+```sh
+aimem project gates set --project my-project --scope-owner my-account --scope-owner architect-bot
+```
+
+Only an admin sets or clears the list, as with the external reviewer: an
+ordinary token, a team conversation and the MCP tools cannot.
+The accounts that you give replace the list, so to add one, name them all.
+`--no-scope-owners` records that you name none. That differs from "not
+set", which means that nobody decided yet. Both can stand in one command
+with `--external`. aimem checks how a name is written and does not ask the
+forge whether the account exists, so read the list that the command prints.
+It takes up to 16 accounts, each once, without regard to letter case.
+
+A name starts with a letter or a digit, ends with one or with `_`, and has
+at most 100 characters (`[bot]` may follow). GitLab also accepts a longer
+name, and one that starts with `_` or `.` or ends with `-`. aimem refuses
+such a name with "must be a forge account name", so such an account cannot
+be a scope owner here.
+
+A session reads the record and the list with `aimem project gates show` in its
 checkout, or with the `project_review_gates` MCP tool, and an aicrew team
 service reads it for the projects granted to its teams. Until it is set,
 the answer is "not set": unknown, and the session asks you; it is never
-read as "no external review". The record does not name whose other
+read as "no external review", nor as "none named". The record does not name whose other
 reviews count and holds no count: a pull request still needs a review
 from an identity other than its author, the external one where the
 record says required. `aimem project gates clear --project my-project`
-removes the record.
+clears the external review and leaves the scope owners;
+`aimem project gates clear --project my-project --scope-owners` clears
+them. When you move or clear the project's repository, both stay as they
+are, and the command reminds you to check them.
 
 ## 3. On the workstation
 

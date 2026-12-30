@@ -996,6 +996,84 @@ func TestMCPProjectReviewGates(t *testing.T) {
 	if !strings.Contains(text, `"external_review": "none"`) {
 		t.Fatalf("the record changed through MCP: %s", text)
 	}
+	// The scope owners: not set, none named and named, each as the hub holds
+	// it. A call with a list in its arguments is refused and changes nothing.
+	list := func(args map[string]any) string {
+		t.Helper()
+		text, isErr := call(f.alice, args)
+		var v struct {
+			ScopeOwners struct {
+				Status   string          `json:"status"`
+				Accounts json.RawMessage `json:"accounts"`
+			} `json:"scope_owners"`
+		}
+		if isErr || json.Unmarshal([]byte(text), &v) != nil {
+			t.Fatalf("scope owners: %v %s", isErr, text)
+		}
+		return v.ScopeOwners.Status + " " + strings.Join(strings.Fields(string(v.ScopeOwners.Accounts)), "")
+	}
+	put := func(path, body string) {
+		t.Helper()
+		req := httptest.NewRequest("PUT", path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+f.env)
+		rec := httptest.NewRecorder()
+		f.h.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("%s: %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	alpha := map[string]any{"project": "alpha"}
+	if got := list(alpha); got != "not_set null" {
+		t.Fatalf("not set: %s", got)
+	}
+	put("/v1/projects/alpha/repository", `{"kind":"github","url":"https://github.com/example/alpha.git"}`)
+	for body, want := range map[string]string{`{"scope_owners":[]}`: "set []", `{"scope_owners":["alice","Bob"]}`: `set ["alice","Bob"]`} {
+		put("/v1/projects/alpha/review-gates", body)
+		if got := list(alpha); got != want {
+			t.Fatalf("%s reads as %s", body, got)
+		}
+		for field, v := range map[string]any{"scope_owners": []string{"mallory"}, "clear_scope_owners": true} {
+			if text, isErr := call(f.alice, map[string]any{"project": "alpha", field: v}); !isErr || !strings.Contains(text, `unknown field "`+field+`"`) {
+				t.Fatalf("a call with %s: %v %s", field, isErr, text)
+			}
+		}
+		if got := list(alpha); got != want {
+			t.Fatalf("a refused call changed the list to %s", got)
+		}
+	}
+}
+
+// No tool of the server writes the review gates or the scope owners: no
+// tool that calls the hub's project routes sends such a write, and none
+// takes a list.
+func TestNoToolWritesTheReviewGates(t *testing.T) {
+	calls := 0
+	record := func(_ context.Context, method, path string, _ map[string]string, _ []byte) (int, []byte, error) {
+		calls++
+		if method != http.MethodGet && strings.Contains(path, "review-gates") || strings.Contains(path, "/meta/") {
+			t.Errorf("%s %s", method, path)
+		}
+		return 200, []byte(`{}`), nil
+	}
+	fields := map[string]any{"project": "alpha", "id": "01a17718-4ca9-7000-8000-000000000001", "title": "t", "state": "READY",
+		"expected_revision": 1, "idempotency_key": "k", "body": "b"}
+	args, _ := json.Marshal(fields)
+	fields["scope_owners"] = []string{"mallory"}
+	withList, _ := json.Marshal(fields)
+	for _, name := range ToolNames() {
+		if !isTaskTool(name) {
+			continue
+		}
+		s := &srv{project: "alpha", tasks: record}
+		s.taskTool(context.Background(), name, args)
+		sent := calls
+		if _, err := s.taskTool(context.Background(), name, withList); err == nil || calls != sent {
+			t.Errorf("%s took a list of scope owners: %v", name, err)
+		}
+	}
+	if calls < 10 {
+		t.Fatalf("only %d requests were sent: the tools were not exercised", calls)
+	}
 }
 
 // required_capability travels through create_task and update_task as a
