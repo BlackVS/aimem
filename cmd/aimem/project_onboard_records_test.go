@@ -759,6 +759,44 @@ func TestOnboardKilled(t *testing.T) {
 	}
 }
 
+// The check that onboard makes early is the one that the other commands make
+// when they create the file: no destination, no directory, a taken path.
+func TestSecretOutputChecks(t *testing.T) {
+	dir := t.TempDir()
+	taken, free := filepath.Join(dir, "taken"), filepath.Join(dir, "free")
+	if err := os.WriteFile(taken, []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reserve := func(flag, path string) error {
+		_, err := reserveSecretOutput(flag, path)
+		return err
+	}
+	file := func(flag, path string) error {
+		_, err := reserveSecretFile(flag, path)
+		return err
+	}
+	for _, tc := range []struct {
+		path, want string
+		by         []func(flag, path string) error
+	}{
+		{"", "--output is required: a new file only you can read, or - for a pipe", []func(string, string) error{checkSecretOutput, reserve}},
+		{filepath.Join(dir, "none", "x"), "--output " + filepath.Join(dir, "none", "x") + ": its directory does not exist; nothing was issued", []func(string, string) error{checkSecretOutput, reserve, file}},
+		{taken, "--output " + taken + " already exists and is never overwritten; choose a new path; nothing was issued", []func(string, string) error{checkSecretOutput, reserve, file}},
+	} {
+		for i, f := range tc.by {
+			if err := f("--output", tc.path); err == nil || err.Error() != tc.want {
+				t.Errorf("%q, %d: %v", tc.path, i, err)
+			}
+		}
+	}
+	if err := checkSecretOutput("--output", free); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Lstat(free); err == nil {
+		t.Error("the check created the file")
+	}
+}
+
 // The file is created at the token step: a path that appears after the
 // check is refused there, and another --output does the rest.
 func TestOnboardOutputTakenMeanwhile(t *testing.T) {
@@ -825,7 +863,7 @@ func TestOnboardIncompleteReads(t *testing.T) {
 		{"/repository", optRepo, "  repository: unknown (", `{"project":"p","repository":null}`, []string{
 			"", "null", "[]", "{}", `{"project":"p"`, `{"project":"p"}`, `{"repository":null}`, `{"project":"q","repository":null}`, `{"project":"P","repository":null}`,
 			`{"project":null,"repository":null}`, `{"project":"p","Repository":null}`, `{"project":"p","repository":` + record + `,"repository":null}`,
-			`{"project":"p","repository":` + record + `,"Repository":null}`, `{"project":"p","repository":"none"}`, `{"project":"p","repository":{}}`,
+			`{"project":"p","repository":` + record + `,"Repository":null}`, `{"project":"p","repository":"none"}`, `{"project":"p","repository":{"kind":"gitea","url":"x","access":"write","host":5}}`, `{"project":"p","repository":{}}`,
 			`{"project":"p","repository":{"url":"x","access":"write"}}`, `{"project":"p","repository":{"kind":"gitea","access":"write"}}`, `{"project":"p","repository":{"kind":"gitea","url":"x"}}`,
 		}},
 		{"/review-gates", []string{"--external", "required", "--reviewer", "review-bot"}, "  review gates and scope owners: unknown (", `{"project":"p","status":"not_set","review_gates":null}`, []string{
@@ -892,7 +930,7 @@ func TestOnboardIncompleteWrites(t *testing.T) {
 	}{
 		{"/repository", "the repository", optRepo, project + "," + repo + "," + prev, []string{
 			project, project + "," + repo, project + "," + prev, project + `,"repository":null,` + prev, repo + "," + prev, `"project":"q",` + repo + "," + prev,
-			project + "," + repo + `,"previous":{}`, project + "," + repo + `,"previous":{"kind":"gitea","url":"x"}`, project + "," + repo + `,"previous":{"kind":"gitea","access":"write"}`,
+			project + "," + repo + `,"previous":{"kind":"gitea","url":"x","access":"write","host":5}`, project + "," + repo + `,"previous":{}`, project + "," + repo + `,"previous":{"kind":"gitea","url":"x"}`, project + "," + repo + `,"previous":{"kind":"gitea","access":"write"}`,
 			project + "," + repo + `,"previous":{"url":"x","access":"write"}`, project + "," + repo + `,"Previous":null`, project + "," + repo + "," + prev + "," + prev, project + "," + repo + `,"previous":"none"`,
 			project + "," + strings.Replace(repo, "gitea", "gitlab", 1) + "," + prev, project + "," + strings.Replace(repo, repoA, repoB, 1) + "," + prev, project + "," + strings.Replace(repo, "write", "read", 1) + "," + prev,
 		}},
