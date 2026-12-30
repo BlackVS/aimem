@@ -12,6 +12,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -176,6 +177,14 @@ var (
 
 func opts(parts ...[]string) []string { return slices.Concat(parts...) }
 
+// notKnown is the end of the error of a write whose answer did not come
+// whole.
+func notKnown(p string) string {
+	return "\nit is not known whether the value was recorded, nor whether it replaced one that another command recorded meanwhile" +
+		"\nto see what is recorded now, with who set it and when: aimem project show --project " + p +
+		"\nthe steps printed above are done; when this is settled, run the same command again to do the rest"
+}
+
 // A recorded value, or the text of a failed answer, can hold control
 // characters: each line that repeats one writes it as an escape. The hub
 // takes them in the scp form of a repository URL.
@@ -236,8 +245,8 @@ func TestOnboardPrintsNoControlCharacter(t *testing.T) {
 		{name: "a reason that is no JSON", method: "GET", path: "/repository", answer: "a\nb\x9bc" + raw, out: `  repository: unknown (HTTP 500: a\nb` + "\ufffd" + "c" + shown + ")\n"},
 		{name: "the gates' reason", method: "GET", path: "/review-gates", answer: failed, out: "could not be read from this host's store: HTTP 500: " + shown + "; unknown, "},
 		{name: "the gates' reason, refused", method: "GET", path: "/review-gates", answer: failed, args: opts(optRepo, optGates), err: "could not be read from this host's store: HTTP 500: " + shown + "; unknown, "},
-		{name: "the repository's write", method: "PUT", path: "/repository", answer: failed, args: optRepo, err: "recording the repository: HTTP 500: " + shown + "\nthe steps printed above are done"},
-		{name: "the gates' write", method: "PUT", path: "/review-gates", answer: failed, args: opts(optRepo, optOwn), err: "recording the review gates and the scope owners: HTTP 500: " + shown + "\nthe steps printed above are done"},
+		{name: "the repository's write", method: "PUT", path: "/repository", answer: failed, args: optRepo, err: "recording the repository: HTTP 500: " + shown + "\nit is not known "},
+		{name: "the gates' write", method: "PUT", path: "/review-gates", answer: failed, args: opts(optRepo, optOwn), err: "recording the scope owners: HTTP 500: " + shown + "\nit is not known "},
 		{name: "the hint's reason", method: "GET", path: "/v1/projects", answer: failed, args: optRepo, out: "the hub's other projects could not be read (HTTP 500: " + shown + ")\n"},
 		{name: "the hint's accounts", args: optRepo, out: "    projects whose records could not be read, and are left out here: 1\n"},
 	} {
@@ -606,6 +615,13 @@ func TestOnboardAccountsOfAnEarlierRepository(t *testing.T) {
 // record, and only where the project has a repository and no gates.
 func TestOnboardReviewerHint(t *testing.T) {
 	g := newRecordsRig(t)
+	var asked []string // the projects whose gates are read
+	standIn(t, func(next http.Handler, w http.ResponseWriter, r *http.Request) {
+		if p, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/v1/projects/"), "/review-gates"); ok && r.Method == http.MethodGet {
+			asked = append(asked, p)
+		}
+		next.ServeHTTP(w, r)
+	})
 	const how = "    --external required --reviewer ACCOUNT, or --external none, records them\n"
 	if out, err := g.onboard("fresh", optRepo...); err != nil || !strings.Contains(out, how+"  scope owners: ") {
 		t.Fatalf("no other project: %v\n%s", err, out)
@@ -627,8 +643,14 @@ func TestOnboardReviewerHint(t *testing.T) {
 	g.set("o7", "review_gates", "{")
 	g.set("o8", "repository", "{")
 	const names = "    this hub's other projects on forge.example.org name as their external reviewer: "
+	asked = nil
 	if out, err := g.onboard("fresh"); err != nil || !strings.Contains(out, how+names+"Review-A, review-b\n    projects whose records could not be read, and are left out here: 2\n  scope owners: ") {
 		t.Errorf("%v\n%s", err, out)
+	}
+	// Of the others, only the gates of those on the same host are read.
+	slices.Sort(asked)
+	if want := []string{"fresh", "o1", "o2", "o3", "o4", "o7"}; !slices.Equal(asked, want) {
+		t.Errorf("the gates of %q were read, want %q", asked, want)
 	}
 	if _, err := g.reg.Open("group-other"); err != nil { // no project: not read, and not counted as unread
 		t.Fatal(err)
@@ -650,7 +672,304 @@ func TestOnboardReviewerHint(t *testing.T) {
 	}
 }
 
-// The command interrupted at each of its writes, before the hub does it or
+// A run killed as a process at each of its writes, before the hub does it
+// or after: the client cleans nothing up. Before the token step no file is
+// at --output, and the same command completes the run.
+func TestOnboardKilled(t *testing.T) {
+	g := newRecordsRig(t)
+	repo, _ := defaultRig(t)
+	if out, err := stdoutOf(t, func() error { return processCmd([]string{"default", "set", repo, "v1"}) }); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	var stop string
+	var done bool
+	var kill func()
+	standIn(t, func(next http.Handler, w http.ResponseWriter, r *http.Request) {
+		if stop == "" || r.Method == http.MethodGet || !strings.Contains(r.URL.Path, stop) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if done {
+			next.ServeHTTP(httptest.NewRecorder(), r)
+		}
+		kill()
+		panic(http.ErrAbortHandler)
+	})
+	dir := t.TempDir()
+	for i, step := range []string{"/meta/", "/process", "/access/user/", "/access/tokens", "/repository", "/review-gates"} {
+		for _, after := range []bool{false, true} {
+			p, user := fmt.Sprintf("p%d%v", i, after), fmt.Sprintf("w%d%v", i, after)
+			what := fmt.Sprintf("%s, after %v", step, after)
+			if out, err := stdoutOf(t, func() error { return accessCmd([]string{"user-add", "--user-name", user}) }); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			file := filepath.Join(dir, p)
+			args := append([]string{"onboard", p, "--user", user, "--output", file}, opts(optRepo, optGates, optOwn)...)
+			child := exec.Command(os.Args[0], "-test.run=^TestHelperMain$")
+			child.Env = append(childEnv(t, stateRoot(), os.Getenv("AIMEM_SOCKET"), "v9.9.9"), "AIMEM_TEST_ARGS="+strings.Join(append([]string{"project"}, args...), "\x1f"))
+			var text bytes.Buffer
+			child.Stdout, child.Stderr = &text, &text
+			killed := make(chan struct{})
+			stop, done, kill = step, after, func() { child.Process.Kill(); close(killed) }
+			if err := child.Start(); err != nil {
+				t.Fatal(err)
+			}
+			err := child.Wait()
+			stop = ""
+			select {
+			case <-killed:
+			default:
+				t.Fatalf("%s: the command ended by itself: %v\n%s", what, err, &text)
+			}
+			size := int64(-1)
+			if fi, err := os.Stat(file); err == nil {
+				size = fi.Size()
+			}
+			state := g.stored(p)
+			out, err := g.run(args...)
+			if step == "/access/tokens" {
+				if size != 0 {
+					t.Errorf("%s: the file has %d bytes", what, size)
+				}
+				if !after { // no token: refused before any change, and another path does it
+					if err == nil || !strings.Contains(err.Error(), "already exists and is never overwritten; choose a new path; nothing was issued") || out != "" {
+						t.Errorf("%s, second run: %v\n%s", what, err, out)
+					}
+					g.wantStored(what+", second run", p, state)
+				} else if err != nil || !strings.Contains(out, "  token: none issued; ") || !strings.Contains(out, "; --new-token with a new --output issues another\n") {
+					t.Errorf("%s, second run: %v\n%s", what, err, out)
+				}
+				file += ".new"
+				args[5] = file
+				if after {
+					args = append(args, "--new-token")
+				}
+				out, err = g.run(args...)
+			} else if (size > 0) != (i > 3) || (size < 0) != (i < 3) {
+				t.Errorf("%s: the file has %d bytes", what, size)
+			}
+			if err != nil || !strings.Contains(out, "\nreadiness: ready for work\n") {
+				t.Errorf("%s, at last: %v\n%s", what, err, out)
+			}
+			g.wantStored(what, p, "gitea "+repoA+" write #1 | required review-bot #1 | [ann bob] #1")
+			if secret, err := os.ReadFile(file); err != nil || len(secret) < 20 {
+				t.Errorf("%s: the secret: %v, %d bytes", what, err, len(secret))
+			}
+		}
+	}
+}
+
+// The file is created at the token step: a path that appears after the
+// check is refused there, and another --output does the rest.
+func TestOnboardOutputTakenMeanwhile(t *testing.T) {
+	g := newRecordsRig(t)
+	if out, err := stdoutOf(t, func() error { return accessCmd([]string{"user-add", "--user-name", "new-worker"}) }); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	file := filepath.Join(t.TempDir(), "token")
+	take := true
+	standIn(t, func(next http.Handler, w http.ResponseWriter, r *http.Request) {
+		if take && strings.Contains(r.URL.Path, "/access/user/") {
+			take = false
+			if err := os.WriteFile(file, []byte("mine"), 0o600); err != nil {
+				t.Error(err)
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+	args := append([]string{"onboard", "fresh", "--user", "new-worker", "--output", filepath.Join(file, "none", "token")}, optRepo...)
+	if out, err := g.run(args...); err == nil || !strings.Contains(err.Error(), "its directory does not exist; nothing was issued") || out != "" {
+		t.Errorf("no directory: %v\n%s", err, out)
+	}
+	g.wantStored("no directory", "fresh", "no project")
+	args[5] = file
+	out, err := g.run(args...)
+	if err == nil || !strings.HasSuffix(err.Error(), "choose a new path; nothing was issued\nthe steps printed above are done; run the same command again with another --output to do the rest") || !strings.Contains(out, "  grant: granted user new-worker\n") {
+		t.Errorf("%v\n%s", err, out)
+	}
+	if b, err := os.ReadFile(file); err != nil || string(b) != "mine" {
+		t.Errorf("the file that was there: %q, %v", b, err)
+	}
+	if st := readOnboardState(t, "fresh", "new-worker"); st.projectWriters != 0 {
+		t.Errorf("a token was issued: %+v", st)
+	}
+	args[5] = file + ".new"
+	if out, err := g.run(args...); err != nil || !strings.Contains(out, "  token: issued ") {
+		t.Errorf("another --output: %v\n%s", err, out)
+	}
+	g.wantStored("another --output", "fresh", "gitea "+repoA+" write #1 | - #0 | - #0")
+}
+
+// An answer of the records' routes counts only when it is complete. An
+// incomplete read is "could not be read" and never "not set".
+func TestOnboardIncompleteReads(t *testing.T) {
+	g := newRecordsRig(t)
+	var route, answer string
+	standIn(t, func(next http.Handler, w http.ResponseWriter, r *http.Request) {
+		if route != "" && r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, route) {
+			io.WriteString(w, answer)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+	const record = `{"kind":"gitea","url":"` + repoB + `","access":"write"}`
+	g.set("p", "repository", record)
+	g.set("p", "review_gates", `{"external_review":"none"}`)
+	for _, tc := range []struct {
+		route string
+		args  []string
+		line  string
+		whole string // control: a complete answer that says "not set"
+		bad   []string
+	}{
+		{"/repository", optRepo, "  repository: unknown (", `{"project":"p","repository":null}`, []string{
+			"", "null", "[]", "{}", `{"project":"p"`, `{"project":"p"}`, `{"repository":null}`, `{"project":"q","repository":null}`, `{"project":"P","repository":null}`,
+			`{"project":null,"repository":null}`, `{"project":"p","Repository":null}`, `{"project":"p","repository":` + record + `,"repository":null}`,
+			`{"project":"p","repository":` + record + `,"Repository":null}`, `{"project":"p","repository":"none"}`, `{"project":"p","repository":{}}`,
+			`{"project":"p","repository":{"url":"x","access":"write"}}`, `{"project":"p","repository":{"kind":"gitea","access":"write"}}`, `{"project":"p","repository":{"kind":"gitea","url":"x"}}`,
+		}},
+		{"/review-gates", []string{"--external", "required", "--reviewer", "review-bot"}, "  review gates and scope owners: unknown (", `{"project":"p","status":"not_set","review_gates":null}`, []string{
+			"", "null", "{}", `{"project":"p"}`, `{"project":"p","status":"not_set"}`, `{"status":"not_set","review_gates":null}`, `{"project":"q","status":"not_set","review_gates":null}`,
+			`{"project":"p","status":"not_set","Review_Gates":null}`, `{"project":"p","status":"set","review_gates":null}`,
+			`{"project":"p","status":"not_set","review_gates":{"external_review":"none"},"review_gates":null}`, `{"project":"p","status":"not_set","review_gates":null,"scope_owners":{}}`,
+		}},
+	} {
+		before := g.stored("p")
+		for _, body := range tc.bad {
+			route, answer = tc.route, body
+			if out, err := g.onboard("p", tc.args...); err == nil || !strings.HasPrefix(err.Error(), "nothing changed: ") || out != "" {
+				t.Errorf("%s %s: %v\n%s", tc.route, body, err, out)
+			}
+			out, err := g.onboard("p")
+			if err != nil || !strings.Contains(out, tc.line) || !strings.Contains(out, "\nreadiness: ") {
+				t.Errorf("%s %s, no option: %v\n%s", tc.route, body, err, out)
+			}
+			g.wantStored(tc.route+" "+body, "p", before)
+		}
+		answer = tc.whole
+		if out, err := g.onboard("p"); err != nil || strings.Contains(out, "unknown (") {
+			t.Errorf("%s, the control: %v\n%s", tc.route, err, out)
+		}
+		route = ""
+	}
+}
+
+// A write whose answer does not name the value now and the value before
+// ends the run with one text, and the second run calls nothing known about
+// the first. A refusal of the hub is not such an end.
+func TestOnboardIncompleteWrites(t *testing.T) {
+	g := newRecordsRig(t)
+	var route, answer string
+	var before func()
+	status := http.StatusOK
+	standIn(t, func(next http.Handler, w http.ResponseWriter, r *http.Request) {
+		if route == "" || r.Method != http.MethodPut || !strings.HasSuffix(r.URL.Path, route) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if before != nil {
+			before()
+		}
+		if status/100 != 4 { // the hub writes; its answer is the one of the row
+			next.ServeHTTP(httptest.NewRecorder(), r)
+		}
+		w.WriteHeader(status)
+		io.WriteString(w, strings.ReplaceAll(answer, "PROJECT", strings.Split(r.URL.Path, "/")[3]))
+	})
+	const (
+		repo    = `"repository":{"kind":"gitea","url":"` + repoA + `","access":"write"}`
+		gates   = `"review_gates":{"external_review":"required","external_reviewer":"review-bot"}`
+		owners  = `"scope_owners":{"now":{"accounts":["ann","bob"]},"previous":null}`
+		project = `"project":"PROJECT"`
+		prev    = `"previous":null`
+	)
+	n := 0
+	for _, tc := range []struct {
+		route, what string
+		args        []string
+		whole       string
+		bad         []string
+	}{
+		{"/repository", "the repository", optRepo, project + "," + repo + "," + prev, []string{
+			project, project + "," + repo, project + "," + prev, project + `,"repository":null,` + prev, repo + "," + prev, `"project":"q",` + repo + "," + prev,
+			project + "," + repo + `,"previous":{}`, project + "," + repo + `,"previous":{"kind":"gitea","url":"x"}`, project + "," + repo + `,"previous":{"kind":"gitea","access":"write"}`,
+			project + "," + repo + `,"previous":{"url":"x","access":"write"}`, project + "," + repo + `,"Previous":null`, project + "," + repo + "," + prev + "," + prev, project + "," + repo + `,"previous":"none"`,
+			project + "," + strings.Replace(repo, "gitea", "gitlab", 1) + "," + prev, project + "," + strings.Replace(repo, repoA, repoB, 1) + "," + prev, project + "," + strings.Replace(repo, "write", "read", 1) + "," + prev,
+		}},
+		{"/review-gates", "the review gates", opts(optRepo, optGates), project + "," + gates + "," + prev, []string{
+			project + "," + gates, project + "," + prev, gates + "," + prev, project + `,"review_gates":null,` + prev, project + "," + gates + "," + prev + "," + prev,
+			project + "," + strings.Replace(gates, "review-bot", "other-bot", 1) + "," + prev, project + `,"review_gates":{"external_review":"none","external_reviewer":"review-bot"},` + prev,
+		}},
+		{"/review-gates", "the scope owners", opts(optRepo, optOwn), project + "," + owners, []string{
+			project + `,"scope_owners":{"now":{"accounts":["ann","bob"]},"previous":{}}`, project + `,"scope_owners":{"now":{"accounts":["ann","bob"]},"previous":{"accounts":null}}`,
+			project, owners, project + `,"scope_owners":null`, project + `,"scope_owners":{"previous":null}`, project + `,"scope_owners":{"now":{"accounts":["ann","bob"]}}`,
+			project + `,"scope_owners":{"now":{"accounts":["ann"]},"previous":null}`, project + "," + owners + "," + owners,
+		}},
+		{"/review-gates", "the review gates and the scope owners", opts(optRepo, optGates, optOwn), project + "," + gates + "," + prev + "," + owners, []string{
+			project + "," + gates + "," + prev, project + "," + owners, project + "," + gates + "," + owners,
+		}},
+	} {
+		check := func(code int, body string) {
+			t.Helper()
+			p := fmt.Sprintf("p%d", n)
+			n++
+			what := fmt.Sprintf("%s, %d %s", tc.what, code, body)
+			route, status, answer = tc.route, code, body
+			out, err := g.onboard(p, tc.args...)
+			route = ""
+			if err == nil || !strings.HasPrefix(err.Error(), "recording "+tc.what+": ") || !strings.HasSuffix(err.Error(), notKnown(p)) || strings.Contains(out, "readiness") {
+				t.Errorf("%s: %v\n%s", what, err, out)
+			}
+			landed := g.stored(p)
+			out, err = g.onboard(p, tc.args...)
+			if err != nil || strings.Contains(out, ": recorded, ") || !strings.Contains(out, ": already recorded, ") {
+				t.Errorf("%s, second run: %v\n%s", what, err, out)
+			}
+			g.wantStored(what, p, landed)
+		}
+		for _, body := range tc.bad {
+			check(http.StatusOK, "{"+body+"}")
+		}
+		for _, body := range []string{"", "null", "[]", "{" + tc.whole} {
+			check(http.StatusOK, body)
+		}
+		for _, code := range []int{http.StatusFound, http.StatusInternalServerError, http.StatusBadGateway} {
+			check(code, `{"error":"no"}`)
+		}
+
+		p := fmt.Sprintf("p%d", n)
+		n++
+		route, status, answer = tc.route, http.StatusOK, "{"+tc.whole+"}"
+		if out, err := g.onboard(p, tc.args...); err != nil {
+			t.Errorf("%s, the control: %v\n%s", tc.what, err, out)
+		}
+		p = fmt.Sprintf("p%d", n)
+		n++
+		status, answer = http.StatusConflict, `{"error":"no"}`
+		_, err := g.onboard(p, tc.args...)
+		route = ""
+		if want := "recording " + tc.what + ": HTTP 409: no\nthe steps printed above are done; when this is settled, run the same command again to do the rest"; err == nil || err.Error() != want {
+			t.Errorf("%s, refused by the hub: %v", tc.what, err)
+		}
+	}
+
+	// Another command's value replaced, and this run's answer lost.
+	route, status, answer = "/review-gates", http.StatusBadGateway, ""
+	before = func() {
+		g.set("last", "review_gates", `{"external_review":"required","external_reviewer":"other-bot"}`)
+	}
+	_, err := g.onboard("last", "--external", "none")
+	route = ""
+	if err == nil || !strings.HasSuffix(err.Error(), notKnown("last")) {
+		t.Errorf("a replaced value and a lost answer: %v", err)
+	}
+	g.wantStored("a replaced value and a lost answer", "last", "- #0 | none #1 | - #0")
+	if out := g.must("show", "--project", "last"); !strings.Contains(out, "review gates: external review: none\n  set 20") {
+		t.Errorf("the command that the error names:\n%s", out)
+	}
+}
+
+// A request cut at each of the writes, before the hub does it or
 // with its answer lost: a second run completes it, and each record has one
 // history entry.
 func TestOnboardInterrupted(t *testing.T) {
@@ -704,6 +1023,9 @@ func TestOnboardInterrupted(t *testing.T) {
 			if again := strings.HasSuffix(err.Error(), "\nthe steps printed above are done; when this is settled, run the same command again to do the rest"); again != (step.done >= 4) {
 				t.Errorf("%s: %v", what, err)
 			}
+			if unknown := strings.HasSuffix(err.Error(), notKnown(p)); unknown != (step.done >= 4) {
+				t.Errorf("%s: %v", what, err)
+			}
 			if !lost {
 				g.wantStored(what, p, step.left)
 			}
@@ -717,7 +1039,7 @@ func TestOnboardInterrupted(t *testing.T) {
 			_, statErr := os.Stat(file)
 			if gone := statErr != nil; gone != (step.path == "/access/tokens" && lost) {
 				t.Errorf("%s: secret file: %v", what, statErr)
-			} else if gone && !strings.Contains(out, "--new-token issues another") {
+			} else if gone && !strings.Contains(out, "--new-token with a new --output issues another") {
 				t.Errorf("%s:\n%s", what, out)
 			}
 			if st := readOnboardState(t, p, "new-worker"); st.projectWriters != 1 || !st.direct || st.tasks != "on" || st.ref != "v1" {
@@ -822,6 +1144,18 @@ func TestOnboardRecordsBesideASecret(t *testing.T) {
 	for _, want := range []string{"  repository: recorded, ", "  review gates: not set", "    --external required", "  scope owners: not set", "readiness: "} {
 		if !strings.Contains(g.notices.String(), want) {
 			t.Errorf("standard error lacks %q:\n%s", want, g.notices)
+		}
+	}
+	// A repeat that issues no token: standard output stays empty.
+	read = pipeSecretStdout(t)
+	g.notices.Reset()
+	out, err = g.onboard("fresh", append([]string{"--output", "-"}, optRepo...)...)
+	if piped := read(); err != nil || out != "" || piped != "" {
+		t.Errorf("a repeat: %v stdout %q, %q", err, out, piped)
+	}
+	for _, want := range []string{"onboarding project ", "  tasks: already on\n", "  process: ", "  grant: ", "  token: none issued; ", "  repository: already recorded, ", "  scope owners: not set", "\nreadiness: "} {
+		if !strings.Contains(g.notices.String(), want) {
+			t.Errorf("a repeat: standard error lacks %q:\n%s", want, g.notices)
 		}
 	}
 }

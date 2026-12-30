@@ -86,8 +86,9 @@ can write to it, issues a project-scoped token (label: the project id
 unless --label; expiry +90d unless --expires) whose secret goes to
 --output, written as access token-issue writes it. It checks the user,
 the process and --output before the first change, so a refusal changes
-nothing; it never re-selects a project's process; a second run reports
-what exists and issues nothing unless --new-token. --repo-kind and
+nothing; it creates the file only when it asks for the token. It never
+re-selects a project's process; a second run reports what exists and
+issues nothing unless --new-token. --repo-kind and
 --repo-url record the project's repository, --external its review gates
 and --scope-owner its scope owners, each when none is recorded. An equal
 record stays, and a different one refuses the run: repo set and gates set
@@ -163,13 +164,14 @@ func projectRepoCmd(verb string, args []string) error {
 		return errors.New("repo clear takes only --project")
 	}
 	warnNotTheHub()
-	action, now, previous, err := putRepository(*p, body)
-	if err != nil {
+	raw, _ := json.Marshal(body)
+	var out repositoryWritten
+	if err := localJSON(http.MethodPut, "/v1/projects/"+url.PathEscape(*p)+"/repository", raw, &out); err != nil {
 		return err
 	}
-	fmt.Printf("%s for project %q\n", action, *p)
-	fmt.Printf("  previous: %s\n", previous.line())
-	fmt.Printf("  now:      %s\n", now.line())
+	fmt.Printf("%s for project %q\n", out.Action, *p)
+	fmt.Printf("  previous: %s\n", out.Previous.line())
+	fmt.Printf("  now:      %s\n", out.Repository.line())
 	// The review gates' external reviewer and scope owners are accounts on
 	// the repository's forge: a changed or cleared repository leaves them
 	// naming the old one's.
@@ -192,17 +194,12 @@ func remindAccounts(w io.Writer, project string, g *reviewgates.Gates, owners []
 	}
 }
 
-// putRepository sets or clears the project's repository over the local
-// socket, and answers the action with the values after and before it.
-func putRepository(project string, body map[string]any) (action string, now, previous *repositoryJSON, err error) {
-	raw, _ := json.Marshal(body)
-	var out struct {
-		Action     string          `json:"action"`
-		Repository *repositoryJSON `json:"repository"`
-		Previous   *repositoryJSON `json:"previous"`
-	}
-	err = localJSON(http.MethodPut, "/v1/projects/"+url.PathEscape(project)+"/repository", raw, &out)
-	return out.Action, out.Repository, out.Previous, err
+// repositoryWritten is the answer to a write of the repository: the values
+// after and before it.
+type repositoryWritten struct {
+	Action     string          `json:"action"`
+	Repository *repositoryJSON `json:"repository"`
+	Previous   *repositoryJSON `json:"previous"`
 }
 
 type repositoryJSON struct {
@@ -571,9 +568,17 @@ func localJSON(method, path string, body []byte, out any) error {
 			Error string `json:"error"`
 		}
 		if json.Unmarshal(data, &e) == nil && e.Error != "" {
-			return fmt.Errorf("HTTP %d: %s", resp.StatusCode, e.Error)
+			return &httpError{resp.StatusCode, e.Error}
 		}
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(data)))
+		return &httpError{resp.StatusCode, strings.TrimSpace(string(data))}
 	}
 	return json.Unmarshal(data, out)
 }
+
+// httpError is an answer of the local service that is not a success.
+type httpError struct {
+	status int
+	text   string
+}
+
+func (e *httpError) Error() string { return fmt.Sprintf("HTTP %d: %s", e.status, e.text) }

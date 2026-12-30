@@ -7,6 +7,7 @@ package main
 // change: onboard never replaces a record.
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -98,16 +99,7 @@ type projectRecords struct {
 // not know yet has none; another failure is kept with its record.
 func readProjectRecords(p string) projectRecords {
 	have := projectRecords{owners: reviewgates.AnswerScopeOwners(nil)}
-	var repo struct {
-		Repository *repositoryJSON `json:"repository"`
-	}
-	switch err := localJSON(http.MethodGet, "/v1/projects/"+url.PathEscape(p)+"/repository", nil, &repo); {
-	case unknownProject(err):
-	case err != nil:
-		have.repoErr = plainError(err)
-	default:
-		have.repo = repo.Repository
-	}
+	have.repo, have.repoErr = readRepository(p)
 	switch ans, err := localReviewGates(p); {
 	case unknownProject(err):
 	case err != nil:
@@ -117,6 +109,89 @@ func readProjectRecords(p string) projectRecords {
 	}
 	return have
 }
+
+// readRepository reads the repository of p: nil when none is recorded, or
+// when the hub does not know p.
+func readRepository(p string) (*repositoryJSON, error) {
+	var raw json.RawMessage
+	err := localJSON(http.MethodGet, "/v1/projects/"+url.PathEscape(p)+"/repository", nil, &raw)
+	if unknownProject(err) {
+		return nil, nil
+	}
+	if err == nil {
+		err = completeAnswer(raw, p, "repository")
+	}
+	var ans struct {
+		Repository *repositoryJSON `json:"repository"`
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, &ans)
+	}
+	if err == nil && !ans.Repository.whole() {
+		err = errors.New("the answer names a repository without its kind, url or access")
+	}
+	if err != nil {
+		return nil, plainError(err)
+	}
+	return ans.Repository, nil
+}
+
+// whole reports whether r is none, or names all that a record holds.
+func (r *repositoryJSON) whole() bool {
+	return r == nil || r.Kind != "" && r.URL != "" && r.Access != ""
+}
+
+// completeAnswer checks that a 200 of the routes of the three records is
+// about project and carries each field, null included. A field that is
+// missing says nothing, and is never "not set".
+func completeAnswer(raw []byte, project string, fields ...string) error {
+	if err := reviewgates.NamedOnce(raw); err != nil {
+		return fmt.Errorf("the answer is malformed: %w", err)
+	}
+	var ans map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &ans); err != nil {
+		return fmt.Errorf("the answer is malformed: %w", err)
+	}
+	var name string
+	if json.Unmarshal(ans["project"], &name) != nil || name != project {
+		return fmt.Errorf("the answer is not for project %q", project)
+	}
+	for _, f := range fields {
+		if _, ok := ans[f]; !ok {
+			return fmt.Errorf("the answer has no field %q", f)
+		}
+	}
+	return nil
+}
+
+// writeRecord sends a write of what and decodes the hub's answer into out.
+// check says whether the answer names what the hub holds now and held
+// before. A refusal (4xx) wrote nothing; after every other end without
+// that answer the outcome is not known, and the error says so.
+func writeRecord(p, route, what string, body map[string]any, out any, check func(raw []byte) error) error {
+	raw, _ := json.Marshal(body)
+	var ans json.RawMessage
+	err := localJSON(http.MethodPut, "/v1/projects/"+url.PathEscape(p)+route, raw, &ans)
+	var refused *httpError
+	if errors.As(err, &refused) && refused.status/100 == 4 {
+		return fmt.Errorf("recording %s: %w", what, plainError(olderThanScopeOwners(err)))
+	}
+	if err == nil {
+		err = json.Unmarshal(ans, out)
+	}
+	if err == nil {
+		err = check(ans)
+	}
+	if err != nil {
+		return fmt.Errorf("recording %s: %w\nit is not known whether the value was recorded, nor whether it replaced one that another command recorded meanwhile\nto see what is recorded now, with who set it and when: aimem project show --project %s", what, plainError(err), oneLine(shellArg(p, false)))
+	}
+	return nil
+}
+
+var (
+	errOtherValue = errors.New("the answer does not name the value that was sent")
+	errNoPrevious = errors.New("the answer does not name the value before")
+)
 
 // printLine prints one line. A recorded value can hold a control character
 // (a repository URL in its scp form), and none reaches the terminal.
@@ -200,10 +275,20 @@ func ownersText(o *reviewgates.ScopeOwnersAnswer) string {
 func (r onboardRecords) record(out io.Writer, p string, named onboardRecords, have projectRecords) error {
 	switch {
 	case r.repo != nil:
-		_, now, previous, err := putRepository(p, map[string]any{"kind": r.repo.Kind, "url": r.repo.URL, "access": r.repo.Access})
+		var got repositoryWritten
+		err := writeRecord(p, "/repository", "the repository", map[string]any{"kind": r.repo.Kind, "url": r.repo.URL, "access": r.repo.Access}, &got, func(raw []byte) error {
+			if n := got.Repository; n == nil || n.Kind != r.repo.Kind || n.URL != r.repo.URL || n.Access != r.repo.Access {
+				return errOtherValue
+			}
+			if !got.Previous.whole() {
+				return errNoPrevious
+			}
+			return completeAnswer(raw, p, "previous")
+		})
 		if err != nil {
-			return fmt.Errorf("recording the repository: %w", plainError(err))
+			return err
 		}
+		now, previous := got.Repository, got.Previous
 		have.repo = now
 		if previous != nil && (previous.Kind != now.Kind || previous.URL != now.URL || previous.Access != now.Access) {
 			return replaced(out, "repository", previous.line(), now.line())
@@ -227,20 +312,43 @@ func (r onboardRecords) record(out io.Writer, p string, named onboardRecords, ha
 	}
 
 	body := map[string]any{}
+	var names, fields []string
 	if r.gates != nil {
 		body["external_review"] = r.gates.ExternalReview
 		if r.gates.ExternalReviewer != "" {
 			body["external_reviewer"] = r.gates.ExternalReviewer
 		}
+		names, fields = append(names, "the review gates"), append(fields, "previous")
 	}
 	if r.owners != nil {
 		body["scope_owners"] = r.owners
+		names, fields = append(names, "the scope owners"), append(fields, "scope_owners")
 	}
 	if len(body) > 0 {
 		// One request, and so one step on the hub, for both.
-		got, err := putReviewGates(p, body)
+		var got reviewGatesWritten
+		err := writeRecord(p, "/review-gates", strings.Join(names, " and "), body, &got, func(raw []byte) error {
+			if n := got.ReviewGates; r.gates != nil && (n == nil || n.ExternalReview != r.gates.ExternalReview || n.ExternalReviewer != r.gates.ExternalReviewer) {
+				return errOtherValue
+			}
+			if o := got.ScopeOwners; r.owners != nil && (o == nil || o.Now == nil || !slices.Equal(o.Now.Accounts, r.owners)) {
+				return errOtherValue
+			}
+			if r.owners != nil {
+				var part struct {
+					ScopeOwners map[string]json.RawMessage `json:"scope_owners"`
+				}
+				if err := json.Unmarshal(raw, &part); err != nil {
+					return err
+				}
+				if _, ok := part.ScopeOwners["previous"]; !ok || got.ScopeOwners.Previous != nil && got.ScopeOwners.Previous.Accounts == nil {
+					return errNoPrevious
+				}
+			}
+			return completeAnswer(raw, p, fields...)
+		})
 		if err != nil {
-			return fmt.Errorf("recording the review gates and the scope owners: %w", plainError(err))
+			return err
 		}
 		var other error
 		if r.gates != nil {
@@ -251,9 +359,6 @@ func (r onboardRecords) record(out io.Writer, p string, named onboardRecords, ha
 			}
 		}
 		if r.owners != nil {
-			if got.ScopeOwners == nil {
-				return errors.New("recording the scope owners: the hub's answer does not name them; check them with aimem project gates show")
-			}
 			now, old := reviewgates.AnswerScopeOwners(got.ScopeOwners.Now), got.ScopeOwners.Previous
 			if old != nil && !reviewgates.SameAccounts(old.Accounts, r.owners) {
 				other = replaced(out, "scope owners", ownersText(reviewgates.AnswerScopeOwners(old)), ownersText(now))
@@ -319,15 +424,20 @@ func printReviewerHint(out io.Writer, p, host string) {
 		if other == p || store.IsReservedProject(other) {
 			continue
 		}
-		have := readProjectRecords(other)
-		switch {
-		case have.repoErr != nil:
+		repo, err := readRepository(other)
+		if err != nil {
 			unread++
-		case have.repo == nil || have.repo.Host != host:
-		case have.gatesErr != nil:
+			continue
+		}
+		if repo == nil || repo.Host != host {
+			continue
+		}
+		switch ans, err := localReviewGates(other); {
+		case unknownProject(err):
+		case err != nil:
 			unread++
-		case have.gates != nil && have.gates.ExternalReviewer != "":
-			a := have.gates.ExternalReviewer
+		case ans.ReviewGates != nil && ans.ReviewGates.ExternalReviewer != "":
+			a := ans.ReviewGates.ExternalReviewer
 			if !slices.ContainsFunc(accounts, func(b string) bool { return reviewgates.SameAccount(a, b) }) {
 				accounts = append(accounts, a)
 			}

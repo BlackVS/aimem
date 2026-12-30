@@ -82,9 +82,10 @@ func projectGatesCmd(verb string, args []string) error {
 		}
 	}
 	warnNotTheHub()
-	out, err := putReviewGates(*p, body)
-	if err != nil {
-		return err
+	raw, _ := json.Marshal(body)
+	var out reviewGatesWritten
+	if err := localJSON(http.MethodPut, "/v1/projects/"+url.PathEscape(*p)+"/review-gates", raw, &out); err != nil {
+		return olderThanScopeOwners(err)
 	}
 	if out.Action != "" {
 		fmt.Printf("%s for project %q\n", out.Action, *p)
@@ -119,17 +120,6 @@ type reviewGatesWritten struct {
 		Now      *reviewgates.ScopeOwners `json:"now"`
 		Previous *reviewgates.ScopeOwners `json:"previous"`
 	} `json:"scope_owners"`
-}
-
-// putReviewGates writes the review gates, the scope owners, or both over
-// the local socket.
-func putReviewGates(project string, body map[string]any) (*reviewGatesWritten, error) {
-	raw, _ := json.Marshal(body)
-	var out reviewGatesWritten
-	if err := localJSON(http.MethodPut, "/v1/projects/"+url.PathEscape(project)+"/review-gates", raw, &out); err != nil {
-		return nil, olderThanScopeOwners(err)
-	}
-	return &out, nil
 }
 
 // errOldForScopeOwners is the refusal of a service that does not know the
@@ -205,6 +195,9 @@ func localReviewGates(project string) (*reviewgates.Answer, error) {
 		return nil, fmt.Errorf("project %s's review gates could not be read from this host's store: %w; unknown, not \"no external review\"", project, err)
 	}
 	ans, err := reviewgates.Decode(raw, project)
+	if err == nil {
+		err = completeAnswer(raw, project, "review_gates")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("project %s's review gates on this host's store: %w; unknown, not \"no external review\"", project, err)
 	}

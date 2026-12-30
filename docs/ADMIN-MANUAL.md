@@ -1157,9 +1157,10 @@ that writes to the project, user-scoped or scoped to this project.
 Otherwise it issues a project-scoped token, labelled with the project ID
 unless `--label` names another, expiring in 90 days unless `--expires`
 says otherwise. Its secret goes to `--output` exactly as `aimem access
-token-issue` writes it: a new owner-only file, or `-` for a pipe, in
-which case the report goes to standard error. `--new-token` issues one
-even when the user already has a writer.
+token-issue` writes it: a new owner-only file, or `-` for a pipe. With
+`--output -` the whole report goes to standard error, also when no token is
+issued, so standard output holds the secret or nothing. `--new-token` issues
+one even when the user already has a writer.
 
 `--repo-kind` and `--repo-url`, `--external` with `--reviewer`, and
 `--scope-owner` take what `aimem project repo set` and `aimem project gates
@@ -1181,6 +1182,13 @@ recorded meanwhile with the same URL and the access `read`, because the run
 writes `write`. If the other command recorded the same value, the run prints
 `recorded` as usual.
 
+When the hub's answer to a write does not arrive whole, the run stops and says
+that it is not known whether the value was recorded, nor whether it replaced
+one that another command recorded meanwhile. `aimem project show --project
+<project>` then shows what is recorded, with who set it and when. A second run
+that reports the record as already recorded says what the hub holds now, not
+what the first run did.
+
 A repository is the same when its kind and URL are the same, character for
 character; its recorded access is reported and not compared. Accounts are
 compared without letter case, and the scope owners without order. When no
@@ -1191,12 +1199,24 @@ record. It does not choose one.
 Every input is checked before the first change: the user (an unknown
 name is refused with the users that exist, and a disabled user is
 refused), the expiry, the process tag, the three records, and `--output`
-when a token will be issued. A refusal changes nothing. A second run reports
-each step as it finds it and issues nothing. If a run is interrupted, run the
-same command again, without `--new-token`: it does what is missing. One thing
-it cannot bring back is the secret of a token that was issued just before the
-interruption; `--new-token` with a new `--output` issues another. The command
-ends with the project's readiness checklist.
+when a token will be issued: its directory exists and the path does not. A
+refusal changes nothing. The file itself is created directly before the token
+is asked for. If that fails, because the directory cannot be written or the
+path was taken meanwhile, no token is issued and the steps before it stay
+done; the same command with another `--output` does the rest.
+
+A second run reports each step as it finds it and issues nothing. If a run is
+interrupted, run the same command again: it does what is missing. Leave out
+`--new-token` once its token is issued. The token step itself cannot be made
+one write. An interruption between creating the file and writing the secret
+leaves an empty file, with or without an issued token:
+
+- With one, the second run issues nothing and does the rest, but nobody has
+  the secret. `--new-token` with a new `--output` issues another token.
+- Without one, the second run refuses the existing path before any change. Name
+  another `--output`.
+
+The command ends with the project's readiness checklist.
 
 `aimem project repo set`, `repo clear`, `gates set` and `gates clear` write the
 store of the machine they run on. In a directory that works with a hub, by its

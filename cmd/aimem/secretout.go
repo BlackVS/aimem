@@ -35,20 +35,31 @@ type secretOutput struct {
 	f    *os.File
 }
 
+// checkSecretOutput checks the destination and creates nothing.
+func checkSecretOutput(flag, path string) error {
+	if path == "" {
+		return fmt.Errorf("%s is required: a new file only you can read, or - for a pipe", flag)
+	}
+	if path != "-" {
+		return checkSecretFile(flag, path)
+	}
+	fi, err := secretStdout.Stat()
+	if err != nil {
+		return fmt.Errorf("%s -: cannot inspect standard output (%v); nothing was issued", flag, err)
+	}
+	if fi.Mode()&os.ModeCharDevice != 0 {
+		return fmt.Errorf("%s -: standard output is a terminal; pipe it into the command that reads the secret, or name a new file; nothing was issued", flag)
+	}
+	return nil
+}
+
 // reserveSecretOutput checks and claims the destination before anything is
 // issued.
 func reserveSecretOutput(flag, path string) (*secretOutput, error) {
-	if path == "" {
-		return nil, fmt.Errorf("%s is required: a new file only you can read, or - for a pipe", flag)
+	if err := checkSecretOutput(flag, path); err != nil {
+		return nil, err
 	}
 	if path == "-" {
-		fi, err := secretStdout.Stat()
-		if err != nil {
-			return nil, fmt.Errorf("%s -: cannot inspect standard output (%v); nothing was issued", flag, err)
-		}
-		if fi.Mode()&os.ModeCharDevice != 0 {
-			return nil, fmt.Errorf("%s -: standard output is a terminal; pipe it into the command that reads the secret, or name a new file; nothing was issued", flag)
-		}
 		return &secretOutput{flag: flag, path: "-", f: secretStdout}, nil
 	}
 	f, err := reserveSecretFile(flag, path)
@@ -58,15 +69,22 @@ func reserveSecretOutput(flag, path string) (*secretOutput, error) {
 	return &secretOutput{flag: flag, path: path, f: f}, nil
 }
 
-// reserveSecretFile checks the destination before anything is issued: the
-// directory must exist and the path must not, and the file is created
-// exclusively with owner-only access right away.
-func reserveSecretFile(flag, path string) (*os.File, error) {
+// checkSecretFile checks that the directory exists and the path does not.
+func checkSecretFile(flag, path string) error {
 	if fi, err := os.Stat(filepath.Dir(path)); err != nil || !fi.IsDir() {
-		return nil, fmt.Errorf("%s %s: its directory does not exist; nothing was issued", flag, path)
+		return fmt.Errorf("%s %s: its directory does not exist; nothing was issued", flag, path)
 	}
 	if _, err := os.Lstat(path); err == nil {
-		return nil, fmt.Errorf("%s %s already exists and is never overwritten; choose a new path; nothing was issued", flag, path)
+		return fmt.Errorf("%s %s already exists and is never overwritten; choose a new path; nothing was issued", flag, path)
+	}
+	return nil
+}
+
+// reserveSecretFile checks the destination before anything is issued, and
+// creates the file exclusively with owner-only access right away.
+func reserveSecretFile(flag, path string) (*os.File, error) {
+	if err := checkSecretFile(flag, path); err != nil {
+		return nil, err
 	}
 	f, err := privatefile.Create(path)
 	if err != nil {

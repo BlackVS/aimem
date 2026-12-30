@@ -149,20 +149,13 @@ func onboard(a onboardArgs, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("nothing changed: %w", err)
 	}
-	var sink *secretOutput
 	if issue {
-		if sink, err = reserveSecretOutput("--output", a.output); err != nil {
+		if err := checkSecretOutput("--output", a.output); err != nil {
 			return err
 		}
 	}
-	delivered := false
-	defer func() {
-		if sink != nil && !delivered {
-			sink.abandon()
-		}
-	}()
 	out := stdout
-	if sink != nil && sink.toStdout() {
+	if a.output == "-" { // the secret's alone, or empty when none is issued
 		out = noticeOut
 	}
 
@@ -234,9 +227,21 @@ func onboard(a onboardArgs, stdout io.Writer) error {
 
 	if !issue {
 		t := snap.Tokens[writer]
-		fmt.Fprintf(out, "  token: none issued; user %s already has one that can write: %s (%s, expires %s); --new-token issues another\n",
+		fmt.Fprintf(out, "  token: none issued; user %s already has one that can write: %s (%s, expires %s); --new-token with a new --output issues another\n",
 			a.user, t.Label, v.scopeText(writer), expiryText(t.ExpiresAt))
 	} else {
+		// The file is created only here: a run that is killed in a step
+		// before leaves none, and the same command can go on.
+		sink, err := reserveSecretOutput("--output", a.output)
+		if err != nil {
+			return fmt.Errorf("%w\nthe steps printed above are done; run the same command again with another --output to do the rest", err)
+		}
+		delivered := false
+		defer func() {
+			if !delivered {
+				sink.abandon()
+			}
+		}()
 		data, err := accessDo("POST", "/v1/access/tokens", map[string]any{"user_id": uid, "label": a.label, "expires_at": expires, "project": p})
 		if err != nil {
 			return fmt.Errorf("issuing the token: %w", err)

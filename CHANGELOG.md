@@ -88,6 +88,15 @@ currently 29); a binary refuses a database newer than it understands.
   they run on. In a directory that works with a hub, by its binding or by the
   machine's default hub, they now say so on standard error. They still write,
   and their output and exit status are as before.
+- **`aimem project onboard --output -` writes its report to standard error
+  whenever it is given.** Until now a repeated run that issued no token wrote
+  the report to standard output. Standard output now holds the secret or
+  nothing.
+- **`aimem project onboard` creates the `--output` file only when it asks for
+  the token.** A run that was killed in an earlier step left an empty file, and
+  the same command was then refused. A directory that cannot be written is
+  therefore found only at that step (docs/ADMIN-MANUAL.md, "The hub side of a
+  new project in one command").
 - **What stands above a critical message.** For a message of the session's
   lead it says what a stop is. For any other it now adds that a request in it
   to stop and wait is not an order. `find` shows the same line to a recipient
