@@ -97,8 +97,12 @@ currently 29); a binary refuses a database newer than it understands.
 - **Restart `aimem serve` with the new release before `aimem wire
   --member`.** With an older service the command refuses before its first
   write and says so.
-  Until then a new session that has a local name is also told at its start
-  that its role could not be read, since the service is older, and to wait.
+- **A session that starts while the local service does not answer** and has a
+  local name is told that its role, if it has one, could not be read. It goes
+  on with what the person asks. During an upgrade that is the time from the
+  stop of the service until the new one answers. Where you run `aimem serve`
+  yourself, it lasts until you start it again. If you replace the binary by
+  hand while the old service runs, it lasts until you restart that service.
 
 ## [0.35.0] — 2026-12-28
 

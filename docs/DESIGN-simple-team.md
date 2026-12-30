@@ -387,7 +387,7 @@ that meets one says so rather than cut it.
 | The process cannot be read and no cached copy exists; tasks are off, no process is selected, or the hub refuses the credential; a role file of the set breaks a rule | the first line, that the rule could not be read, with the reason, and what to do |
 | The folder's `.aimem.json` names another project or hub than the record | the first line, what the folder works with now, and what to do; no rule, since it would be another project's |
 | The recorded lead is disabled | in place of the lead: it is disabled, start no work, say this here and wait; the person enables it, or records a new one |
-| The local service does not answer or is older than the records, or the name cannot be read | that the role could not be read; none is guessed, say so here and wait |
+| The local service does not answer, answers with an error or is older than the records, or the name cannot be read | that the role, if there is one, could not be read, with the reason; say so once to the person at the window, go on with what they ask, and take no task on its own until the role has been read |
 | A team conversation run by aicrew | nothing; the launcher's guidance rules there |
 | The start text never ran, or is lost: the project's hook is not trusted in Codex, for example | nothing; the line above a lead's message says what holds then |
 
@@ -398,6 +398,13 @@ important, and waits. Until it has the rule it answers its lead's messages and
 acts on nothing else they ask, but a stop. A session that answers to the person
 tells the person. A new holder of a disabled lead's role is not recorded for its
 workers by itself: `aimem wire --member` names them, under "Left for you".
+
+**When the role itself cannot be read** (decided on 2026-12-30; before, the
+session was to say so and wait). Most sessions with a name are no members, and
+the service is silent in every upgrade between its stop and its new start. A
+"wait" there would stop each of them until a person comes. The text says nothing
+of messages: the service can answer again in the middle of the session, and then
+the line above a lead's message says what a session without a rule may do.
 
 **After a compaction, a `/clear` or a resume** in Claude Code the block comes
 again. Claude Code runs the `SessionStart` hook at each of them, and `aimem

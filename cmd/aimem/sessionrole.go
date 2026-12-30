@@ -38,6 +38,12 @@ const (
 	roleWait = 2 * time.Second
 )
 
+// roleUnread follows the reason why the role could not be read. It stops
+// nobody: most named sessions are no members, and an upgrade alone leaves
+// the service without an answer for a while. What a message of a lead may
+// do then is said by the line above that message, and by nothing here.
+const roleUnread = ". Say so once to the person at this window, and go on with what they ask. Take no task on your own until the role has been read: once the cause is gone, a /clear typed here reads it again."
+
 // roleEnv is what the block reads, so a test can run it against a real
 // service with its own root and process.
 type roleEnv struct {
@@ -77,11 +83,11 @@ func roleBlock(dir string, env roleEnv) (text string, member bool) {
 		return "", false
 	}
 	if err != nil {
-		return "aimem: the name of this session (AIMEM_NAME or this checkout's name binding) cannot be read, so its role in a project, if it has one, is not known. None is guessed. Say so here and wait.", false
+		return "aimem: this session's role in a project, if it has one, could not be read: its name (AIMEM_NAME or this checkout's name binding) cannot be read" + roleUnread, false
 	}
 	all, err := startMembers(env)
 	if err != nil {
-		return "aimem: this session's name is " + msgstore.Address(id.Name) + ". Its role in a project, if it has one, could not be read: " + err.Error() + ". None is guessed. Say so here and wait.", false
+		return "aimem: this session's name is " + msgstore.Address(id.Name) + ". Its role in a project, if it has one, could not be read: " + err.Error() + roleUnread, false
 	}
 	i := slices.IndexFunc(all, func(m msgstore.Member) bool { return m.Name == id.Name })
 	if i < 0 || all[i].State != "active" {
@@ -110,6 +116,7 @@ func startMembers(env roleEnv) ([]msgstore.Member, error) {
 		data []byte
 		err  error
 	}
+	silent := errors.New("the local aimem service does not answer; it may be starting, else the person starts it again")
 	got := make(chan answer, 1)
 	go func() {
 		code, data, err := env.call(http.MethodGet, "/v1/members", nil)
@@ -119,16 +126,16 @@ func startMembers(env roleEnv) ([]msgstore.Member, error) {
 	select {
 	case a = <-got:
 	case <-time.After(env.wait):
-		return nil, errors.New("the local aimem service does not answer")
+		return nil, silent
 	}
 	var out struct {
 		Members *[]msgstore.Member `json:"members"`
 	}
 	switch {
 	case a.err != nil:
-		return nil, errors.New("the local aimem service does not answer")
+		return nil, silent
 	case a.code == http.StatusNotFound:
-		return nil, errors.New("the local aimem service is older than this command and has no member records")
+		return nil, errors.New("the local aimem service is older than this command and has no member records, until the person restarts it with this release")
 	case a.code != http.StatusOK || json.Unmarshal(a.data, &out) != nil || out.Members == nil:
 		return nil, fmt.Errorf("the local aimem service answered HTTP %d without the member records", a.code)
 	}

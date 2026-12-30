@@ -88,7 +88,7 @@ func opens(t *testing.T, text, want string) {
 
 func noRole(t *testing.T, text string) {
 	t.Helper()
-	if strings.Contains(text, "aimem: you are ") || strings.Contains(text, "the rule of ") || strings.Contains(text, "this session's name is") {
+	if strings.Contains(text, "aimem: you are ") || strings.Contains(text, "the rule of ") || strings.Contains(text, "role in a project, if it has one") {
 		t.Fatalf("a role is named:\n%.700s", text)
 	}
 }
@@ -268,10 +268,24 @@ func TestStartRoleWithoutItsRule(t *testing.T) {
 func TestStartRoleThatCannotBeRead(t *testing.T) {
 	w := newRoleWorld(t)
 	opens(t, w.start(t, w.work, ""), workLine)
-	const none = ". None is guessed. Say so here and wait."
+	const none = ". Say so once to the person at this window, and go on with what they ask. Take no task on your own until the role has been read: once the cause is gone, a /clear typed here reads it again."
+	const silent = "the local aimem service does not answer; it may be starting, else the person starts it again"
 	opens(t, w.start(t, w.work, "", "AIMEM_SOCKET="+filepath.Join(w.root, "nobody.sock")),
-		"aimem: this session's name is local:work. Its role in a project, if it has one, could not be read: the local aimem service does not answer"+none)
-	opens(t, w.start(t, w.work, "", msgstore.NameEnv+"=Not A Name"), "aimem: the name of this session (AIMEM_NAME or this checkout's name binding) cannot be read, so its role in a project, if it has one, is not known. None is guessed. Say so here and wait.")
+		"aimem: this session's name is local:work. Its role in a project, if it has one, could not be read: "+silent+none)
+	opens(t, w.start(t, t.TempDir(), "", "AIMEM_SOCKET="+filepath.Join(w.root, "nobody.sock"), msgstore.NameEnv+"=work"),
+		"aimem: this session's name is local:work. Its role in a project, if it has one, could not be read: "+silent+none)
+	opens(t, w.start(t, w.work, "", msgstore.NameEnv+"=Not A Name"), "aimem: this session's role in a project, if it has one, could not be read: its name (AIMEM_NAME or this checkout's name binding) cannot be read"+none)
+	// A folder without a local name is told nothing, also one bound to a hub
+	// name.
+	hubOnly := w.dir(t, "hubonly")
+	if _, _, err := msgstore.SaveHubBinding(w.root, hubOnly, msgstore.HubBinding{Hub: "team", Base: w.site.URL, Name: "far", KeyFile: filepath.Join(w.root, "far.key"), Client: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{hubOnly, w.dir(t, "plain")} {
+		noRole(t, w.start(t, dir, "", "AIMEM_SOCKET="+filepath.Join(w.root, "nobody.sock")))
+	}
+	// The service is back: the next start has the role.
+	opens(t, w.start(t, w.work, ""), workLine)
 
 	var fault func(int, []byte, error) (int, []byte, error)
 	env := roleEnv{root: w.root, wait: time.Second, getenv: func(string) string { return "" },
@@ -284,13 +298,13 @@ func TestStartRoleThatCannotBeRead(t *testing.T) {
 		change func(int, []byte, error) (int, []byte, error)
 		want   string
 	}{
-		"older":                     {func(int, []byte, error) (int, []byte, error) { return 404, []byte("404 page not found"), nil }, "the local aimem service is older than this command and has no member records"},
+		"older":                     {func(int, []byte, error) (int, []byte, error) { return 404, []byte("404 page not found\n"), nil }, "the local aimem service is older than this command and has no member records, until the person restarts it with this release"},
 		"an error with the records": {func(_ int, data []byte, _ error) (int, []byte, error) { return 500, data, nil }, "the local aimem service answered HTTP 500 without the member records"},
 		"an error":                  {func(int, []byte, error) (int, []byte, error) { return 500, []byte(`{"error":"x"}`), nil }, "the local aimem service answered HTTP 500 without the member records"},
 		"not JSON":                  {func(int, []byte, error) (int, []byte, error) { return 200, []byte(`{"members":[`), nil }, "the local aimem service answered HTTP 200 without the member records"},
 		"no field":                  {func(int, []byte, error) (int, []byte, error) { return 200, []byte(`{}`), nil }, "the local aimem service answered HTTP 200 without the member records"},
-		"broken":                    {func(int, []byte, error) (int, []byte, error) { return 0, nil, errors.New("reset at /a/path") }, "the local aimem service does not answer"},
-		"it hangs":                  {func(int, []byte, error) (int, []byte, error) { time.Sleep(3 * time.Second); return 200, nil, nil }, "the local aimem service does not answer"},
+		"broken":                    {func(int, []byte, error) (int, []byte, error) { return 0, nil, errors.New("reset at /a/path") }, silent},
+		"it hangs":                  {func(int, []byte, error) (int, []byte, error) { time.Sleep(3 * time.Second); return 200, nil, nil }, silent},
 		"no record":                 {func(int, []byte, error) (int, []byte, error) { return 200, []byte(`{"members":[]}`), nil }, ""},
 	} {
 		fault = func(code int, data []byte, err error) (int, []byte, error) { return code, data, err }
@@ -304,6 +318,9 @@ func TestStartRoleThatCannotBeRead(t *testing.T) {
 		}
 		if text, member := roleBlock(w.work, env); member || text != want {
 			t.Fatalf("%s: %v %q", name, member, text)
+		}
+		if n := len(want) - len("work") + 64; n > roleLineLimit {
+			t.Fatalf("%s: %d bytes with the longest name", name, n)
 		}
 	}
 }

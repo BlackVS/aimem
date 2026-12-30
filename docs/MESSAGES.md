@@ -354,9 +354,15 @@ start hook at each of them.
 | the process has no rule for the role, or the rule cannot be read | its role, and the reason in one line |
 | the folder's `.aimem.json` names another project or hub than the record | its role, and what the folder works with now; no rule, since that would be another project's |
 | the recorded lead is disabled | that nobody gives it work: it starts none, says so in its window and waits |
-| the local service does not answer, or the name cannot be read | that its role is not known; none is guessed |
+| the local service does not answer, answers without the records or is older than they are, or the name cannot be read | that its role, if it has one, could not be read, and why: it says so once to the person, goes on with what they ask and takes no task on its own |
 
-A session without its rule starts no new work. A worker sends its lead that
+The last row holds nobody up, since a session without any role meets it too,
+for example while an upgrade restarts the service. Once the cause is gone, type
+`/clear` in the session: it then gets its role. A member that has not done so
+yet can get a message of its lead meanwhile; the line above that message says
+what it may do ("A message from the session's lead").
+
+A member that knows its role but has no rule starts no new work. A worker sends its lead that
 line, marked important, and until it has the rule it answers its lead and
 does nothing else the lead asks, except to stop. A session that answers to
 the person tells the person. A session that already ran when its record was
