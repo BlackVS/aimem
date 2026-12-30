@@ -187,7 +187,7 @@ func ownersText(o *reviewgates.ScopeOwnersAnswer) string {
 func (r onboardRecords) record(out io.Writer, p string, named onboardRecords, have projectRecords) error {
 	switch {
 	case r.repo != nil:
-		_, now, previous, err := putRepository(p, map[string]any{"kind": r.repo.Kind, "url": r.repo.URL})
+		_, now, previous, err := putRepository(p, map[string]any{"kind": r.repo.Kind, "url": r.repo.URL, "access": r.repo.Access})
 		if err != nil {
 			return fmt.Errorf("recording the repository: %w", err)
 		}
@@ -231,7 +231,6 @@ func (r onboardRecords) record(out io.Writer, p string, named onboardRecords, ha
 		}
 		var other error
 		if r.gates != nil {
-			have.gates = got.ReviewGates
 			if old := got.Previous; old != nil && (old.ExternalReview != r.gates.ExternalReview || !reviewgates.SameAccount(old.ExternalReviewer, r.gates.ExternalReviewer)) {
 				other = replaced(out, "review gates", reviewgates.Line(old), reviewgates.Line(got.ReviewGates))
 			} else {

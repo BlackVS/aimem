@@ -340,9 +340,9 @@ func TestOnboardAccountSpellings(t *testing.T) {
 // history stay.
 func TestOnboardGatesWithOwners(t *testing.T) {
 	g := newRecordsRig(t)
-	gates := map[string]string{"absent": "- #0", "equal": "required review-bot #1", "different": "none #1"}
+	gates := map[string]string{"absent": "- #0", "equal": "required review-bot #1", "different": "none #1", "another reviewer": "required other-bot #1"}
 	owners := map[string]string{"absent": "- #0", "equal": "[ann bob] #1", "none named": "[] #1", "one fewer": "[ann] #1", "one more": "[ann bob cat] #1", "another": "[ann cat] #1"}
-	setGates := map[string][]string{"equal": optGates, "different": {"--external", "none"}}
+	setGates := map[string][]string{"equal": optGates, "different": {"--external", "none"}, "another reviewer": {"--external", "required", "--reviewer", "other-bot"}}
 	setOwners := map[string][]string{"equal": optOwn, "none named": {"--no-scope-owners"}, "one fewer": {"--scope-owner", "ann"},
 		"one more": opts(optOwn, []string{"--scope-owner", "cat"}), "another": {"--scope-owner", "ann", "--scope-owner", "cat"}}
 	n := 0
@@ -367,7 +367,7 @@ func TestOnboardGatesWithOwners(t *testing.T) {
 				wantG, wantO, refused := gStored, oStored, false
 				if given == "both" || given == "gates" {
 					args = append(args, optGates...)
-					refused = gs == "different"
+					refused = gs == "different" || gs == "another reviewer"
 					wantG = gates["equal"]
 				}
 				if given == "both" || given == "owners" {
@@ -388,7 +388,7 @@ func TestOnboardGatesWithOwners(t *testing.T) {
 			}
 		}
 	}
-	if n != 3*6*4 {
+	if n != 4*6*4 {
 		t.Fatalf("%d cells", n)
 	}
 }
@@ -515,11 +515,17 @@ func TestOnboardReviewerHint(t *testing.T) {
 	if out, err := g.onboard("fresh"); err != nil || !strings.Contains(out, how+names+"Review-A, review-b\n    projects whose records could not be read, and are left out here: 2\n  scope owners: ") {
 		t.Errorf("%v\n%s", err, out)
 	}
-	for i := range 8 {
-		add(fmt.Sprintf("r%d", i), repoB, rev(fmt.Sprintf("z%d", i))...)
+	if _, err := g.reg.Open("group-other"); err != nil { // no project: not read, and not counted as unread
+		t.Fatal(err)
 	}
-	if out, err := g.onboard("fresh"); err != nil || !strings.Contains(out, names+"Review-A, review-b, z0, z1, z2, z3, z4, z5 and 2 more\n") {
-		t.Errorf("%v\n%s", err, out)
+	for i, more := range []string{5: "", 6: " and 1 more", 7: " and 2 more"} {
+		add(fmt.Sprintf("r%d", i), repoB, rev(fmt.Sprintf("z%d", i))...)
+		if i < 5 {
+			continue
+		}
+		if out, err := g.onboard("fresh"); err != nil || !strings.Contains(out, names+"Review-A, review-b, z0, z1, z2, z3, z4, z5"+more+"\n    projects whose records could not be read, and are left out here: 2\n") {
+			t.Errorf("%d accounts: %v\n%s", i+3, err, out)
+		}
 	}
 	g.wantStored("the hint", "fresh", "gitea "+repoA+" write #1 | - #0 | - #0")
 	for p, args := range map[string][]string{"bare": nil, "fresh": {"--external", "none"}} {
@@ -573,13 +579,14 @@ func TestOnboardInterrupted(t *testing.T) {
 			stop = ""
 			if err == nil {
 				t.Errorf("%s: the first run succeeded\n%s", what, out)
+				continue
 			}
 			for n, l := range lines {
 				if strings.Contains(out, l) != (n < step.done) {
 					t.Errorf("%s: line %q\n%s", what, l, out)
 				}
 			}
-			if again := strings.HasSuffix(err.Error(), "\nthe steps printed above are done; to do the rest, run the same command again"); again != (step.done >= 4) {
+			if again := strings.HasSuffix(err.Error(), "\nthe steps printed above are done; when this is settled, run the same command again to do the rest"); again != (step.done >= 4) {
 				t.Errorf("%s: %v", what, err)
 			}
 			if !lost {
@@ -609,7 +616,7 @@ func TestOnboardInterrupted(t *testing.T) {
 	stop, done = "/repository", false
 	_, err := g.run(args...)
 	stop = ""
-	if err == nil || !strings.HasSuffix(err.Error(), "run the same command again without --new-token") {
+	if err == nil || !strings.HasSuffix(err.Error(), "run the same command again without --new-token to do the rest") {
 		t.Errorf("--new-token: %v", err)
 	}
 	if _, err := g.run(args...); err == nil || !strings.Contains(err.Error(), "already exists and is never overwritten") {
@@ -658,6 +665,9 @@ func TestOnboardOvertaken(t *testing.T) {
 			"gitea " + repoA + " write #1 | - #0 | - #0"},
 		{"/review-gates", "review_gates", `{"external_review":"none"}`,
 			"  review gates: REPLACED\n    previous: external review: none\n    now:      external review: required, posted from the forge account review-bot\n  scope owners: recorded, ann, bob\n",
+			"gitea " + repoA + " write #1 | required review-bot #1 | [ann bob] #1"},
+		{"/review-gates", "review_gates", `{"external_review":"required","external_reviewer":"other-bot"}`,
+			"  review gates: REPLACED\n    previous: external review: required, posted from the forge account other-bot\n    now:      external review: required, posted from the forge account review-bot\n  scope owners: recorded, ann, bob\n",
 			"gitea " + repoA + " write #1 | required review-bot #1 | [ann bob] #1"},
 		{"/review-gates", "review_scope_owners", `{"accounts":["ann"]}`,
 			"  review gates: recorded, external review: required, posted from the forge account review-bot\n  scope owners: REPLACED\n    previous: ann\n    now:      ann, bob\n",
@@ -838,6 +848,13 @@ func TestProjectRecordCommandsWarn(t *testing.T) {
 				warned(strings.Join(c, " "))
 			}
 			g.wantStored("the writes", "fresh", "- #4 | - #4 | - #0")
+			// A read goes to the hub, not to this store, where one is bound
+			// or that cannot be told; the error names the binding's file.
+			if tc.want == untold && tc.bind != "" {
+				if out, err := g.run("gates", "show", "--project", "fresh"); err == nil || !strings.Contains(err.Error(), ".aimem.json") || strings.Contains(err.Error(), "lists no hub") || out != "" {
+					t.Errorf("gates show: %v\n%s", err, out)
+				}
+			}
 			for _, c := range commands { // the hub refuses the write
 				c = slices.Clone(c)
 				c[3] = "unknown"

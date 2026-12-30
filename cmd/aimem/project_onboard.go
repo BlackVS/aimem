@@ -258,11 +258,11 @@ func onboard(a onboardArgs, stdout io.Writer) error {
 			resp.Token.ID, a.label, p, expiryText(expires), sink.where())
 	}
 	if err := records.record(out, p, a.records, have); err != nil {
-		again := "run the same command again"
+		again := ""
 		if a.newToken {
-			again += " without --new-token"
+			again = " without --new-token"
 		}
-		return fmt.Errorf("%w\nthe steps printed above are done; to do the rest, %s", err, again)
+		return fmt.Errorf("%w\nthe steps printed above are done; when this is settled, run the same command again%s to do the rest", err, again)
 	}
 	printReadiness(out, p)
 	return nil
