@@ -207,9 +207,9 @@ aimem project onboard my-project --user my-agent --repo-kind github --repo-url h
 ```
 
 You can also run it on a project that is onboarded already: it adds the
-records that are missing. It never replaces one. If a record has another
-value, the command refuses before it changes anything and names the command
-that changes the record.
+records that are missing. It does not replace a record that it finds: if one
+has another value, the command refuses before it changes anything and names
+the command that changes the record.
 
 **The repository.** Bind the project to the one repository its work
 happens in, by its HTTPS URL. The host of the URL names the forge

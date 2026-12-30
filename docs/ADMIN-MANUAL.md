@@ -1173,6 +1173,14 @@ in the same command or recorded before. For each of the three records:
 | another value | yes | the whole run is refused before any change, with both values and the command that changes the record |
 | anything | no | only reported |
 
+One case is left in which a run replaces a record: another command writes it
+after this run's check and before this run's own write. The run then prints
+`REPLACED` with the previous value and the new one, and ends with an error;
+decide which of the two is right. This holds also for a repository that was
+recorded meanwhile with the same URL and the access `read`, because the run
+writes `write`. If the other command recorded the same value, the run prints
+`recorded` as usual.
+
 A repository is the same when its kind and URL are the same, character for
 character; its recorded access is reported and not compared. Accounts are
 compared without letter case, and the scope owners without order. When no
