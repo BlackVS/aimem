@@ -299,12 +299,74 @@ func TestSkipOnlyUnderAnAgentOutsideCI(t *testing.T) {
 	}
 }
 
-// TestRunnersTextsAreTheProducts: the runner knows three answers of aimem
-// by their text, so a change of that text in the product fails here.
+// TestRunnerStandsBackUnderAnAgent: outside CI no workstation step of a card
+// with an operator's command starts under an agent client, and every other
+// card runs.
+func TestRunnerStandsBackUnderAnAgent(t *testing.T) {
+	member := []string{"aimem", "wire", "-p", "p", "--member", "worker:w:codex:d"}
+	for _, c := range []struct {
+		name  string
+		args  []string
+		ci    string
+		env   []string
+		above []string
+		want  string
+	}{
+		{"a person", member, "", []string{"PATH=x", "CLAUDE_CODE_USE_BEDROCK=1"}, []string{"bash", "sshd"}, ""},
+		{"Claude Code's variable", member, "", []string{"CLAUDECODE=1"}, nil, "CLAUDECODE"},
+		{"Codex's variable", member, "", []string{"CODEX_THREAD_ID=t"}, nil, "CODEX_THREAD_ID"},
+		{"OpenCode's variable", member, "", []string{"OPENCODE=1"}, nil, "OPENCODE"},
+		{"a client above", member, "", nil, []string{"go.exe", "bash.exe", "Claude.exe"}, "under claude"},
+		{"a client's path above", member, "", nil, []string{"go", "/usr/local/bin/codex"}, "under codex"},
+		{"a name that only begins so", member, "", nil, []string{"claude-helper"}, ""},
+		{"in CI", member, "true", []string{"CLAUDECODE=1"}, []string{"claude"}, ""},
+		{"waking on", []string{"aimem", "names", "wake", "on", "w"}, "", []string{"CLAUDECODE=1"}, nil, "CLAUDECODE"},
+		{"the bound of wakes", []string{"aimem", "names", "wake", "bound", "w", "5"}, "", []string{"CLAUDECODE=1"}, nil, "CLAUDECODE"},
+		{"a release", []string{"aimem", "conversations", "release", "local:c1"}, "", []string{"CLAUDECODE=1"}, nil, "CLAUDECODE"},
+		{"a rate bound", []string{"aimem", "conversations", "bound", "pair", "hour", "5"}, "", []string{"CLAUDECODE=1"}, nil, "CLAUDECODE"},
+		{"the members wired again", []string{"aimem", "wire", "--members"}, "", []string{"CLAUDECODE=1"}, []string{"claude"}, ""},
+		{"no operator's command", []string{"aimem", "health"}, "", []string{"CLAUDECODE=1"}, []string{"claude"}, ""},
+	} {
+		card := &Card{Steps: []Step{{Side: "hub", Args: []string{"aimem", "health"}}, {Side: "workstation", Args: c.args}}}
+		got := standsBack(card, c.ci, c.env, func() []string { return c.above })
+		if (got == "") != (c.want == "") || !strings.Contains(got, c.want) {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+	if names := ancestors(); len(names) == 0 {
+		t.Error("the runner reads no process above it")
+	}
+}
+
+// TestRunnerStartsNoStepUnderAnAgent: the runner asks before the first
+// workstation step. The world has no machines, so a step that started would
+// fail otherwise; its command would only print the health.
+func TestRunnerStartsNoStepUnderAnAgent(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "card.md")
+	if err := os.WriteFile(p, []byte("# Card\n\n### 1. A (workstation)\n\nWhy.\n\n```sh\naimem health wire --member\n```\n\n```text\nok\n```\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CI", "")
+	t.Setenv("CLAUDECODE", "1")
+	err := (&world{t: t, ws: &machine{dir: filepath.Join(t.TempDir(), "gone")}}).run(p)
+	if err == nil || !strings.Contains(err.Error(), "step 1 (A) and those after it did not run") || skipReason(err, "") == "" {
+		t.Fatalf("got %v", err)
+	}
+	t.Setenv("CI", "true")
+	err = (&world{t: t, ws: &machine{dir: filepath.Join(t.TempDir(), "gone")}}).run(p)
+	if err == nil || errors.Is(err, errAgentSession) {
+		t.Fatalf("in CI the step starts, and here it fails for its missing folder: got %v", err)
+	}
+}
+
+// TestRunnersTextsAreTheProducts: the runner knows some answers of aimem and
+// its signs of a client by their text, so a change in the product fails here.
 func TestRunnersTextsAreTheProducts(t *testing.T) {
 	for file, texts := range map[string][]string{
 		"../../cmd/aimem/sessionrole.go": unreadRole,
-		"../server/caller.go":            {agentSession},
+		"../server/caller.go": {agentSession,
+			`clientMarkers = []string{"` + strings.Join(clientMarkers, `", "`) + `"}`,
+			`clientNames = []string{"` + strings.Join(clientNames, `", "`) + `"}`},
 	} {
 		b, err := os.ReadFile(file)
 		if err != nil {

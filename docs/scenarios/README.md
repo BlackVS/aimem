@@ -127,10 +127,14 @@ Some workstation commands are the operator's, such as `aimem wire --member`:
 the local service carries them out for a person at a terminal and refuses
 them to an agent's session. In CI the suite stands in for that person: on
 Linux it gives each workstation command a terminal of its own, against its
-own throwaway service. When the suite runs under an agent's session and the
-service sees that, it still refuses, and the suite skips the card and prints
-the refusal. That happens only outside CI. In CI the same answer fails the
-card, so a green CI run has run every step. With `-v` the log has a line for each step that ran.
+own throwaway service.
+
+Outside CI the card is skipped when the service refuses the step as one from
+an agent's session; in CI that answer is a failure. Outside CI the runner
+also asks for itself: when a card has an operator's command and the runner
+finds an agent client's variable in its environment, or a client among the
+processes above it, it starts no workstation step of that card and skips it
+with that reason. So a green CI run has run every step. With `-v` the log has a line for each step that ran.
 
 ### A repeated step
 

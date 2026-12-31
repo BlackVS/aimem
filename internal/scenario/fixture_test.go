@@ -361,7 +361,14 @@ func (w *world) run(path string) error {
 	if err != nil {
 		return err
 	}
+	asked := false
 	for _, st := range c.Steps {
+		if st.Side == "workstation" && !asked {
+			asked = true
+			if why := standsBack(c, os.Getenv("CI"), os.Environ(), ancestors); why != "" {
+				return fmt.Errorf("%s:%d: step %d (%s) and those after it did not run: %w: %s", c.Path, st.Line, st.N, st.Title, errAgentSession, why)
+			}
+		}
 		do := func() (string, error) { return w.exec(w.hub, st.Args[1:]...) }
 		switch {
 		case st.HTTP != nil:
@@ -380,8 +387,7 @@ func (w *world) run(path string) error {
 // person runs a workstation command as the person whom the card tells to
 // run it, in dir or the workstation's own folder. The operator's commands
 // ask for that person: on Linux the caller needs a terminal, so the command
-// gets one of its own (terminal_linux_test.go). The service still refuses
-// it under an agent's session.
+// gets one of its own (terminal_linux_test.go).
 func (w *world) person(dir string, args ...string) (string, error) {
 	cmd := exec.Command(bin, args...)
 	cmd.Env = w.ws.env
@@ -436,6 +442,48 @@ func runStep(path string, st Step, do func() (string, error), logf func(string, 
 		}
 		logf("%s: step %d: REPEAT %d of at most %d: session-start could not read the role:\n%s", filepath.Base(path), st.N, run, startRuns-1, out)
 	}
+}
+
+// clientMarkers and clientNames are what tells an agent client: the
+// variables it sets for its commands, and its executables.
+var (
+	clientMarkers = []string{"CLAUDECODE", "CODEX_THREAD_ID", "OPENCODE"}
+	clientNames   = []string{"claude", "codex", "opencode"}
+)
+
+// operators are the operator's commands, each as the words it has.
+var operators = [][]string{{"wire", "--member"}, {"names", "wake", "on"}, {"names", "wake", "bound"}, {"conversations", "release"}, {"conversations", "bound"}}
+
+// standsBack is why the runner does not start the workstation steps of c,
+// or "": c has an operator's command, and the runner's environment or a
+// process above it shows an agent client. An agent runs no such command,
+// whatever the service would answer. This is the runner's own caution and
+// says nothing about the service. In CI it does not apply.
+func standsBack(c *Card, ci string, env []string, above func() []string) string {
+	if ci != "" || !slices.ContainsFunc(c.Steps, func(st Step) bool {
+		return slices.ContainsFunc(operators, func(op []string) bool {
+			return !slices.ContainsFunc(op, func(w string) bool { return !slices.Contains(st.Args, w) })
+		})
+	}) {
+		return ""
+	}
+	return agentAround(env, above)
+}
+
+// agentAround is the sign of an agent client in env or among the names of
+// the processes above, or "".
+func agentAround(env []string, above func() []string) string {
+	for _, kv := range env {
+		if k, _, _ := strings.Cut(kv, "="); slices.Contains(clientMarkers, strings.ToUpper(k)) {
+			return "the runner's environment has " + k
+		}
+	}
+	for _, n := range above() {
+		if n = strings.TrimSuffix(strings.ToLower(filepath.Base(n)), ".exe"); slices.Contains(clientNames, n) {
+			return "the runner runs under " + n
+		}
+	}
+	return ""
 }
 
 // skipReason is why a failed card is skipped, or "". The one reason is that

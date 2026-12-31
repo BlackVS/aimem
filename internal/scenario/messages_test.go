@@ -176,6 +176,12 @@ func TestMessagesQuickstart(t *testing.T) {
 		if key == "names bind work" {
 			c = work
 		}
+		if strings.HasPrefix(key, "names wake on") && os.Getenv("CI") == "" {
+			if why := agentAround(os.Environ(), ancestors); why != "" {
+				t.Logf("aimem %s: not run, it is the operator's command and %s", cmd, why)
+				continue
+			}
+		}
 		out, err := c.command(args...).CombinedOutput()
 		if strings.HasPrefix(key, "names wake on") && err != nil && strings.Contains(string(out), "comes from an agent's session") {
 			t.Logf("aimem %s: refused, as it is without a terminal or under a client: %s", cmd, out)
