@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"unicode"
 
@@ -681,18 +682,25 @@ func TestOnboardKilled(t *testing.T) {
 	if out, err := stdoutOf(t, func() error { return processCmd([]string{"default", "set", repo, "v1"}) }); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	var stop string
-	var done bool
-	var kill func()
+	// The hub stops at the write, says so, and gives no answer until the
+	// client is dead.
+	type stop struct {
+		step          string
+		after         bool
+		reached, dead chan struct{}
+	}
+	var at atomic.Pointer[stop]
 	standIn(t, func(next http.Handler, w http.ResponseWriter, r *http.Request) {
-		if stop == "" || r.Method == http.MethodGet || !strings.Contains(r.URL.Path, stop) {
+		s := at.Load()
+		if s == nil || r.Method == http.MethodGet || !strings.Contains(r.URL.Path, s.step) {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if done {
+		if s.after {
 			next.ServeHTTP(httptest.NewRecorder(), r)
 		}
-		kill()
+		close(s.reached)
+		<-s.dead
 		panic(http.ErrAbortHandler)
 	})
 	dir := t.TempDir()
@@ -709,18 +717,24 @@ func TestOnboardKilled(t *testing.T) {
 			child.Env = append(childEnv(t, stateRoot(), os.Getenv("AIMEM_SOCKET"), "v9.9.9"), "AIMEM_TEST_ARGS="+strings.Join(append([]string{"project"}, args...), "\x1f"))
 			var text bytes.Buffer
 			child.Stdout, child.Stderr = &text, &text
-			killed := make(chan struct{})
-			stop, done, kill = step, after, func() { child.Process.Kill(); close(killed) }
+			s := &stop{step, after, make(chan struct{}), make(chan struct{})}
+			at.Store(s)
 			if err := child.Start(); err != nil {
 				t.Fatal(err)
 			}
-			err := child.Wait()
-			stop = ""
+			ended := make(chan error, 1)
+			go func() { ended <- child.Wait() }()
 			select {
-			case <-killed:
-			default:
+			case <-s.reached:
+				if err := child.Process.Kill(); err != nil {
+					t.Error(err)
+				}
+				<-ended
+			case err := <-ended:
 				t.Fatalf("%s: the command ended by itself: %v\n%s", what, err, &text)
 			}
+			at.Store(nil)
+			close(s.dead)
 			size := int64(-1)
 			if fi, err := os.Stat(file); err == nil {
 				size = fi.Size()
