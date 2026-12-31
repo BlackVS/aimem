@@ -440,7 +440,7 @@ func expectedCommit(proj, expect string, next *process.Ref) (string, error) {
 // its set among the kept ones) and returns its digest, or "" when a new
 // import is needed. Any failure to ask means importing, which is safe.
 func keptSetFor(proj string, sel process.Ref) string {
-	resp, err := client().Get("http://aimem/v1/projects/" + url.PathEscape(proj) + "/process?history=1")
+	resp, err := directClient().Get("http://aimem/v1/projects/" + url.PathEscape(proj) + "/process?history=1")
 	if err != nil {
 		return ""
 	}

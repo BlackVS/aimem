@@ -549,11 +549,14 @@ func localJSON(method, path string, body []byte, out any) error {
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := client().Do(req)
+	resp, err := directClient().Do(req)
 	if err != nil {
 		return fmt.Errorf("%w (is the local aimem service running?)", err)
 	}
 	defer resp.Body.Close()
+	if err := redirectError(resp); err != nil {
+		return err
+	}
 	// A body cut short, or one over the limit, is a failed read, even when
 	// what arrived parses.
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxLocalAnswer+1))

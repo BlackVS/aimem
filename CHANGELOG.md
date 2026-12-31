@@ -69,8 +69,11 @@ currently 29); a binary refuses a database newer than it understands.
   whole hub side of a project. A record that is missing is written and an equal
   one is left. A different one refuses the run before any change and names the
   command that changes it. A second run also reports what is recorded when the
-  options are left out. The command uses the hub's existing routes
-  (docs/ADMIN-MANUAL.md, "The hub side of a new project in one command").
+  options are left out. Only the hub's own answer for an unknown project
+  counts as "nothing recorded", never an answer that only quotes it, and no
+  request of the command follows a redirect. The command uses the hub's
+  existing routes (docs/ADMIN-MANUAL.md, "The hub side of a new project in
+  one command").
 - **`aimem wire --members` wires the folder of every recorded member
   again,** for an upgrade that adds a hook. Folders without a member record
   still need `aimem wire` in each. A person runs it after such an

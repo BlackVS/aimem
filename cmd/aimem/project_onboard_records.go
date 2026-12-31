@@ -203,10 +203,12 @@ func printLine(out io.Writer, format string, args ...any) {
 // text can come from the service's answer.
 func plainError(err error) error { return errors.New(oneLine(err.Error())) }
 
-// unknownProject is the hub's answer for a project it does not hold. A
+// unknownProject is the hub's answer for a project it does not hold: its
+// status and its whole reason, never an error that only quotes them. A
 // service without the route answers 404 with another text.
 func unknownProject(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "HTTP 404: unknown project")
+	var answer *httpError
+	return errors.As(err, &answer) && answer.status == http.StatusNotFound && answer.text == "unknown project"
 }
 
 // check compares what the run names with what the hub holds, before the

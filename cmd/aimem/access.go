@@ -185,11 +185,14 @@ func accessDo(method, path string, body any) ([]byte, error) {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := client().Do(req)
+	resp, err := directClient().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%w (is the local aimem service running?)", err)
 	}
 	defer resp.Body.Close()
+	if err := redirectError(resp); err != nil {
+		return nil, err
+	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return nil, err
