@@ -67,6 +67,12 @@ const (
 
 	quotesIt = "HTTP 404: unknown project"
 	redirect = "a redirect, which aimem does not follow"
+
+	// Answers that name the reason twice. Go's decoder keeps the last one
+	// that is not null.
+	twoReasons    = `{"error":"unknown project, or no grant on it","Error":"unknown project"}`
+	sameNameTwice = `{"error":"unknown project, or no grant on it","error":"unknown project"}`
+	reasonAndNull = `{"error":"unknown project","ERROR":null}`
 )
 
 var redirectCodes = []int{301, 302, 303, 307, 308}
@@ -91,12 +97,18 @@ func TestUnknownProjectAnswer(t *testing.T) {
 	}{
 		{404, `{"error":"unknown project"}`, true},
 		{404, `{"error":"unknown\u0020project","code":"x"}`, true},
+		{404, `{"Error":"unknown project"}`, true},
 		{404, "unknown project\n", true},
 		{404, `{"error":"unknown  project"}`, false},
 		{404, `{"error":" unknown project"}`, false},
 		{404, `{"error":"Unknown project"}`, false},
 		{404, `{"error":"unknown project, or no grant on it"}`, false},
 		{404, `{"error":"` + quotesIt + `"}`, false},
+		{404, twoReasons, false},
+		{404, sameNameTwice, false},
+		{404, reasonAndNull, false},
+		{404, `{"error":"unknown project","code":"x","code":"y"}`, false},
+		{404, `{"error":"unknown project"} {"error":"other"}`, false},
 		{404, "unknown project x", false},
 		{404, "404 page not found\n", false},
 		{404, "", false},
@@ -159,6 +171,9 @@ func TestOnboardReadsNoOtherAnswer(t *testing.T) {
 		}
 		check("404 of a service without the route", "could not be read", answer(404, "404 page not found\n"))
 		check("404 with a longer reason", "HTTP 404: unknown project, or", answer(404, `{"error":"unknown project, or no grant on it"}`))
+		for _, body := range []string{twoReasons, sameNameTwice, reasonAndNull} {
+			check("404 "+body, "HTTP 404: "+body, answer(404, body))
+		}
 		for _, code := range []int{201, 403, 500} {
 			check(fmt.Sprint(code, " that quotes it"), fmt.Sprintf("HTTP %d: %s", code, quotesIt), answer(code, `{"error":"`+quotesIt+`"}`))
 		}

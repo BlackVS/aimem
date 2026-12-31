@@ -570,7 +570,9 @@ func localJSON(method, path string, body []byte, out any) error {
 		var e struct {
 			Error string `json:"error"`
 		}
-		if json.Unmarshal(data, &e) == nil && e.Error != "" {
+		// An answer that names a field twice gives no one reason: it is kept
+		// whole, as an answer that is not JSON is.
+		if json.Unmarshal(data, &e) == nil && e.Error != "" && reviewgates.NamedOnce(data) == nil {
 			return &httpError{resp.StatusCode, e.Error}
 		}
 		return &httpError{resp.StatusCode, strings.TrimSpace(string(data))}
