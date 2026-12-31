@@ -13,6 +13,16 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
+## [0.36.0] — 2026-12-31
+
+Two commands set up a simple team on one host: an architect session, which
+plans with you, and its workers. Each session is told its role at its start
+and may act on the messages of its lead. The hub's half of a new project,
+with its repository, its external review and its scope owners, is one command
+too. The messages stores move to schema 16, so going back needs the copy of
+the state that the installer makes. The project stores stay at schema 29 and
+the access store at 14.
+
 ### Added
 
 - **A process set can hold the roles of a team, and the hub checks them.** A
@@ -139,9 +149,35 @@ currently 29); a binary refuses a database newer than it understands.
 - **The messages stores move from schema 15 to 16, one way, on the hub and
   on every machine.** The move adds one empty table; no name and no message
   changes, and no command is needed. An earlier aimem leaves a moved store
-  unchanged and answers "the messages store is unavailable": names and
-  messages stop there while the journal goes on. Going back takes the copy
-  of the state root from before the upgrade.
+  unchanged and answers "the messages store is unavailable", or on a hub "the
+  hub names store is unavailable": names and messages stop there while the
+  journal goes on. Going back takes the copy of the state root from before
+  the upgrade (below).
+- **Upgrade the hub first, then the machines.** The other order works too,
+  and machines on an earlier release go on sending and receiving through the
+  new hub. But only a hub of this release checks the roles of a process set
+  and keeps the scope owners, and a machine at 0.35.0 with a hub says that
+  this release is out only after its hub runs it.
+- **No project needs `aimem wire` for this upgrade,** no Codex hook needs a
+  review, and the OpenCode plugin is the same. A session that is open during
+  the upgrade keeps the MCP server of the earlier release until you restart
+  the session. Restart those that you make members of a project.
+- **A project gets the roles with a process set that has them.** An upgrade
+  changes no selection. aimem's own set has the roles from this release on.
+  To use them, run on the hub's host, as the hub's user, with your project
+  and the tag that is selected now:
+
+  ```sh
+  aimem process default set https://github.com/BlackVS/aimem.git v0.36.0
+  aimem process select https://github.com/BlackVS/aimem.git v0.36.0 --expect TAG-NOW -p my-project
+  ```
+
+  The first line is for projects that you onboard later, the second for a
+  project that has a process already. `aimem process show -p my-project`
+  names the tag that is selected now. The handbook and the other templates of
+  that set come with it. A hub with a process set of its own adds role files
+  to that set instead (docs/ADMIN-MANUAL.md, "Selecting a project's process
+  documents").
 - **Restart `aimem serve` with the new release before `aimem wire
   --member`.** With an older service the command refuses before its first
   write and says so.
@@ -155,6 +191,50 @@ currently 29); a binary refuses a database newer than it understands.
   stop of the service until the new one answers. Where you run `aimem serve`
   yourself, it lasts until you start it again. If you replace the binary by
   hand while the old service runs, it lasts until you restart that service.
+- **On a hub's host the upgrade changes nothing else.** The systemd units,
+  `curate-all.sh` and the env file are the same as in 0.35.0. As every hub
+  upgrade does, it enables and starts `aimem-curate.timer`: if you switched
+  curation off, switch it off again (docs/ADMIN-MANUAL.md, "Hub timers").
+- **A machine or hub that comes from before 0.35.0 also needs the upgrade
+  notes of the releases it skips.**
+- **Going back to 0.35.0 needs the installer's state copy.** What the service
+  wrote after the upgrade is then lost in every store, scope owners recorded
+  since included. The right copy, `<state root>.backup-<UTC time>`, is the
+  one that the upgrade to 0.36.0 made. It is not always the newest: a later
+  install of 0.36.0 makes another, which 0.35.0 refuses too. Only the newest
+  two are kept, so rename the right one if you want to keep it longer.
+
+  On a hub follow docs/ADMIN-MANUAL.md, "Going back on a hub". On a Linux
+  machine, list the copies:
+
+  ```sh
+  ls -d ~/.local/state/aimem.backup-*
+  ```
+
+  Then put the path of the right one into the first line. Until it names a
+  directory, the rest does nothing:
+
+  ```sh
+  copy=PATH-OF-THE-COPY
+  [ -d "$copy" ] && {
+    systemctl --user stop aimem-sync.timer aimem-sync.service
+    systemctl --user stop aimem.service &&
+      mv -T ~/.local/state/aimem ~/.local/state/aimem.at-0.36.0 &&
+      mv -T "$copy" ~/.local/state/aimem &&
+      aimem upgrade --release v0.35.0
+  }
+  ```
+
+  The first stop reports an error where no sync is set up; the rest goes on.
+  Where the sync ran before, start it again at the end: `systemctl --user
+  start aimem-sync.timer`. If the last command fails, it can start 0.36.0
+  again, which moves the restored store once more.
+
+  On a Mac stop the agents `io.github.blackvs.aimem` and
+  `io.github.blackvs.aimem.sync` with `launchctl bootout`. On Windows disable
+  the scheduled task `aimem-sync`, stop `aimem-serve`, end a remaining `aimem
+  serve`, and enable `aimem-sync` again at the end; rename both directories
+  with `Rename-Item`, because a plain copy loses the owner-only permissions.
 
 ## [0.35.0] — 2026-12-28
 
