@@ -13,6 +13,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -23,6 +24,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -178,6 +180,16 @@ func newWorld(t *testing.T) *world {
 	if err := os.MkdirAll(w.ws.dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// The two members' folders of a simple team, and what the client
+	// install leaves for a machine with Codex.
+	for _, d := range []string{"arch", "work", "workstation/home/.codex"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(w.ws.state, "home", ".codex", "config.toml"), []byte("[mcp_servers.aimem]\ncommand = \"aimem\"\nargs = [\"mcp\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	w.vars = map[string]string{
 		"hub-url":            fmt.Sprintf("https://127.0.0.1:%d", port),
 		"ca-file":            caFile,
@@ -195,6 +207,8 @@ func newWorld(t *testing.T) *world {
 		"tag":                processTag,
 		"skills-archive":     archive,
 		"skills-version":     skillsVer,
+		"arch-dir":           filepath.Join(root, "arch"),
+		"work-dir":           filepath.Join(root, "work"),
 	}
 	w.start(w.hub, "AIMEM_HTTP_LISTEN=127.0.0.1:"+fmt.Sprint(port), "AIMEM_HTTP_TOKEN="+adminToken,
 		"AIMEM_TLS_CERT="+certFile, "AIMEM_TLS_KEY="+keyFile)
@@ -210,8 +224,9 @@ func newWorld(t *testing.T) *world {
 
 // newMachine prepares one side's state root and home and its environment: the
 // inherited one without any AIMEM_ setting, XDG_RUNTIME_DIR or home, so no
-// command reaches the developer's real service or files, and with
-// machinePath in place of the host's PATH.
+// command reaches the developer's real service or files, without the project
+// folder of a client that runs the suite, and with machinePath in place of
+// the host's PATH.
 func (w *world) newMachine(name string, extra []string) *machine {
 	m := &machine{name: name, state: filepath.Join(w.root, name)}
 	m.dir = m.state
@@ -223,7 +238,7 @@ func (w *world) newMachine(name string, extra []string) *machine {
 		k, _, _ := strings.Cut(kv, "=")
 		switch {
 		case strings.HasPrefix(strings.ToUpper(k), "AIMEM_"), strings.HasPrefix(strings.ToUpper(k), "GIT_CONFIG"):
-		case strings.EqualFold(k, "XDG_RUNTIME_DIR"), strings.EqualFold(k, "HOME"), strings.EqualFold(k, "USERPROFILE"), strings.EqualFold(k, "PATH"):
+		case strings.EqualFold(k, "CLAUDE_PROJECT_DIR"), strings.EqualFold(k, "XDG_RUNTIME_DIR"), strings.EqualFold(k, "HOME"), strings.EqualFold(k, "USERPROFILE"), strings.EqualFold(k, "PATH"):
 		default:
 			m.env = append(m.env, kv)
 		}
@@ -346,28 +361,140 @@ func (w *world) run(path string) error {
 	if err != nil {
 		return err
 	}
+	asked := false
 	for _, st := range c.Steps {
-		m := w.hub
-		if st.Side == "workstation" {
-			m = w.ws
-		}
-		var out string
-		var err error
-		if st.HTTP != nil {
-			out, err = w.send(st.HTTP)
-		} else {
-			out, err = w.exec(m, st.Args[1:]...)
-		}
-		if err != nil {
-			return fmt.Errorf("%s:%d: step %d (%s): %v:\n%s", c.Path, st.Line, st.N, st.Title, err, out)
-		}
-		for _, e := range st.Expect {
-			if !strings.Contains(out, e.Text) {
-				return fmt.Errorf("%s:%d: step %d (%s): expected line %q not in output:\n%s", c.Path, e.Line, st.N, st.Title, e.Text, out)
+		if st.Side == "workstation" && !asked {
+			asked = true
+			if why := standsBack(c, os.Getenv("CI"), os.Environ(), ancestors); why != "" {
+				return fmt.Errorf("%s:%d: step %d (%s) and those after it did not run: %w: %s", c.Path, st.Line, st.N, st.Title, errAgentSession, why)
 			}
 		}
+		do := func() (string, error) { return w.exec(w.hub, st.Args[1:]...) }
+		switch {
+		case st.HTTP != nil:
+			do = func() (string, error) { return w.send(st.HTTP) }
+		case st.Side == "workstation":
+			do = func() (string, error) { return w.person(st.Dir, st.Args[1:]...) }
+		}
+		if err := runStep(c.Path, st, do, w.t.Logf); err != nil {
+			return err
+		}
+		w.t.Logf("%s: step %d of %d ran as written: %s (%s)", filepath.Base(c.Path), st.N, len(c.Steps), st.Title, st.Side)
 	}
 	return nil
+}
+
+// person runs a workstation command as the person whom the card tells to
+// run it, in dir or the workstation's own folder. The operator's commands
+// ask for that person: on Linux the caller needs a terminal, so the command
+// gets one of its own (terminal_linux_test.go).
+func (w *world) person(dir string, args ...string) (string, error) {
+	cmd := exec.Command(bin, args...)
+	cmd.Env = w.ws.env
+	if cmd.Dir = dir; dir == "" {
+		cmd.Dir = w.ws.dir
+	}
+	done, err := onTerminal(cmd)
+	if err != nil {
+		return "", err
+	}
+	defer done()
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// startRuns is how often a session-start step runs at most.
+const startRuns = 3
+
+// unreadRole are session-start's sentences for a role or a rule that it
+// could not read. It waits 2 seconds for the local service and 7 in all,
+// which a loaded machine can miss.
+var unreadRole = []string{"Its role in a project, if it has one, could not be read: ", "Your role's rule could not be read: "}
+
+// agentSession is the local service's answer to an operator's command that
+// is run under an agent client.
+const agentSession = "this request comes from an agent's session"
+
+// errAgentSession marks a step that was refused with that answer.
+var errAgentSession = errors.New(agentSession)
+
+// runStep runs one step with do and checks its output. Only a session-start
+// step whose output has a sentence of unreadRole in place of an expected
+// line is run again, and each repeat is logged.
+func runStep(path string, st Step, do func() (string, error), logf func(string, ...any)) error {
+	for run := 1; ; run++ {
+		out, err := do()
+		if err != nil {
+			err = fmt.Errorf("%s:%d: step %d (%s): %w:\n%s", path, st.Line, st.N, st.Title, err, out)
+			if st.Side == "workstation" && strings.Contains(out, agentSession) {
+				err = errors.Join(err, errAgentSession)
+			}
+			return err
+		}
+		i := slices.IndexFunc(st.Expect, func(e Expect) bool { return !strings.Contains(out, e.Text) })
+		if i < 0 {
+			return nil
+		}
+		unread := slices.ContainsFunc(unreadRole, func(s string) bool { return strings.Contains(out, s) })
+		if run == startRuns || !unread || len(st.Args) < 2 || st.Args[1] != "session-start" {
+			e := st.Expect[i]
+			return fmt.Errorf("%s:%d: step %d (%s): expected line %q not in output:\n%s", path, e.Line, st.N, st.Title, e.Text, out)
+		}
+		logf("%s: step %d: REPEAT %d of at most %d: session-start could not read the role:\n%s", filepath.Base(path), st.N, run, startRuns-1, out)
+	}
+}
+
+// clientMarkers and clientNames are what tells an agent client: the
+// variables it sets for its commands, and its executables.
+var (
+	clientMarkers = []string{"CLAUDECODE", "CODEX_THREAD_ID", "OPENCODE"}
+	clientNames   = []string{"claude", "codex", "opencode"}
+)
+
+// operators are the operator's commands, each as the words it has.
+var operators = [][]string{{"wire", "--member"}, {"names", "wake", "on"}, {"names", "wake", "bound"}, {"conversations", "release"}, {"conversations", "bound"}}
+
+// standsBack is why the runner does not start the workstation steps of c,
+// or "": c has an operator's command, and the runner's environment or a
+// process above it shows an agent client. An agent runs no such command,
+// whatever the service would answer. This is the runner's own caution and
+// says nothing about the service. In CI it does not apply.
+func standsBack(c *Card, ci string, env []string, above func() []string) string {
+	if ci != "" || !slices.ContainsFunc(c.Steps, func(st Step) bool {
+		return slices.ContainsFunc(operators, func(op []string) bool {
+			return !slices.ContainsFunc(op, func(w string) bool { return !slices.Contains(st.Args, w) })
+		})
+	}) {
+		return ""
+	}
+	return agentAround(env, above)
+}
+
+// agentAround is the sign of an agent client in env or among the names of
+// the processes above, or "".
+func agentAround(env []string, above func() []string) string {
+	for _, kv := range env {
+		if k, _, _ := strings.Cut(kv, "="); slices.Contains(clientMarkers, strings.ToUpper(k)) {
+			return "the runner's environment has " + k
+		}
+	}
+	for _, n := range above() {
+		if n = strings.TrimSuffix(strings.ToLower(filepath.Base(n)), ".exe"); slices.Contains(clientNames, n) {
+			return "the runner runs under " + n
+		}
+	}
+	return ""
+}
+
+// skipReason is why a failed card is skipped, or "". The one reason is that
+// the suite itself runs under an agent client, whose session may not run an
+// operator's command. In CI that is a failure like any other, so a green CI
+// run has run every step.
+func skipReason(err error, ci string) string {
+	if ci == "" && errors.Is(err, errAgentSession) {
+		return "the suite runs under an agent's session, which may not run an operator's command; this card runs in CI and in a person's own terminal: " + err.Error()
+	}
+	return ""
 }
 
 // send sends an http step's request to the hub over TLS verified against

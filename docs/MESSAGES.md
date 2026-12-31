@@ -227,7 +227,8 @@ their names, roles and folders in one command: an architect and its
 workers, for example. It does what `names register`, `names bind`,
 `names wake on`, `aimem wire` and `permissions allow` do by hand, checks
 everything before its first write, and changes nothing when it runs a
-second time.
+second time. [The simple-team quickstart](QUICKSTART-SIMPLE-TEAM.md) sets
+such a team up from the empty repository on.
 
 ```sh
 aimem wire -p orders --hub team \
