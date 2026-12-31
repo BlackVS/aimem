@@ -1132,12 +1132,17 @@ over the local socket, and adds no route:
 
 ```sh
 aimem project onboard <project> --user <name> [--process <repo> <tag>] [--manifest <path>] \
+  [--repo-kind github|gitea|gitlab --repo-url <clone URL>] \
+  [--external required --reviewer <forge account> | --external none] \
+  [--scope-owner <forge account>]... \
   [--expires TIME|DATE|+Nd] [--label <label>] [--output FILE|-] [--new-token]
 ```
 
 In order, it turns tasks on (which creates a project the hub does not
-know yet), selects the process, grants the user the project and makes
-sure the user holds a live token that can write to it. The process is
+know yet), selects the process, grants the user the project, makes
+sure the user holds a live token that can write to it, and records the
+project's repository, its review gates and its scope owners, those that you
+name. The process is
 the one `--process` names, resolved by tag as `aimem process select`
 resolves it; without `--process`, the hub's default process; with
 neither, the step stays open and the checklist names the command. A
@@ -1152,16 +1157,73 @@ that writes to the project, user-scoped or scoped to this project.
 Otherwise it issues a project-scoped token, labelled with the project ID
 unless `--label` names another, expiring in 90 days unless `--expires`
 says otherwise. Its secret goes to `--output` exactly as `aimem access
-token-issue` writes it: a new owner-only file, or `-` for a pipe, in
-which case the report goes to standard error. `--new-token` issues one
-even when the user already has a writer.
+token-issue` writes it: a new owner-only file, or `-` for a pipe. With
+`--output -` the whole report goes to standard error, also when no token is
+issued, so standard output holds the secret or nothing. `--new-token` issues
+one even when the user already has a writer.
+
+`--repo-kind` and `--repo-url`, `--external` with `--reviewer`, and
+`--scope-owner` take what `aimem project repo set` and `aimem project gates
+set` take. `--external required` and `--scope-owner` need a repository, named
+in the same command or recorded before. For each of the three records:
+
+| Recorded before the run | Named in the run | Result |
+| --- | --- | --- |
+| nothing | yes | recorded; a repository with the access `write` |
+| the same value | yes | nothing written, reported as already recorded |
+| another value | yes | the whole run is refused before any change, with both values and the command that changes the record |
+| anything | no | only reported |
+
+One case is left in which a run replaces a record: another command writes it
+after this run's check and before this run's own write. The run then prints
+`REPLACED` with the previous value and the new one, and ends with an error;
+decide which of the two is right. This holds also for a repository that was
+recorded meanwhile with the same URL and the access `read`, because the run
+writes `write`. If the other command recorded the same value, the run prints
+`recorded` as usual.
+
+When the hub's answer to a write does not arrive whole, the run stops and says
+that it is not known whether the value was recorded, nor whether it replaced
+one that another command recorded meanwhile. `aimem project show --project
+<project>` then shows what is recorded, with who set it and when. A second run
+that reports the record as already recorded says what the hub holds now, not
+what the first run did.
+
+A repository is the same when its kind and URL are the same, character for
+character; its recorded access is reported and not compared. Accounts are
+compared without letter case, and the scope owners without order. When no
+review gates are recorded after the run, the command names, as a hint, the
+external reviewers that this hub's other projects on the same forge host
+record. It does not choose one.
 
 Every input is checked before the first change: the user (an unknown
 name is refused with the users that exist, and a disabled user is
-refused), the expiry, the process tag, and `--output` when a token will
-be issued. A refusal changes nothing. A second run reports each step as
-it finds it and issues nothing. The command ends with the project's
-readiness checklist.
+refused), the expiry, the process tag, the three records, and `--output`
+when a token will be issued: its directory exists and the path does not. A
+refusal changes nothing. The file itself is created directly before the token
+is asked for. If that fails, because the directory cannot be written or the
+path was taken meanwhile, no token is issued and the steps before it stay
+done; the same command with another `--output` does the rest.
+
+A second run reports each step as it finds it and issues nothing. If a run is
+interrupted, run the same command again: it does what is missing. Leave out
+`--new-token` once its token is issued. The token step itself cannot be made
+one write. An interruption between creating the file and writing the secret
+leaves an empty file, with or without an issued token:
+
+- With one, the second run issues nothing and does the rest, but nobody has
+  the secret. `--new-token` with a new `--output` issues another token.
+- Without one, the second run refuses the existing path before any change. Name
+  another `--output`.
+
+The command ends with the project's readiness checklist.
+
+`aimem project repo set`, `repo clear`, `gates set` and `gates clear` write the
+store of the machine they run on. In a directory that works with a hub, by its
+own binding or by this machine's default hub, they print a warning on standard
+error that says so, and still write. On a workstation that is the wrong store:
+run them on the hub host. A hub host that lists other hubs, for its peers, can
+print the warning too.
 
 ### Selecting a project's process documents
 

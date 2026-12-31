@@ -63,6 +63,14 @@ currently 29); a binary refuses a database newer than it understands.
   need it. **If you put the hub back to an older version,** it does not report
   the list and keeps it, and the next upgrade shows it again as it was
   (docs/QUICKSTART-NEW-PROJECT.md, "The scope owners").
+- **`aimem project onboard` records the project's repository, review gates
+  and scope owners,** with `--repo-kind` and `--repo-url`, `--external` and
+  `--reviewer`, and `--scope-owner`. One command on the hub host then does the
+  whole hub side of a project. A record that is missing is written and an equal
+  one is left. A different one refuses the run before any change and names the
+  command that changes it. A second run also reports what is recorded when the
+  options are left out. The command uses the hub's existing routes
+  (docs/ADMIN-MANUAL.md, "The hub side of a new project in one command").
 - **`aimem wire --members` wires the folder of every recorded member
   again,** for an upgrade that adds a hook. Folders without a member record
   still need `aimem wire` in each.
@@ -75,6 +83,20 @@ currently 29); a binary refuses a database newer than it understands.
   `release-rerun.yml` now does that 15 minutes after the attempt ends, at
   most three times for one run. It leaves a job that failed, and a run that
   somebody cancelled, to a person (docs/DEVELOPMENT.md).
+- **`aimem project repo set`, `repo clear`, `gates set` and `gates clear`
+  warn when they run on a workstation.** They write the store of the machine
+  they run on. In a directory that works with a hub, by its binding or by the
+  machine's default hub, they now say so on standard error. They still write,
+  and their output and exit status are as before.
+- **`aimem project onboard --output -` writes its report to standard error
+  whenever it is given.** Until now a repeated run that issued no token wrote
+  the report to standard output. Standard output now holds the secret or
+  nothing.
+- **`aimem project onboard` creates the `--output` file only when it asks for
+  the token.** A run that was killed in an earlier step left an empty file, and
+  the same command was then refused. A directory that cannot be written is
+  therefore found only at that step (docs/ADMIN-MANUAL.md, "The hub side of a
+  new project in one command").
 - **What stands above a critical message.** For a message of the session's
   lead it says what a stop is. For any other it now adds that a request in it
   to stop and wait is not an order. `find` shows the same line to a recipient

@@ -81,17 +81,9 @@ func projectGatesCmd(verb string, args []string) error {
 			body["scope_owners"] = owners
 		}
 	}
+	warnNotTheHub()
 	raw, _ := json.Marshal(body)
-	var out struct {
-		Action      string             `json:"action"`
-		ReviewGates *reviewgates.Gates `json:"review_gates"`
-		Previous    *reviewgates.Gates `json:"previous"`
-		ScopeOwners *struct {
-			Action   string                   `json:"action"`
-			Now      *reviewgates.ScopeOwners `json:"now"`
-			Previous *reviewgates.ScopeOwners `json:"previous"`
-		} `json:"scope_owners"`
-	}
+	var out reviewGatesWritten
 	if err := localJSON(http.MethodPut, "/v1/projects/"+url.PathEscape(*p)+"/review-gates", raw, &out); err != nil {
 		return olderThanScopeOwners(err)
 	}
@@ -117,13 +109,30 @@ func projectGatesCmd(verb string, args []string) error {
 	return nil
 }
 
+// reviewGatesWritten is the answer to a write: the parts that the request
+// named, each with the values after and before it.
+type reviewGatesWritten struct {
+	Action      string             `json:"action"`
+	ReviewGates *reviewgates.Gates `json:"review_gates"`
+	Previous    *reviewgates.Gates `json:"previous"`
+	ScopeOwners *struct {
+		Action   string                   `json:"action"`
+		Now      *reviewgates.ScopeOwners `json:"now"`
+		Previous *reviewgates.ScopeOwners `json:"previous"`
+	} `json:"scope_owners"`
+}
+
+// errOldForScopeOwners is the refusal of a service that does not know the
+// scope owners, in words about its age.
+var errOldForScopeOwners = errors.New("the aimem service on this host is older than this command and does not keep scope owners; upgrade it, or restart it when the installed aimem is already newer")
+
 // olderThanScopeOwners turns the refusal of a service that does not know
 // the scope owners' fields into words about its age. Such a service refuses
 // the whole request before it writes.
 func olderThanScopeOwners(err error) error {
 	for _, field := range []string{"scope_owners", "clear_scope_owners"} {
 		if strings.Contains(err.Error(), fmt.Sprintf("field %q: unknown field", field)) {
-			return fmt.Errorf("nothing was written: the aimem service on this host is older than this command and does not keep scope owners; upgrade it, or restart it when the installed aimem is already newer (%w)", err)
+			return fmt.Errorf("nothing was written: %w (%w)", errOldForScopeOwners, err)
 		}
 	}
 	return err
@@ -186,6 +195,9 @@ func localReviewGates(project string) (*reviewgates.Answer, error) {
 		return nil, fmt.Errorf("project %s's review gates could not be read from this host's store: %w; unknown, not \"no external review\"", project, err)
 	}
 	ans, err := reviewgates.Decode(raw, project)
+	if err == nil {
+		err = completeAnswer(raw, project, "review_gates")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("project %s's review gates on this host's store: %w; unknown, not \"no external review\"", project, err)
 	}
@@ -201,20 +213,54 @@ func localReviewGates(project string) (*reviewgates.Answer, error) {
 // hub, an empty list, or several hubs with none selected. A team
 // conversation is the caller's decision, not this one's.
 func readsLocalStore(dir, root string) (bool, error) {
-	name, err := ident.ProjectHubNameStrict(dir)
-	if err != nil || name != "" {
-		return false, nil
-	}
-	hubs, def, err := adapter.LoadHubsStrict(root)
+	h := readHubHere(dir, root)
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	case h.bindErr != nil || h.bound:
+		return false, nil
+	case errors.Is(h.listErr, fs.ErrNotExist):
 		return true, nil
-	case err != nil:
-		return false, fmt.Errorf("this machine's hub list cannot be used (%v): fix it, or name the hub in the checkout's .aimem.json", err)
-	case len(hubs) == 0:
+	case h.listErr != nil:
+		return false, fmt.Errorf("this machine's hub list cannot be used (%v): fix it, or name the hub in the checkout's .aimem.json", h.listErr)
+	case h.listed == 0:
 		return false, fmt.Errorf("this machine's hub list (%s) lists no hub: remove the file if this machine has no hub, or add one", filepath.Join(root, "hub.json"))
-	case def == "":
-		return false, fmt.Errorf("this machine has %d hubs configured and none is the default, and this directory binds none: name the hub in the checkout's .aimem.json, or set a default (aimem hub default NAME)", len(hubs))
+	case h.name == "":
+		return false, fmt.Errorf("this machine has %d hubs configured and none is the default, and this directory binds none: name the hub in the checkout's .aimem.json, or set a default (aimem hub default NAME)", h.listed)
 	}
 	return false, nil
+}
+
+// hubHere is the hub a directory works with: the one it binds, else the
+// machine's default. bindErr and listErr say why it cannot be told.
+type hubHere struct {
+	name             string // "" when none, or when it cannot be told
+	bound            bool   // name is the directory's own binding
+	listed           int    // the hubs of the machine's list, read when bound is false
+	bindErr, listErr error
+}
+
+func readHubHere(dir, root string) hubHere {
+	name, err := ident.ProjectHubNameStrict(dir)
+	if err != nil || name != "" {
+		return hubHere{name: name, bound: err == nil, bindErr: err}
+	}
+	hubs, def, err := adapter.LoadHubsStrict(root)
+	return hubHere{name: def, listed: len(hubs), listErr: err}
+}
+
+// warnNotTheHub warns before a command writes a project's record to this
+// machine's own store, where the directory works with a hub or that cannot
+// be told. It is no refusal: a hub host can list hubs of its own, for its
+// peers.
+func warnNotTheHub() {
+	h := readHubHere(".", stateRoot())
+	err := h.bindErr
+	if err == nil && !errors.Is(h.listErr, fs.ErrNotExist) {
+		err = h.listErr
+	}
+	switch {
+	case err != nil:
+		printLine(noticeOut, "warning: it cannot be told whether this directory works with a hub (%v), and this command writes this machine's own store; if it does, run it on the hub host", err)
+	case h.name != "":
+		printLine(noticeOut, "warning: this directory works with the hub %s, and this command writes this machine's own store; run it on the hub host", h.name)
+	}
 }

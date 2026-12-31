@@ -2,7 +2,8 @@ package main
 
 // `aimem project onboard`: the hub side of a new project in one command,
 // composed of the routes the separate commands use (tasks on, process
-// select or the hub default, the grant, a task token). It reads and checks
+// select or the hub default, the grant, a task token, and the project's
+// records: project_onboard_records.go). It reads and checks
 // everything first, so a refusal changes nothing, and a second run reports
 // what exists and issues nothing.
 
@@ -24,12 +25,16 @@ import (
 )
 
 const onboardUsage = `usage: aimem project onboard <project> --user <name> [--process <repo> <tag>] [--manifest <path>]
+                             [--repo-kind github|gitea|gitlab --repo-url <clone URL>]
+                             [--external required --reviewer <forge account> | --external none]
+                             [--scope-owner <forge account>]...
                              [--expires TIME|DATE|+Nd] [--label <label>] [--output FILE|-] [--new-token]`
 
 // onboardArgs is one parsed onboard command.
 type onboardArgs struct {
 	project, user, repo, tag, manifest, expires, label, output string
 	newToken                                                   bool
+	records                                                    onboardRecords
 }
 
 func parseOnboard(args []string) (onboardArgs, error) {
@@ -43,6 +48,7 @@ func parseOnboard(args []string) (onboardArgs, error) {
 	fs.StringVar(&a.label, "label", "", "")
 	fs.StringVar(&a.output, "output", "", "")
 	fs.BoolVar(&a.newToken, "new-token", false, "")
+	records := recordFlags(fs)
 	var pos, rest []string
 	for i := 0; i < len(args); i++ { // --process takes two values; flags may follow the project
 		switch arg := args[i]; {
@@ -65,6 +71,10 @@ func parseOnboard(args []string) (onboardArgs, error) {
 	}
 	if a.manifest != "" && a.repo == "" {
 		return a, errors.New("--manifest goes with --process")
+	}
+	var err error
+	if a.records, err = records(); err != nil {
+		return a, err
 	}
 	a.project = pos[0]
 	if a.label == "" {
@@ -134,20 +144,18 @@ func onboard(a onboardArgs, stdout io.Writer) error {
 			return fmt.Errorf("nothing changed: %w", err)
 		}
 	}
-	var sink *secretOutput
+	have := readProjectRecords(p)
+	records, err := a.records.check(p, have)
+	if err != nil {
+		return fmt.Errorf("nothing changed: %w", err)
+	}
 	if issue {
-		if sink, err = reserveSecretOutput("--output", a.output); err != nil {
+		if err := checkSecretOutput("--output", a.output); err != nil {
 			return err
 		}
 	}
-	delivered := false
-	defer func() {
-		if sink != nil && !delivered {
-			sink.abandon()
-		}
-	}()
 	out := stdout
-	if sink != nil && sink.toStdout() {
+	if a.output == "-" { // the secret's alone, or empty when none is issued
 		out = noticeOut
 	}
 
@@ -219,9 +227,21 @@ func onboard(a onboardArgs, stdout io.Writer) error {
 
 	if !issue {
 		t := snap.Tokens[writer]
-		fmt.Fprintf(out, "  token: none issued; user %s already has one that can write: %s (%s, expires %s); --new-token issues another\n",
+		fmt.Fprintf(out, "  token: none issued; user %s already has one that can write: %s (%s, expires %s); --new-token with a new --output issues another\n",
 			a.user, t.Label, v.scopeText(writer), expiryText(t.ExpiresAt))
 	} else {
+		// The file is created only here: a run that is killed in a step
+		// before leaves none, and the same command can go on.
+		sink, err := reserveSecretOutput("--output", a.output)
+		if err != nil {
+			return fmt.Errorf("%w\nthe steps printed above are done; run the same command again with another --output to do the rest", err)
+		}
+		delivered := false
+		defer func() {
+			if !delivered {
+				sink.abandon()
+			}
+		}()
 		data, err := accessDo("POST", "/v1/access/tokens", map[string]any{"user_id": uid, "label": a.label, "expires_at": expires, "project": p})
 		if err != nil {
 			return fmt.Errorf("issuing the token: %w", err)
@@ -241,6 +261,13 @@ func onboard(a onboardArgs, stdout io.Writer) error {
 		delivered = true
 		fmt.Fprintf(out, "  token: issued %s, label %s, project %s, expires %s; the secret was written once to %s\n",
 			resp.Token.ID, a.label, p, expiryText(expires), sink.where())
+	}
+	if err := records.record(out, p, a.records, have); err != nil {
+		again := ""
+		if a.newToken {
+			again = " without --new-token"
+		}
+		return fmt.Errorf("%w\nthe steps printed above are done; when this is settled, run the same command again%s to do the rest", err, again)
 	}
 	printReadiness(out, p)
 	return nil

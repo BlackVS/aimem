@@ -198,6 +198,19 @@ now; changing the default never re-selects an existing project. See
 The workstation checks the token it was given with
 `aimem hub credential team` in step 3.4.
 
+**The three records below, in the same command.** The project's repository,
+its review gates and its scope owners, which the next paragraphs explain, can
+be named in the onboard command, so that one command does the whole hub side:
+
+```sh
+aimem project onboard my-project --user my-agent --repo-kind github --repo-url https://github.com/you/my-project.git --external required --reviewer review-bot --scope-owner my-account --scope-owner architect-bot
+```
+
+You can also run it on a project that is onboarded already: it adds the
+records that are missing. It does not replace a record that it finds: if one
+has another value, the command refuses before it changes anything and names
+the command that changes the record.
+
 **The repository.** Bind the project to the one repository its work
 happens in, by its HTTPS URL. The host of the URL names the forge
 credential a member needs (step 3.7).
