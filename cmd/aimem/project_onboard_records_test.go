@@ -141,7 +141,22 @@ func standIn(t *testing.T, h func(next http.Handler, w http.ResponseWriter, r *h
 	t.Helper()
 	sock := os.Getenv("AIMEM_SOCKET")
 	next := &httputil.ReverseProxy{
-		Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(&url.URL{Scheme: "http", Host: "aimem"}) },
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.SetURL(&url.URL{Scheme: "http", Host: "aimem"})
+			if r.Out.Body == nil {
+				return
+			}
+			// The body goes on from memory, so in one write with the headers,
+			// as the commands send it. On Windows the service's read of a body
+			// that comes in a write of its own is aborted now and then
+			// (wsarecv). It is read here because the proxy wraps the body it
+			// is given.
+			body, err := io.ReadAll(r.Out.Body)
+			if err != nil {
+				t.Errorf("the stand-in did not read the body of %s %s: %v", r.In.Method, r.In.URL.Path, err)
+			}
+			r.Out.Body = io.NopCloser(bytes.NewReader(body))
+		},
 		Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, "unix", sock)
