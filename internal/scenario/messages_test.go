@@ -136,10 +136,11 @@ func TestMessagesQuickstart(t *testing.T) {
 		"names list":               {"local:arch", "local:work", "since "},
 		"conversations list":       {"local:c1", "local:arch, local:work"},
 		"conversations show c1":    {"local:work replied", "local:arch read"},
-		"names wake on arch":       {"on"},
-		"names wake on work":       {"on"},
+		"names wake on arch":       {"local:arch: waking on, at most 20 wakes in an hour"},
+		"names wake on work":       {"local:work: waking on, at most 20 wakes in an hour"},
 	}
 	did := map[string]bool{}
+	var unproven []string
 	for _, args := range quickstartCommands(t, messagesQuickstart) {
 		cmd := strings.Join(args, " ")
 		key := ""
@@ -176,15 +177,23 @@ func TestMessagesQuickstart(t *testing.T) {
 		if key == "names bind work" {
 			c = work
 		}
-		if strings.HasPrefix(key, "names wake on") && os.Getenv("CI") == "" {
-			if why := agentAround(os.Environ(), ancestors); why != "" {
-				t.Logf("aimem %s: not run, it is the operator's command and %s", cmd, why)
-				continue
+		run := c.command(args...)
+		if strings.HasPrefix(key, "names wake on") { // the operator's command
+			if os.Getenv("CI") == "" {
+				if why := agentAround(os.Environ(), ancestors); why != "" {
+					unproven = append(unproven, "aimem "+cmd+" was not run: "+why)
+					continue
+				}
 			}
+			done, err := onTerminal(run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer done()
 		}
-		out, err := c.command(args...).CombinedOutput()
-		if strings.HasPrefix(key, "names wake on") && err != nil && strings.Contains(string(out), "comes from an agent's session") {
-			t.Logf("aimem %s: refused, as it is without a terminal or under a client: %s", cmd, out)
+		out, err := run.CombinedOutput()
+		if os.Getenv("CI") == "" && err != nil && strings.Contains(string(out), agentSession) {
+			unproven = append(unproven, "aimem "+cmd+" was refused: "+string(out))
 			continue
 		}
 		if err != nil {
@@ -200,5 +209,10 @@ func TestMessagesQuickstart(t *testing.T) {
 		if !did[k] {
 			t.Errorf("the page no longer has: aimem %s", k)
 		}
+	}
+	// Outside CI an agent client around the suite leaves the operator's
+	// commands out: then the page as a whole is not proven here.
+	if len(unproven) > 0 {
+		t.Skipf("the other commands of the page ran; not proven here, and a failure in CI:\n%s", strings.Join(unproven, "\n"))
 	}
 }
