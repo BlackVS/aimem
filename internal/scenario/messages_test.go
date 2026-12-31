@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -126,13 +125,6 @@ func TestMessagesQuickstart(t *testing.T) {
 	arch := &checkoutOf{w: w, dir: t.TempDir(), session: "session-arch"}
 	arch.env = []string{"CLAUDE_CODE_SESSION_ID=" + arch.session, "CLAUDE_PROJECT_DIR=" + arch.dir}
 	work := &checkoutOf{w: w, dir: t.TempDir(), session: "session-work", meta: map[string]string{"sessionId": "session-work"}}
-	// What the install leaves for a machine with Codex.
-	if err := os.MkdirAll(filepath.Join(w.ws.state, "home", ".codex"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(w.ws.state, "home", ".codex", "config.toml"), []byte("[mcp_servers.aimem]\ncommand = \"aimem\"\nargs = [\"mcp\"]\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 
 	want := map[string][]string{ // the command, and what its answer holds
 		"names register arch":      {"registered local:arch"},

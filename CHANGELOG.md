@@ -73,7 +73,11 @@ currently 29); a binary refuses a database newer than it understands.
   (docs/ADMIN-MANUAL.md, "The hub side of a new project in one command").
 - **`aimem wire --members` wires the folder of every recorded member
   again,** for an upgrade that adds a hook. Folders without a member record
-  still need `aimem wire` in each.
+  still need `aimem wire` in each. A person runs it after such an
+  upgrade; the installer does not.
+- **A guide for a simple team,** an architect session and its workers on one
+  host: docs/QUICKSTART-SIMPLE-TEAM.md. CI runs its commands as scenario
+  card 09.
 
 ### Changed
 

@@ -28,6 +28,7 @@ type Step struct {
 	Title  string
 	Side   string // "hub" or "workstation"
 	Reason string
+	Dir    string   // the folder it runs in; "" is the workstation's own
 	Line   int      // the card line of the command or request
 	Args   []string // argv, placeholders substituted; Args[0] is "aimem"
 	HTTP   *Request // set instead of Args for an http step
@@ -53,6 +54,8 @@ type Expect struct {
 var (
 	stepHeading = regexp.MustCompile(`^### (\d+)\. (.+) \((hub|workstation)\)$`)
 	placeholder = regexp.MustCompile(`<[a-z][a-z0-9-]*>`)
+	// folderLine names the folder a workstation command runs in.
+	folderLine = regexp.MustCompile("^In `(<[a-z][a-z0-9-]*>)`:$")
 	// shellSyntax is what a person's shell would interpret and the runner,
 	// which takes an argv, would not.
 	shellSyntax = regexp.MustCompile("[|&;<>$`\"'*?(){}\\\\]")
@@ -144,6 +147,18 @@ func ParseCard(path string, vars map[string]string) (*Card, error) {
 			continue
 		}
 		switch {
+		case strings.HasPrefix(trimmed, "In `<"):
+			m := folderLine.FindStringSubmatch(trimmed)
+			if m == nil || st.Reason == "" || st.Dir != "" || st.Args != nil || st.HTTP != nil || st.Side != "workstation" {
+				return nil, errf(n, "step %d: a folder line is \"In `<placeholder>`:\", once, between the reason line and the sh block of a workstation step", st.N)
+			}
+			dir, err := substitute(m[1], vars)
+			if err != nil {
+				return nil, errf(n, "step %d: %v", st.N, err)
+			}
+			st.Dir = dir
+		case trimmed == "```http" && st.Dir != "":
+			return nil, errf(n, "step %d: a request runs in no folder: leave the folder line out", st.N)
 		case trimmed == "```sh", trimmed == "```http":
 			if st.Reason == "" || st.Args != nil || st.HTTP != nil {
 				return nil, errf(n, "step %d: the reason line, then one sh or http block, then one text block", st.N)
@@ -159,7 +174,7 @@ func ParseCard(path string, vars map[string]string) (*Card, error) {
 		case trimmed != "" && st.Reason == "":
 			st.Reason = trimmed
 		case trimmed != "":
-			return nil, errf(n, "step %d: one reason line, then the sh or http block", st.N)
+			return nil, errf(n, "step %d: one reason line, a folder line where one is needed, then the sh or http block", st.N)
 		}
 	}
 	if block != "" {

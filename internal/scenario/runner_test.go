@@ -3,6 +3,7 @@
 package scenario
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -32,6 +33,9 @@ func TestScenarioCards(t *testing.T) {
 		t.Run(strings.TrimSuffix(e.Name(), ".md"), func(t *testing.T) {
 			w := newWorld(t)
 			if err := w.run(filepath.Join(cardDir, e.Name())); err != nil {
+				if why := skipReason(err, os.Getenv("CI")); why != "" {
+					t.Skip(why)
+				}
 				t.Fatal(err)
 			}
 		})
@@ -109,6 +113,9 @@ func TestParseCardRefuses(t *testing.T) {
 	httpStep := func(block, text string) string {
 		return "# Card\n\n### 1. A (workstation)\n\nWhy.\n\n```http\n" + block + "\n```\n\n```text\n" + text + "\n```\n"
 	}
+	folder := func(heading, line, kind, cmd string) string {
+		return "# Card\n\n" + heading + "\n\nWhy.\n\n" + line + "\n\n```" + kind + "\n" + cmd + "\n```\n\n```text\nok\n```\n"
+	}
 	vars := map[string]string{"project": "p"}
 	for _, c := range []struct{ name, card, want string }{
 		{"sh and http", strings.Replace(step("### 1. A (hub)", "aimem health", "ok"), "```text", "```http\nGET /v1/health\n```\n\n```text", 1), "card.md:11: step 1: the reason line, then one sh or http block"},
@@ -128,6 +135,14 @@ func TestParseCardRefuses(t *testing.T) {
 		// sh would read demo\project as demoproject; the error is matched
 		// without the backslash, which ToSlash would turn into a slash.
 		{"backslash", step("### 1. A (hub)", `aimem tasks on -p demo\project`, "ok"), "card.md:8: step 1: "},
+		{"folder line on the hub", folder("### 1. A (hub)", "In `<project>`:", "sh", "aimem health"), "card.md:7: step 1: a folder line is"},
+		{"folder line twice", folder("### 1. A (workstation)", "In `<project>`:\n\nIn `<project>`:", "sh", "aimem health"), "card.md:9: step 1: a folder line is"},
+		{"folder line before the reason", strings.Replace(step("### 1. A (workstation)", "aimem health", "ok"), "Why.", "In `<project>`:", 1), "card.md:5: step 1: a folder line is"},
+		{"folder line after the command", strings.Replace(step("### 1. A (workstation)", "aimem health", "ok"), "```text", "In `<project>`:\n\n```text", 1), "card.md:11: step 1: a folder line is"},
+		{"a literal folder", folder("### 1. A (workstation)", "In `/work/arch`:", "sh", "aimem health"), "card.md:7: step 1: one reason line, a folder line where one is needed"},
+		{"a folder below a placeholder", folder("### 1. A (workstation)", "In `<project>/sub`:", "sh", "aimem health"), "card.md:7: step 1: a folder line is"},
+		{"unknown folder", folder("### 1. A (workstation)", "In `<projekt>`:", "sh", "aimem health"), "card.md:7: step 1: unknown placeholder <projekt>"},
+		{"folder line of a request", folder("### 1. A (workstation)", "In `<project>`:", "http", "GET /v1/health"), "card.md:9: step 1: a request runs in no folder"},
 		{"unclosed fence", strings.TrimSuffix(step("### 1. A (hub)", "aimem health", "ok"), "```\n"), "card.md:11: the fenced block opened here is not closed"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -153,6 +168,15 @@ func TestParseCardRefuses(t *testing.T) {
 	st := c.Steps[0]
 	if strings.Join(st.Args, " ") != "aimem tasks on -p p" || st.Side != "workstation" || st.Expect[0].Text != `project "p"` || st.Line != 8 {
 		t.Fatalf("parsed: %+v", st)
+	}
+
+	// A folder line is where the command runs, not its reason.
+	os.WriteFile(p, []byte(folder("### 1. A (workstation)", "In `<project>`:", "sh", "aimem health")), 0o600)
+	if c, err = ParseCard(p, vars); err != nil {
+		t.Fatal(err)
+	}
+	if st := c.Steps[0]; st.Dir != "p" || st.Reason != "Why." || strings.Join(st.Args, " ") != "aimem health" {
+		t.Fatalf("parsed folder line: %+v", st)
 	}
 
 	// An http step: the request line, the Token-File header naming a
@@ -196,5 +220,100 @@ func TestParseCardRefuses(t *testing.T) {
 	}
 	if got := c.Steps[0].Args; got[len(got)-1] != win {
 		t.Fatalf("substituted path: %q", got)
+	}
+}
+
+// TestRunStepRepeatsOnlyAnUnreadRole: a session-start step runs again only
+// while its output says that the role or its rule could not be read, and at
+// most startRuns times. Everything else fails at once.
+func TestRunStepRepeatsOnlyAnUnreadRole(t *testing.T) {
+	const unread = `{"additionalContext":"aimem: this session's name is local:work. Its role in a project, if it has one, could not be read: no answer."}`
+	const noRule = `{"additionalContext":"aimem: you are local:work. Your role's rule could not be read: no answer."}`
+	const good = "Your lead is local:arch."
+	for _, c := range []struct {
+		name, command string
+		outs          []string
+		fail          bool // the command exits with an error
+		runs          int
+		want          string // "" is a step that passes
+	}{
+		{"read at once", "session-start", []string{good}, false, 1, ""},
+		{"read the second time", "session-start", []string{unread, good}, false, 2, ""},
+		{"its rule read the last time", "session-start", []string{noRule, unread, good}, false, 3, ""},
+		{"never read", "session-start", []string{unread, unread, unread, good}, false, 3, "could not be read: no answer"},
+		{"another role", "session-start", []string{"Your lead is local:other.", good}, false, 1, "expected line"},
+		{"unread, then another role", "session-start", []string{unread, "Your lead is local:other.", good}, false, 2, "local:other"},
+		{"another command", "health", []string{unread, good}, false, 1, "expected line"},
+		{"an error exit", "session-start", []string{unread, good}, true, 1, "exit status 1"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			runs, logged := 0, 0
+			st := Step{N: 1, Title: "A", Side: "workstation", Args: []string{"aimem", c.command}, Expect: []Expect{{7, good}}}
+			err := runStep("card.md", st, func() (string, error) {
+				runs++
+				if c.fail {
+					return c.outs[runs-1], errors.New("exit status 1")
+				}
+				return c.outs[runs-1], nil
+			}, func(string, ...any) { logged++ })
+			if runs != c.runs || logged != c.runs-1 {
+				t.Errorf("%d runs and %d logged repeats, want %d and %d", runs, logged, c.runs, c.runs-1)
+			}
+			if (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) {
+				t.Errorf("got %v, want %q", err, c.want)
+			}
+		})
+	}
+}
+
+// TestSkipOnlyUnderAnAgentOutsideCI: the refusal of an operator's command
+// to an agent's session skips a card outside CI and nothing else does.
+func TestSkipOnlyUnderAnAgentOutsideCI(t *testing.T) {
+	const refused = "aimem: refused: setting up a project's members is the operator's command, and this request comes from an agent's session (process 10 runs under claude (process 9))."
+	for _, c := range []struct {
+		name, side, out, ci string
+		exit, skip          bool
+	}{
+		{"refused on a workstation", "workstation", refused, "", true, true},
+		{"the same in CI", "workstation", refused, "true", true, false},
+		{"another refusal", "workstation", "aimem: refused: the hub does not answer", "", true, false},
+		{"a caller that cannot be read", "workstation", "aimem: refused: the service could not tell who called (x), so it counts the request as an agent's session", "", true, false},
+		{"a hub step", "hub", refused, "", true, false},
+		{"the text of a command that succeeds", "workstation", refused, "", false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st := Step{N: 1, Title: "A", Side: c.side, Args: []string{"aimem", "wire"}, Expect: []Expect{{7, "ok"}}}
+			err := runStep("card.md", st, func() (string, error) {
+				if c.exit {
+					return c.out, errors.New("exit status 1")
+				}
+				return c.out, nil
+			}, t.Logf)
+			if err == nil {
+				t.Fatal("the step passed")
+			}
+			if why := skipReason(err, c.ci); (why != "") != c.skip || c.skip && !strings.Contains(why, refused) {
+				t.Fatalf("skip reason %q for %v", why, err)
+			}
+		})
+	}
+}
+
+// TestRunnersTextsAreTheProducts: the runner knows three answers of aimem
+// by their text, so a change of that text in the product fails here.
+func TestRunnersTextsAreTheProducts(t *testing.T) {
+	for file, texts := range map[string][]string{
+		"../../cmd/aimem/sessionrole.go": unreadRole,
+		"../server/caller.go":            {agentSession},
+	} {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range texts {
+			if !strings.Contains(string(b), s) {
+				t.Errorf("%s no longer holds %q", file, s)
+			}
+		}
 	}
 }

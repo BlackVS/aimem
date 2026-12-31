@@ -298,6 +298,7 @@ Grouped by the steps in [Four ways to run it](#four-ways-to-run-it).
 | 2. With a hub | [DESIGN-shared-docs.md](docs/DESIGN-shared-docs.md) | sharing the handoff and other documents over the hub |
 | 2. With a hub | [DESIGN-doc-collab.md](docs/DESIGN-doc-collab.md) | git-like reconciliation for shared documents |
 | 2. With a hub | [DESIGN-structured-docs.md](docs/DESIGN-structured-docs.md) | structured collections: record-granular CAS, generated markdown |
+| 3. Hub with tasks | [QUICKSTART-SIMPLE-TEAM.md](docs/QUICKSTART-SIMPLE-TEAM.md) | an architect session and its workers on one host, set up with two commands |
 | 3. Hub with tasks | [KANBAN-QUICKSTART.md](docs/KANBAN-QUICKSTART.md) | enabling a project's task board, granting access, connecting an agent, selecting the process |
 | 3. Hub with tasks | [TASK-CREDENTIALS.md](docs/TASK-CREDENTIALS.md) | which task credential an agent machine uses, and how to install it |
 | 3. Hub with tasks | [FEATURES.md](docs/FEATURES.md) | a goal's features: setting them up, confirming tasks, reading the goal, and carrying over trial records |

@@ -36,6 +36,7 @@ client installed on the machine running the suite.
 | [01-new-project](01-new-project.md) | QUICKSTART-NEW-PROJECT, sections 2 and 3, with a user task token: the hub's board, process, user, grant and token; the workstation's wiring, hub, task credential and checks; a task created and listed through the API; a second project that needs only a grant | release gate |
 | [02-new-project-project-token](02-new-project-project-token.md) | The same path with a project-local task token (TASK-CREDENTIALS.md, "Project-local override"): `token-issue --project` on the hub, `task-token set` in the checkout, the token writes to its project and is refused for another | release gate |
 | [08-hub-name](08-hub-name.md) | MESSAGES.md, "A session on a hub name": the administrator registers a hub name over the hub's TLS listener, the owner stores the hub user token and sets the name's key on the workstation, the checkout is bound to the name, the owner reads it, and the binding is removed | on demand |
+| [09-simple-team](09-simple-team.md) | QUICKSTART-SIMPLE-TEAM: the project's onboarding with its repository, review gates and scope owners, on GitHub and on Gitea; an architect and a worker set up with one command; a second run of both commands; the start text of each session; the members wired again; a worker taken out and back | on demand |
 
 Tiers: **release gate** cards must pass before a release's prepare pull
 request is marked ready (DEVELOPMENT.md, "Release gate"); **pilot** cards
@@ -89,6 +90,10 @@ not ready for work: tasks on, process not selected
   project's directory, hub commands as the hub's service account.
 - **The reason line** follows the heading: one line on why the step
   exists. A step has exactly one.
+- **The folder line** is optional and stands between the reason line and the
+  `sh` block of a workstation step: ``In `<arch-dir>`:``. The command then
+  runs in that folder and not in the project's directory. It names one
+  placeholder and nothing else.
 - **The `sh` block** holds exactly one `aimem` command. A long command may
   continue on the next line after a trailing backslash. A step that sends
   a request to the hub's API has an `http` block in its place (see
@@ -115,6 +120,26 @@ never shows a person a command that the runner did not run. The check
 reads the card's own words, not the placeholders' values, so a Windows
 path substituted for a placeholder may hold backslashes. When a path needs a value that a shell would
 supply, it becomes a placeholder.
+
+### The person at the workstation
+
+Some workstation commands are the operator's, such as `aimem wire --member`:
+the local service carries them out for a person at a terminal and refuses
+them to an agent's session. In CI the suite stands in for that person: on
+Linux it gives each workstation command a terminal of its own, against its
+own throwaway service. When the suite runs under an agent's session and the
+service sees that, it still refuses, and the suite skips the card and prints
+the refusal. That happens only outside CI. In CI the same answer fails the
+card, so a green CI run has run every step. With `-v` the log has a line for each step that ran.
+
+### A repeated step
+
+`aimem session-start` waits 2 seconds for the local service and 7 seconds in
+all, and then says that the session's role or its rule could not be read. A
+loaded machine can miss that. The runner therefore runs a `session-start`
+step again when an expected line is missing and its output says so: at most 3
+runs, each repeat logged as `REPEAT`. After the third the card fails with
+that output. No other step and no other output is repeated.
 
 ### HTTP steps
 
@@ -173,6 +198,7 @@ replaces each one with the value on their own machines.
 | `<hub-name>` | The name the workstation gives the hub: `team`. |
 | `<project>` | The project the scenario works on: `scenario-project`. |
 | `<project-2>` | A second project: `scenario-project-2`. |
+| `<arch-dir>`, `<work-dir>` | The folders of a team's two sessions on the workstation. |
 | `<machine>` | The label of the workstation's credentials: `scenario-machine`. |
 | `<user>` | The access user the task board knows: `scenario-agent`. |
 | `<repo-url>` | The project's repository URL, which the hub records without contacting it: `https://github.com/example/scenario-project.git`. |

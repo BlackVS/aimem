@@ -169,7 +169,8 @@ For a project with several agent sessions on this machine,
 `aimem wire --member` wires each one's folder and gives it its name, role
 and permission in the same run (MESSAGES.md, "The members of a project").
 After an upgrade that adds a hook, `aimem wire --members` wires all their
-folders again.
+folders again. A person runs it: the installer and `aimem upgrade` do not,
+because it changes committed files in folders where a session may be at work.
 
 ### Upgrading
 

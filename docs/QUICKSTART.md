@@ -6,7 +6,9 @@ fresh workstation to a hub that already runs, with tasks, the session
 handoff and design documents, follow
 [the new-project quickstart](QUICKSTART-NEW-PROJECT.md). To let two sessions
 write to each other, follow
-[the messages quickstart](QUICKSTART-MESSAGES.md).
+[the messages quickstart](QUICKSTART-MESSAGES.md). To set up an architect
+session with its workers on one machine, follow
+[the simple-team quickstart](QUICKSTART-SIMPLE-TEAM.md).
 
 Fifteen minutes from nothing to a hub your agents share. Three stages,
 each useful on its own — stop after any of them.
