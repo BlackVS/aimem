@@ -13,7 +13,11 @@ currently 29); a binary refuses a database newer than it understands.
 
 ## [Unreleased]
 
-## [0.36.0] — 2026-12-31
+## [0.36.1] — 2026-12-31
+
+0.36.0 was tagged and never published: a test failed on macOS in its release
+run, so no file of it exists. This release is the same program with that test
+corrected, and everything below is new since 0.35.0.
 
 Two commands set up a simple team on one host: an architect session, which
 plans with you, and its workers. Each session is told its role at its start
@@ -170,8 +174,8 @@ the access store at 14.
   as the hub's user, with your project and the tag that is selected now:
 
   ```sh
-  aimem process default set https://github.com/BlackVS/aimem.git v0.36.0
-  aimem process select https://github.com/BlackVS/aimem.git v0.36.0 --expect TAG-NOW -p my-project
+  aimem process default set https://github.com/BlackVS/aimem.git v0.36.1
+  aimem process select https://github.com/BlackVS/aimem.git v0.36.1 --expect TAG-NOW -p my-project
   ```
 
   The first line is for projects that you onboard later, the second for a
@@ -200,8 +204,8 @@ the access store at 14.
 - **Going back to 0.35.0 needs the installer's state copy.** What the service
   wrote after the upgrade is then lost in every store, scope owners recorded
   since included. The right copy, `<state root>.backup-<UTC time>`, is the
-  one that the upgrade to 0.36.0 made. It is not always the newest: a later
-  install of 0.36.0 makes another, which 0.35.0 refuses too. Only the newest
+  one that the upgrade to 0.36.1 made. It is not always the newest: a later
+  install of 0.36.1 makes another, which 0.35.0 refuses too. Only the newest
   two are kept, so rename the right one if you want to keep it longer.
 
   On a hub follow docs/ADMIN-MANUAL.md, "Going back on a hub". On a Linux
@@ -219,7 +223,7 @@ the access store at 14.
   [ -d "$copy" ] && {
     systemctl --user stop aimem-sync.timer aimem-sync.service
     systemctl --user stop aimem.service &&
-      mv -T ~/.local/state/aimem ~/.local/state/aimem.at-0.36.0 &&
+      mv -T ~/.local/state/aimem ~/.local/state/aimem.at-0.36.1 &&
       mv -T "$copy" ~/.local/state/aimem &&
       aimem upgrade --release v0.35.0
   }
@@ -227,7 +231,7 @@ the access store at 14.
 
   The first stop reports an error where no sync is set up; the rest goes on.
   Where the sync ran before, start it again at the end: `systemctl --user
-  start aimem-sync.timer`. If the last command fails, it can start 0.36.0
+  start aimem-sync.timer`. If the last command fails, it can start 0.36.1
   again, which moves the restored store once more.
 
   On a Mac stop the agents `io.github.blackvs.aimem` and
