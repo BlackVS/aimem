@@ -134,7 +134,8 @@ an agent's session; in CI that answer is a failure. Outside CI the runner
 also asks for itself: when a card has an operator's command and the runner
 finds an agent client's variable in its environment, or a client among the
 processes above it, it starts no workstation step of that card and skips it
-with that reason. So a green CI run has run every step. With `-v` the log has a line for each step that ran.
+with that reason. So a green CI run has run every step. With `-v` the log
+has a line for each step that ran.
 
 ### A repeated step
 

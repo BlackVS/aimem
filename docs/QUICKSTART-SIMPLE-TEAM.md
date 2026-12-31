@@ -119,8 +119,8 @@ the folder, binds the folder to the name and lets the client send messages
 without asking. That last permission holds for every session of that client
 in your account. For another worker, add a `--member worker:...` with a
 name and a folder of its own, now or in a later run. A second run changes
-nothing. The local service refuses this command to an agent's session, so
-an agent cannot run it for you.
+nothing. This command is yours: no agent runs it for you, and the local
+service refuses it to an agent's session.
 
 The folders now hold new files. Commit them in one clone, as
 [the new-project quickstart, step 3.5](QUICKSTART-NEW-PROJECT.md#35-bind-the-project-in-aimemjson)
