@@ -164,8 +164,10 @@ the access store at 14.
   the session. Restart those that you make members of a project.
 - **A project gets the roles with a process set that has them.** An upgrade
   changes no selection. aimem's own set has the roles from this release on.
-  To use them, run on the hub's host, as the hub's user, with your project
-  and the tag that is selected now:
+  A hub with a process set of its own adds role files to that set instead
+  and does not run the commands below (docs/ADMIN-MANUAL.md, "Selecting a
+  project's process documents"). To use aimem's set, run on the hub's host,
+  as the hub's user, with your project and the tag that is selected now:
 
   ```sh
   aimem process default set https://github.com/BlackVS/aimem.git v0.36.0
@@ -175,9 +177,7 @@ the access store at 14.
   The first line is for projects that you onboard later, the second for a
   project that has a process already. `aimem process show -p my-project`
   names the tag that is selected now. The handbook and the other templates of
-  that set come with it. A hub with a process set of its own adds role files
-  to that set instead (docs/ADMIN-MANUAL.md, "Selecting a project's process
-  documents").
+  that set come with it.
 - **Restart `aimem serve` with the new release before `aimem wire
   --member`.** With an older service the command refuses before its first
   write and says so.
