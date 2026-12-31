@@ -549,11 +549,14 @@ func localJSON(method, path string, body []byte, out any) error {
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := client().Do(req)
+	resp, err := directClient().Do(req)
 	if err != nil {
 		return fmt.Errorf("%w (is the local aimem service running?)", err)
 	}
 	defer resp.Body.Close()
+	if err := redirectError(resp); err != nil {
+		return err
+	}
 	// A body cut short, or one over the limit, is a failed read, even when
 	// what arrived parses.
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxLocalAnswer+1))
@@ -567,7 +570,9 @@ func localJSON(method, path string, body []byte, out any) error {
 		var e struct {
 			Error string `json:"error"`
 		}
-		if json.Unmarshal(data, &e) == nil && e.Error != "" {
+		// An answer that names a field twice gives no one reason: it is kept
+		// whole, as an answer that is not JSON is.
+		if json.Unmarshal(data, &e) == nil && e.Error != "" && reviewgates.NamedOnce(data) == nil {
 			return &httpError{resp.StatusCode, e.Error}
 		}
 		return &httpError{resp.StatusCode, strings.TrimSpace(string(data))}

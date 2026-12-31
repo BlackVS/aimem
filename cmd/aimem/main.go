@@ -518,6 +518,29 @@ func socketClient(sock string) *http.Client {
 	}
 }
 
+// directClient is client without redirects: an answer to another request
+// must not pass for the answer to the one that was sent, and a write must
+// not land at another path. Every request of `aimem project onboard` goes
+// through it. Its users treat a redirect as an error (redirectError) or as
+// no answer; a caller of client that takes any status below 400 for a
+// success must not use it as it stands.
+func directClient() *http.Client {
+	c := client()
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return c
+}
+
+// redirectError is the error for an answer of directClient that is a
+// redirect, and nil for every other. It leaves out the answer's text, which
+// can carry the target.
+func redirectError(resp *http.Response) error {
+	switch resp.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		return &httpError{resp.StatusCode, "a redirect, which aimem does not follow"}
+	}
+	return nil
+}
+
 func getJSON(path string) error {
 	resp, err := client().Get("http://aimem" + path)
 	if err != nil {

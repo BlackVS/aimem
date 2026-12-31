@@ -180,11 +180,14 @@ func hubProcessDefault() (*process.Ref, error) {
 // the default's set.
 func hubProcessDefaultState() (processDefaultState, error) {
 	var got processDefaultState
-	resp, err := client().Get("http://aimem/v1/process-default")
+	resp, err := directClient().Get("http://aimem/v1/process-default")
 	if err != nil {
 		return got, fmt.Errorf("%w (is the local aimem service running?)", err)
 	}
 	defer resp.Body.Close()
+	if err := redirectError(resp); err != nil {
+		return got, fmt.Errorf("reading the hub's default process: %w", err)
+	}
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	switch resp.StatusCode {
 	case http.StatusOK:
@@ -204,11 +207,14 @@ func hubProcessDefaultState() (processDefaultState, error) {
 // def's digest. nil when the hub keeps none (a default stored by an older
 // command, or a hub older than the route).
 func hubProcessDefaultSet(def *process.Ref) (*process.Bundle, error) {
-	resp, err := client().Get("http://aimem/v1/process-default/set")
+	resp, err := directClient().Get("http://aimem/v1/process-default/set")
 	if err != nil {
 		return nil, fmt.Errorf("%w (is the local aimem service running?)", err)
 	}
 	defer resp.Body.Close()
+	if err := redirectError(resp); err != nil {
+		return nil, fmt.Errorf("reading the default's kept set: %w", err)
+	}
 	const max = 2 * process.MaxSetBytes // base64 in JSON, with room for the envelope
 	data, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
 	if err != nil {

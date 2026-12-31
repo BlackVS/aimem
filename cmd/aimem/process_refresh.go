@@ -75,11 +75,14 @@ func processSelections(only string) ([]projectSelection, error) {
 
 // currentSelection reads a project's selection; nil when it has none.
 func currentSelection(proj string) (*process.Ref, error) {
-	resp, err := client().Get("http://aimem/v1/projects/" + url.PathEscape(proj) + "/process")
+	resp, err := directClient().Get("http://aimem/v1/projects/" + url.PathEscape(proj) + "/process")
 	if err != nil {
 		return nil, fmt.Errorf("%w (is the local aimem service running?)", err)
 	}
 	defer resp.Body.Close()
+	if err := redirectError(resp); err != nil {
+		return nil, err
+	}
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, nil
