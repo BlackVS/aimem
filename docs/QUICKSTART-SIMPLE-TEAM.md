@@ -13,7 +13,7 @@ You need:
   [the new-project quickstart](QUICKSTART-NEW-PROJECT.md) up to the user
   task token, then its steps 3.3 and 3.4;
 - a process with the roles `architect` and `worker`. aimem's own set has
-  them from release 0.36.0 on. A hub that has aimem's skills and
+  them from release 0.36.1 on. A hub that has aimem's skills and
   such a set as its default process needs nothing more
   ([the same page, section 2](QUICKSTART-NEW-PROJECT.md#2-on-the-hub-two-credentials-then-the-project-in-one-command));
 - for a Codex member, Codex itself. aimem's client install has put aimem

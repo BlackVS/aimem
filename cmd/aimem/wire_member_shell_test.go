@@ -59,6 +59,10 @@ func TestWireMemberSpellingsInTheShells(t *testing.T) {
 		}
 		t.Skipf("no %s", what)
 	}
+	// The state root goes to the child as t.TempDir() spells it: the child
+	// clears one outside its temporary directory, and on macOS the resolved
+	// path is outside it (/private/var for /var).
+	state := t.TempDir()
 	base, err := msgstore.Canonical(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +81,7 @@ func TestWireMemberSpellingsInTheShells(t *testing.T) {
 		t.Helper()
 		cmd := exec.Command(name, args...)
 		cmd.Dir = cwd
-		cmd.Env = append(os.Environ(), argvEnv+"=1", "AIMEM_EXE="+filepath.ToSlash(exe), "AIMEM_STATE_DIR="+base, "HOME="+base, "USERPROFILE="+base)
+		cmd.Env = append(os.Environ(), argvEnv+"=1", "AIMEM_EXE="+filepath.ToSlash(exe), "AIMEM_STATE_DIR="+state, "HOME="+base, "USERPROFILE="+base)
 		var out, errb bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &errb
 		err := cmd.Run()
